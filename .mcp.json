@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "leankg": {
+      "args": [
+        "mcp-stdio",
+        "--watch"
+      ],
+      "command": "/Users/me/work/other-root/LeanKG/target/release/leankg"
+    }
+  }
+}
