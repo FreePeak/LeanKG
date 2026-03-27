@@ -5,7 +5,7 @@
         "mcp-stdio",
         "--watch"
       ],
-      "command": "/Users/me/.local/bin/leankg"
+      "command": "/Users/me/work/other-root/LeanKG/target/release/leankg"
     }
   }
 }
