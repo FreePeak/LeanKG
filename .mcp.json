@@ -5,7 +5,7 @@
         "mcp-stdio",
         "--watch"
       ],
-      "command": "/Users/me/.local/bin/leankg"
+      "command": "/Users/me/work/leankg/.worktrees/orchestrate-perf-fix/target/release/leankg"
     }
   }
 }
