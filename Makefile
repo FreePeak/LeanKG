@@ -88,8 +88,9 @@ go-ui-dashboard-check:
 dual-engine:
 	bash scripts/test-dual-engine.sh
 
-# The served fleet must stay inside ~/work/other-root; ~/work/other-repo is
-# served by svc-p10. The check is a script, offline and fast.
+# The served fleet must stay inside the self-host scan root (~/work/other-root).
+# Repos outside it (other-repo) are served by other-kg. The check is a script,
+# offline and fast.
 scan-root-check:
 	bash scripts/test-scan-root.sh
 
