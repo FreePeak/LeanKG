@@ -5,7 +5,8 @@
 <h1 align="center">LeanKG</h1>
 
 <p align="center">
-  <strong>A self-hosted code knowledge graph and access-controlled context layer for AI coding agents</strong>
+  <strong>Every answer says which rung it came from, how fresh it is, and whether you are allowed to see it.</strong><br>
+  A self-hosted code knowledge graph for AI coding agents, for engineering organizations whose agents must answer from the real codebase under their own access rules.
 </p>
 
 <p align="center">
@@ -67,6 +68,35 @@ an embedded store, and it can serve one developer or a team behind HTTP.
 | Team knowledge in the same place | Memory, incidents, ownership, environments and requirements share the store |
 | One server for many clients | MCP over stdio and HTTP, REST, ConnectRPC, CLI and a web UI over one engine |
 | Access rules at the door | Viewer, Contributor and Admin roles per route, bearer tokens, project grants |
+
+## Why LeanKG
+
+- **Provenance on every answer.** A `query` answer names the retrieval rung it came from (`retrieval.rung`, `retrieval.reason`) and how fresh the index is: `freshness` (`cold`, `fresh` or `possibly_stale`), `indexed_at`, and `head_sync` on a git-indexed store. A consumer can tell an exact match from a fallback and a current index from a stale one. The catalog, session and utility actions carry no retrieval, and a portfolio fan-out has none at the top level (each child answer has its own); see [the tool contract](docs/mcp-tool-contract.md).
+- **Per-project access.** A bearer token can be limited to named projects with `project:<name>` scopes, and the grant is checked on MCP, REST, auto-config, the dashboard API, RPC and portfolio reads. Every answer's `access` block states the role and project the caller was served as. Viewer, Contributor and Admin roles are declared per HTTP route, and a non-loopback bind is refused without a token.
+- **Several repositories, one server.** `LEANKG_PROJECT_DIRS` registers several repositories in one process. Each request selects its project, and a portfolio query skips the projects the caller cannot see.
+- **Deployment control.** One CGO-free binary and a container image. SQLite needs no database server. PostgreSQL with pgvector is the opt-in for shared, server-scale deployments.
+- **Lower agent cost.** Agents ask for a targeted subgraph (callers, dependents, impact, tests, docs) instead of running grep-and-read loops over whole files. The archived A/B figures are in [Performance](#performance); they have not been re-run on the Go engine.
+
+A real `query` answer, trimmed to the provenance keys. It is the output of `leankg query -action exact Greet` on a three-function Go fixture indexed in a git repository, run through the CLI, which calls the same engine as the MCP tool. `hits` is omitted. `indexed_at` is a unix time and differs on each index run.
+
+```json
+{
+  "access": {
+    "project": "fixture-repo",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
+  "freshness": "fresh",
+  "head_sync": "match",
+  "indexed_at": 1795510603,
+  "retrieval": {
+    "reason": "exact identifier match",
+    "rung": "L1",
+    "scope": "all"
+  }
+}
+```
 
 ## How it works
 
@@ -135,6 +165,18 @@ wrong answers.
 Read the detailed component map, indexer tiers and trust boundaries in
 [Architecture](docs/architecture.md), and the request and data flows in
 [Flow diagrams](docs/architecture-flow.md).
+
+## Comparison with context-mode (2026-11-24)
+
+Source: the public README of [context-mode](https://github.com/mksglu/context-mode), read as of 2026-11-24. This is not a code audit of context-mode. "Not documented" means that README is silent on the point.
+
+| Capability | LeanKG | context-mode |
+| ---------- | ------ | ------------ |
+| Provenance per answer | Every answer carries `access`. Index-backed answers carry `retrieval{rung,reason}`, naming the rung (L0-L3, ast-grep, lsp, graph, memory, git) | Search hits show the source file and heading |
+| Per-answer freshness | `freshness` (`cold`, `fresh`, `possibly_stale`), `indexed_at` and `head_sync` (`match`, `stale`, `unknown`) on index-backed answers | Not documented for indexed content |
+| Role/ACL on reads | Viewer, Contributor and Admin roles per route; `project:<name>` grants on every routed surface | Not documented. The README mentions a PreToolUse deny list, not read roles |
+| Multi-project from one server | `LEANKG_PROJECT_DIRS` serves several repositories from one process; each request selects one | One `context.db` per project under `~/.context-mode`; serving several projects from one server is not documented |
+| Measured answer quality | No quality figure published yet; the judge-blind run in [`benchmarks/cross_tool`](benchmarks/cross_tool) is pending | Not documented. It reports bytes-based reduction (`ctx_bytes` against `raw_bytes`) |
 
 ## At a glance
 
