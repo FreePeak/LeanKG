@@ -349,3 +349,34 @@ func TestHeadCommitDefersToGitForLocationEnv(t *testing.T) {
 		}
 	})
 }
+
+// TestPointerTargetAndCommonDir pins the two gitdir reads that the HEAD path and
+// ccmemory share: a .git file names its gitdir in git's exact "gitdir: " form,
+// and a gitdir's commondir file names the shared git directory.
+func TestPointerTargetAndCommonDir(t *testing.T) {
+	base := t.TempDir()
+
+	wt := filepath.Join(base, "wt")
+	gittest.WriteFile(t, wt, ".git", "gitdir: ../main/.git/worktrees/wt\n")
+	gitdir, ok := PointerTarget(wt, filepath.Join(wt, ".git"))
+	if want := filepath.Join(base, "main", ".git", "worktrees", "wt"); !ok || gitdir != want {
+		t.Fatalf("PointerTarget = %q, %v; want %q, true", gitdir, ok, want)
+	}
+
+	// git rejects "gitdir:" without the space ("invalid gitfile format"), so a
+	// pointer written that way must not name a directory.
+	nospace := filepath.Join(base, "nospace")
+	gittest.WriteFile(t, nospace, ".git", "gitdir:/abs\n")
+	if got, ok := PointerTarget(nospace, filepath.Join(nospace, ".git")); ok {
+		t.Fatalf("PointerTarget(no space after colon) = %q, true; want false", got)
+	}
+
+	gittest.WriteFile(t, gitdir, "commondir", "../..\n")
+	common, ok := CommonDir(gitdir)
+	if want := filepath.Join(base, "main", ".git"); !ok || common != want {
+		t.Fatalf("CommonDir = %q, %v; want %q, true", common, ok, want)
+	}
+	if got, ok := CommonDir(filepath.Join(base, "main", ".git")); ok {
+		t.Fatalf("CommonDir of a main git dir = %q, true; want false", got)
+	}
+}

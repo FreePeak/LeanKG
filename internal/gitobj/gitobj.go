@@ -154,7 +154,7 @@ func readHeadRef(root string) (string, bool) {
 	}
 	gitDir := filepath.Join(root, ".git")
 	if info, err := os.Stat(gitDir); err == nil && !info.IsDir() {
-		target, ok := readPath(gitDir, root)
+		target, ok := PointerTarget(root, gitDir)
 		if !ok {
 			return "", false
 		}
@@ -173,7 +173,7 @@ func readHeadRef(root string) (string, bool) {
 		return "", false
 	}
 	common := gitDir
-	if target, ok := readPath(filepath.Join(gitDir, "commondir"), gitDir); ok {
+	if target, ok := CommonDir(gitDir); ok {
 		common = target
 	}
 	if b, err := os.ReadFile(filepath.Join(common, ref)); err == nil {
@@ -183,18 +183,38 @@ func readHeadRef(root string) (string, bool) {
 	return packedRef(filepath.Join(common, "packed-refs"), ref)
 }
 
-// readPath reads a file that names a directory: a linked worktree's ".git" file
-// ("gitdir: <path>") or the "commondir" file. A relative path is taken from base.
-func readPath(file, base string) (string, bool) {
-	b, err := os.ReadFile(file)
+// PointerTarget reads a ".git" file ("gitdir: <path>", git's exact form, which
+// a linked worktree carries) and returns the directory it names. A relative path
+// is taken from worktree. ok is false when the file is unreadable or not a pointer.
+func PointerTarget(worktree, gitFile string) (string, bool) {
+	b, err := os.ReadFile(gitFile)
 	if err != nil {
 		return "", false
 	}
-	target, _ := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(base, target)
+	target, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+	if !ok {
+		return "", false
 	}
-	return target, true
+	return resolve(worktree, strings.TrimSpace(target)), true
+}
+
+// CommonDir returns the shared git directory that gitDir's "commondir" file
+// names. ok is false when there is no such file, as in a main repository's
+// git dir.
+func CommonDir(gitDir string) (string, bool) {
+	b, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
+	if err != nil {
+		return "", false
+	}
+	return resolve(gitDir, strings.TrimSpace(string(b))), true
+}
+
+// resolve joins p onto base unless p is already absolute.
+func resolve(base, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(base, p)
 }
 
 // packedRef looks up ref in a packed-refs file ("<id> SP <ref>" lines; "#" and
