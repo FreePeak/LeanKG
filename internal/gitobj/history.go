@@ -143,6 +143,9 @@ func parseNumstat(line string) (HistoryFile, bool, error) {
 // that names no commit is false, not an error: the caller treats it as a
 // history that was rewritten away.
 func IsAncestor(ctx context.Context, root, ancestor string) (bool, error) {
+	if err := checkRef(ancestor); err != nil {
+		return false, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	if _, ok, err := ResolveCommit(ctx, root, ancestor); err != nil || !ok {

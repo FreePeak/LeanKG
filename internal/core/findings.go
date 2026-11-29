@@ -304,7 +304,7 @@ func (e *Engine) queryFindings(ctx context.Context, req QueryRequest, a findings
 			indexed = "none recorded"
 		}
 		out := findingsDocument(commit, "the index does not mirror this commit, so nothing was checked", nil)
-		out["guidance"] = fmt.Sprintf("The index does not mirror commit %s (indexed commit: %s). Run import with action repo on this repository, then retry findings.", commit, indexed)
+		out["guidance"] = fmt.Sprintf("The index does not mirror commit %s (indexed commit: %s). findings answers only for the indexed commit: leave --head unset (HEAD). If HEAD has moved since the last index, run import with action repo on this repository first.", commit, indexed)
 		return e.stampProvenance(ctx, out, "graph", reason)
 	}
 

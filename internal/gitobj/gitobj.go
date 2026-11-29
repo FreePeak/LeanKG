@@ -120,6 +120,9 @@ func HeadCommit(ctx context.Context, root string) (string, bool, error) {
 // names no commit (an unknown ref, or an unborn HEAD). A git failure, such as a
 // directory that is not a repository, is an error.
 func ResolveCommit(ctx context.Context, root, rev string) (string, bool, error) {
+	if err := checkRef(rev); err != nil {
+		return "", false, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	out, stderr, err := runGit(ctx, root, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
@@ -241,6 +244,16 @@ const (
 	probeTimeout = 30 * time.Second
 	listTimeout  = 10 * time.Minute
 )
+
+// checkRef refuses a ref that git would read as an option. No valid ref starts
+// with a dash, and base "--output=<path>" would make `git diff` write its patch
+// to <path> and exit 0.
+func checkRef(ref string) error {
+	if strings.HasPrefix(ref, "-") {
+		return fmt.Errorf("gitobj: ref %q starts with a dash and would be read as a git option", ref)
+	}
+	return nil
+}
 
 // runGit runs git -C dir args with the read-only environment. It returns stdout
 // and stderr separately; the caller applies any deadline through ctx.

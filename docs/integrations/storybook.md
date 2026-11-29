@@ -27,8 +27,8 @@ The skill's files disagree on the folder: `SKILL.md` says `.claude/storybooks/<n
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--base <ref>` | required | Git ref the diff starts from. Without it the command prints `{"error": ...}` instead of the document. |
-| `--head <ref>` | `HEAD` | Git ref the diff ends at. |
+| `--base <ref>` | required | Git ref the diff starts from. Without it the command writes `{"error": ...}` to stderr, exits 1 and prints nothing to stdout. |
+| `--head <ref>` | `HEAD` | Git ref the diff ends at. It must be the commit the index mirrors, which is HEAD after `leankg index`; leave it unset. |
 | `--depth N` | `2` | Depth of the impact walk. |
 | `--limit N` | `50` | Maximum number of findings. |
 | `--project <repo>` | current directory | Absolute path of the repository. |
@@ -69,7 +69,7 @@ Top-level keys the skill reads: `tool`, `ran`, `commit`, `checked`, `findings`. 
 
 - The index reads committed HEAD blobs. Uncommitted edits are not in the graph.
 - Dirty files (changed files with uncommitted edits) are skipped and counted in `checked`.
-- When the index mirrors a commit other than `head`, the answer is `findings: []` with a `guidance` key. Re-index with `leankg index <repo>` and run the command again.
+- When the index mirrors a commit other than `head`, the answer is `findings: []` with a `guidance` key. Leave `--head` unset. If HEAD moved since the last index, run `leankg index <repo>` and then the command again.
 - No entry-point detection. The skill's journey pages still use `callers` and `path`.
 - TS/JS extraction is thin: functions and classes only, no imports or JSX. Go and Java give the best results.
 - Env-conflict findings are not emitted.
@@ -93,7 +93,7 @@ Run these steps between `scan.py` and `build.py` of the storybook skill.
 2. Check freshness with `leankg status --project <repo>`. If `head_sync` is not `match`, run `leankg index <repo>` and wait for it to finish.
 3. Write the findings file into the same folder that `build.py` gets:
    `leankg query --action findings --base <base> --project <repo> > <book>/leankg.findings.json`
-4. If the output is an `{"error": ...}` object, or has a `guidance` key, stop and report the message. Do not write findings by hand.
+4. If the command exits 1 with an `{"error": ...}` on stderr, or the output has a `guidance` key, stop and report the message. Do not write findings by hand.
 5. Continue with `python3 build.py <book>`.
 ```
 

@@ -28,6 +28,11 @@ var hunkHeader = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 // reported under its new path. A pure-deletion hunk has no new-side lines, so
 // it is anchored on the line before it (line 1 when the deletion is at the top).
 func DiffHunks(ctx context.Context, root, base, head string) ([]FileHunks, error) {
+	for _, ref := range []string{base, head} {
+		if err := checkRef(ref); err != nil {
+			return nil, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
 	out, stderr, err := runGit(ctx, root, "diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-prefix", base, head, "--")
