@@ -12,7 +12,7 @@ make go-build        # CGO_ENABLED=0 binaries into bin/ (leankg, leankg-embed)
 make go-test         # go test ./... -count=1
 make go-vet          # go vet ./...
 make go-build-tstree # the tree-sitter tier (-tags tstree, needs CGO)
-make go-ui-assets    # build ui-v2 and sync it into internal/web/embed
+make go-ui-assets    # build ui and sync it into internal/web/embed
 make dual-engine     # sqlite + live-PostgreSQL acceptance gate
 ```
 
@@ -22,7 +22,7 @@ make dual-engine     # sqlite + live-PostgreSQL acceptance gate
   connect / install / setup / doctor / status / run / export / obsidian / …
   `cmd/leankg-embed` is the embedding pipeline.
 - Exactly four MCP tools — `import`, `query`, `status`, `authenticate` — plus REST, ConnectRPC
-  and the embedded ui-v2 dashboard, all funnelling into `internal/core`.
+  and the embedded ui dashboard, all funnelling into `internal/core`.
 - Storage sits behind `store.Backend` (SQLite default, PostgreSQL+pgvector
   opt-in via `LEANKG_DB_ENGINE=postgres` + `LEANKG_PG_URL`).
 - `leankg version` (not `--version`) prints the engine version.

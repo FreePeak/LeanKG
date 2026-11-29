@@ -1,5 +1,5 @@
 /**
- * US-UI2-09 / FR-UI2-11 — ops panels ported from legacy ui/ into ui-v2:
+ * US-UI2-09 / FR-UI2-11 — ops panels ported from the legacy ui/ dashboard into this app:
  * environment selector, incidents (GET /api/incidents), conflicts
  * (GET /api/conflicts). Service and env selection reused from Explore sidebar.
  */

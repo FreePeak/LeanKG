@@ -14,7 +14,7 @@ cargo run --release -- serve --port 8080
 # open http://127.0.0.1:8080/?path=src/cli
 
 # Terminal B — hot reload during UI work
-cd ui-v2 && npm install && npm run dev
+cd ui && npm install && npm run dev
 ```
 
 Open (Vite or embedded):
@@ -33,7 +33,7 @@ Vite proxies `/api` → `127.0.0.1:8080`. Status should show **connected**.
 ### Refresh embedded assets
 
 ```bash
-cd ui-v2 && npm run build
+cd ui && npm run build
 rm -rf ../src/embed/*
 cp -r dist/* ../src/embed/
 ```

@@ -394,7 +394,7 @@ Optional, and last.
 | D4 | where the token budget applies | in core, for every transport; the MCP default stays the same |
 | D5 | `index --hook` time budget | 10 s by default, overridable by flag or environment |
 | D6 | per-file unit of work (`ReplaceFile`) | defer to P5, and do it only if the CX-22 timing shows per-file commits dominate |
-| D7 | the web API answers HTTP 200 on every error | move it to the shared error table in CX-46 together with the matching `ui-v2` change; otherwise keep it and document it |
+| D7 | the web API answers HTTP 200 on every error | move it to the shared error table in CX-46 together with the matching `ui` change; otherwise keep it and document it |
 | D8 | golangci-lint (`noctx`, `contextcheck`) | not now; revisit after P3, when it would only confirm zeros |
 | D9 | graph BFS caps | a node budget (default 5000) with `truncated: true` and the effective depth in the response, in CX-30 |
 | D10 | the deterministic embedding provider is selectable in production (`embed/env.go:57-62`) | keep it behind the explicit `LEANKG_EMBED_PROVIDER=deterministic` and flag it in `status` |
