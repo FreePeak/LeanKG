@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.42.0](https://github.com/FreePeak/LeanKG/compare/v0.41.0...v0.42.0) (2026-11-29)
+
+
+### Features
+
+* **index:** cross-package Go call graph, package imports and accurate callers ([#602](https://github.com/FreePeak/LeanKG/issues/602)) ([1b26ce1](https://github.com/FreePeak/LeanKG/commit/1b26ce1a95ac245308b3d3bf13c2288a2f290d27))
+
 ## [0.41.0](https://github.com/FreePeak/LeanKG/compare/v0.40.0...v0.41.0) (2026-11-29)
 
 
