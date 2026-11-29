@@ -40,19 +40,19 @@ go-build-tstree:
 go-test-tstree:
 	go test -tags tstree ./... -count=1
 
-# Sync a fresh ui-v2 production build into the Go dashboard embed dir
+# Sync a fresh ui production build into the Go dashboard embed dir
 # (`internal/web/embed`, consumed by //go:embed all:embed in web.go). The
-# Rust-era source path `src/embed` is gone; ui-v2's vite `dist/` is the only
+# Rust-era source path `src/embed` is gone; ui's vite `dist/` is the only
 # producer. ui-build.json is a hand-maintained provenance marker, so it is
 # kept across the sync.
 go-ui-assets:
-	npm --prefix ui-v2 run build
-	@test -f ui-v2/dist/index.html || { echo "go-ui-assets: ui-v2 build produced no dist/"; exit 1; }
+	npm --prefix ui run build
+	@test -f ui/dist/index.html || { echo "go-ui-assets: ui build produced no dist/"; exit 1; }
 	find internal/web/embed -mindepth 1 ! -name ui-build.json -delete
-	cp -R ui-v2/dist/. internal/web/embed/
+	cp -R ui/dist/. internal/web/embed/
 
-# go-ui-assets-check is the ui-v2 drift gate (the dashboard got its
-# go-ui-dashboard-check in #496; ui-v2 had none). Measured 2026-10-11: a fresh
+# go-ui-assets-check is the ui drift gate (the dashboard got its
+# go-ui-dashboard-check in #496; ui had none). Measured 2026-10-11: a fresh
 # `npm run build` produced assets index-Cpk7crab.js/index-DNKHeHYu.css while the
 # tree embedded index-CwcVR9A7.js/index-BN6mYsjm.css — the SPA the e2e suite
 # tested was not the one the source builds, and nothing noticed. The build is
@@ -60,10 +60,10 @@ go-ui-assets:
 # (ui-build.json is a provenance marker, not part of the build output). Fails
 # when they differ, in either direction.
 go-ui-assets-check:
-	npm --prefix ui-v2 run build
-	@cd ui-v2 && diff -r --exclude=ui-build.json dist ../internal/web/embed >/dev/null 2>&1 || \
-		{ echo "go-ui-assets-check: internal/web/embed is stale vs a fresh ui-v2 build; run make go-ui-assets and commit the embed"; exit 1; }
-	@echo "go-ui-assets-check: embed matches a fresh ui-v2 build"
+	npm --prefix ui run build
+	@cd ui && diff -r --exclude=ui-build.json dist ../internal/web/embed >/dev/null 2>&1 || \
+		{ echo "go-ui-assets-check: internal/web/embed is stale vs a fresh ui build; run make go-ui-assets and commit the embed"; exit 1; }
+	@echo "go-ui-assets-check: embed matches a fresh ui build"
 
 # Build the ui-dashboard SPA (DS-22/DS-25) and sync it into the dashboard
 # embed dir (`internal/dashboard/embed`). ui-build.json records a content

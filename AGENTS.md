@@ -14,7 +14,7 @@ make go-bench            # benchmark/ab suite
 make go-build-tstree     # build with the tree-sitter tier (-tags tstree, CGO)
 make go-test-tstree      # test that same tier
 make dual-engine         # sqlite + live-PostgreSQL acceptance gate (needs :5433 pgvector)
-make go-ui-assets        # build ui-v2 and sync dist/ into internal/web/embed
+make go-ui-assets        # build ui and sync dist/ into internal/web/embed
 make live-test           # local-only live harness (scripts/live/): exits 1 on the baseline binary by design; not for CI
 ```
 
@@ -150,7 +150,7 @@ follow-up workflow (that is how v0.28.1–v0.30.0 shipped with no binaries).
 |`internal/langs/`|language registry: which languages are indexed, and lazy activation per codebase|
 |`benchmark/ab/`|A/B benchmark harness (seeded `testing.B` suites, run with `make go-bench`)|
 |`internal/archtest/`|ratchet tests: store roles take ctx, context.Background/TODO and ctx-less I/O budgets (plan: docs/plan-context-and-interfaces-refactor.md)|
-|`ui-v2/`|graph explorer SPA (Vite + React); `make go-ui-assets` builds it into `internal/web/embed`|
+|`ui/`|graph explorer SPA (Vite + React); `make go-ui-assets` builds it into `internal/web/embed`|
 
 ## Multi-project setup
 
