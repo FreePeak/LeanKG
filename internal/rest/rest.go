@@ -17,6 +17,7 @@ package rest
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -276,7 +277,7 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 				// recall can match what this session wrote.
 				Tags []string `json:"tags"`
 			}
-			if !decode(w, r, &body) {
+			if !decode(w, r, &body) || refuseReservedBank(w, body.Bank) {
 				return
 			}
 			scope, err := memory.ParseScope(body.Scope)
@@ -299,7 +300,7 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 				CWD   string `json:"cwd"`
 				Bank  string `json:"bank"`
 			}
-			if !decode(w, r, &body) {
+			if !decode(w, r, &body) || refuseReservedBank(w, body.Bank) {
 				return
 			}
 			scope, err := memory.ParseScope(body.Scope)
@@ -352,7 +353,35 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 	if cfg.hindsightCompat && mem != nil {
 		registerHindsightCompat(mux, mem)
 	}
-	return httpx.Guard(mux)
+	return reservedBankGuard(httpx.Guard(mux))
+}
+
+// reservedBankGuard refuses with 403 any bank-scoped request whose bank segment
+// names a reserved (isolated) bank, for every method. It sits ahead of the mux
+// and answers without calling the inner handler, so no route reads, creates or
+// modifies a reserved bank file, and the body does not echo the name.
+func reservedBankGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.EscapedPath()
+		if strings.HasPrefix(p, "/api/v1/memory/banks/") || strings.HasPrefix(p, "/v1/default/banks/") {
+			// The mux matches the escaped segment and unescapes it, so do the same.
+			if bank, err := url.PathUnescape(segmentAfter(strings.Split(p, "/"), "banks")); err == nil && refuseReservedBank(w, bank) {
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// refuseReservedBank answers 403 and reports true when bank is reserved. It is
+// the one refusal for every place a bank name arrives (path, JSON body), so
+// the answer is the same whichever way the name was sent and never echoes it.
+func refuseReservedBank(w http.ResponseWriter, bank string) bool {
+	if !memory.ReservedBank(bank) {
+		return false
+	}
+	httpx.WriteJSON(w, http.StatusForbidden, map[string]any{"error": "bank is not available over this API"})
+	return true
 }
 
 func decode[T any](w http.ResponseWriter, r *http.Request, into *T) bool {

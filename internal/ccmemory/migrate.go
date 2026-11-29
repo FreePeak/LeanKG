@@ -12,22 +12,28 @@ import (
 
 // ProjectInventory is one project slug as the migrate inventory reports it.
 // Files counts the slug's documents, Global the ones that land in cc-global
-// and Skipped the slug's files that discovery did not read.
+// and Skipped the slug's files that discovery did not read. Isolated marks a
+// project routed to its isolated bank, which is then Bank.
 type ProjectInventory struct {
-	Slug    string `json:"slug"`
-	Bank    string `json:"bank"`
-	Files   int    `json:"files"`
-	Global  int    `json:"global"`
-	Skipped int    `json:"skipped"`
+	Slug     string `json:"slug"`
+	Bank     string `json:"bank"`
+	Isolated bool   `json:"isolated,omitempty"`
+	Files    int    `json:"files"`
+	Global   int    `json:"global"`
+	Skipped  int    `json:"skipped"`
 }
 
-// BuildInventory groups a discovery by project slug, sorted by slug.
-func BuildInventory(disc Discovery, projectsRoot string) []ProjectInventory {
+// BuildInventory groups a discovery by project slug, sorted by slug. isolated
+// reports whether a project, by its masked slug, is routed to an isolated bank.
+func BuildInventory(disc Discovery, projectsRoot string, isolated func(slug string) bool) []ProjectInventory {
 	bySlug := map[string]*ProjectInventory{}
 	entry := func(slug string) *ProjectInventory {
 		p, ok := bySlug[slug]
 		if !ok {
 			p = &ProjectInventory{Slug: slug, Bank: ProjectBank(slug)}
+			if p.Isolated = isolated(memory.Redact(slug)); p.Isolated {
+				p.Bank = IsolatedBank(slug)
+			}
 			bySlug[slug] = p
 		}
 		return p
@@ -35,7 +41,7 @@ func BuildInventory(disc Discovery, projectsRoot string) []ProjectInventory {
 	for _, d := range disc.Docs {
 		p := entry(d.Slug)
 		p.Files++
-		if BankFor(string(d.Kind), d.Slug) == GlobalBank {
+		if routeBank(string(d.Kind), d.Slug, p.Isolated) == GlobalBank {
 			p.Global++
 		}
 	}
@@ -63,8 +69,53 @@ const (
 	mismatchMissing    = "missing"
 	mismatchExtra      = "extra"
 	mismatchHash       = "hash"
+	mismatchIsolation  = "isolation"
 	mismatchScanFailed = "scan_failed"
 )
+
+// verifyRoutes is VerifyRows plus the isolation check. An extra row, one the
+// desired set does not hold, is reported as isolation when its bank kind does not
+// match its project's routing: an isolated project's row in cc-global or cc-p-, or
+// a normal project's row in an isolated bank. rowSlug gives each actual row's
+// masked slug, and isolated reports the routing of a masked slug.
+func verifyRoutes(desired, actual map[Key]string, rowSlug map[Key]string, isolated func(slug string) bool) []Mismatch {
+	out := VerifyRows(desired, actual)
+	for i := range out {
+		key := Key{Bank: out[i].Bank, DocID: out[i].DocID}
+		if out[i].Reason == mismatchExtra && misrouted(key.Bank, isolated(rowSlug[key])) {
+			out[i].Reason = mismatchIsolation
+		}
+	}
+	sortMismatches(out)
+	return out
+}
+
+// misrouted reports whether a managed bank is of the wrong kind for a project
+// that is, or is not, isolated.
+func misrouted(bank string, isolated bool) bool {
+	return managedBank(bank) && strings.HasPrefix(bank, IsolatedBankPrefix) != isolated
+}
+
+// isolatedRouting returns the routing of each project for this run, read before
+// the sync applies anything: the marker list, plus the projects already sticky in
+// an isolated bank or listed in the registry. The argument is a masked slug, as
+// stored rows keep it.
+func isolatedRouting(mem *memory.Memory, opts SyncOptions) (func(slug string) bool, error) {
+	ex, err := loadExcludeList()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := actualRows(mem, opts.OnlySlug)
+	if err != nil {
+		return nil, err
+	}
+	registry, err := readIsolatedRegistry(opts.CentralRoot)
+	if err != nil {
+		return nil, err
+	}
+	sticky := stickyRoutes(rows, registry)
+	return func(slug string) bool { return isolatedSlug(ex, sticky, slug) }, nil
+}
 
 // VerifyRows compares the rows read back after an apply with the desired set.
 // It reports each missing row, each extra row and each row whose hash differs,
@@ -124,6 +175,10 @@ func Migrate(ctx context.Context, mem *memory.Memory, opts SyncOptions) (Migrate
 		verified   bool
 		mismatches = []Mismatch{}
 	)
+	isolated, err := isolatedRouting(mem, opts)
+	if err != nil {
+		return MigrateResult{}, err
+	}
 	verify := func(st syncState) error {
 		rowSlug := map[Key]string{}
 		actual, err := actualSet(mem, st.projectOf, rowSlug, opts.OnlySlug)
@@ -133,7 +188,7 @@ func Migrate(ctx context.Context, mem *memory.Memory, opts SyncOptions) (Migrate
 		for key := range failedRows(rowSlug, st.disc.FailedSlugs) {
 			delete(actual, key) // kept on purpose; reported once per project below
 		}
-		mismatches = VerifyRows(st.desired, actual)
+		mismatches = verifyRoutes(st.desired, actual, rowSlug, isolated)
 		for _, slug := range st.disc.FailedSlugs {
 			mismatches = append(mismatches, Mismatch{Bank: ProjectBank(slug), Reason: mismatchScanFailed})
 		}
@@ -147,7 +202,7 @@ func Migrate(ctx context.Context, mem *memory.Memory, opts SyncOptions) (Migrate
 	}
 	return MigrateResult{
 		Root:            res.Root,
-		Projects:        BuildInventory(st.disc, opts.Projects),
+		Projects:        BuildInventory(st.disc, opts.Projects, isolated),
 		Documents:       res.Documents,
 		Upserted:        res.Upserted,
 		Skipped:         res.Skipped,

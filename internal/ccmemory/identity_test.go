@@ -199,3 +199,124 @@ func TestDocIDSurvivesRedact(t *testing.T) {
 		}
 	}
 }
+
+func TestIsolatedBankNames(t *testing.T) {
+	got := IsolatedBank("-synthetic-dev-app")
+	if !strings.HasPrefix(got, "cci-p-") {
+		t.Fatalf("IsolatedBank = %q, want prefix cci-p-", got)
+	}
+	if strings.HasPrefix(got, "cc-") {
+		t.Fatalf("IsolatedBank = %q must not carry the cc- shared prefix", got)
+	}
+	if len(got) != len("cci-p-")+16 {
+		t.Fatalf("IsolatedBank = %q, want cci-p- plus 16 hex chars", got)
+	}
+	if got == ProjectBank("-synthetic-dev-app") {
+		t.Fatalf("IsolatedBank equals ProjectBank for the same slug: %q", got)
+	}
+	if got != IsolatedBank("-synthetic-dev-app") {
+		t.Fatalf("IsolatedBank is not deterministic")
+	}
+	if got == IsolatedBank("-synthetic-dev-other") {
+		t.Fatalf("IsolatedBank ignores the slug")
+	}
+	if !memory.ReservedBank(got) {
+		t.Fatalf("ReservedBank(%q) = false, want true", got)
+	}
+	if !memory.ReservedBank(IsolatedArchiveBank) {
+		t.Fatalf("ReservedBank(%q) = false, want true", IsolatedArchiveBank)
+	}
+}
+
+func TestRouteBankAllKinds(t *testing.T) {
+	const slug = "-synthetic-dev-app"
+	for _, kind := range []string{"user", "feedback", "project", "reference"} {
+		if got, want := routeBank(kind, slug, false), BankFor(kind, slug); got != want {
+			t.Errorf("routeBank(%q, isolated=false) = %q, want BankFor = %q", kind, got, want)
+		}
+		got := routeBank(kind, slug, true)
+		if got != IsolatedBank(slug) {
+			t.Errorf("routeBank(%q, isolated=true) = %q, want IsolatedBank = %q", kind, got, IsolatedBank(slug))
+		}
+		if got == GlobalBank {
+			t.Errorf("routeBank(%q, isolated=true) = GlobalBank, want the isolated bank", kind)
+		}
+	}
+}
+
+func TestProjectKeyLongSlugFailsClosed(t *testing.T) {
+	caller := pathWithSlugLen(t, 250)
+	full := claudecode.Slug(caller)
+	prefix := full[:maxSlugLen]
+
+	t.Run("one long lookalike still keeps the computed slug", func(t *testing.T) {
+		projects := t.TempDir()
+		name := prefix + "-" + syntheticHash
+		if err := os.MkdirAll(filepath.Join(projects, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := ProjectKey(projects, caller); got != full {
+			t.Fatalf("ProjectKey = %q, want computed slug %q", got, full)
+		}
+	})
+
+	t.Run("no lookalike keeps the computed slug", func(t *testing.T) {
+		if got := ProjectKey(t.TempDir(), caller); got != full {
+			t.Fatalf("ProjectKey = %q, want computed slug %q", got, full)
+		}
+	})
+
+	t.Run("two lookalikes fail closed to the computed slug", func(t *testing.T) {
+		projects := t.TempDir()
+		for _, name := range []string{prefix + "-aaaa", prefix + "-bbbb"} {
+			if err := os.MkdirAll(filepath.Join(projects, name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := ProjectKey(projects, caller); got != full {
+			t.Fatalf("ProjectKey = %q, want computed slug %q", got, full)
+		}
+	})
+
+	t.Run("slug of 200 characters is unchanged by a longer lookalike", func(t *testing.T) {
+		exact := pathWithSlugLen(t, maxSlugLen)
+		own := claudecode.Slug(exact)
+		projects := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(projects, own+"-0123456789abcdef"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := ProjectKey(projects, exact); got != own {
+			t.Fatalf("ProjectKey = %q, want unchanged slug %q", got, own)
+		}
+	})
+
+	t.Run("missing projects directory keeps the computed slug", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "absent")
+		if got := ProjectKey(missing, caller); got != full {
+			t.Fatalf("ProjectKey = %q, want computed slug %q", got, full)
+		}
+	})
+
+	t.Run("sibling sharing the isolated prefix does not get its directory", func(t *testing.T) {
+		// The isolated project's long directory is the only lookalike under
+		// projects. The sibling has no directory of its own, so it must keep
+		// its full slug rather than borrow the isolated project's name.
+		sibling := pathWithSlugLen(t, 260)
+		siblingSlug := claudecode.Slug(sibling)
+		if siblingSlug[:maxSlugLen] != prefix {
+			t.Fatalf("sibling does not share the first %d characters", maxSlugLen)
+		}
+		projects := t.TempDir()
+		isolatedDir := prefix + "-" + syntheticHash
+		if err := os.MkdirAll(filepath.Join(projects, isolatedDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got := ProjectKey(projects, sibling)
+		if got == isolatedDir {
+			t.Fatalf("ProjectKey(sibling) = isolated directory %q, want fail-closed slug", got)
+		}
+		if got != siblingSlug {
+			t.Fatalf("ProjectKey(sibling) = %q, want computed slug %q", got, siblingSlug)
+		}
+	})
+}
