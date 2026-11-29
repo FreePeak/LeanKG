@@ -1,107 +1,65 @@
-# LeanKG UI v2 — README
+# LeanKG graph explorer (ui)
 
-LeanKG’s graph explorer **uses the [GitNexus](https://github.com/abhigyanpatwari/GitNexus) UI shell** (`gitnexus-web`: 3-pane layout, Force / Tree / Circles, Sigma, mega-graph skip).  
-The data plane is rewritten for LeanKG `leankg serve` REST (`/api/graph/*`, `/api/file`, `/api/search`) — not GitNexus APIs.  
-Phase 1: exploring shell only — no browser LLM agent.
+React + Vite + Sigma single-page app for exploring a LeanKG graph: Force, Tree and
+Circles layouts, a file tree with node/edge filters, a code panel and search.
+The shell is adapted from [GitNexus](https://github.com/abhigyanpatwari/GitNexus)
+`gitnexus-web`; the data layer (`src/services/backend-client.ts`) talks to the
+LeanKG REST routes (`/api/graph/*`, `/api/file`, `/api/search`), not to MCP.
 
-**Production path:** `npm run build` → copy `dist/*` into `src/embed/` → `leankg serve` / onrender / Docker `:8080` serve the embedded UI. Dev still uses Vite on `:5173`.
+The production build is embedded in the Go binary (`internal/web/embed`) and
+served by `leankg serve --ui`.
 
-## Quick start
-
-```bash
-# Terminal A — REST + embedded UI (after assets are in src/embed/)
-cargo run --release -- serve --port 8080
-# open http://127.0.0.1:8080/?path=src/cli
-
-# Terminal B — hot reload during UI work
-cd ui && npm install && npm run dev
-```
-
-Open (Vite or embedded):
-
-| URL | What you get |
-|-----|----------------|
-| http://127.0.0.1:8080/?path=src/cli | Embedded UI v2 (onrender / Docker serve) |
-| http://127.0.0.1:5173/?path=src/cli | Vite dev — bounded expand (~500 nodes) |
-| http://127.0.0.1:5173/?path=src | Larger subtree |
-| http://127.0.0.1:5173/?skipGraph=1 | Mega-graph skip / topology overview |
-
-Vite proxies `/api` → `127.0.0.1:8080`. Status should show **connected**.
-
-**Not Docker MCP `:9699`** — UI talks REST (`/api/graph/*`, `/api/file`, `/api/search`), not MCP JSON-RPC.
-
-### Refresh embedded assets
+## Develop
 
 ```bash
-cd ui && npm run build
-rm -rf ../src/embed/*
-cp -r dist/* ../src/embed/
+# Terminal A: a LeanKG server with the REST listener the dev proxy targets
+leankg serve --http 127.0.0.1:9699 --rest 127.0.0.1:8080 --memory
+
+# Terminal B: Vite dev server with hot reload (proxies /api to BACKEND_TARGET,
+# default http://127.0.0.1:8080)
+cd ui && npm ci && npm run dev    # http://127.0.0.1:5173
 ```
 
-## One binary — MCP + REST
+URL parameters: `?path=`, `?project=`, `?skipGraph=1` (mega-graph skip), `?expand=1`.
 
-`leankg serve` embeds the built UI v2 and serves both surfaces:
+## npm scripts
 
-| Port | Process | Clients |
-|------|---------|---------|
-| `9699` | `mcp-http` | Cursor / agents (MCP) |
-| `8080` | `leankg serve` | **Embedded UI v2** + `/api` |
+| Script | What it does |
+|--------|--------------|
+| `npm run dev` | Vite dev server (port 5173, `PORT` overrides) |
+| `npm run build` | `tsc -b` then `vite build` into `dist/` |
+| `npm run lint` | ESLint |
+| `npm test` | Vitest unit tests (`test/unit`) |
+| `npm run test:e2e` | Playwright against the Vite dev server (`playwright.config.ts`) |
+
+## Refresh the embedded build
+
+From the repository root:
 
 ```bash
-leankg serve
-# open http://127.0.0.1:8080/?path=src/cli
+make go-ui-assets         # npm run build, then sync dist/ into internal/web/embed
+make go-ui-assets-check   # CI drift gate: a fresh build must equal the embed
 ```
 
-sqlite is the default storage engine — point the UI at any project
-checkout via `?path=` (same cwd `leankg serve` was started in).
+Commit the refreshed `internal/web/embed` together with the source change.
+`ui-build.json` there is a hand-maintained provenance marker and is kept across the sync.
 
-## Screenshots
+## End-to-end tests
 
-Fresh captures (Force / Tree / Circles / Query / Search / Mega-skip / Code panel):
-
-→ [`docs/reports/ui-v2-screenshots-2026-07-20.md`](../docs/reports/ui-v2-screenshots-2026-07-20.md)
-
-| Force | Tree | Circles |
-|-------|------|---------|
-| ![Force](../docs/reports/screenshots/01-force-src.png) | ![Tree](../docs/reports/screenshots/02-tree-src.png) | ![Circles](../docs/reports/screenshots/03-circles-src.png) |
-
-| Query | Search | Mega-skip | Code panel |
-|-------|--------|-----------|------------|
-| ![Query](../docs/reports/screenshots/04-query-panel.png) | ![Search](../docs/reports/screenshots/05-search.png) | ![Mega skip](../docs/reports/screenshots/06-mega-skip.png) | ![Code](../docs/reports/screenshots/07-code-panel.png) |
-
-Viewport / smoothness RCA:
-
-→ [`docs/reports/ui-v2-empty-panel-smoothness-rca-2026-07-20.md`](../docs/reports/ui-v2-empty-panel-smoothness-rca-2026-07-20.md)
-
-## Navigation (US-UI2-10 / FR-UI2-12)
-
-| Action | Result |
-|--------|--------|
-| Single-click File / Function / … | Code panel loads `/api/file` |
-| Single-click Service / Folder / Directory | Code panel shows metadata only (no `/api/file`) |
-| Double-click Service / Folder / Directory | `expand-service?all=true` **replaces** the canvas; breadcrumbs → Overview |
-
-RCA: [`docs/reports/root_cause_api_file_service_folder_400.md`](../docs/reports/root_cause_api_file_service_folder_400.md).
-
-## Features (Phase 1)
-
-- Force / Tree / Circles layouts (Sigma + graphology)
-- Left explore: node/edge filters, focus depth, file list
-- Code panel on content-bearing select (`GET /api/file`); Service/Folder metadata only
-- Double-click Service/Folder replaces graph via expand-service
-- Header search (`GET /api/search`) + Query FAB: **NL** default (`POST /api/query-graph`) · **Advanced** raw graph query (`POST /api/query`) — FR-UI2-08
-- Mega-graph skip gate + “Load graph anyway”
-- URL: `?path=`, `?skipGraph=`, `?project=`, `?expand=1`
-
-## Tests
+CI runs the Playwright suite against the embedded build, not the dev server
+(`playwright.embedded.config.ts`, Frontend job in `.github/workflows/ci.yml`):
 
 ```bash
-npm test              # Vitest unit
-E2E=1 npm run test:e2e  # Playwright (needs serve :8080)
+go build -o /tmp/leankg ./cmd/leankg
+/tmp/leankg index <fixture-dir>
+/tmp/leankg serve --http 127.0.0.1:9801 --ui 127.0.0.1:9802 --project <fixture-dir> &
+cd ui && E2E=1 FRONTEND_URL=http://127.0.0.1:9802 BACKEND_URL=http://127.0.0.1:9802 \
+  npx playwright test --config playwright.embedded.config.ts
 ```
 
-## Provenance
+The embedded config launches the system Chrome (override the path with
+`PLAYWRIGHT_CHROME_PATH`); `E2E=1` makes a missing server fail instead of skip.
+`npm run test:e2e` uses the default config, which starts Vite and expects the
+backend from the Develop section.
 
-**UI shell:** adapted from [GitNexus](https://github.com/abhigyanpatwari/GitNexus) `gitnexus-web` (Header, FileTree + filters, Force / Tree / Circles, Code panel, StatusBar, mega-graph skip).  
-**LeanKG wiring:** `backend-client`, schema normalize, and `/api/*` against this repo.  
-Legacy [`ui/`](../ui/) kept for reference; production embed is UI v2 (`src/embed/`).
+`scripts/capture-screenshots.mjs` regenerates the images under `docs/reports/screenshots`.
