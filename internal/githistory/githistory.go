@@ -130,6 +130,12 @@ func Import(ctx context.Context, st historyStore, root string, opts Options) (Re
 	}, nil
 }
 
+// Imported reports whether a history import has checkpointed a HEAD in st.
+func Imported(ctx context.Context, st historyStore) (bool, error) {
+	_, ok, err := st.KVGet(ctx, kvNamespace, kvHeadKey)
+	return ok, err
+}
+
 // pairKey is a co-change pair in canonical order (a < b).
 type pairKey struct{ a, b string }
 

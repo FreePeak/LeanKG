@@ -58,6 +58,9 @@ var ToolBudgets = []ToolBudget{
 	{MaxTokens: 2000, Actions: []string{"get_dependents"}},
 	// Git history (after import git): a commit or co-change list per file.
 	{MaxTokens: 2000, Actions: []string{"history", "cochange", "churn"}},
+	// Git findings: up to 50 review points, each a few sentences. The 1000-token
+	// default would cut the list well short of its 50-finding limit.
+	{MaxTokens: 4000, Actions: []string{"findings"}},
 	// A PRD answer lists requirement sections; it has no Rust row to copy.
 	{MaxTokens: 4000, Actions: []string{"prd"}},
 	// Go actions beyond the Rust table.

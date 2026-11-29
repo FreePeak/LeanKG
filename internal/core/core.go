@@ -822,7 +822,7 @@ func (e *Engine) query(ctx context.Context, req QueryRequest) (map[string]any, e
 	h, ok := queryActions[req.Action]
 	if !ok {
 		return nil, errs.NewError(errs.UnknownAction,
-			fmt.Sprintf("query action %q (valid: search, exact, fuzzy, semantic, element, impact, path, callers, callees, context, explain, memory, session, ontology, prd, incidents, env_conflicts, service_context, portfolio, history, cochange, churn; empty = ladder router)", req.Action), "")
+			fmt.Sprintf("query action %q (valid: search, exact, fuzzy, semantic, element, impact, path, callers, callees, context, explain, memory, session, ontology, prd, incidents, env_conflicts, service_context, portfolio, history, cochange, churn, findings; empty = ladder router)", req.Action), "")
 	}
 	return h(e, ctx, req)
 }
