@@ -156,6 +156,36 @@ func TestDeleteOrphanRelationships(t *testing.T) {
 	}
 }
 
+// A file is a live endpoint of its own edges: an edge sourced by a file path
+// with no element (a Kotlin WorkManager request) survives gc while the file's
+// code_files row exists, and goes once that row is deleted.
+func TestDeleteOrphanRelationshipsKeepsFileSourcedEdges(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.UpsertElements(ctx, []Element{
+		{QualifiedName: "Sync.kt::WorkManager:SyncWorker", ElementType: "workmanager_worker", Name: "SyncWorker", FilePath: "Sync.kt", Language: "kotlin"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertFiles(ctx, []FileRecord{{Path: "Sync.kt", Size: 1, MtimeNS: 1, ContentHash: "h"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRelationships(ctx, []Relationship{
+		{Source: "Sync.kt", Target: "Sync.kt::WorkManager:SyncWorker", RelType: "workmanager_works_on"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DeleteOrphanRelationships(ctx); err != nil || n != 0 {
+		t.Fatalf("gc with the file present purged %d edges (err %v), want 0", n, err)
+	}
+	if err := s.DeleteFileRecord(ctx, "Sync.kt"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DeleteOrphanRelationships(ctx); err != nil || n != 1 {
+		t.Fatalf("gc after the file record went purged %d edges (err %v), want 1", n, err)
+	}
+}
+
 // #411: DeleteByFile owns elements + edges, so nothing used to reclaim the
 // vectors of deleted elements — VectorCoverage reported the orphans forever.
 // The purge is per-element-QN (applies to every model collection), keeps
@@ -679,5 +709,42 @@ func TestIdentifierTermsReachFTS(t *testing.T) {
 	}
 	if hits, _, _ := s.FindFuzzy(context.Background(), "staging", 5); len(hits) == 0 {
 		t.Fatal("backfill did not add split terms to existing rows")
+	}
+}
+
+// The per-run sweep passes edge types: a dangling edge of a listed type goes,
+// a dangling edge of an unlisted type (a specialist's synthetic target) stays
+// until a sweep without a filter (gc) runs.
+func TestDeleteOrphanRelationshipsByType(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.UpsertElements(ctx, []Element{
+		{QualifiedName: "a.A", ElementType: "function", Name: "A", FilePath: "a.go", Language: "go"},
+		{QualifiedName: "b.B", ElementType: "function", Name: "B", FilePath: "b.go", Language: "go"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRelationships(ctx, []Relationship{
+		{Source: "b.B", Target: "a.A", RelType: "calls"},
+		{Source: "b.B", Target: "__type__X", RelType: "hilt_injected"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteByFile(ctx, "a.go"); err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := s.DeleteOrphanRelationships(ctx, "calls", "references", "contains", "imports"); err != nil || n != 1 {
+		t.Fatalf("typed sweep purged %d edges (err %v), want 1 (the calls edge)", n, err)
+	}
+	rels, err := s.RelationshipsAll(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rels) != 1 || rels[0].RelType != "hilt_injected" {
+		t.Fatalf("typed sweep removed a specialist edge: %+v", rels)
+	}
+	if n, err := s.DeleteOrphanRelationships(ctx); err != nil || n != 1 {
+		t.Fatalf("untyped sweep purged %d edges (err %v), want 1 (the hilt edge)", n, err)
 	}
 }

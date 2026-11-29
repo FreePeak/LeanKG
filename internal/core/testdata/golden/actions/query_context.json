@@ -30,5 +30,7 @@
     "reason": "context from seed src/alpha.go::Alpha",
     "rung": "graph",
     "scope": "all"
-  }
+  },
+  "scope": "all",
+  "scope_applied": false
 }

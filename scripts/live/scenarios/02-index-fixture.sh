@@ -6,10 +6,11 @@ scenario_main() {
 
   run_cmd index "$LEANKG_BIN" index "$dir" --no-embed
   assert_eq "index exits 0" 0 "$RC"
-  assert_contains "index reports 3 files and 5 elements" "files=3 elements=5" "$OUT"
+  # 5 functions plus the package element of the fixture directory (index v13+).
+  assert_contains "index reports 3 files and 6 elements" "files=3 elements=6" "$OUT"
 
   run_cmd status "$LEANKG_BIN" status --project "$dir"
-  assert_json "status counts 5 elements" '.elements' 5 "$OUT"
+  assert_json "status counts 6 elements" '.elements' 6 "$OUT"
   assert_json "status counts 3 files" '.files' 3 "$OUT"
 
   for pair in Alpha:a.go AlphaTwo:a.go betaHelper:b.go alphaTwo:b.go gammaHelper:c.go; do

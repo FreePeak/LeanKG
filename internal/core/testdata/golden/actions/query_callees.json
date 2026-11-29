@@ -9,13 +9,29 @@
   "callees": [
     "src/beta.go::Beta"
   ],
+  "filtered_out": 0,
   "freshness": "possibly_stale",
   "indexed_at": "<AT>",
   "limit": 10,
   "query": "src/alpha.go::Alpha",
+  "rel_types": [
+    "calls"
+  ],
+  "resolved": true,
   "retrieval": {
     "reason": "callees from seed src/alpha.go::Alpha",
     "rung": "graph",
     "scope": "all"
-  }
+  },
+  "scope": "all",
+  "scope_applied": true,
+  "seed_counts": {
+    "src/alpha.go::Alpha": 1
+  },
+  "seeds": [
+    "src/alpha.go::Alpha"
+  ],
+  "site_limit": 50,
+  "sites": [],
+  "total_sites": 0
 }
