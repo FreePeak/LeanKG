@@ -238,3 +238,145 @@ func TestReaderDoesNotStoreContext(t *testing.T) {
 		}
 	}
 }
+
+// twoCommitRepo builds a repository with two commits on main and returns its
+// root with the ids of the first and the second commit.
+func twoCommitRepo(t *testing.T) (root, first, second string) {
+	t.Helper()
+	gittest.SkipWithoutGit(t)
+	root = t.TempDir()
+	gittest.Git(t, root, "init", "-q")
+	gittest.WriteFile(t, root, "a.go", "package a\n")
+	gittest.Git(t, root, "add", ".")
+	gittest.Git(t, root, "commit", "-q", "-m", "one")
+	first = gittest.Git(t, root, "rev-parse", "HEAD")
+	gittest.WriteFile(t, root, "b.go", "package b\n")
+	gittest.Git(t, root, "add", ".")
+	gittest.Git(t, root, "commit", "-q", "-m", "two")
+	second = gittest.Git(t, root, "rev-parse", "HEAD")
+	return root, first, second
+}
+
+// TestHeadCommitReadsTheRefWithoutGit: the head id of a branch is read from the
+// repository files, so the common answer does not run a git subprocess. With no
+// git binary on PATH the read still succeeds.
+func TestHeadCommitReadsTheRefWithoutGit(t *testing.T) {
+	root, _, second := twoCommitRepo(t)
+	t.Setenv("PATH", "")
+	got, ok, err := HeadCommit(context.Background(), root)
+	if err != nil || !ok || got != second {
+		t.Fatalf("HeadCommit with no git on PATH = %q, %v, %v; want %q, true, nil", got, ok, err, second)
+	}
+}
+
+// TestHeadCommitMatchesGitAcrossLayouts: the file read agrees with
+// `git rev-parse HEAD` for a branch, a detached HEAD, packed refs, a linked
+// worktree (whose branch lives in the common dir) and an unborn HEAD.
+func TestHeadCommitMatchesGitAcrossLayouts(t *testing.T) {
+	ctx := context.Background()
+	root, first, second := twoCommitRepo(t)
+	check := func(name, dir, want string) {
+		t.Helper()
+		got, ok, err := HeadCommit(ctx, dir)
+		if err != nil || !ok || got != want {
+			t.Fatalf("%s: HeadCommit = %q, %v, %v; want %q, true, nil", name, got, ok, err, want)
+		}
+	}
+	check("branch", root, second)
+
+	gittest.Git(t, root, "checkout", "-q", "--detach", first)
+	check("detached", root, first)
+
+	gittest.Git(t, root, "checkout", "-q", "main")
+	gittest.Git(t, root, "pack-refs", "--all")
+	check("packed ref", root, second)
+
+	wt := filepath.Join(t.TempDir(), "wt")
+	gittest.Git(t, root, "worktree", "add", "-q", "-b", "side", wt, first)
+	check("linked worktree", wt, first)
+
+	unborn := t.TempDir()
+	gittest.Git(t, unborn, "init", "-q")
+	if got, ok, err := HeadCommit(ctx, unborn); err != nil || ok {
+		t.Fatalf("unborn: HeadCommit = %q, %v, %v; want no head and no error", got, ok, err)
+	}
+
+	t.Setenv("GIT_DIR", filepath.Join(root, ".git"))
+	check("GIT_DIR set", root, second)
+}
+
+// TestHeadCommitDefersToGitForLocationEnv: GIT_DIR, GIT_COMMON_DIR and
+// GIT_NAMESPACE move where git reads HEAD and its refs from, so a file read can
+// answer for another repository. With one of them set the file read must decline,
+// and HeadCommit must answer what git answers under the same environment.
+func TestHeadCommitDefersToGitForLocationEnv(t *testing.T) {
+	ctx := context.Background()
+	root, _, _ := twoCommitRepo(t)
+	other, _, _ := twoCommitRepo(t)
+
+	t.Run("GIT_COMMON_DIR", func(t *testing.T) {
+		t.Setenv("GIT_COMMON_DIR", filepath.Join(other, ".git"))
+		if _, ok := readHeadRef(root); ok {
+			t.Fatal("readHeadRef answered from the files with GIT_COMMON_DIR set; want ok=false")
+		}
+		want := gittest.Git(t, root, "rev-parse", "HEAD")
+		got, ok, err := HeadCommit(ctx, root)
+		if err != nil || !ok || got != want {
+			t.Fatalf("HeadCommit = %q, %v, %v; want git's %q, true, nil", got, ok, err, want)
+		}
+	})
+
+	t.Run("GIT_NAMESPACE", func(t *testing.T) {
+		t.Setenv("GIT_NAMESPACE", "ns")
+		if _, ok := readHeadRef(root); ok {
+			t.Fatal("readHeadRef answered from the files with GIT_NAMESPACE set; want ok=false")
+		}
+		want := gittest.Git(t, root, "rev-parse", "HEAD")
+		got, ok, err := HeadCommit(ctx, root)
+		if err != nil || !ok || got != want {
+			t.Fatalf("HeadCommit = %q, %v, %v; want git's %q, true, nil", got, ok, err, want)
+		}
+	})
+
+	t.Run("empty GIT_DIR", func(t *testing.T) {
+		// Git treats an empty GIT_DIR as set, not unset: it is not a repository.
+		t.Setenv("GIT_DIR", "")
+		if _, ok := readHeadRef(root); ok {
+			t.Fatal("readHeadRef answered from the files with an empty GIT_DIR set; want ok=false")
+		}
+		if got, ok, err := HeadCommit(ctx, root); err != nil || ok {
+			t.Fatalf("HeadCommit = %q, %v, %v; want no head and no error", got, ok, err)
+		}
+	})
+}
+
+// TestPointerTargetAndCommonDir pins the two gitdir reads that the HEAD path and
+// ccmemory share: a .git file names its gitdir in git's exact "gitdir: " form,
+// and a gitdir's commondir file names the shared git directory.
+func TestPointerTargetAndCommonDir(t *testing.T) {
+	base := t.TempDir()
+
+	wt := filepath.Join(base, "wt")
+	gittest.WriteFile(t, wt, ".git", "gitdir: ../main/.git/worktrees/wt\n")
+	gitdir, ok := PointerTarget(wt, filepath.Join(wt, ".git"))
+	if want := filepath.Join(base, "main", ".git", "worktrees", "wt"); !ok || gitdir != want {
+		t.Fatalf("PointerTarget = %q, %v; want %q, true", gitdir, ok, want)
+	}
+
+	// git rejects "gitdir:" without the space ("invalid gitfile format"), so a
+	// pointer written that way must not name a directory.
+	nospace := filepath.Join(base, "nospace")
+	gittest.WriteFile(t, nospace, ".git", "gitdir:/abs\n")
+	if got, ok := PointerTarget(nospace, filepath.Join(nospace, ".git")); ok {
+		t.Fatalf("PointerTarget(no space after colon) = %q, true; want false", got)
+	}
+
+	gittest.WriteFile(t, gitdir, "commondir", "../..\n")
+	common, ok := CommonDir(gitdir)
+	if want := filepath.Join(base, "main", ".git"); !ok || common != want {
+		t.Fatalf("CommonDir = %q, %v; want %q, true", common, ok, want)
+	}
+	if got, ok := CommonDir(filepath.Join(base, "main", ".git")); ok {
+		t.Fatalf("CommonDir of a main git dir = %q, true; want false", got)
+	}
+}

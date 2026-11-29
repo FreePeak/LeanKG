@@ -5,8 +5,8 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
-	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/sessionlink/claudecode"
 )
@@ -71,29 +71,15 @@ func mainRoot(dir string) (string, bool) {
 // rootFromPointer reads a .git file ("gitdir: <path>") in worktree and returns
 // the main root named by the commondir of that gitdir.
 func rootFromPointer(worktree, gitFile string) (string, bool) {
-	raw, err := os.ReadFile(gitFile)
-	if err != nil {
-		return "", false
-	}
-	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir:")
+	gitdir, ok := gitobj.PointerTarget(worktree, gitFile)
 	if !ok {
 		return "", false
 	}
-	gitdir = resolveFrom(worktree, strings.TrimSpace(gitdir))
-	common, err := os.ReadFile(filepath.Join(gitdir, "commondir"))
-	if err != nil {
+	shared, ok := gitobj.CommonDir(gitdir)
+	if !ok {
 		return "", false
 	}
-	shared := resolveFrom(gitdir, strings.TrimSpace(string(common)))
 	return filepath.Dir(shared), true
-}
-
-// resolveFrom joins p onto base unless p is already absolute.
-func resolveFrom(base, p string) string {
-	if filepath.IsAbs(p) {
-		return filepath.Clean(p)
-	}
-	return filepath.Clean(filepath.Join(base, p))
 }
 
 // ProjectBank is the bank for one repository's project, reference and untyped
