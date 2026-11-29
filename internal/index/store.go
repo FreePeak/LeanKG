@@ -18,6 +18,6 @@ type Store interface {
 	// case-insensitively, at most 200 of them (cross-package resolution filters).
 	FindExact(ctx context.Context, name string) ([]store.Element, error)
 	RelationshipsAll(ctx context.Context, limit int) ([]store.Relationship, error)
-	DeleteOrphanRelationships(ctx context.Context) (int, error)
+	DeleteOrphanRelationships(ctx context.Context, relTypes ...string) (int, error)
 	DeleteOrphanVectors(ctx context.Context) (int, error)
 }

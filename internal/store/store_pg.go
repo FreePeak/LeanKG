@@ -317,8 +317,10 @@ func (s *PGStore) DeleteByFile(ctx context.Context, path string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// A file owns the edges its elements source and the edges sourced by its
+	// path (see the SQLite DeleteByFile).
 	if _, err := tx.Exec(ctx, `DELETE FROM relationships
-		WHERE source_qualified IN (SELECT qualified_name FROM code_elements WHERE file_path = $1)`, path); err != nil {
+		WHERE source_qualified = $1 OR source_qualified IN (SELECT qualified_name FROM code_elements WHERE file_path = $1)`, path); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM code_elements WHERE file_path = $1`, path); err != nil {
@@ -339,14 +341,20 @@ func (s *PGStore) DeleteFileRecord(ctx context.Context, path string) error {
 }
 
 // DeleteOrphanRelationships removes every edge whose endpoint is neither a live
-// element nor a file in code_files (leankg gc).
-func (s *PGStore) DeleteOrphanRelationships(ctx context.Context) (int, error) {
+// element nor a file in code_files (leankg gc). relTypes limits the sweep to
+// those edge types; none sweeps every type.
+func (s *PGStore) DeleteOrphanRelationships(ctx context.Context, relTypes ...string) (int, error) {
 	if err := requireWritable(s.mode); err != nil {
 		return 0, err
 	}
-	tag, err := s.pool.Exec(ctx, `DELETE FROM relationships
-		WHERE source_qualified NOT IN (SELECT qualified_name FROM code_elements UNION SELECT path FROM code_files)
-		   OR target_qualified NOT IN (SELECT qualified_name FROM code_elements UNION SELECT path FROM code_files)`)
+	where := `(source_qualified NOT IN (SELECT qualified_name FROM code_elements UNION SELECT path FROM code_files)
+		   OR target_qualified NOT IN (SELECT qualified_name FROM code_elements UNION SELECT path FROM code_files))`
+	var args []any
+	if len(relTypes) > 0 {
+		where = "rel_type = ANY($1) AND " + where
+		args = append(args, relTypes)
+	}
+	tag, err := s.pool.Exec(ctx, "DELETE FROM relationships WHERE "+where, args...)
 	if err != nil {
 		return 0, err
 	}

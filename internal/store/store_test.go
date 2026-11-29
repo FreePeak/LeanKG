@@ -711,3 +711,40 @@ func TestIdentifierTermsReachFTS(t *testing.T) {
 		t.Fatal("backfill did not add split terms to existing rows")
 	}
 }
+
+// The per-run sweep passes edge types: a dangling edge of a listed type goes,
+// a dangling edge of an unlisted type (a specialist's synthetic target) stays
+// until a sweep without a filter (gc) runs.
+func TestDeleteOrphanRelationshipsByType(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	if err := s.UpsertElements(ctx, []Element{
+		{QualifiedName: "a.A", ElementType: "function", Name: "A", FilePath: "a.go", Language: "go"},
+		{QualifiedName: "b.B", ElementType: "function", Name: "B", FilePath: "b.go", Language: "go"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRelationships(ctx, []Relationship{
+		{Source: "b.B", Target: "a.A", RelType: "calls"},
+		{Source: "b.B", Target: "__type__X", RelType: "hilt_injected"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteByFile(ctx, "a.go"); err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := s.DeleteOrphanRelationships(ctx, "calls", "references", "contains", "imports"); err != nil || n != 1 {
+		t.Fatalf("typed sweep purged %d edges (err %v), want 1 (the calls edge)", n, err)
+	}
+	rels, err := s.RelationshipsAll(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rels) != 1 || rels[0].RelType != "hilt_injected" {
+		t.Fatalf("typed sweep removed a specialist edge: %+v", rels)
+	}
+	if n, err := s.DeleteOrphanRelationships(ctx); err != nil || n != 1 {
+		t.Fatalf("untyped sweep purged %d edges (err %v), want 1 (the hilt edge)", n, err)
+	}
+}

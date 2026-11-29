@@ -178,3 +178,42 @@ func TestIndexKotlinExtrasCountsMatchStore(t *testing.T) {
 		t.Fatalf("res = %d elements / %d relationships, store = %d / %d", res.Elements, res.Relationships, els, rels)
 	}
 }
+
+// TestIndexRunKeepsSpecialistEdges is the round trip the per-run orphan sweep
+// must not break: a run that changes files writes the Hilt and Gradle
+// specialist edges, whose targets are synthetic (not elements, not files), and
+// the same run must keep them. The sweep is limited to the Go graph edge types.
+func TestIndexRunKeepsSpecialistEdges(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"MainActivity.kt", "build.gradle.kts"} {
+		src, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), src, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st, err := store.OpenBackend(context.Background(), store.OpenOptions{DBPath: filepath.Join(t.TempDir(), "leankg.db"), Mode: store.RW})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := IndexDir(context.Background(), st, dir); err != nil {
+		t.Fatal(err)
+	}
+
+	rels, err := st.RelationshipsAll(context.Background(), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rt := range []string{"hilt_injected", "depends_on_module"} {
+		if n := countRels(rels, rt); n == 0 {
+			t.Fatalf("%s edges after an index run = 0, want > 0 (orphan sweep deleted them)", rt)
+		}
+	}
+}

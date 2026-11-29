@@ -16,6 +16,12 @@ var wordRe = regexp.MustCompile(`\w+`)
 // and every resource or framework edge stay as they are.
 var callEdgeTypes = []string{"calls", "references"}
 
+// graphEdgeTypes are every edge type the Go graph extraction writes (relations.go
+// and packages.go). The per-run orphan sweep is limited to them: the specialist
+// extractors (Hilt, Gradle, Android) write edges to synthetic targets that are
+// neither elements nor files, and those edges must outlive the run.
+var graphEdgeTypes = []string{"calls", "references", "contains", importsRelType}
+
 // callEdges keeps the edges of callEdgeTypes from a relationships() batch.
 func callEdges(rels []store.Relationship) []store.Relationship {
 	var out []store.Relationship

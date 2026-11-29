@@ -722,7 +722,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	//     per-file cascade would also discard the vectors of a changed file's
 	//     UNCHANGED symbols and force them to re-embed.
 	if res.DeletedFiles > 0 || res.Files > 0 {
-		if _, err := st.DeleteOrphanRelationships(ctx); err != nil {
+		if _, err := st.DeleteOrphanRelationships(ctx, graphEdgeTypes...); err != nil {
 			return res, fmt.Errorf("index: reclaim orphan relationships: %w", err)
 		}
 		if _, err := st.DeleteOrphanVectors(ctx); err != nil {

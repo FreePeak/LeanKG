@@ -840,3 +840,39 @@ func TestPGFindExactOrdersPathsByBinaryCollation(t *testing.T) {
 		t.Errorf("FindExact(Helper)[0] = %q; want B.go::Helper (binary path order)", got[0].QualifiedName)
 	}
 }
+
+// TestPGOrphanPurgeByType mirrors TestDeleteOrphanRelationshipsByType against the
+// PostgreSQL backend (gated on LEANKG_TEST_PG_URL).
+func TestPGOrphanPurgeByType(t *testing.T) {
+	s := openPGTest(t)
+	ctx := context.Background()
+	if err := s.UpsertElements(ctx, []Element{
+		{QualifiedName: "a.A", ElementType: "function", Name: "A", FilePath: "a.go", Language: "go"},
+		{QualifiedName: "b.B", ElementType: "function", Name: "B", FilePath: "b.go", Language: "go"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRelationships(ctx, []Relationship{
+		{Source: "b.B", Target: "a.A", RelType: "calls"},
+		{Source: "b.B", Target: "__type__X", RelType: "hilt_injected"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteByFile(ctx, "a.go"); err != nil {
+		t.Fatal(err)
+	}
+
+	if n, err := s.DeleteOrphanRelationships(ctx, "calls", "references", "contains", "imports"); err != nil || n != 1 {
+		t.Fatalf("typed sweep purged %d edges (err %v), want 1 (the calls edge)", n, err)
+	}
+	rels, err := s.RelationshipsAll(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rels) != 1 || rels[0].RelType != "hilt_injected" {
+		t.Fatalf("typed sweep removed a specialist edge: %+v", rels)
+	}
+	if n, err := s.DeleteOrphanRelationships(ctx); err != nil || n != 1 {
+		t.Fatalf("untyped sweep purged %d edges (err %v), want 1 (the hilt edge)", n, err)
+	}
+}

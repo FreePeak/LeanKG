@@ -170,14 +170,15 @@ type Maintainer interface {
 	// names the store's current collection (CurrentModelID).
 	PruneEmbedRuns(ctx context.Context, cutoff time.Time) (EmbedRunPrune, error)
 	// DeleteOrphanRelationships purges edges whose source or target is neither
-	// a live element nor a file in code_files. A file is an endpoint of its own
+	// a live element nor a file in code_files. relTypes limits the purge to
+	// those edge types; none purges every type (gc). A file is an endpoint of its own
 	// edges (a Kotlin WorkManager request names its worker from the file, which
 	// has no element), so those edges live while the file does and go when it
 	// is deleted. It runs after every index pass that changed a file (edges into
 	// a deleted file, and edges to a target no extractor made an element or file
 	// for), as well as in maintain and `leankg gc`. Returns the number of edges
 	// removed.
-	DeleteOrphanRelationships(ctx context.Context) (int, error)
+	DeleteOrphanRelationships(ctx context.Context, relTypes ...string) (int, error)
 	// DeleteOrphanVectors purges embedding_vectors + embedding_state rows
 	// whose qualified_name no longer belongs to any element, across every
 	// model collection (a dangling QN dangles in all of them). This is the
