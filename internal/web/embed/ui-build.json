@@ -1,5 +1,5 @@
 {
   "ui": "ui",
-  "rev": "2026-10-11",
-  "feature": "embed rebuilt from current ui/src by make go-ui-assets (the directory was renamed from ui-v2 to ui with no source change); drift gated by make go-ui-assets-check"
+  "rev": "2026-11-29",
+  "feature": "embed rebuilt from current ui/src by make go-ui-assets after removing the dead ops panels and the vis-network bundle; drift gated by make go-ui-assets-check"
 }
