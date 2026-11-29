@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.41.0](https://github.com/FreePeak/LeanKG/compare/v0.40.0...v0.41.0) (2026-11-29)
+
+
+### Features
+
+* **query:** add findings action for storybook review points ([#629](https://github.com/FreePeak/LeanKG/issues/629)) ([9a92cc9](https://github.com/FreePeak/LeanKG/commit/9a92cc94213c533605eda6ef47647cd5f2044bc2))
+
+
+### Bug Fixes
+
+* **findings:** reject dash-prefixed git refs and run the PG leg of TestElementsInFile in the gate ([#632](https://github.com/FreePeak/LeanKG/issues/632)) ([877e61c](https://github.com/FreePeak/LeanKG/commit/877e61cbf52a500e5394368cf09948160040fd12))
+* **index:** resolve Room table names and Hilt provided types ([#633](https://github.com/FreePeak/LeanKG/issues/633)) ([83efe4f](https://github.com/FreePeak/LeanKG/commit/83efe4f50f7b0f25675285980ff57a44e47905ee))
+
+
+### Performance Improvements
+
+* **core:** avoid a git subprocess on every answer for head_sync ([#608](https://github.com/FreePeak/LeanKG/issues/608)) ([8fb3338](https://github.com/FreePeak/LeanKG/commit/8fb3338117d2b809e52cbb89fd3f4c5dd1f8630a))
+
 ## [0.40.0](https://github.com/FreePeak/LeanKG/compare/v0.39.0...v0.40.0) (2026-11-29)
 
 
