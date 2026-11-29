@@ -396,7 +396,7 @@ func rpcHandler(st auth.Store, router *projects.Router, engine *core.Engine, rec
 // answer to the registered set and to the caller's grant (unknown selectors
 // still refuse). Authorize never opens a store or starts language servers, so
 // asking the UI about a path has no side effect.
-func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory) http.Handler {
+func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory, origins []string) http.Handler {
 	switcher := func(ctx context.Context, path string) (string, error) {
 		if router == nil {
 			return "", errors.New("no project registry")
@@ -428,7 +428,9 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 	// context into the router. The static shell below stays public.
 	uiMux.Handle("/api/", auth.Public(auth.MiddlewareWithStore(st, dash)))
 	uiMux.Handle("/", auth.Public(web.Handler()))
-	return uiMux
+	// Outermost, so a browser preflight (which carries no token) is answered
+	// before the gate and the gate's own 401/403 still carries the origin.
+	return httpx.CORS(origins, uiMux)
 }
 
 func serve(ctx context.Context, args []string) error {
@@ -443,11 +445,15 @@ func serve(ctx context.Context, args []string) error {
 	engineName := fs.String("engine", "", "storage engine: sqlite|postgres (default: LEANKG_DB_ENGINE, else sqlite; postgres needs LEANKG_PG_URL)")
 	embedProvider := fs.String("embed-provider", "", "query-time embedder: openai|local|deterministic (env LEANKG_EMBED_* configure it; empty = L3 degrades with reason)")
 	rpcAddr := fs.String("rpc", "", "ConnectRPC address (gRPC + gRPC-Web + JSON, e.g. 127.0.0.1:9090; a non-loopback address needs an auth token)")
-	uiAddr := fs.String("ui", "", "dashboard address serving the embedded ui-v2 build (e.g. 127.0.0.1:8081; deliberately public — its API is unauthenticated)")
+	uiAddr := fs.String("ui", "", "dashboard address serving the embedded ui-v2 build (e.g. 127.0.0.1:8081; deliberately public — its /api/ routes follow the bearer gate: open while no token is configured; LEANKG_UI_ORIGINS allows a cross-origin browser app)")
 	hindsightCompat := fs.Bool("hindsight-compat", false, "on the REST listener, mount the Hindsight-wire compat aliases (/v1/default/banks/...) that omp's memory.backend=hindsight speaks; requires --memory")
 	memoryGlobal := fs.Bool("memory-global", false, "keep the memory layer in ~/.leankg/memory instead of <project>/.leankg/memory (shared/portfolio memory root; requires --memory)")
 	hosted := fs.Bool("hosted", false, "serve a hosted control plane: every call names its project, routed project stores are read-only, the portfolio fan-out and the maintenance fleet are off, and POST/DELETE /api/v1/projects register projects (needs --rest and a token source; refuses --read-only, --memory-global, --ui, --rpc, --stdio)")
 	if err := cliexit.Parse(fs, args); err != nil {
+		return err
+	}
+	uiOrigins, err := uiOriginsFromEnv()
+	if err != nil {
 		return err
 	}
 	addr := *httpAddr
@@ -839,7 +845,7 @@ afterSidecars:
 		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec)})
 	}
 	if *uiAddr != "" {
-		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem)
+		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem, uiOrigins)
 		log.Printf("leankg serve (UI) on %s", *uiAddr)
 		// The UI listener is deliberately NOT gated by the exposure rule: the
 		// dashboard is public by design (the Render demo serves

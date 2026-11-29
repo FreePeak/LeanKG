@@ -432,6 +432,7 @@ entry yourself or already registered leankg at user scope. It needs
 | `LEANKG_EMBED_PROVIDER` | `local` (default), `openai`, `deterministic` (tests) |
 | `LEANKG_EMBED_*` | Model, dimensions, endpoint, prefixes and timeouts |
 | `LEANKG_TOKEN_ADMIN` / `_CONTRIBUTOR` / `_VIEWER` | Static bearer tokens |
+| `LEANKG_UI_ORIGINS` | Comma-separated exact origins (for example `https://app.example.com`) allowed to call the `serve --ui` and `dashboard` listeners from a browser page on another site. Bearer header only: no credentials, never `*`. A malformed entry exits 2; unset allows none |
 | `LEANKG_HOOK_MAX_FILES` | File-count gate for `index --hook` (default 10000) |
 | `LEANKG_HOOK_MAX_EMBED` | Embedding backlog gate for `index --hook` (default 500) |
 | `LEANKG_ADMIN_USERNAME` / `LEANKG_ADMIN_PASSWORD` | Credentials written by `auth admin init` |
