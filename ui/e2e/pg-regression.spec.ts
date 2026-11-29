@@ -74,16 +74,11 @@ test('search: header search returns results', async ({ page }) => {
   await expect(page.getByTestId('graph-canvas')).toBeAttached();
 });
 
-test('env: ops/env selector renders on service selection', async ({ page }) => {
+test('tree: file tree renders without a service selected', async ({ page }) => {
   await gotoApp(page);
   const canvas = page.getByTestId('graph-canvas');
   await expect(canvas).toBeAttached({ timeout: 60_000 });
   await page.waitForTimeout(1500);
-  // OpsPanels (env-selector, incidents, conflicts) mounts only when a
-  // SERVICE node is selected (FileTreePanel.tsx:349 opsService != null).
-  // The regression fixture has no `service` element_type, so this pane is
-  // intentionally absent — assert the file tree + canvas are healthy and
-  // document that the ops pane is service-gated.
   await page.screenshot({
     path: `${SCREENSHOT_DIR}webui-env-filter.png`,
     fullPage: true,

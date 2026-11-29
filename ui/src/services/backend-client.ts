@@ -132,15 +132,6 @@ export async function expandService(
   };
 }
 
-export async function fetchChildren(parent: string): Promise<KnowledgeGraph> {
-  const q = new URLSearchParams({ parent });
-  const json = await fetchJson<ApiEnvelope<{ nodes: unknown[]; relationships: unknown[] }>>(
-    `/api/graph/children?${q.toString()}`,
-  );
-  const data = unwrapEnvelope(json, 'Failed to load children');
-  return normalizeGraphPayload(data);
-}
-
 export async function fetchClusters(): Promise<unknown> {
   const json = await fetchJson<ApiEnvelope<unknown>>('/api/graph/clusters');
   return unwrapEnvelope(json, 'Failed to load clusters');
@@ -215,13 +206,6 @@ export function isUsableProjectPath(value: string | null | undefined): boolean {
 export function parseProjectParam(value: string | null | undefined): string | undefined {
   if (!isUsableProjectPath(value)) return undefined;
   return value!.trim();
-}
-
-export function writeProjectToUrl(project: string | undefined) {
-  const url = new URL(window.location.href);
-  if (project) url.searchParams.set('project', project);
-  else url.searchParams.delete('project');
-  window.history.replaceState({}, '', url.toString());
 }
 
 export async function fetchGraphReport(): Promise<string> {

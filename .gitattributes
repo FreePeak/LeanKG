@@ -24,8 +24,5 @@ internal/tstree/** linguist-generated=true
 # (`make go-ui-assets` regenerates them from ui).
 internal/web/embed/** linguist-generated=true
 
-# Third-party minified bundle served by the dashboard.
-**/vis-network.min.js linguist-vendored=true
-
 # Indexing fixtures (deliberately weird source in many languages).
 internal/index/testdata/** linguist-vendored=true
