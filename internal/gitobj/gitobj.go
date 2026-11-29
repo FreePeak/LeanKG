@@ -96,9 +96,8 @@ func HeadBlobs(ctx context.Context, root string) (blobs []Blob, ok bool, err err
 // root has one. ok is false when there is no commit to name: a directory
 // that is not a repository, or a repository with an unborn HEAD.
 //
-// It is deliberately one cheap git call: the status path asks for it on every
-// status request, and three subprocesses per request is a price nobody
-// notices until the fleet answers a hundred statuses a minute.
+// The id is read from the repository files when readHeadRef resolves it with
+// certainty, with no subprocess. Otherwise HeadCommit runs one git rev-parse.
 func HeadCommit(ctx context.Context, root string) (string, bool, error) {
 	if id, ok := readHeadRef(root); ok {
 		return id, true, nil
@@ -144,8 +143,9 @@ func ResolveCommit(ctx context.Context, root, rev string) (string, bool, error) 
 // loose ref or packed-refs, in a linked worktree too, where the branch lives in
 // the common dir) and a detached HEAD. ok is false for anything it does not
 // resolve with certainty: an unborn branch, reftable storage, a symbolic ref
-// outside refs/heads, a root that is not a repository top level, or GIT_DIR.
-// The caller then asks git, which decides.
+// outside refs/heads, a root without its own .git (a subdirectory of a
+// repository, or a directory that is not one), or GIT_DIR, GIT_COMMON_DIR or
+// GIT_NAMESPACE being set. The caller then asks git, which decides.
 func readHeadRef(root string) (string, bool) {
 	for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_NAMESPACE"} {
 		if _, set := os.LookupEnv(name); set {
