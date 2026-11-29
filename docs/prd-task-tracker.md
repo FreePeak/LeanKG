@@ -114,7 +114,7 @@ Releases: v0.37.0 (2026-11-24), v0.37.1 (2026-11-24), v0.37.2 (2026-11-25, lates
 - `leankg index <dir> --source` is refused only when the resolved source tree is not the store's project root. `runIndex` calls `sameIndexRoot` and returns `refusing to index ... into the store of ...` when the roots differ and the check returns no error (`cmd/leankg/helpers.go:371-372`). When the roots match, the run proceeds. The refused run leaves the project's elements in place (`cmd/leankg/indexroot_test.go:61-115`, `TestIndexSourceDoesNotSweepProject`). Hosted ingestion uses `leankg refresh --project <dir> --source <url> --ref-name <sha>` (`cmd/leankg/main.go:199`).
 - `refresh` embeds in the same run: its `Start` hook is `embedStartFromEnv()` (`cmd/leankg/refreshverb.go:42`, `cmd/leankg/helpers.go:290`).
 - `GITLAB_TOKEN` takes precedence over `GIT_TOKEN` in `sourceAuth` (`cmd/leankg/main.go:1170-1177`).
-- `session_recall` reads the top-level `query` only (`internal/core/actions.go:548-553`).
+- **Resolved:** `session_recall` reads `args.query` and falls back to the top-level `query` (`internal/core/actions.go:855-861`; test `internal/core/session_recall_args_test.go` `TestSessionRecallHonoursArgsQuery`).
 
 ## v4.18-test-env-hermeticity — the suite's result must not depend on the operator's shell (2026-10-21, branch `fix/test-env-hermeticity`)
 
