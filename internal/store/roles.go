@@ -46,6 +46,9 @@ type ElementReader interface {
 	// Elements enumerates every indexed element ordered by qualified_name
 	// (embed pipeline scan + parity fixtures).
 	Elements(ctx context.Context) ([]Element, error)
+	// ElementsInFile returns the elements whose file_path is path, ordered by
+	// line_start then qualified_name. A path with no elements is an empty slice.
+	ElementsInFile(ctx context.Context, path string) ([]Element, error)
 }
 
 // GraphReader reads relationship edges (graph traversal seeds; pure-Go BFS

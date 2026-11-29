@@ -1,0 +1,38 @@
+{
+  "access": {
+    "project": "proj",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
+  "checked": "kinds: impact, untested, tested, cochange; skipped 0 dirty file(s) with uncommitted changes; not checked: entry points, env conflicts, calls the graph does not resolve; co-change not checked: no git history imported",
+  "commit": "<SHA>",
+  "findings": [
+    {
+      "ask": "Your decision: add a test for `main.go::Main` before merge, or accept the gap?",
+      "claim": "`main.go::Main` has no direct caller in a test file, assumed untested.",
+      "id": "untested-main-go-main",
+      "proof": "no test caller in the graph; settle with `leankg query --action callers main.go::Main`",
+      "sev": "med",
+      "where": "main.go:3"
+    },
+    {
+      "ask": "Your decision: add a test for `util.go::Util` before merge, or accept the gap?",
+      "claim": "`util.go::Util` has no direct caller in a test file, assumed untested.",
+      "id": "untested-util-go-util",
+      "proof": "no test caller in the graph; settle with `leankg query --action callers util.go::Util`",
+      "sev": "med",
+      "where": "util.go:3"
+    }
+  ],
+  "freshness": "fresh",
+  "head_sync": "match",
+  "indexed_at": "<AT>",
+  "ran": "<TIME>",
+  "retrieval": {
+    "reason": "findings HEAD~1..<SHA>",
+    "rung": "graph",
+    "scope": "all"
+  },
+  "tool": "leankg"
+}

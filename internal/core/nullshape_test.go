@@ -47,7 +47,9 @@ func listNulls(paths []string) []string {
 // `null` — a client doing len(hits) crashed on memory search's `"hits": null`.
 func TestEmptyResultsAreNeverNull(t *testing.T) {
 	e, _ := newEngine(t)
-	e.projectDir = t.TempDir()
+	// findings reads git, so the project is a repository; an unindexed store
+	// answers it with empty findings and guidance.
+	e.projectDir = gitRepoWithFile(t)
 	ctx := context.Background()
 	calls := []QueryRequest{
 		{Action: "memory", Query: "nothing-matches-this"},
@@ -68,6 +70,7 @@ func TestEmptyResultsAreNeverNull(t *testing.T) {
 		{Action: "fuzzy", Query: "nosuchsymbol"},
 		{Action: "semantic", Query: "nosuchsymbol"},
 		{Action: "session", Query: "nosess", Args: map[string]any{"command": "canvas"}},
+		{Action: "findings", Args: map[string]any{"base": "HEAD"}},
 	}
 	var bad []string
 	for _, c := range calls {

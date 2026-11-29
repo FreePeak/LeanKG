@@ -67,6 +67,21 @@ func (s *Store) Elements(ctx context.Context) ([]Element, error) {
 	return scanElements(rows)
 }
 
+// ElementsInFile returns the elements of one file, ordered by line_start.
+func (s *Store) ElementsInFile(ctx context.Context, path string) ([]Element, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+` FROM code_elements ce
+		WHERE ce.file_path = ? ORDER BY ce.line_start, ce.qualified_name`, path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	els, err := scanElements(rows)
+	if els == nil {
+		els = []Element{}
+	}
+	return els, err
+}
+
 // VectorCoverage reports (covered, orphans) for a model via anti-join.
 func (s *Store) VectorCoverage(ctx context.Context, modelID string) (covered, orphans int, err error) {
 	err = s.db.QueryRowContext(ctx, `SELECT

@@ -172,7 +172,7 @@ Usage:
   leankg query <text> --action <a> [--to QN] [--lang L] [--pattern P] [--cmd C]
                  [--command workspace|document] [--path FILE] [--mode M]
                  [--lines SPEC] [--fresh] [--limit N] [--depth N]
-                 [--service NAME] [--env E]
+                 [--service NAME] [--env E] [--base REF] [--head REF]
   leankg run [--compress] -- <command> [args...]
   leankg detect-clusters [--path DIR] [--min-hub-edges N]
   leankg report [--project DIR] [--project-name NAME] [--out FILE]
@@ -235,8 +235,9 @@ Usage:
 
 --action vocabulary: path|callers|callees|context|explain|pattern|lsp|compress|read|
 search|exact|fuzzy|semantic|element|impact|languages|prd|incidents|env_conflicts|
-service_context|portfolio (portfolio = #376 fleet read via the registry;
-queried through the same core wiring the MCP transports use).
+service_context|portfolio|findings (portfolio = #376 fleet read via the registry;
+queried through the same core wiring the MCP transports use; findings = review
+points for --base..--head, which needs an index built from the head commit).
 Time filters (audit --since/--until): RFC3339 | epoch seconds | 90s|30m|24h|7d.
 
 Defaults: --http 127.0.0.1:9699 (MCP streamable HTTP, loopback) when neither
