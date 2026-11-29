@@ -778,3 +778,58 @@ func TestSessionStartInjectsNothingWhenExcludeUnreadable(t *testing.T) {
 		t.Errorf("stderr has %d lines, want exactly one: %q", n, errw)
 	}
 }
+
+// TestHookNeverInjectsIsolated: no SessionStart prints a row of an isolated project,
+// neither its own bank's row nor a stale copy left in cc-global, whichever project
+// the session is in. The normal cross-repository row is still injected.
+func TestHookNeverInjectsIsolated(t *testing.T) {
+	home := hookFixtureEnv(t)
+	mem := centralMemory(t, home)
+	seedIsolation(t, mem)
+	seedBankRow(t, mem, GlobalBank, slugIsoOne, "feedback", "canary-stale-iso-one")
+	if err := mem.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A spent sync budget keeps the sync from deleting the seeded rows, which have
+	// no memory file behind them, before the injection reads them.
+	spendSyncBudget(t)
+
+	for _, dir := range []string{"/synthetic/normal-project", pathIsoOne, pathIsoTwo, "/synthetic/unknown-project"} {
+		out, _ := runHook(t, home, dir)
+		if !strings.Contains(out, "canary-normal-global") {
+			t.Errorf("session in %s: stdout lacks the cross-repository row:\n%s", dir, out)
+		}
+		for _, canary := range []string{"canary-iso-one-own", "canary-iso-two-own", "canary-stale-iso-one"} {
+			if strings.Contains(out, canary) {
+				t.Errorf("session in %s: stdout carries isolated row %q:\n%s", dir, canary, out)
+			}
+		}
+	}
+}
+
+// TestHookNeverInjectsRegistryProjectStaleRow: a stale row of a project the registry
+// lists is never injected, whichever project the session is in, though no marker
+// line isolates that project.
+func TestHookNeverInjectsRegistryProjectStaleRow(t *testing.T) {
+	home := hookFixtureEnv(t)
+	mem := centralMemory(t, home)
+	setExcludeFile(t, "")
+	writeRegistry(t, mem.Root(), slugIsoOne)
+	seedBankRow(t, mem, GlobalBank, slugOther, "feedback", "canary-normal-global")
+	seedBankRow(t, mem, GlobalBank, slugIsoOne, "feedback", "canary-registry-stale")
+	if err := mem.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A spent sync budget keeps the sync from deleting the seeded rows, as above.
+	spendSyncBudget(t)
+
+	for _, dir := range []string{"/synthetic/normal-project", pathIsoOne, "/synthetic/unknown-project"} {
+		out, _ := runHook(t, home, dir)
+		if !strings.Contains(out, "canary-normal-global") {
+			t.Errorf("session in %s: stdout lacks the cross-repository row:\n%s", dir, out)
+		}
+		if strings.Contains(out, "canary-registry-stale") {
+			t.Errorf("session in %s: stdout carries a registry project's row:\n%s", dir, out)
+		}
+	}
+}

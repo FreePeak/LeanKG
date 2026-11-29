@@ -1650,6 +1650,9 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 // (default the project dir), bank (bank-name mode override). The caller ctx
 // travels with the recall, so recall events carry the caller identity (DS-09).
 func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, limit int, scopeName, cwd, bank string) (map[string]any, error) {
+	if err := checkMemoryBank(bank); err != nil {
+		return nil, err
+	}
 	if e.mem == nil {
 		return nil, fmt.Errorf("memory not initialized")
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/sessionlink/claudecode"
 )
 
@@ -312,5 +313,216 @@ func TestExcludeNonexistentAbsolutePathMatchesAsWritten(t *testing.T) {
 	}
 	if !ex.excludes(claudecode.Slug(path)) {
 		t.Errorf("excludes(%q) = false, want true for the as-written slug of an absent path", claudecode.Slug(path))
+	}
+}
+
+// installScrubPattern installs one scrub pattern for the test, as a scrub file
+// would, and restores the empty deny-list when the test ends.
+func installScrubPattern(t *testing.T, pattern string) {
+	t.Helper()
+	dir := t.TempDir()
+	_, emptyDigest, err := memory.LoadScrubFile(filepath.Join(dir, "absent"))
+	if err != nil {
+		t.Fatalf("LoadScrubFile: %v", err)
+	}
+	path := filepath.Join(dir, "scrub.txt")
+	writeFile(t, path, pattern+"\n")
+	patterns, digest, err := memory.LoadScrubFile(path)
+	if err != nil {
+		t.Fatalf("LoadScrubFile: %v", err)
+	}
+	memory.SetScrubPatterns(patterns, digest)
+	t.Cleanup(func() { memory.SetScrubPatterns(nil, emptyDigest) })
+}
+
+// TestIsolateLineParsed: an isolate line is not an exclusion. Its slug and the
+// slugs under it are isolated, and none of them is excluded.
+func TestIsolateLineParsed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	setExcludeFile(t, "isolate "+syntheticExcluded+"\n")
+
+	ex, err := loadExcludeList()
+	if err != nil {
+		t.Fatalf("loadExcludeList: %v", err)
+	}
+	slug := claudecode.Slug(syntheticExcluded)
+	for _, s := range []string{slug, slug + "-worktree"} {
+		if !ex.isolates(s) {
+			t.Errorf("isolates(%q) = false, want true for an isolate line", s)
+		}
+		if ex.excludes(s) {
+			t.Errorf("excludes(%q) = true, want false: an isolate line is not an exclusion", s)
+		}
+	}
+	if ex.isolates("-tmp-synthetic") {
+		t.Error("isolates(parent slug) = true, want false: only the path and its children are isolated")
+	}
+}
+
+// TestExcludeWinsOverIsolate: an excluded slug is never isolated, whichever line
+// names it, including an exclude line that is an ancestor of an isolate path and
+// an isolate line that is an ancestor of an exclude path.
+func TestExcludeWinsOverIsolate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const same = "/synthetic-wins-same"
+	const ancestor = "/synthetic-wins-ancestor"
+	const child = ancestor + "/child"
+	const outer = "/synthetic-wins-outer"
+	const inner = outer + "/inner"
+	setExcludeFile(t, "isolate "+same+"\n"+same+"\n"+ancestor+"\nisolate "+child+"\nisolate "+outer+"\n"+inner+"\n")
+
+	ex, err := loadExcludeList()
+	if err != nil {
+		t.Fatalf("loadExcludeList: %v", err)
+	}
+	for name, path := range map[string]string{
+		"same path in both forms":                 same,
+		"isolate path under an excluded ancestor": child,
+		"exclude path under an isolated ancestor": inner,
+	} {
+		slug := claudecode.Slug(path)
+		if !ex.excludes(slug) {
+			t.Errorf("%s: excludes(%q) = false, want true", name, slug)
+		}
+		if ex.isolates(slug) {
+			t.Errorf("%s: isolates(%q) = true, want false: exclude wins", name, slug)
+		}
+	}
+}
+
+// TestIsolateMalformedFailsList: a marker line that is not a safe absolute path
+// fails the whole list. The error names the file and the line number, and never
+// the line text or the path.
+func TestIsolateMalformedFailsList(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, tc := range []struct{ name, line, path string }{
+		{"wrong case", "Isolate /synthetic-iso", "/synthetic-iso"},
+		{"keyword alone", "isolate", ""},
+		{"relative path", "isolate rel/path", "rel/path"},
+		{"dot", "isolate .", "."},
+		{"filesystem root", "isolate /", "/"},
+		{"home", "isolate ~", "~"},
+		{"root through dot-dot", "isolate /synthetic/..", "/synthetic/.."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setExcludeFile(t, "# comment\n"+syntheticExcluded+"\n"+tc.line+"\n")
+
+			_, err := loadExcludeList()
+			if err == nil {
+				t.Fatalf("loadExcludeList with line %q = nil error, want refusal", tc.line)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "memory-exclude") || !strings.Contains(msg, "line 3") {
+				t.Errorf("error %q, want the file name and the line number 3", msg)
+			}
+			if strings.Contains(msg, tc.line) || (len(tc.path) > 1 && strings.Contains(msg, tc.path)) {
+				t.Errorf("error %q leaks the line or its path", msg)
+			}
+			if strings.Contains(msg, home) || strings.Contains(msg, syntheticExcluded) {
+				t.Errorf("error %q leaks a path", msg)
+			}
+		})
+	}
+}
+
+// TestIsolateForms: an isolate line matches the same forms as an exclude line:
+// the symlink-resolved slug, the scrub-masked slug, and the first 200 characters
+// of a longer slug.
+func TestIsolateForms(t *testing.T) {
+	t.Run("symlinked ancestor", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		realDir := filepath.Join(t.TempDir(), "syn_iso real")
+		if err := os.MkdirAll(realDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(t.TempDir(), "link-to-iso")
+		if err := os.Symlink(realDir, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		setExcludeFile(t, "isolate "+link+"\n")
+		resolved, err := filepath.EvalSymlinks(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ex, err := loadExcludeList()
+		if err != nil {
+			t.Fatalf("loadExcludeList: %v", err)
+		}
+		for _, slug := range []string{claudecode.Slug(resolved), claudecode.Slug(link)} {
+			if !ex.isolates(slug) {
+				t.Errorf("isolates(%q) = false, want true for the symlink isolate line", slug)
+			}
+		}
+	})
+
+	t.Run("scrub-masked slug", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		const path = "/synthetic-scrub-iso-proj"
+		installScrubPattern(t, "synthetic-scrub")
+		setExcludeFile(t, "isolate "+path+"\n")
+
+		ex, err := loadExcludeList()
+		if err != nil {
+			t.Fatalf("loadExcludeList: %v", err)
+		}
+		masked := memory.Redact(claudecode.Slug(path))
+		if masked == claudecode.Slug(path) {
+			t.Fatal("setup: the slug is not masked, so the scrub pattern did not apply")
+		}
+		if !ex.isolates(masked) {
+			t.Errorf("isolates(%q) = false, want true for the scrub-masked slug", masked)
+		}
+	})
+
+	t.Run("slug longer than 200 characters", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		path := pathWithSlugLen(t, 260)
+		setExcludeFile(t, "isolate "+path+"\n")
+
+		ex, err := loadExcludeList()
+		if err != nil {
+			t.Fatalf("loadExcludeList: %v", err)
+		}
+		slug := claudecode.Slug(path)
+		if !ex.isolates(slug[:200] + "-" + syntheticHash) {
+			t.Error("isolates(first 200 characters + hash) = false, want true: the isolate prefix is capped at 200")
+		}
+		differs := slug[:100] + "x" + slug[101:200] + "-" + syntheticHash
+		if ex.isolates(differs) {
+			t.Errorf("isolates(%q) = true, want false: a name that differs inside the first 200 characters is another project", differs)
+		}
+	})
+}
+
+// TestIsolateAndExcludeMixedFile: one file holds both kinds of line, comments,
+// blank lines and a tab after the keyword. Each line lands in its own bucket.
+func TestIsolateAndExcludeMixedFile(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const excl = "/synthetic-mixed-excl/proj"
+	const iso = "/synthetic-mixed-iso/proj"
+	const tabbed = "/synthetic-mixed-iso/tabbed"
+	setExcludeFile(t, "# header\n\n  "+excl+"  \n\tisolate "+iso+"\n# note\nisolate\t"+tabbed+"\n\n")
+
+	ex, err := loadExcludeList()
+	if err != nil {
+		t.Fatalf("loadExcludeList: %v", err)
+	}
+	for _, tc := range []struct {
+		slug                      string
+		wantExcluded, wantIsolate bool
+	}{
+		{claudecode.Slug(excl), true, false},
+		{claudecode.Slug(iso), false, true},
+		{claudecode.Slug(tabbed), false, true},
+		{"-synthetic-mixed-iso", false, false},
+	} {
+		if got := ex.excludes(tc.slug); got != tc.wantExcluded {
+			t.Errorf("excludes(%q) = %v, want %v", tc.slug, got, tc.wantExcluded)
+		}
+		if got := ex.isolates(tc.slug); got != tc.wantIsolate {
+			t.Errorf("isolates(%q) = %v, want %v", tc.slug, got, tc.wantIsolate)
+		}
 	}
 }

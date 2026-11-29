@@ -559,6 +559,19 @@ func (e *Engine) querySessionMemory(ctx context.Context, req QueryRequest, a que
 	return e.SessionMemoryRead(ctx, a.Command, req.Query, req.Limit, a.Scope, a.Cwd, a.Bank)
 }
 
+// checkMemoryBank refuses a reserved (isolated) bank named in args.bank. The
+// bank-taking verbs (session_recall, memories, session_retain, delete_document)
+// call it before any memory root is opened, so a raw name cannot reach isolated
+// storage. The error names neither the bank nor its contents.
+func checkMemoryBank(bank string) error {
+	if memory.ReservedBank(bank) {
+		return errs.NewError(errs.InvalidParam,
+			"bank is reserved for isolated storage and cannot be addressed by name",
+			"omit args.bank to use the default bank for this scope")
+	}
+	return nil
+}
+
 // queryAgentRecall serves args.command=agent_recall (plan 6.5): ranked recall
 // over the central memory for the caller's repository. The caller is args.cwd,
 // else the engine's project directory, and it names an identity only; the
@@ -1017,6 +1030,9 @@ func memFileEdit(op func(e *Engine, ctx context.Context, a memoryArgs) error) me
 }
 
 func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
+	if err := checkMemoryBank(a.Bank); err != nil {
+		return nil, err
+	}
 	scope, serr := memory.ParseScope(a.Scope)
 	if serr != nil {
 		return nil, serr
@@ -1050,6 +1066,9 @@ func (e *Engine) memCreate(ctx context.Context, req ImportRequest, a memoryArgs)
 // /v1/default/banks/{bank}/documents/{id}) and the MCP surface did not, so an
 // MCP client could never remove a memory row.
 func (e *Engine) memDeleteDocument(ctx context.Context, _ ImportRequest, a memoryArgs) (map[string]any, error) {
+	if err := checkMemoryBank(a.Bank); err != nil {
+		return nil, err
+	}
 	docID := strings.TrimSpace(a.DocumentID)
 	if docID == "" {
 		return nil, fmt.Errorf("memory: delete_document requires a document_id")

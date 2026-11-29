@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/FreePeak/LeanKG/internal/memory/reserved"
 )
 
 // Queue and batch limits (DS-03).
@@ -235,7 +237,10 @@ func guard(what string, fn func() error) (err error) {
 
 // prepareCall fills ID and TS and applies the body policy (DS-02): below
 // Bodies the args and bodies are blanked; at Bodies they are redacted, then
-// capped, so a secret cut at the boundary is already masked.
+// capped, so a secret cut at the boundary is already masked. A body that names
+// a reserved (isolated) bank is replaced by the marker before anything else, so
+// the whole body is checked, not only the part that survives the cap. This is
+// the one choke point every capture path (MCP, REST, RPC) passes through.
 func (r *recorder) prepareCall(c CallEvent) CallEvent {
 	if c.ID == "" {
 		c.ID = newEventID(time.Now())
@@ -244,8 +249,8 @@ func (r *recorder) prepareCall(c CallEvent) CallEvent {
 		c.TS = time.Now()
 	}
 	if r.Level() == Bodies {
-		c.ArgsRedacted = Cap(Redact(c.ArgsRedacted), r.maxBody)
-		c.BodyRedacted = Cap(Redact(c.BodyRedacted), r.maxBody)
+		c.ArgsRedacted = Cap(Redact(reserved.RedactBody(c.ArgsRedacted)), r.maxBody)
+		c.BodyRedacted = Cap(Redact(reserved.RedactBody(c.BodyRedacted)), r.maxBody)
 	} else {
 		c.ArgsRedacted = ""
 		c.BodyRedacted = ""
