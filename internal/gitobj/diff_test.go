@@ -2,6 +2,8 @@ package gitobj
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -179,5 +181,26 @@ func TestDirtyPathsCleanRepoIsEmptyNonNil(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, []string{}) {
 		t.Fatalf("dirty = %#v, want an empty non-nil slice", got)
+	}
+}
+
+// A ref that starts with a dash is read by git as an option: base "--output=F"
+// makes `git diff` write the patch to F and exit 0. Every ref must be refused
+// before git runs, and the output file must not appear.
+func TestDiffHunksRefusesDashRefBeforeWriting(t *testing.T) {
+	root, base := newDiffRepo(t, map[string]string{"b.go": "1\n"})
+	out := filepath.Join(t.TempDir(), "patch.diff")
+
+	if _, err := DiffHunks(context.Background(), root, "--output="+out, base); err == nil {
+		t.Fatal("DiffHunks with base --output=... returned no error")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("DiffHunks wrote %s (stat err %v), want no file", out, err)
+	}
+	if _, err := DiffHunks(context.Background(), root, base, "--output="+out); err == nil {
+		t.Fatal("DiffHunks with head --output=... returned no error")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("DiffHunks wrote %s via head (stat err %v), want no file", out, err)
 	}
 }
