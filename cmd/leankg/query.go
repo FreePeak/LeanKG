@@ -29,6 +29,7 @@ var cliQueryActions = map[string]bool{
 	"env_conflicts":   true,
 	"service_context": true,
 	"portfolio":       true, // #376 fleet read; --cmd summary picks the T0 manifest
+	"findings":        true, // review points for the diff --base..--head
 }
 
 // cmdQuery is the direct CLI query path (Rust `leankg query` parity): name
@@ -60,6 +61,8 @@ func cmdQuery(ctx context.Context, args []string) error {
 	fresh := fs.Bool("fresh", false, "action read: bypass the session cache")
 	service := fs.String("service", "", "action incidents/env_conflicts/service_context: service name")
 	env := fs.String("env", "", "action incidents/service_context: environment (default production server-side)")
+	base := fs.String("base", "", "action findings: git ref the diff starts from (required)")
+	head := fs.String("head", "", "action findings: git ref the diff ends at (default HEAD)")
 	limit := fs.Int("limit", 0, "result limit (args.limit for --action)")
 	// clap semantics: flags may appear before or after the query text, and a
 	// second positional is rejected rather than silently dropped (previously
@@ -99,7 +102,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 		for _, kv := range []struct{ name, value string }{
 			{"to", *to}, {"lang", *lang}, {"pattern", *pattern}, {"cmd", *cmd},
 			{"command", *command}, {"path", *path}, {"mode", *mode}, {"lines", *lines},
-			{"service", *service}, {"env", *env},
+			{"service", *service}, {"env", *env}, {"base", *base}, {"head", *head},
 		} {
 			if provided[kv.name] {
 				argMap[kv.name] = kv.value

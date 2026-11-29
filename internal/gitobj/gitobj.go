@@ -116,6 +116,23 @@ func HeadCommit(ctx context.Context, root string) (string, bool, error) {
 	return strings.TrimSpace(string(out)), true, nil
 }
 
+// ResolveCommit returns the full commit id that rev names. ok is false when rev
+// names no commit (an unknown ref, or an unborn HEAD). A git failure, such as a
+// directory that is not a repository, is an error.
+func ResolveCommit(ctx context.Context, root, rev string) (string, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	out, stderr, err := runGit(ctx, root, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return "", false, nil
+		}
+		return "", false, gitErr("git rev-parse "+rev+" failed", stderr, err)
+	}
+	return strings.TrimSpace(string(out)), true, nil
+}
+
 // HeadSnapshot returns the commit id HEAD points at together with THAT
 // commit's blobs.
 //

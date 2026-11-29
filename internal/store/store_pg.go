@@ -541,6 +541,22 @@ func (s *PGStore) Elements(ctx context.Context) ([]Element, error) {
 	return scanElements(rows)
 }
 
+// ElementsInFile returns the elements of one file, ordered by line_start. The
+// qualified_name tie-break uses COLLATE "C" to match the SQLite binary order.
+func (s *PGStore) ElementsInFile(ctx context.Context, path string) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+` FROM code_elements ce
+		WHERE ce.file_path = $1 ORDER BY ce.line_start, ce.qualified_name COLLATE "C"`, path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	els, err := scanElements(rows)
+	if els == nil {
+		els = []Element{}
+	}
+	return els, err
+}
+
 // Outgoing returns relationships sourced at `source`.
 func (s *PGStore) Outgoing(ctx context.Context, source string) ([]Relationship, error) {
 	rows, err := s.pool.Query(ctx,

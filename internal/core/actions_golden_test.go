@@ -238,6 +238,14 @@ func seedGitRepo(f *actionFixture) {
 	gittest.Git(f.t, f.project, "commit", "-m", "second")
 }
 
+// seedGitIndexed seeds the git repository and indexes its HEAD, so findings
+// reads elements that match the commits.
+func seedGitIndexed(f *actionFixture) {
+	seedGitRepo(f)
+	_, err := f.e.Import(context.Background(), ImportRequest{Action: "repo", Path: f.project})
+	f.must(err)
+}
+
 func seedGitHistory(f *actionFixture) {
 	seedGitRepo(f)
 	_, err := f.e.Import(context.Background(), ImportRequest{Action: "git"})
@@ -448,6 +456,10 @@ var actionCases = []actionCase{
 		run: qry(QueryRequest{Action: "cochange", Query: "main.go"})},
 	{name: "query_churn", action: "query/churn", setup: seedGitHistory,
 		run: qry(QueryRequest{Action: "churn"})},
+	{name: "query_findings", action: "query/findings", setup: seedGitIndexed,
+		run: qry(QueryRequest{Action: "findings", Args: map[string]any{"base": "HEAD~1"}})},
+	{name: "query_findings_missing_base", action: "query/findings", setup: seedGitRepo,
+		run: qry(QueryRequest{Action: "findings"})},
 	{name: "query_portfolio_summary", action: "query/portfolio", setup: chain(seedActionCorpus, seedPortfolioRegistry),
 		run: qry(QueryRequest{Action: "portfolio", Args: map[string]any{"cmd": "summary"}})},
 	{name: "query_portfolio_fanout", action: "query/portfolio", setup: chain(seedActionCorpus, seedPortfolioRegistry),
