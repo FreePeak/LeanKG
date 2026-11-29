@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -406,6 +407,9 @@ func TestFindingsStaleIndexAnswersWithGuidance(t *testing.T) {
 	if !strings.Contains(g, "import") || !strings.Contains(g, "repo") {
 		t.Fatalf("guidance = %q, want it to name import with action repo", g)
 	}
+	if !strings.Contains(g, "--head") {
+		t.Fatalf("guidance = %q, want it to say to leave --head unset (findings reads only the indexed commit)", g)
+	}
 	if out["commit"] != gittest.Git(t, dir, "rev-parse", "HEAD") {
 		t.Errorf("commit = %v, want the head commit even when stale", out["commit"])
 	}
@@ -516,5 +520,19 @@ func TestFindingsContract(t *testing.T) {
 		if !strings.Contains(f.Claim, "assumed") && !strings.Contains(f.Claim, "claim, not proven") {
 			t.Errorf("finding %s claim %q is unproven but carries no assumed marker", f.ID, f.Claim)
 		}
+	}
+}
+
+// A base that starts with a dash must be refused and must not write a file:
+// git reads --output=<path> as an option and writes the diff there.
+func TestFindingsRefusesDashBaseWithoutWriting(t *testing.T) {
+	e, _, _ := findingsRepo(t)
+	out := filepath.Join(t.TempDir(), "patch.diff")
+	_, err := e.Query(context.Background(), QueryRequest{Action: "findings", Args: map[string]any{"base": "--output=" + out}})
+	if err == nil {
+		t.Fatal("findings with base --output=... must be refused")
+	}
+	if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("findings wrote %s (stat err %v), want no file", out, statErr)
 	}
 }
