@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -869,4 +870,47 @@ func importEdge(t *testing.T, st store.Backend, from, to string) (store.Relation
 		}
 	}
 	return store.Relationship{}, false
+}
+
+// TestPromotedMethodEdgesMatchAcrossIndexRuns: a call to a method promoted from
+// an embedded struct gets its edge the same way in a full index and in an
+// incremental run that touches only the caller's file. Promotion is followed
+// within the caller's package only, so the cross-package call must not depend
+// on struct data that an incremental run did not re-extract.
+func TestPromotedMethodEdgesMatchAcrossIndexRuns(t *testing.T) {
+	const useCross = "internal/use/use.go::use"
+	const useSame = "internal/same/use.go::use"
+	files := map[string]string{
+		"internal/base/base.go": "package base\n\ntype Base struct{}\n\nfunc (Base) Ping() {}\n\ntype Derived struct{ Base }\n",
+		"internal/use/use.go":   "package use\n\nimport \"" + modPath + "/internal/base\"\n\nfunc use(d base.Derived) {\n\td.Ping()\n}\n",
+		"internal/same/base.go": "package same\n\ntype Base struct{}\n\nfunc (Base) Ping() {}\n\ntype Derived struct{ Base }\n",
+		"internal/same/use.go":  "package same\n\nfunc use(d Derived) {\n\td.Ping()\n}\n",
+	}
+	// run indexes the tree; with touch, a second incremental pass changes
+	// only the two caller files.
+	run := func(touch bool) (cross, same []string) {
+		st, dir := newCrossTree(t)
+		putFiles(t, dir, files)
+		indexTree(t, st, dir)
+		if touch {
+			putFiles(t, dir, map[string]string{
+				"internal/use/use.go":  files["internal/use/use.go"] + "\n// touched\n",
+				"internal/same/use.go": files["internal/same/use.go"] + "\n// touched\n",
+			})
+			indexTree(t, st, dir)
+		}
+		return targetsFrom(t, st, useCross, "calls"), targetsFrom(t, st, useSame, "calls")
+	}
+
+	fullCross, fullSame := run(false)
+	incCross, incSame := run(true)
+	if len(fullSame) == 0 {
+		t.Fatalf("same-package promoted call has no edge in a full index; calls %v", fullSame)
+	}
+	if !reflect.DeepEqual(incSame, fullSame) {
+		t.Fatalf("same-package promoted edges: incremental %v, full %v", incSame, fullSame)
+	}
+	if !reflect.DeepEqual(incCross, fullCross) {
+		t.Fatalf("cross-package promoted edges: incremental %v, full %v", incCross, fullCross)
+	}
 }

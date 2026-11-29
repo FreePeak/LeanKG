@@ -418,9 +418,14 @@ func (cx *crossIndex) typedTargets(file, dir string, t typeRef, name string) []m
 	if qn, ok := cx.methodOf(tdir, t.Name, name); ok {
 		return []methodTarget{{qn: qn, conf: methodConf, resolution: "method-by-name"}}
 	}
-	for _, e := range cx.decls[tdir].structs[t.Name].embedded {
-		if qn, ok := cx.methodOf(cx.typeDir(e, tdir), e.Name, name); ok {
-			return []methodTarget{{qn: qn, conf: methodConf, resolution: "method-by-name"}}
+	// Promotion is followed in the caller's package only: struct fields are
+	// read for that package alone, so another package's embedded types are
+	// not visible to an incremental run that did not re-extract it.
+	if tdir == dir {
+		for _, e := range cx.decls[tdir].structs[t.Name].embedded {
+			if qn, ok := cx.methodOf(cx.typeDir(e, tdir), e.Name, name); ok {
+				return []methodTarget{{qn: qn, conf: methodConf, resolution: "method-by-name"}}
+			}
 		}
 	}
 	return nil
