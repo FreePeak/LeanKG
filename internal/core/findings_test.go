@@ -407,6 +407,9 @@ func TestFindingsStaleIndexAnswersWithGuidance(t *testing.T) {
 	if !strings.Contains(g, "import") || !strings.Contains(g, "repo") {
 		t.Fatalf("guidance = %q, want it to name import with action repo", g)
 	}
+	if !strings.Contains(g, "--head") {
+		t.Fatalf("guidance = %q, want it to say to leave --head unset (findings reads only the indexed commit)", g)
+	}
 	if out["commit"] != gittest.Git(t, dir, "rev-parse", "HEAD") {
 		t.Errorf("commit = %v, want the head commit even when stale", out["commit"])
 	}
