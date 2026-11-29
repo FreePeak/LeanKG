@@ -212,11 +212,17 @@ type SpaceReport struct {
 // Safe on a live memory: it takes this handle's own write connection (one per
 // Memory, MaxOpenConns(1)) and no other.
 //
-// Only the bank files whose name starts with prefix are rewritten; an empty
-// prefix rewrites every bank. The index work is the same either way.
-func (m *Memory) CompactPrefix(ctx context.Context, prefix string) error {
+// Only the bank files whose name starts with one of prefixes are rewritten;
+// each bank is rewritten at most once, even when several prefixes match it.
+// An empty prefix ("") matches every bank, and an empty list matches none:
+// with no prefixes this returns nil and touches nothing. The index work is
+// the same either way.
+func (m *Memory) CompactPrefix(ctx context.Context, prefixes ...string) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if len(prefixes) == 0 {
+		return nil
 	}
 	var mode int64
 	if err := m.fts.QueryRowContext(ctx, `PRAGMA auto_vacuum`).Scan(&mode); err != nil {
@@ -240,8 +246,16 @@ func (m *Memory) CompactPrefix(ctx context.Context, prefix string) error {
 	// forever (measured: the live bank grew ~88.6 KB/day, ~45 rows/day,
 	// 448 rows for 304 distinct bodies), so the bank files are rewritten
 	// here too — crash-safely, and with no row lost.
-	if err := m.compactBanks(ctx, prefix); err != nil {
-		return fmt.Errorf("memory: compact banks: %w", err)
+	// Every prefix is attempted; the first error is returned after the rest
+	// have run. A single prefix behaves as it always did.
+	var compactErr error
+	for _, prefix := range disjointPrefixes(prefixes) {
+		if err := m.compactBanks(ctx, prefix); err != nil && compactErr == nil {
+			compactErr = fmt.Errorf("memory: compact banks: %w", err)
+		}
+	}
+	if compactErr != nil {
+		return compactErr
 	}
 	// The stale vector collections go with them: a collection under a model
 	// id nobody queries any more is dead weight (dense.go keys vectors by
@@ -259,6 +273,28 @@ func (m *Memory) CompactPrefix(ctx context.Context, prefix string) error {
 // Compact is CompactPrefix over every bank: the maintenance sweep's pass.
 func (m *Memory) Compact(ctx context.Context) error {
 	return m.CompactPrefix(ctx, "")
+}
+
+// disjointPrefixes reduces prefixes to a set in which no bank name can match
+// two members, so compactBanks (one prefix per call) rewrites each bank at
+// most once. A prefix is dropped when a shorter prefix in the list covers it,
+// or when an earlier copy of it is present. Two prefixes that match a common
+// bank must be prefix-related, so the survivors are pairwise unrelated.
+func disjointPrefixes(prefixes []string) []string {
+	var out []string
+	for i, p := range prefixes {
+		covered := false
+		for j, q := range prefixes {
+			if strings.HasPrefix(p, q) && (len(q) < len(p) || j < i) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // Space reports the FTS side index's footprint. Like store.Space it is a

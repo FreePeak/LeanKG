@@ -37,8 +37,13 @@ type Key struct {
 type Plan struct {
 	Upserts         []Key
 	Deletes         []Key
-	Archives        []Key // the Deletes that keep a copy in ArchiveBank first
+	Archives        []Key // the Deletes that keep a copy in an archive bank first
 	DeletesWithheld bool
+	// IsolatedArchives marks the Archives whose copy goes to IsolatedArchiveBank.
+	IsolatedArchives map[Key]bool
+	// Migrated are the copies of ArchiveBank rows of isolated projects, written to
+	// IsolatedArchiveBank before their Deletes in ArchiveBank.
+	Migrated []memory.Entry
 }
 
 // BuildPlan diffs desired (key to source hash) against actual (key to source hash).
@@ -75,11 +80,17 @@ func BuildPlan(desired, actual map[Key]string, rebuild bool) Plan {
 func centralOnly(actual map[Key]string) map[Key]string {
 	out := make(map[Key]string, len(actual))
 	for key, hash := range actual {
-		if strings.HasPrefix(key.Bank, CentralBankPrefix) {
+		if managedBank(key.Bank) {
 			out[key] = hash
 		}
 	}
 	return out
+}
+
+// managedBank reports whether sync plans writes against bank: a shared cc- bank
+// or an isolated cci-p- bank. The archive banks are never managed.
+func managedBank(bank string) bool {
+	return strings.HasPrefix(bank, CentralBankPrefix) || strings.HasPrefix(bank, IsolatedBankPrefix)
 }
 
 func sortedKeys(set map[Key]string) []Key {
@@ -123,7 +134,9 @@ type SyncResult struct {
 	Documents       int        `json:"documents"`
 	Upserted        int        `json:"upserted"`
 	Deleted         int        `json:"deleted"`
+	Migrated        int        `json:"migrated,omitempty"` // archive rows moved to cci-archive; not in Deleted
 	Skipped         int        `json:"skipped"`
+	Isolated        int        `json:"isolated,omitempty"` // documents routed to isolated banks
 	DeletesWithheld bool       `json:"deletes_withheld"`
 	FailedProjects  []string   `json:"-"` // human summary only; JSON shows deletes_withheld and skipped
 	Banks           []SyncBank `json:"banks"`
@@ -132,16 +145,17 @@ type SyncResult struct {
 // SyncBank reports one cc- bank: the project it serves (empty for the global
 // bank) and the number of documents it holds after the run.
 type SyncBank struct {
-	Bank    string `json:"bank"`
-	Project string `json:"project"`
-	Rows    int    `json:"rows"`
+	Bank     string `json:"bank"`
+	Project  string `json:"project"`
+	Rows     int    `json:"rows"`
+	Isolated bool   `json:"isolated,omitempty"`
 }
 
 // compactCentral is the post-apply compaction of the cc- banks. It runs under the
 // sync lock: compaction rewrites the bank files, and a locked sync that appended
 // to them in between would lose its rows. A test replaces it to observe the lock.
 var compactCentral = func(ctx context.Context, mem *memory.Memory) error {
-	return mem.CompactPrefix(ctx, CentralBankPrefix)
+	return mem.CompactPrefix(ctx, CentralBankPrefix, IsolatedBankPrefix)
 }
 
 // renderVersion is part of every source hash. Bump it when the row mapping
@@ -179,15 +193,22 @@ func InstallDenyList(central string) error {
 	path := DenyListPath(central)
 	patterns, digest, err := memory.LoadScrubFile(path)
 	if err != nil {
-		reason := err
-		var pe *fs.PathError
-		if errors.As(err, &pe) {
-			reason = pe.Err // the path error carries the full path; keep the OS reason
-		}
-		return fmt.Errorf("%s: %w", filepath.Base(path), reason)
+		return fileError(path, err)
 	}
 	memory.SetScrubPatterns(patterns, digest)
 	return nil
+}
+
+// fileError names the file and the OS reason of err. The path error carries the
+// full path, which error text must not show, so only the base name and the reason
+// are kept.
+func fileError(path string, err error) error {
+	reason := err
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		reason = pe.Err
+	}
+	return fmt.Errorf("%s: %w", filepath.Base(path), reason)
 }
 
 // syncState is what one sync pass read: the discovery limited to the scope,
@@ -219,6 +240,12 @@ func syncPass(ctx context.Context, mem *memory.Memory, opts SyncOptions, after f
 		}
 		defer release()
 	}
+	// Read under the lock, so routing sees the registry that the lock protects. A
+	// dry run reads it too and fails the same way.
+	registry, err := readIsolatedRegistry(opts.CentralRoot)
+	if err != nil {
+		return res, syncState{}, err
+	}
 
 	// A scan that failed or was cancelled says nothing about the stored rows, so
 	// the run ends here with deletes withheld.
@@ -228,41 +255,63 @@ func syncPass(ctx context.Context, mem *memory.Memory, opts SyncOptions, after f
 		return res, syncState{}, err
 	}
 	disc = scopeDiscovery(disc, opts.Projects, opts.OnlySlug)
-	projectOf := map[string]string{}
-	hashes, docs := desiredSet(disc.Docs, projectOf)
-	rowSlug := map[Key]string{}
 	rows, err := actualRows(mem, opts.OnlySlug)
 	if err != nil {
 		return res, syncState{}, err
 	}
+	// The sticky set is read from the stored rows and the registry first, because
+	// routing needs it.
+	sticky := stickyRoutes(rows, registry)
+	projectOf := map[string]string{}
+	hashes, docs := desiredSet(disc.Docs, ex, sticky, projectOf)
+	rowSlug := map[Key]string{}
 	actual := splitRows(rows, projectOf, rowSlug)
 	// Rows of excluded projects are deleted whatever the scan saw, so they are
 	// taken out of the diff before it: a withheld delete must not keep them.
 	purged := takeExcludedRows(actual, rowSlug, ex)
-	archivedExcluded, err := excludedArchiveKeys(mem, opts.OnlySlug, ex)
+	archives, err := archiveRows(mem, opts.OnlySlug)
 	if err != nil {
 		return res, syncState{}, err
 	}
-	purged = append(purged, archivedExcluded...)
+	purged = append(purged, excludedArchiveKeys(archives, ex)...)
+	migrated, migratedKeys := migratedArchiveRows(archives, ex, sticky)
 	// A scoped rebuild is the explicit forget of one project: it archives nothing.
 	forget := opts.Rebuild && opts.OnlySlug != ""
 	plan := withholdFailed(BuildPlan(hashes, actual, opts.Rebuild), rowSlug, disc, opts.Rebuild)
 	// Archives are chosen before the purged rows join the deletes, so an
 	// excluded row can never be archived.
 	plan.Archives = archiveKeys(plan.Deletes, hashes, forget)
+	plan.IsolatedArchives = isolatedArchiveSet(plan.Archives, rowSlug, ex, sticky)
 	plan.Deletes = append(plan.Deletes, purged...)
+	plan.Deletes = append(plan.Deletes, migratedKeys...)
+	plan.Migrated = migrated
 	sortKeys(plan.Deletes)
+	next := nextRegistry(sticky, disc.Docs, ex, opts.OnlySlug)
 
 	res.Documents = len(disc.Docs)
 	res.Upserted = len(plan.Upserts)
-	res.Deleted = len(plan.Deletes)
+	// A migrated copy is a move between archive banks, not a deletion.
+	res.Deleted = len(plan.Deletes) - len(migratedKeys)
+	res.Migrated = len(migratedKeys)
 	res.Skipped = len(disc.Skipped)
 	res.DeletesWithheld = plan.DeletesWithheld
 	res.FailedProjects = append([]string{}, disc.FailedSlugs...)
+	for key := range hashes {
+		if strings.HasPrefix(key.Bank, IsolatedBankPrefix) {
+			res.Isolated++
+		}
+	}
 	res.Banks = bankSummary(actual, plan, projectOf)
 	st := syncState{disc: disc, desired: hashes, projectOf: projectOf}
 	if opts.DryRun {
 		return res, st, nil
+	}
+	// The registry is written before the apply: a project isolated by this run stays
+	// isolated even if the apply stops part way.
+	if !maps.Equal(next, registry) {
+		if err := writeIsolatedRegistry(opts.CentralRoot, next); err != nil {
+			return res, st, err
+		}
 	}
 	if err := apply(ctx, mem, plan, hashes, docs, rows); err != nil {
 		return res, st, err
@@ -330,16 +379,53 @@ func takeLock(opts SyncOptions) (func(), error) {
 
 // desiredSet maps each discovered document to its key and source hash, and
 // keeps the document for the row build.
-func desiredSet(docs []Doc, projectOf map[string]string) (map[Key]string, map[Key]Doc) {
+// A document is isolated when its marker line isolates the project, or when the
+// project is sticky. Excluded projects are never discovered, so they are not
+// routed here.
+func desiredSet(docs []Doc, ex excludeList, sticky map[string]bool, projectOf map[string]string) (map[Key]string, map[Key]Doc) {
 	hashes := make(map[Key]string, len(docs))
 	byKey := make(map[Key]Doc, len(docs))
 	for _, d := range docs {
-		key := Key{Bank: BankFor(string(d.Kind), d.Slug), DocID: DocID(d.Slug, d.File)}
+		isolated := ex.isolates(d.Slug) || sticky[memory.Redact(d.Slug)]
+		key := Key{Bank: routeBank(string(d.Kind), d.Slug, isolated), DocID: DocID(d.Slug, d.File)}
 		hashes[key] = sourceHash(d)
 		byKey[key] = d
 		noteProject(projectOf, key.Bank, d.Slug)
 	}
 	return hashes, byKey
+}
+
+// stickySlugs returns the masked slugs of the projects that already hold a row
+// in an isolated bank. Such a project stays isolated while its rows are there,
+// even once its marker line is removed.
+func stickySlugs(rows map[Key]memory.Entry) map[string]bool {
+	out := map[string]bool{}
+	for key, row := range rows {
+		if strings.HasPrefix(key.Bank, IsolatedBankPrefix) {
+			if slug := metaString(row, "project"); slug != "" {
+				out[slug] = true
+			}
+		}
+	}
+	return out
+}
+
+// isolatedSlug reports whether a stored row of slug (masked form) belongs to an
+// isolated project. An excluded project is never isolated: its rows are purged.
+func isolatedSlug(ex excludeList, sticky map[string]bool, slug string) bool {
+	return ex.isolates(slug) || (sticky[slug] && !ex.excludes(slug))
+}
+
+// isolatedArchiveSet returns the archives whose copy goes to IsolatedArchiveBank:
+// those of a row in an isolated bank or of an isolated project.
+func isolatedArchiveSet(archives []Key, rowSlug map[Key]string, ex excludeList, sticky map[string]bool) map[Key]bool {
+	out := map[Key]bool{}
+	for _, key := range archives {
+		if strings.HasPrefix(key.Bank, IsolatedBankPrefix) || isolatedSlug(ex, sticky, rowSlug[key]) {
+			out[key] = true
+		}
+	}
+	return out
 }
 
 // actualSet reads every row of every cc- bank. A row without a document id was
@@ -366,7 +452,7 @@ func actualRows(mem *memory.Memory, onlySlug string) (map[Key]memory.Entry, erro
 	// Rows store the slug masked by memory.Redact, so the scope is matched in that form.
 	scope := memory.Redact(onlySlug)
 	for _, bank := range banks {
-		if !strings.HasPrefix(bank, CentralBankPrefix) {
+		if !managedBank(bank) {
 			continue
 		}
 		rows, _, err := mem.List(bank, 0, 0)
@@ -417,28 +503,66 @@ func takeExcludedRows(actual map[Key]string, rowSlug map[Key]string, ex excludeL
 	return keys
 }
 
-// excludedArchiveKeys returns the keys of the ArchiveBank rows of excluded
-// projects, sorted. ArchiveBank is not a cc- bank, so the diff never sees them:
-// they are hard-deleted here, with the same scope as the cc- rows.
-func excludedArchiveKeys(mem *memory.Memory, onlySlug string, ex excludeList) ([]Key, error) {
-	rows, _, err := mem.List(ArchiveBank, 0, 0)
-	if err != nil {
-		return nil, err
-	}
+// archiveEntry is one row of an archive bank, with the bank and document id it
+// is stored under.
+type archiveEntry struct {
+	key Key
+	row memory.Entry
+}
+
+// archiveRows reads the rows of both archive banks in the scope of onlySlug.
+// It is a list, not a map: one document can be archived more than once.
+func archiveRows(mem *memory.Memory, onlySlug string) ([]archiveEntry, error) {
+	var out []archiveEntry
 	scope := memory.Redact(onlySlug)
-	var keys []Key
-	for _, row := range rows {
-		slug := metaString(row, "project")
-		if onlySlug != "" && slug != scope {
-			continue
+	for _, bank := range []string{ArchiveBank, IsolatedArchiveBank} {
+		rows, _, err := mem.List(bank, 0, 0)
+		if err != nil {
+			return nil, err
 		}
-		if ex.excludes(slug) {
+		for _, row := range rows {
+			slug := metaString(row, "project")
+			if onlySlug != "" && slug != scope {
+				continue
+			}
 			id, _ := row.Metadata["document_id"].(string)
-			keys = append(keys, Key{Bank: ArchiveBank, DocID: id})
+			out = append(out, archiveEntry{key: Key{Bank: bank, DocID: id}, row: row})
+		}
+	}
+	return out, nil
+}
+
+// excludedArchiveKeys returns the keys of the archive rows of excluded projects,
+// sorted. The archive banks are not cc- banks, so the diff never sees them:
+// they are hard-deleted here, with the same scope as the cc- rows.
+func excludedArchiveKeys(archives []archiveEntry, ex excludeList) []Key {
+	var keys []Key
+	for _, a := range archives {
+		if ex.excludes(metaString(a.row, "project")) {
+			keys = append(keys, a.key)
 		}
 	}
 	sortKeys(keys)
-	return keys, nil
+	return keys
+}
+
+// migratedArchiveRows returns the ArchiveBank rows of isolated projects as copies
+// for IsolatedArchiveBank, and their keys, which the plan deletes from ArchiveBank.
+// Every row is copied, duplicates included, so a delete by document id drops
+// nothing that was not copied first.
+func migratedArchiveRows(archives []archiveEntry, ex excludeList, sticky map[string]bool) ([]memory.Entry, []Key) {
+	deletedAt := time.Now().UTC().Format(time.RFC3339)
+	var copies []memory.Entry
+	var keys []Key
+	for _, a := range archives {
+		if a.key.Bank != ArchiveBank || !isolatedSlug(ex, sticky, metaString(a.row, "project")) {
+			continue
+		}
+		copies = append(copies, archivedRow(a.row, deletedAt))
+		keys = append(keys, a.key)
+	}
+	sortKeys(keys)
+	return copies, keys
 }
 
 // failedRows returns the keys of the rows that belong to a project whose scan
@@ -552,24 +676,33 @@ func archiveKeys(deletes []Key, desired map[Key]string, forget bool) []Key {
 	return out
 }
 
-// archivedRow is the copy of a deleted row that ArchiveBank keeps: the same
-// content and metadata, stamped with the time sync deleted it. The ID is left
-// empty so the bank assigns a fresh one and no archive copy shares a live row's ID.
+// archivedRow is the copy of a deleted row that an archive bank keeps: the same
+// content and metadata, stamped with the time sync deleted it. A row that is
+// already archived keeps its deleted_at when it moves. The ID is left empty so
+// the bank assigns a fresh one and no archive copy shares a live row's ID.
 func archivedRow(row memory.Entry, deletedAt string) memory.Entry {
 	meta := make(map[string]any, len(row.Metadata)+1)
 	maps.Copy(meta, row.Metadata)
-	meta["deleted_at"] = deletedAt
+	if _, ok := meta["deleted_at"]; !ok {
+		meta["deleted_at"] = deletedAt
+	}
 	row.ID = ""
 	row.Metadata = meta
 	return row
 }
 
-// apply writes the plan one bank at a time: one RetainRaw of the archive copies
-// of the bank's archived deletes, one RetainReplacing with the bank's upserts,
-// then one DeleteDocuments with its deletes. A document being upserted is not
-// deleted in the same bank, because RetainReplacing already drops its old row;
-// deleting it afterwards would remove the new row too. An archive copy is written
-// before its row is deleted, so a failed archive leaves the row in place.
+// betweenApplyPasses, when set, runs once apply has finished its writes and before
+// its deletes. It is a test seam: nil in production.
+var betweenApplyPasses func()
+
+// apply runs in two passes over every bank. Pass one writes: the migrated copies,
+// then per bank one RetainReplacing with the upserts and the RetainRaw of the
+// archive copies of its deletes. Pass two deletes: one DeleteDocuments per bank.
+// A row that moves between banks is in its new bank before its old copy is
+// deleted, so an interruption between the passes, or during pass two, leaves every
+// moved row in at least one bank. A document being upserted is not deleted, because
+// RetainReplacing already drops its old row. An archive copy is written before its
+// row is deleted, so a failed archive leaves the row in place.
 func apply(ctx context.Context, mem *memory.Memory, plan Plan, hashes map[Key]string, docs map[Key]Doc, rows map[Key]memory.Entry) error {
 	entries := map[string][]memory.Entry{}
 	replace := map[string][]string{}
@@ -586,30 +719,32 @@ func apply(ctx context.Context, mem *memory.Memory, plan Plan, hashes map[Key]st
 	deletedAt := time.Now().UTC().Format(time.RFC3339)
 	deletes := map[string][]string{}
 	archives := map[string][]memory.Entry{}
+	isolatedArchives := map[string][]memory.Entry{}
 	for _, key := range plan.Deletes {
 		if upserting[key] {
 			continue
 		}
 		deletes[key.Bank] = append(deletes[key.Bank], key.DocID)
 		if archive[key] {
-			archives[key.Bank] = append(archives[key.Bank], archivedRow(rows[key], deletedAt))
+			archived := archivedRow(rows[key], deletedAt)
+			if plan.IsolatedArchives[key] {
+				isolatedArchives[key.Bank] = append(isolatedArchives[key.Bank], archived)
+			} else {
+				archives[key.Bank] = append(archives[key.Bank], archived)
+			}
 		}
 	}
 
-	banks := map[string]bool{}
-	for bank := range entries {
-		banks[bank] = true
+	// Pass one. The migrated copies land before any ArchiveBank delete that drops them.
+	if len(plan.Migrated) > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := mem.RetainRaw(context.WithoutCancel(ctx), IsolatedArchiveBank, plan.Migrated); err != nil {
+			return err
+		}
 	}
-	for bank := range deletes {
-		banks[bank] = true
-	}
-	names := make([]string, 0, len(banks))
-	for bank := range banks {
-		names = append(names, bank)
-	}
-	slices.Sort(names)
-
-	for _, bank := range names {
+	for _, bank := range sortedBankNames(entries, archives, isolatedArchives) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -624,13 +759,43 @@ func apply(ctx context.Context, mem *memory.Memory, plan Plan, hashes map[Key]st
 				return err
 			}
 		}
-		if len(deletes[bank]) > 0 {
-			if _, err := mem.DeleteDocuments(bctx, bank, deletes[bank]); err != nil {
+		if len(isolatedArchives[bank]) > 0 {
+			if err := mem.RetainRaw(bctx, IsolatedArchiveBank, isolatedArchives[bank]); err != nil {
 				return err
 			}
 		}
 	}
+
+	if betweenApplyPasses != nil {
+		betweenApplyPasses()
+	}
+
+	// Pass two. Every row deleted here was written or archived in pass one.
+	for _, bank := range sortedBankNames(deletes) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := mem.DeleteDocuments(context.WithoutCancel(ctx), bank, deletes[bank]); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// sortedBankNames returns the sorted names of the banks in any of the sets.
+func sortedBankNames[V any](sets ...map[string]V) []string {
+	seen := map[string]bool{}
+	var names []string
+	for _, set := range sets {
+		for bank := range set {
+			if !seen[bank] {
+				seen[bank] = true
+				names = append(names, bank)
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 // bankSummary reports every bank holding rows after the run, plus every bank
@@ -654,7 +819,7 @@ func bankSummary(actual map[Key]string, plan Plan, projectOf map[string]string) 
 		rows[key.Bank]++
 	}
 	for _, key := range plan.Deletes {
-		if _, ok := rows[key.Bank]; !ok && strings.HasPrefix(key.Bank, CentralBankPrefix) {
+		if _, ok := rows[key.Bank]; !ok && managedBank(key.Bank) {
 			rows[key.Bank] = 0
 		}
 	}
@@ -665,7 +830,7 @@ func bankSummary(actual map[Key]string, plan Plan, projectOf map[string]string) 
 	slices.Sort(names)
 	out := make([]SyncBank, 0, len(names))
 	for _, bank := range names {
-		out = append(out, SyncBank{Bank: bank, Project: projectOf[bank], Rows: rows[bank]})
+		out = append(out, SyncBank{Bank: bank, Project: projectOf[bank], Rows: rows[bank], Isolated: strings.HasPrefix(bank, IsolatedBankPrefix)})
 	}
 	return out
 }

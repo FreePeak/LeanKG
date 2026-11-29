@@ -260,3 +260,70 @@ func TestCompactPrefixLeavesOtherBanksAlone(t *testing.T) {
 		t.Fatalf("Compact (no prefix) left %d rows in other-bank, want 2: %v", len(got), got)
 	}
 }
+
+// TestCompactPrefixMany pins the multi-prefix pass: CompactPrefix compacts
+// every bank matching ANY given prefix, and nothing else. The look-alike
+// banks (cci-archive, ccarchive) share a leading "cc" but not the prefix, so
+// they must stay byte-for-byte. An empty prefix list compacts nothing.
+func TestCompactPrefixMany(t *testing.T) {
+	m := openTest(t)
+	for _, bank := range []string{"cc-global", "cc-p-aaaa", "cci-p-bbbb"} {
+		writeDuplicateBank(t, m, bank)
+	}
+	untouched := map[string][]byte{}
+	for _, bank := range []string{"cci-archive", "ccarchive"} {
+		writeDuplicateBank(t, m, bank)
+		data, err := os.ReadFile(m.bankPath(bank))
+		if err != nil {
+			t.Fatal(err)
+		}
+		untouched[bank] = data
+	}
+
+	if err := m.CompactPrefix(context.Background(), "cc-", "cci-p-"); err != nil {
+		t.Fatalf("CompactPrefix: %v", err)
+	}
+	for _, bank := range []string{"cc-global", "cc-p-aaaa", "cci-p-bbbb"} {
+		if got := bankLines(t, m, bank); len(got) != 2 {
+			t.Fatalf("%s holds %d rows after CompactPrefix, want 2 (duplicate collapsed): %v", bank, len(got), got)
+		}
+	}
+	for bank, before := range untouched {
+		after, err := os.ReadFile(m.bankPath(bank))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(before) {
+			t.Fatalf("CompactPrefix rewrote %s, which matches no given prefix:\nbefore: %q\nafter:  %q", bank, before, after)
+		}
+	}
+
+	// Overlapping prefixes: "cc-p-" is inside "cc-", so cc-p-aaaa is matched
+	// by both. The pass must still compact it, and must not compact it twice.
+	if got := disjointPrefixes([]string{"cc-", "cc-p-", "cc-"}); len(got) != 1 || got[0] != "cc-" {
+		t.Fatalf("disjointPrefixes(cc-, cc-p-, cc-) = %q, want [cc-]", got)
+	}
+	if err := m.CompactPrefix(context.Background(), "cc-", "cc-p-"); err != nil {
+		t.Fatalf("CompactPrefix overlapping: %v", err)
+	}
+	if got := bankLines(t, m, "cc-p-aaaa"); len(got) != 2 {
+		t.Fatalf("cc-p-aaaa holds %d rows after overlapping CompactPrefix, want 2: %v", len(got), got)
+	}
+
+	// No prefixes: nothing is compacted, not even a bank that has duplicates.
+	writeDuplicateBank(t, m, "cc-none")
+	before, err := os.ReadFile(m.bankPath("cc-none"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CompactPrefix(context.Background()); err != nil {
+		t.Fatalf("CompactPrefix(): %v", err)
+	}
+	after, err := os.ReadFile(m.bankPath("cc-none"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("CompactPrefix() with no prefixes rewrote a bank:\nbefore: %q\nafter:  %q", before, after)
+	}
+}

@@ -26,18 +26,20 @@ type RestoreOptions struct {
 	Projects string // Claude Code projects root; Into must not be it or lie inside it
 	Into     string // directory to write under; required
 	OnlySlug string // limit to one project slug; empty means every project
-	Deleted  bool   // also restore rows kept in ArchiveBank
+	Deleted  bool   // also restore rows kept in the archive banks
 }
 
 // RestoreResult counts the memory files one restore run handled. Written and
 // Skipped count memory files. ArchivedIncluded counts the written files that
-// came from ArchiveBank. SkippedExcluded counts the stored rows left out
-// because their project is on the exclude list.
+// came from an archive bank. SkippedExcluded counts the stored rows left out
+// because their project is on the exclude list. SkippedIsolated counts the
+// stored rows of isolated projects left out because OnlySlug does not name them.
 type RestoreResult struct {
 	Written          int `json:"written"`
 	Skipped          int `json:"skipped"`
 	ArchivedIncluded int `json:"archived_included"`
 	SkippedExcluded  int `json:"skipped_excluded"`
+	SkippedIsolated  int `json:"skipped_isolated,omitempty"`
 }
 
 // restoreRow is one stored row to restore. archived marks a row read from ArchiveBank.
@@ -58,8 +60,9 @@ type restoreFile struct {
 	archived    bool
 }
 
-// Restore rebuilds Claude Code memory files under opts.Into from the cc- banks,
-// and from ArchiveBank too with opts.Deleted. Each row becomes
+// Restore rebuilds Claude Code memory files under opts.Into from the cc- and
+// isolated banks, and from both archive banks too with opts.Deleted. An isolated
+// project's rows are written only when opts.OnlySlug names it. Each row becomes
 // <Into>/<slug>/memory/<file>, and each project gets a MEMORY.md index of the
 // files written for it. An existing file is never overwritten. Every row is
 // checked before the first write, so one unsafe row writes nothing.
@@ -77,6 +80,10 @@ func Restore(ctx context.Context, mem *memory.Memory, opts RestoreOptions) (Rest
 	if err != nil {
 		return RestoreResult{}, err
 	}
+	pol, err := newReadPolicy(ex, mem.Root(), opts.OnlySlug)
+	if err != nil {
+		return RestoreResult{}, err
+	}
 	into, err := filepath.Abs(opts.Into)
 	if err != nil {
 		return RestoreResult{}, err
@@ -88,7 +95,7 @@ func Restore(ctx context.Context, mem *memory.Memory, opts RestoreOptions) (Rest
 	if err != nil {
 		return RestoreResult{}, err
 	}
-	rows, skipped := withoutExcluded(rows, ex)
+	rows, excluded, isolated := restorableRows(rows, pol)
 	files, err := planRestore(into, rows)
 	if err != nil {
 		return RestoreResult{}, err
@@ -97,24 +104,37 @@ func Restore(ctx context.Context, mem *memory.Memory, opts RestoreOptions) (Rest
 		return RestoreResult{}, err
 	}
 	res, err := writeRestore(ctx, files)
-	res.SkippedExcluded = skipped
+	res.SkippedExcluded = excluded
+	res.SkippedIsolated = isolated
 	return res, err
 }
 
-// withoutExcluded drops the rows of excluded projects and returns how many it
-// dropped. Sync purges those rows, but a row written after the last sync, or an
-// archive copy, must not reach the target either.
-func withoutExcluded(rows []restoreRow, ex excludeList) ([]restoreRow, int) {
-	kept := rows[:0]
-	dropped := 0
+// restorableRows drops the rows the run may not write and counts them by reason.
+// An excluded project's rows are dropped. Sync purges those rows, but a row
+// written after the last sync, or an archive copy, must not reach the target
+// either. An isolated project's rows are dropped unless pol names that project.
+// A row in an isolated bank counts as isolated even when its marker line has
+// since been removed, because sync keeps such rows in their bank (sticky).
+func restorableRows(rows []restoreRow, pol readPolicy) (kept []restoreRow, excluded, isolated int) {
+	kept = rows[:0]
 	for _, r := range rows {
-		if ex.excludes(metaString(r.row, "project")) {
-			dropped++
-			continue
+		p := metaString(r.row, "project")
+		owned := pol.caller != "" && p == pol.callerMasked
+		switch {
+		case pol.ex.excludes(p):
+			excluded++
+		case !pol.keep(r.row) || (inIsolatedBank(r.key.Bank) && !owned):
+			isolated++
+		default:
+			kept = append(kept, r)
 		}
-		kept = append(kept, r)
 	}
-	return kept, dropped
+	return kept, excluded, isolated
+}
+
+// inIsolatedBank reports whether bank is an isolated project's bank or the isolated archive.
+func inIsolatedBank(bank string) bool {
+	return strings.HasPrefix(bank, IsolatedBankPrefix) || bank == IsolatedArchiveBank
 }
 
 // errSymlinkUnderInto means a directory or file the restore would create under
@@ -176,19 +196,21 @@ func restoreRows(mem *memory.Memory, opts RestoreOptions) ([]restoreRow, error) 
 		return liveRows, nil
 	}
 
-	archived, _, err := mem.List(ArchiveBank, 0, 0)
-	if err != nil {
-		return nil, err
-	}
 	// Rows store the slug masked by memory.Redact, so the scope is matched in that form.
 	scope := memory.Redact(opts.OnlySlug)
 	var archiveRows []restoreRow
-	for _, row := range archived {
-		if opts.OnlySlug != "" && metaString(row, "project") != scope {
-			continue
+	for _, bank := range []string{ArchiveBank, IsolatedArchiveBank} {
+		archived, _, err := mem.List(bank, 0, 0)
+		if err != nil {
+			return nil, err
 		}
-		id, _ := row.Metadata["document_id"].(string)
-		archiveRows = append(archiveRows, restoreRow{key: Key{Bank: ArchiveBank, DocID: id}, row: row, archived: true})
+		for _, row := range archived {
+			if opts.OnlySlug != "" && metaString(row, "project") != scope {
+				continue
+			}
+			id, _ := row.Metadata["document_id"].(string)
+			archiveRows = append(archiveRows, restoreRow{key: Key{Bank: bank, DocID: id}, row: row, archived: true})
+		}
 	}
 	sortNewestFirst(archiveRows)
 	return append(liveRows, archiveRows...), nil
