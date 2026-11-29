@@ -206,6 +206,14 @@ It waits for a sync that is already running.
 Removed rows are copied to bank `ccarchive` (with `deleted_at`) before they are
 deleted. Rows of a project on the exclude list are deleted without a copy.
 
+An `isolate <path>` line in the exclude file makes a project isolated: its rows
+live in `cci-p-<16 hex>` banks and their copies go to `cci-archive`. The text
+output marks such a bank `(isolated)`, the JSON bank entry has `"isolated": true`,
+and the result has an `isolated` count of documents. The registry file
+`isolated-projects` under the central root keeps a project isolated after its
+marker line is removed; an unreadable file stops the run. See
+[isolated projects](central-agent-memory.md#isolated-projects).
+
 Text output: a count line, then one line per bank. A withheld delete prints a
 `WARNING` line. JSON result (fields as the code emits them):
 
@@ -222,7 +230,9 @@ Text output: a count line, then one line per bank. A withheld delete prints a
 }
 ```
 
-`projects` is the projects root path, not a count. `deletes_withheld` is `true`
+`migrated` (present when not zero) counts an isolated project's archive rows moved
+from `ccarchive` to `cci-archive`; they are not in `deleted`. The text summary
+does not print it. `projects` is the projects root path, not a count. `deletes_withheld` is `true`
 when deletes were held back (see Safety below).
 
 Exit codes: 0 on success, 1 on error (for example an invalid deny-list line or
@@ -255,7 +265,9 @@ JSON result:
 ```
 
 `mismatches` entries are `{"bank", "document_id", "reason"}` with reason
-`missing`, `extra` or `hash`. The JSON result has no `deleted` field.
+`missing`, `extra`, `hash` or `isolation` (a row in the wrong kind of bank for its
+project's isolation). An isolated project's inventory entry has `"isolated": true`
+and a `cci-p-<hex>` bank. The JSON result has no `deleted` field.
 
 Exit codes: 0 when verified, or on a dry run. 1 when verification fails
 (mismatches are listed) or on error.
@@ -269,14 +281,17 @@ The guide is [Restore](central-agent-memory.md#restore).
 | Flag | Meaning |
 | --- | --- |
 | `--into DIR` | Required. Directory to write under. Refused when it is the Claude Code projects directory or inside it. |
-| `--project SLUG` | Restore only this project slug. |
-| `--deleted` | Also restore rows kept in bank `ccarchive`. A live row wins over an archive copy of the same file. |
+| `--project SLUG` | Restore only this project slug. The only way to write an isolated project's files. |
+| `--deleted` | Also restore rows kept in bank `ccarchive` (and `cci-archive`, for an isolated project only with `--project`). A live row wins over an archive copy of the same file. |
 | `--json` | Print the counts as JSON. |
 
-Text output: `memory restore: N written, N skipped, N archived-included`. JSON
-result: `{"written": 0, "skipped": 0, "archived_included": 0}`. An existing file is
+Text output: `memory restore: N written, N skipped, N archived-included`, plus
+`N skipped-isolated` when isolated rows were left out. JSON result:
+`{"written": 0, "skipped": 0, "archived_included": 0, "skipped_excluded": 0}`,
+with `"skipped_isolated"` present when it is not zero. An existing file is
 never overwritten and counts as skipped. Every row is checked before the first
-write, so one refused row writes nothing. A missing `--into` exits 2.
+write, so one refused row writes nothing. An unreadable `isolated-projects`
+registry also stops the run before any write. A missing `--into` exits 2.
 
 ### memory recall
 
@@ -394,8 +409,9 @@ entry yourself or already registered leankg at user scope. It needs
   lists each case.
 - A row whose file is gone is copied to `ccarchive` before it is deleted. Rows
   of excluded projects, and the forget of `--project SLUG --rebuild`, are deleted
-  without a copy; excluded projects' archive rows are purged. `restore` reads the
-  archive only with `--deleted`.
+  without a copy; excluded projects' archive rows are purged. An isolated
+  project's archive copies go to `cci-archive`, not `ccarchive`. `restore` reads
+  the archive only with `--deleted`.
 - `migrate` never modifies Claude Code's files. A dry run never creates the
   central root.
 - Deny-list: `<central root>/scrub.txt` (`~/.leankg/memory/scrub.txt`). One
