@@ -20,5 +20,7 @@
     "reason": "path from seed src/beta.go::Beta",
     "rung": "graph",
     "scope": "all"
-  }
+  },
+  "scope": "all",
+  "scope_applied": false
 }

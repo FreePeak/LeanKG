@@ -270,7 +270,10 @@ func (s *Store) DeleteByFile(ctx context.Context, path string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid IN (SELECT id FROM code_elements WHERE file_path = ?)`, path); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM relationships WHERE source_qualified IN (SELECT qualified_name FROM code_elements WHERE file_path = ?)`, path); err != nil {
+	// A file owns the edges its elements source and the edges sourced by its
+	// path (a Kotlin WorkManager request names its worker from the file, which
+	// has no element).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM relationships WHERE source_qualified = ? OR source_qualified IN (SELECT qualified_name FROM code_elements WHERE file_path = ?)`, path, path); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM code_elements WHERE file_path = ?`, path); err != nil {
@@ -290,15 +293,25 @@ func (s *Store) DeleteFileRecord(ctx context.Context, path string) error {
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
-// DeleteOrphanRelationships removes every edge whose endpoint is no longer a
-// live element. The watermark bumps only when something actually went.
-func (s *Store) DeleteOrphanRelationships(ctx context.Context) (int, error) {
+// DeleteOrphanRelationships removes every edge whose endpoint is neither a live
+// element nor a file in code_files. relTypes limits the sweep to those edge
+// types; none sweeps every type (gc). The watermark bumps only when something
+// actually went.
+func (s *Store) DeleteOrphanRelationships(ctx context.Context, relTypes ...string) (int, error) {
 	if err := requireWritable(s.mode); err != nil {
 		return 0, err
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM relationships
-		WHERE source_qualified NOT IN (SELECT qualified_name FROM code_elements)
-		   OR target_qualified NOT IN (SELECT qualified_name FROM code_elements)`)
+	where := `(source_qualified NOT IN (SELECT qualified_name FROM code_elements UNION SELECT path FROM code_files)
+		   OR target_qualified NOT IN (SELECT qualified_name FROM code_elements UNION SELECT path FROM code_files))`
+	var args []any
+	if len(relTypes) > 0 {
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(relTypes)), ",")
+		where = "rel_type IN (" + marks + ") AND " + where
+		for _, rt := range relTypes {
+			args = append(args, rt)
+		}
+	}
+	res, err := s.db.ExecContext(ctx, "DELETE FROM relationships WHERE "+where, args...)
 	if err != nil {
 		return 0, err
 	}

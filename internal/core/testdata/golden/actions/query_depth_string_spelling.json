@@ -7,6 +7,7 @@
   },
   "action": "impact",
   "depth": 2,
+  "filtered_out": 0,
   "freshness": "possibly_stale",
   "hits": [
     {
@@ -35,5 +36,7 @@
     "reason": "impact from seed src/beta.go::Beta",
     "rung": "graph",
     "scope": "all"
-  }
+  },
+  "scope": "all",
+  "scope_applied": true
 }

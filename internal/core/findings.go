@@ -406,12 +406,12 @@ func (e *Engine) findingFileFacts(ctx context.Context, fh gitobj.FileHunks, dept
 // callerElements returns the direct callers of qn as elements, so each carries
 // the file and line a finding points at.
 func (e *Engine) callerElements(ctx context.Context, qn string) ([]store.Element, error) {
-	qns, err := graph.Callers(ctx, e.st, qn)
+	sites, err := graph.CallSites(ctx, e.st, []string{qn}, true, "calls")
 	if err != nil {
 		return nil, err
 	}
 	var out []store.Element
-	for _, c := range qns {
+	for _, c := range graph.SiteEnds(sites) {
 		els, err := e.st.FindExact(ctx, c)
 		if err != nil {
 			return nil, err
