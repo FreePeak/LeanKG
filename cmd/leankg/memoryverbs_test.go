@@ -1247,3 +1247,95 @@ func TestPrintMemorySyncSummaryWithheldDescribesUnseenDirectory(t *testing.T) {
 		t.Errorf("summary keeps the old warning:\n%s", out)
 	}
 }
+
+// syntheticIsolatedCLI is a fake project path, isolated by seedIsolatedCLI.
+const syntheticIsolatedCLI = "/synthetic/isolated-cli-project"
+
+// seedIsolatedCLI seeds the memory fixture plus one memory file of an isolated
+// project, and returns that project's slug. The exclude file isolates it.
+func seedIsolatedCLI(t *testing.T) string {
+	t.Helper()
+	_, projects := memorySyncEnv(t)
+	seedMemoryFixture(t, projects)
+	path := filepath.Join(t.TempDir(), "memory-exclude")
+	if err := os.WriteFile(path, []byte("isolate "+syntheticIsolatedCLI+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEANKG_MEMORY_EXCLUDE_FILE", path)
+	slug := claudecode.Slug(syntheticIsolatedCLI)
+	writeMemoryDoc(t, projects, slug, "note.md", "feedback", "Synthetic isolated note.")
+	return slug
+}
+
+// TestMemorySyncTextShowsIsolated: the text summary counts the isolated
+// documents and marks only the isolated bank in its listing.
+func TestMemorySyncTextShowsIsolated(t *testing.T) {
+	slug := seedIsolatedCLI(t)
+	code, out := runMemorySync(t)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "\n  isolated: 1 documents in isolated banks\n") {
+		t.Errorf("summary lacks the isolated document count:\n%s", out)
+	}
+	var isoLine string
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.HasPrefix(line, "  "+ccmemory.IsolatedBank(slug)+" ") {
+			isoLine = line
+		}
+	}
+	if !strings.HasSuffix(isoLine, "1 rows (isolated)") {
+		t.Errorf("isolated bank line = %q, want the (isolated) mark\n%s", isoLine, out)
+	}
+	if n := strings.Count(out, "(isolated)"); n != 1 {
+		t.Errorf("(isolated) marks = %d, want 1 (the isolated bank only)\n%s", n, out)
+	}
+}
+
+// TestMemorySyncJSONShowsIsolated: the JSON result carries the isolated count
+// and the isolated flag of the isolated bank.
+func TestMemorySyncJSONShowsIsolated(t *testing.T) {
+	slug := seedIsolatedCLI(t)
+	code, out := runMemorySync(t, "--json")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\n%s", code, out)
+	}
+	res := decodeSyncResult(t, out)
+	if res.Isolated != 1 {
+		t.Errorf("isolated = %d, want 1: %s", res.Isolated, out)
+	}
+	if !slices.Contains(res.Banks, ccmemory.SyncBank{Bank: ccmemory.IsolatedBank(slug), Project: slug, Rows: 1, Isolated: true}) {
+		t.Errorf("banks = %+v, want the isolated bank flagged isolated", res.Banks)
+	}
+}
+
+// TestMemoryRestoreReportsSkippedIsolated: an isolated project's file is left
+// out without --project, and the text and JSON summaries count it.
+func TestMemoryRestoreReportsSkippedIsolated(t *testing.T) {
+	seedIsolatedCLI(t)
+	if code, out := runMemorySync(t); code != 0 {
+		t.Fatalf("seed sync exit = %d, want 0\n%s", code, out)
+	}
+
+	var code int
+	out := captureStdout(t, func() {
+		code = runVerb(context.Background(), []string{"memory", "restore", "--into", t.TempDir()})
+	})
+	if code != 0 {
+		t.Fatalf("restore exit = %d, want 0\n%s", code, out)
+	}
+	if want := "memory restore: 3 written, 0 skipped, 0 archived-included, 1 skipped-isolated\n"; out != want {
+		t.Errorf("stdout = %q, want %q", out, want)
+	}
+
+	out = captureStdout(t, func() {
+		code = runVerb(context.Background(), []string{"memory", "restore", "--into", t.TempDir(), "--json"})
+	})
+	var counts map[string]int
+	if err := json.Unmarshal([]byte(out), &counts); err != nil {
+		t.Fatalf("decode restore JSON: %v\n%s", err, out)
+	}
+	if code != 0 || counts["skipped_isolated"] != 1 {
+		t.Errorf("restore JSON skipped_isolated = %d (exit %d), want 1: %s", counts["skipped_isolated"], code, out)
+	}
+}

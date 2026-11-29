@@ -179,8 +179,8 @@ func cmdMemoryMigrate(ctx context.Context, args []string) error {
 func cmdMemoryRestore(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("memory restore", flag.ContinueOnError)
 	into := flags.String("into", "", "directory to write the memory files under (required; never the Claude Code projects directory)")
-	slug := flags.String("project", "", "restore only this project slug")
-	deleted := flags.Bool("deleted", false, "also restore rows kept in the archive bank")
+	slug := flags.String("project", "", "restore only this project slug; the only way to write an isolated project's files")
+	deleted := flags.Bool("deleted", false, "also restore rows kept in the archive banks")
 	jsonOut := flags.Bool("json", false, "print the counts as JSON")
 	if _, err := parseInterspersed("memory restore", flags, args, 0); err != nil {
 		return err
@@ -208,7 +208,11 @@ func cmdMemoryRestore(ctx context.Context, args []string) error {
 	if *jsonOut {
 		return printOrgJSON(res)
 	}
-	fmt.Printf("memory restore: %d written, %d skipped, %d archived-included\n", res.Written, res.Skipped, res.ArchivedIncluded)
+	line := fmt.Sprintf("memory restore: %d written, %d skipped, %d archived-included", res.Written, res.Skipped, res.ArchivedIncluded)
+	if res.SkippedIsolated > 0 {
+		line += fmt.Sprintf(", %d skipped-isolated", res.SkippedIsolated)
+	}
+	fmt.Println(line)
 	return nil
 }
 
@@ -341,6 +345,9 @@ func printMemorySyncSummary(res ccmemory.SyncResult, dryRun bool) {
 	}
 	fmt.Printf("%s: %d documents, %d upserted, %d deleted, %d skipped\n",
 		prefix, res.Documents, res.Upserted, res.Deleted, res.Skipped)
+	if res.Isolated > 0 {
+		fmt.Printf("  isolated: %d documents in isolated banks\n", res.Isolated)
+	}
 	if res.DeletesWithheld {
 		fmt.Println("  WARNING: deletes withheld: a project's memory directory was not found, so its rows were kept (a missing projects root gives the same result). memory sync --rebuild (unscoped) archives them; memory sync --rebuild --project SLUG forgets that project without an archive.")
 	}
@@ -352,7 +359,11 @@ func printMemorySyncSummary(res ccmemory.SyncResult, dryRun bool) {
 		if project == "" {
 			project = "global"
 		}
-		fmt.Printf("  %-24s %-24s %d rows\n", b.Bank, project, b.Rows)
+		mark := ""
+		if b.Isolated {
+			mark = " (isolated)"
+		}
+		fmt.Printf("  %-24s %-24s %d rows%s\n", b.Bank, project, b.Rows, mark)
 	}
 }
 

@@ -336,3 +336,216 @@ func mustSymlink(t *testing.T, target, link string) {
 		t.Fatal(err)
 	}
 }
+
+// syntheticIsolatedOther is a second fake isolated project, for the no-leak tests.
+const syntheticIsolatedOther = "/synthetic/isolated-other"
+
+// isolateBoth marks both synthetic projects isolated in the exclude file.
+func isolateBoth(t *testing.T) {
+	t.Helper()
+	setExcludeFile(t, "isolate "+syntheticIsolated+"\nisolate "+syntheticIsolatedOther+"\n")
+}
+
+// TestRestoreSkipsIsolatedWithoutProject: an isolated project's four rows are
+// read but nothing is written for them without --project. The six normal rows
+// restore as before.
+func TestRestoreSkipsIsolatedWithoutProject(t *testing.T) {
+	projects, mem := applySetup(t)
+	slug := claudecode.Slug(syntheticIsolated)
+	writeKindsProject(t, projects, slug)
+	isolateSynthetic(t)
+	runSync(t, mem, syncOpts(projects, mem))
+
+	into := t.TempDir()
+	res := runRestore(t, mem, RestoreOptions{Projects: projects, Into: into})
+	if res.Written != 6 || res.SkippedIsolated != 4 || res.Skipped != 0 {
+		t.Fatalf("counts = %+v, want written 6 and skipped_isolated 4", res)
+	}
+	if _, err := os.Stat(filepath.Join(into, slug)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("restore wrote under the isolated project without --project: stat err = %v", err)
+	}
+}
+
+// TestRestoreIsolatedWithProject: with --project naming an isolated project, its
+// four files are written. The other isolated project's rows are not.
+func TestRestoreIsolatedWithProject(t *testing.T) {
+	projects, mem := applySetup(t)
+	slug := claudecode.Slug(syntheticIsolated)
+	other := claudecode.Slug(syntheticIsolatedOther)
+	writeKindsProject(t, projects, slug)
+	writeKindsProject(t, projects, other)
+	isolateBoth(t)
+	runSync(t, mem, syncOpts(projects, mem))
+
+	into := t.TempDir()
+	res := runRestore(t, mem, RestoreOptions{Projects: projects, Into: into, OnlySlug: slug})
+	if res.Written != 4 || res.SkippedIsolated != 0 {
+		t.Fatalf("counts = %+v, want written 4 and skipped_isolated 0", res)
+	}
+	got := discoverDocs(t, into)
+	if len(got) != 4 {
+		t.Errorf("restored %d documents, want 4 of the named project", len(got))
+	}
+	for key := range got {
+		if !strings.HasPrefix(key, slug+"/") {
+			t.Errorf("restored %s, which is not the named project", key)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(into, other)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("restore wrote under the other isolated project: stat err = %v", err)
+	}
+}
+
+// TestRestoreDeletedIsolatedArchive removes one isolated file and syncs, so its
+// row is archived to the isolated archive. Without --project it is skipped as
+// isolated. With --deleted and --project it is restored and counted as archived.
+func TestRestoreDeletedIsolatedArchive(t *testing.T) {
+	projects, mem := applySetup(t)
+	slug := claudecode.Slug(syntheticIsolated)
+	writeKindsProject(t, projects, slug)
+	isolateSynthetic(t)
+	runSync(t, mem, syncOpts(projects, mem))
+	const gone = "feedback-note.md"
+	if err := os.Remove(memFile(projects, slug, gone)); err != nil {
+		t.Fatal(err)
+	}
+	runSync(t, mem, syncOpts(projects, mem))
+	if _, ok := bankRows(t, mem, IsolatedArchiveBank)[DocID(slug, gone)]; !ok {
+		t.Fatal("setup: the removed isolated file was not archived to the isolated archive")
+	}
+
+	res := runRestore(t, mem, RestoreOptions{Projects: projects, Into: t.TempDir(), Deleted: true})
+	if res.Written != 6 || res.SkippedIsolated != 4 || res.ArchivedIncluded != 0 {
+		t.Fatalf("--deleted without --project counts = %+v, want written 6, skipped_isolated 4 (3 live, 1 archived), archived_included 0", res)
+	}
+
+	res = runRestore(t, mem, RestoreOptions{Projects: projects, Into: t.TempDir(), OnlySlug: slug})
+	if res.Written != 3 || res.ArchivedIncluded != 0 {
+		t.Fatalf("--project without --deleted counts = %+v, want written 3 and archived_included 0", res)
+	}
+
+	into := t.TempDir()
+	res = runRestore(t, mem, RestoreOptions{Projects: projects, Into: into, OnlySlug: slug, Deleted: true})
+	if res.Written != 4 || res.ArchivedIncluded != 1 || res.SkippedIsolated != 0 {
+		t.Fatalf("--deleted --project counts = %+v, want written 4 and archived_included 1", res)
+	}
+	got, ok := discoverDocs(t, into)[slug+"/"+gone]
+	if !ok {
+		t.Fatalf("%s was not restored from the isolated archive", gone)
+	}
+	if got.Kind != "feedback" || !strings.Contains(got.Body, "synthetic feedback body") {
+		t.Errorf("archived file restored as kind %q body %q, want the feedback note", got.Kind, got.Body)
+	}
+}
+
+// TestRestoreIsolatedNeverLeaksOtherProject restores each of two isolated
+// projects, with and without its archive. No path under the target may name
+// the other project.
+func TestRestoreIsolatedNeverLeaksOtherProject(t *testing.T) {
+	projects, mem := applySetup(t)
+	slug := claudecode.Slug(syntheticIsolated)
+	other := claudecode.Slug(syntheticIsolatedOther)
+	writeKindsProject(t, projects, slug)
+	writeKindsProject(t, projects, other)
+	isolateBoth(t)
+	runSync(t, mem, syncOpts(projects, mem))
+	if err := os.Remove(memFile(projects, other, "feedback-note.md")); err != nil {
+		t.Fatal(err)
+	}
+	runSync(t, mem, syncOpts(projects, mem))
+
+	for _, pair := range [][2]string{{slug, other}, {other, slug}} {
+		own, foreign := pair[0], pair[1]
+		into := t.TempDir()
+		runRestore(t, mem, RestoreOptions{Projects: projects, Into: into, OnlySlug: own, Deleted: true})
+		err := filepath.WalkDir(into, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && strings.Contains(path, foreign) {
+				t.Errorf("--project %s wrote %s", own, path)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestRestoreStickyIsolatedSkipped removes the marker line after an isolated
+// project's rows are in its isolated bank. Sync keeps them there, so restore
+// must still skip them without --project.
+func TestRestoreStickyIsolatedSkipped(t *testing.T) {
+	projects, mem := applySetup(t)
+	slug := claudecode.Slug(syntheticIsolated)
+	writeKindsProject(t, projects, slug)
+	isolateSynthetic(t)
+	runSync(t, mem, syncOpts(projects, mem))
+	setExcludeFile(t, "# marker removed\n")
+
+	into := t.TempDir()
+	res := runRestore(t, mem, RestoreOptions{Projects: projects, Into: into})
+	if res.Written != 6 || res.SkippedIsolated != 4 {
+		t.Fatalf("counts = %+v, want written 6 and skipped_isolated 4 (sticky rows)", res)
+	}
+	if _, err := os.Stat(filepath.Join(into, slug)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("restore wrote a sticky isolated project without --project: stat err = %v", err)
+	}
+}
+
+// TestRestoreSkipsRegistryProjectRowsWithoutProject: a row of a project the registry
+// lists is skipped without --project when it sits in a shared bank, though no marker
+// line isolates the project. The other project's row is restored.
+func TestRestoreSkipsRegistryProjectRowsWithoutProject(t *testing.T) {
+	projects, mem := applySetup(t)
+	setExcludeFile(t, "")
+	writeRegistry(t, mem.Root(), slugIsoOne)
+	seedBankRow(t, mem, GlobalBank, slugIsoOne, "feedback", "canary-registry-restore")
+	seedBankRow(t, mem, GlobalBank, slugOther, "feedback", "canary-normal-restore")
+
+	into := t.TempDir()
+	res := runRestore(t, mem, RestoreOptions{Projects: projects, Into: into})
+	if res.Written != 1 || res.SkippedIsolated != 1 {
+		t.Fatalf("counts = %+v, want written 1 and skipped_isolated 1", res)
+	}
+	if _, err := os.Stat(filepath.Join(into, slugIsoOne)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("restore wrote a registry project without --project: stat err = %v", err)
+	}
+}
+
+// TestRestoreSkipsIsolatedBankRowWithNonIsolatedProjectMeta: a row sits in an
+// isolated bank, but its project is not isolated (no marker line, empty registry,
+// not excluded). Without --project the row is skipped as isolated. Only the
+// project's own caller gets it, so a different --project does not.
+func TestRestoreSkipsIsolatedBankRowWithNonIsolatedProjectMeta(t *testing.T) {
+	projects, mem := applySetup(t)
+	setExcludeFile(t, "")
+	const canary = "canary-iso-bank-meta-restore"
+	seedBankRow(t, mem, IsolatedBank(slugOther), slugOther, "project", canary)
+	name := filepath.Join(slugOther, "memory", canary+".md")
+
+	into := t.TempDir()
+	res := runRestore(t, mem, RestoreOptions{Projects: projects, Into: into})
+	if res.Written != 0 || res.SkippedIsolated != 1 {
+		t.Fatalf("counts = %+v, want written 0 and skipped_isolated 1", res)
+	}
+	if _, err := os.Stat(filepath.Join(into, name)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("restore wrote an isolated-bank row without --project: stat err = %v", err)
+	}
+
+	owned := t.TempDir()
+	res = runRestore(t, mem, RestoreOptions{Projects: projects, Into: owned, OnlySlug: slugOther})
+	if res.Written != 1 || res.SkippedIsolated != 0 {
+		t.Fatalf("owner counts = %+v, want written 1 and skipped_isolated 0", res)
+	}
+	if _, err := os.Stat(filepath.Join(owned, name)); err != nil {
+		t.Errorf("owner restore did not write the isolated-bank row: %v", err)
+	}
+
+	other := t.TempDir()
+	res = runRestore(t, mem, RestoreOptions{Projects: projects, Into: other, OnlySlug: slugIsoOne})
+	if res.Written != 0 {
+		t.Fatalf("other-project counts = %+v, want written 0", res)
+	}
+	if _, err := os.Stat(filepath.Join(other, name)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("restore with another --project wrote the row: stat err = %v", err)
+	}
+}

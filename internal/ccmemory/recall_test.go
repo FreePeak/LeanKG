@@ -295,3 +295,151 @@ func TestRecallFailsClosedOnUnreadableExcludeList(t *testing.T) {
 		t.Error("Recall with an unreadable exclude file returned nil error, want an error")
 	}
 }
+
+// Synthetic projects for the isolation tests. Their paths are named by isolate
+// lines of the exclude list; their slugs are what claudecode.Slug gives the paths.
+const (
+	pathIsoOne = "/synthetic/isolated-one"
+	pathIsoTwo = "/synthetic/isolated-two"
+)
+
+var (
+	slugNormal = claudecode.Slug("/synthetic/normal-project")
+	slugOther  = claudecode.Slug("/synthetic/other-project")
+	slugIsoOne = claudecode.Slug(pathIsoOne)
+	slugIsoTwo = claudecode.Slug(pathIsoTwo)
+)
+
+// seedBankRow retains one synthetic row in bank. The name is the canary a test
+// looks for; every content holds the probe word, so one query finds them all.
+func seedBankRow(t *testing.T, mem *memory.Memory, bank, slug, kind, canary string) {
+	t.Helper()
+	id := DocID(slug, canary)
+	entry := memory.Entry{
+		ID:        id,
+		Content:   canary + " isolationprobe synthetic body",
+		Source:    claudeCodeSource,
+		Timestamp: 1,
+		Metadata: map[string]any{
+			"document_id": id,
+			"project":     slug,
+			"file":        canary + ".md",
+			"name":        canary,
+			"description": "synthetic " + canary,
+			"kind":        kind,
+		},
+	}
+	if err := mem.RetainRaw(context.Background(), bank, []memory.Entry{entry}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// seedIsolation isolates the two synthetic projects and stores one row in each
+// bank that matters: a normal project bank, cc-global, and each isolated bank.
+func seedIsolation(t *testing.T, mem *memory.Memory) {
+	t.Helper()
+	setExcludeFile(t, "isolate "+pathIsoOne+"\nisolate "+pathIsoTwo+"\n")
+	seedBankRow(t, mem, ProjectBank(slugNormal), slugNormal, "project", "canary-normal-project")
+	seedBankRow(t, mem, GlobalBank, slugOther, "feedback", "canary-normal-global")
+	seedBankRow(t, mem, IsolatedBank(slugIsoOne), slugIsoOne, "project", "canary-iso-one-own")
+	seedBankRow(t, mem, IsolatedBank(slugIsoTwo), slugIsoTwo, "project", "canary-iso-two-own")
+}
+
+// TestRecallIsolation: an isolated project reads its own rows under project and
+// all, never another isolated project's rows, and global reads no isolated bank.
+// A normal project and an unknown caller see no isolated row under any scope.
+func TestRecallIsolation(t *testing.T) {
+	_, mem := applySetup(t)
+	seedIsolation(t, mem)
+	callers := []struct{ name, slug, own string }{
+		{"normal project", slugNormal, ""},
+		{"isolated project one", slugIsoOne, "canary-iso-one-own"},
+		{"isolated project two", slugIsoTwo, "canary-iso-two-own"},
+		{"unknown caller", "", ""},
+	}
+	for _, c := range callers {
+		for _, scope := range []string{scopeProject, scopeGlobal, scopeAll} {
+			t.Run(c.name+" "+scope, func(t *testing.T) {
+				res := recallOK(t, mem, RecallRequest{Query: "isolationprobe", Scope: scope, Caller: c.slug})
+				for _, canary := range []string{"canary-iso-one-own", "canary-iso-two-own"} {
+					got, found := findRecalled(res, canary)
+					want := canary == c.own && scope != scopeGlobal
+					if found != want {
+						t.Errorf("row %s: found %v, want %v; memories=%+v", canary, found, want, res.Memories)
+					}
+					if want && got.Project != c.slug {
+						t.Errorf("row %s: project %q, want %q", canary, got.Project, c.slug)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestStaleSharedIsolatedRowDropped: a row of an isolated project left in cc-global
+// by an earlier sync is dropped for every caller but that project itself.
+func TestStaleSharedIsolatedRowDropped(t *testing.T) {
+	_, mem := applySetup(t)
+	seedIsolation(t, mem)
+	seedBankRow(t, mem, GlobalBank, slugIsoOne, "feedback", "canary-stale-iso-one")
+
+	for _, caller := range []string{slugNormal, slugIsoTwo, "", slugIsoOne} {
+		for _, scope := range []string{scopeProject, scopeGlobal, scopeAll} {
+			res := recallOK(t, mem, RecallRequest{Query: "isolationprobe", Scope: scope, Caller: caller})
+			_, found := findRecalled(res, "canary-stale-iso-one")
+			want := caller == slugIsoOne
+			if found != want {
+				t.Errorf("caller %q scope %q: stale row found %v, want %v", caller, scope, found, want)
+			}
+		}
+	}
+}
+
+// TestRecallOnlyIsolatedBank: a central root whose only bank is an isolated one
+// answers its own project without the "no central banks" error. A normal project
+// still gets that error, as it does for an empty central store.
+func TestRecallOnlyIsolatedBank(t *testing.T) {
+	_, mem := applySetup(t)
+	setExcludeFile(t, "isolate "+pathIsoOne+"\n")
+	seedBankRow(t, mem, IsolatedBank(slugIsoOne), slugIsoOne, "project", "canary-only-iso-one")
+
+	res, err := Recall(context.Background(), mem, RecallRequest{Query: "isolationprobe", Caller: slugIsoOne})
+	if err != nil {
+		t.Fatalf("recall for the isolated project: %v", err)
+	}
+	got, found := findRecalled(res, "canary-only-iso-one")
+	if !found {
+		t.Fatalf("recall for the isolated project: own row missing; memories=%+v", res.Memories)
+	}
+	if got.Project != slugIsoOne || res.Project != slugIsoOne {
+		t.Errorf("project: row %q, header %q; want both %q", got.Project, res.Project, slugIsoOne)
+	}
+
+	_, err = Recall(context.Background(), mem, RecallRequest{Query: "isolationprobe", Caller: slugNormal})
+	if err == nil || !strings.Contains(err.Error(), "leankg memory sync") {
+		t.Errorf("recall for a normal project with no cc- bank: got %v, want the sync error", err)
+	}
+}
+
+// TestRecallDropsRegistryProjectStaleRow: a stale row of a project the registry
+// lists is dropped for every other caller, though no marker line isolates it. Its
+// owner still sees it under global, as it did before the registry.
+func TestRecallDropsRegistryProjectStaleRow(t *testing.T) {
+	_, mem := applySetup(t)
+	setExcludeFile(t, "")
+	writeRegistry(t, mem.Root(), slugIsoOne)
+	seedBankRow(t, mem, GlobalBank, slugIsoOne, "feedback", "canary-registry-stale")
+
+	for _, caller := range []string{slugNormal, slugIsoTwo, ""} {
+		for _, scope := range []string{scopeProject, scopeGlobal, scopeAll} {
+			res := recallOK(t, mem, RecallRequest{Query: "isolationprobe", Scope: scope, Caller: caller})
+			if _, found := findRecalled(res, "canary-registry-stale"); found {
+				t.Errorf("caller %q scope %q: stale row of a registry project returned", caller, scope)
+			}
+		}
+	}
+	res := recallOK(t, mem, RecallRequest{Query: "isolationprobe", Scope: scopeGlobal, Caller: slugIsoOne})
+	if _, found := findRecalled(res, "canary-registry-stale"); !found {
+		t.Errorf("owner under global: own stale row missing; memories=%+v", res.Memories)
+	}
+}

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/FreePeak/LeanKG/internal/memory/reserved"
 )
 
 // Bank adapter: mnemopi-compatible JSONL transcript banks under
@@ -69,7 +71,15 @@ func BankName(cwd string) string {
 		base = abs
 	}
 	h := base36(wyhash64([]byte(abs), 0))
-	return sanitizeBank(base + "-" + h)
+	raw := base + "-" + h
+	name := sanitizeBank(raw)
+	if ReservedBank(name) {
+		// Keep directory-derived banks out of the reserved cci- namespace.
+		// The prefix goes in before sanitizeBank truncates, so the result
+		// stays within 64 chars.
+		name = sanitizeBank("x-" + raw)
+	}
+	return name
 }
 
 // sanitizeBank maps bank names to <=64 chars of [A-Za-z0-9_-]
@@ -91,6 +101,17 @@ func sanitizeBank(name string) string {
 		out = "_"
 	}
 	return out
+}
+
+// ReservedBankPrefix marks banks that existing `cc-` readers never list, so
+// isolated project memory stays out of shared recall.
+const ReservedBankPrefix = reserved.Prefix
+
+// ReservedBank reports whether name falls under ReservedBankPrefix. The check
+// runs on the sanitized name and ignores case: APFS resolves CCI-... to the same
+// file as cci-..., so a case-sensitive check would miss it.
+func ReservedBank(name string) bool {
+	return strings.HasPrefix(strings.ToLower(sanitizeBank(name)), ReservedBankPrefix)
 }
 
 // base36 renders v in lowercase base-36, mirroring bank.rs.

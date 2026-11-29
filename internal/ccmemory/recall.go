@@ -101,17 +101,20 @@ func Recall(ctx context.Context, mem *memory.Memory, req RecallRequest) (RecallR
 	if err != nil {
 		return RecallResult{}, err
 	}
-	central := slices.DeleteFunc(all, func(b string) bool { return !strings.HasPrefix(b, CentralBankPrefix) })
-	if len(central) == 0 {
+	pol, err := newReadPolicy(ex, mem.Root(), req.Caller)
+	if err != nil {
+		return RecallResult{}, err
+	}
+	if len(centralBanks(all)) == 0 && !pol.hasOwnBank(all) {
 		return RecallResult{}, errors.New("ccmemory: recall: no central memory banks; run `leankg memory sync` first")
 	}
 
-	project, projectBank := "", ""
-	if req.Caller != "" && slices.Contains(central, ProjectBank(req.Caller)) {
-		project, projectBank = req.Caller, ProjectBank(req.Caller)
+	project := ""
+	if pol.hasOwnBank(all) {
+		project = req.Caller
 	}
-	banks := scopeBanks(scope, projectBank, central)
-	rows, err := mem.RecallFiltered(ctx, banks, req.Query, limit, rowFilter(req.Types, ex))
+	banks := pol.banks(scope, all)
+	rows, err := mem.RecallFiltered(ctx, banks, req.Query, limit, rowFilter(req.Types, pol))
 	if err != nil {
 		return RecallResult{}, err
 	}
@@ -145,14 +148,14 @@ func scopeBanks(scope, projectBank string, central []string) []string {
 	return banks
 }
 
-// rowFilter drops the rows of excluded projects, keeps the rows of the requested
-// types (none means all) and drops a row whose content_id was already kept.
-// RecallFiltered offers each candidate once, in rank order, before the limit,
-// so the first row of a content_id is the best-ranked one.
-func rowFilter(types []string, ex excludeList) func(memory.Entry) bool {
+// rowFilter drops the rows the read policy does not keep, keeps the rows of the
+// requested types (none means all) and drops a row whose content_id was already
+// kept. RecallFiltered offers each candidate once, in rank order, before the
+// limit, so the first row of a content_id is the best-ranked one.
+func rowFilter(types []string, pol readPolicy) func(memory.Entry) bool {
 	seen := map[string]bool{}
 	return func(e memory.Entry) bool {
-		if ex.excludes(metaString(e, "project")) {
+		if !pol.keep(e) {
 			return false
 		}
 		if len(types) > 0 && !slices.Contains(types, metaString(e, "kind")) {

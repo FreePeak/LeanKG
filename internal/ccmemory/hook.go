@@ -248,14 +248,20 @@ func syncForHook(ctx context.Context, opts HookOptions, onlySlug string) (*memor
 
 // hookBlock is the stdout of one run: the context line, the newest global
 // memories saved by other repositories as one line each (the caller's own are
-// left out, since Claude Code loads them itself, and so are the rows of excluded
-// projects, which may still be stored from before they were excluded), and the
-// hint line. It is "" when nothing is left to inject.
+// left out, since Claude Code loads them itself, and so are the rows the read
+// policy drops: excluded projects, which may still be stored from before they
+// were excluded, and isolated projects, whose rows SessionStart never injects),
+// and the hint line. It is "" when nothing is left to inject.
 func hookBlock(ctx context.Context, mem *memory.Memory, opts HookOptions, ex excludeList) (string, error) {
 	caller := ProjectKey(claudecode.ProjectsRoot(opts.Home), opts.CallerDir)
+	// An empty caller: no isolated row is kept for any session, its own included.
+	// An unreadable registry injects nothing.
+	policy, err := newReadPolicy(ex, mem.Root(), "")
+	if err != nil {
+		return "", fmt.Errorf("nothing injected: %w", err)
+	}
 	keep := func(e memory.Entry) bool {
-		project := metaString(e, "project")
-		return project != caller && !ex.excludes(project)
+		return metaString(e, "project") != caller && policy.keep(e)
 	}
 	block, _, _, _, err := mem.InjectBanks(ctx, []string{GlobalBank}, "", HookMaxEntries, hookTokenBudget, keep, hookLine)
 	if err != nil || block == "" {

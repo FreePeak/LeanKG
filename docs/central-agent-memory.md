@@ -234,6 +234,7 @@ on stdout is printed unless there is a block to inject.
 | Sync budget spent during the file scan | One stderr line; no rows written or deleted; the block is built from the stored rows. |
 | Projects root missing or unreadable | No sync; the block is built from the stored rows. |
 | `scrub.txt` has an invalid line | One stderr line; sync skipped; block built from stored rows. |
+| Isolated registry unreadable | Stderr names the file; nothing injected. |
 | stdin empty | Runs as SessionStart, in the fallback directory (`CLAUDE_PROJECT_DIR`, then the working directory). |
 | stdin not one JSON object, cut off at 1 MiB, or not complete within 500 ms | Does nothing and prints nothing (fails closed). |
 | Binary missing | Claude Code reports a hook error; the session still starts. Not reproduced here (plan 6.6). |
@@ -250,9 +251,11 @@ on stdout is printed unless there is a block to inject.
    settings file is backed up first. Claude Code's own memory defaults resume at
    once, because its native files were never moved.
 2. Optional, for a full reset only: delete the central bank files
-   `~/.leankg/memory/banks/cc-*.jsonl` and `~/.leankg/memory/cc-sync.lock`. This
-   also drops the archive copies in `ccarchive`, so restore them first if you
-   need them (see [Restore](#restore)). Do not run `memory sync` afterwards,
+   `~/.leankg/memory/banks/cc-*.jsonl`, `banks/ccarchive.jsonl`,
+   `banks/cci-*.jsonl` (isolated banks and `cci-archive`), the registry
+   `~/.leankg/memory/isolated-projects` and `~/.leankg/memory/cc-sync.lock`. This
+   also drops the archive copies in `ccarchive` and `cci-archive`, so restore them
+   first if you need them (see [Restore](#restore)). Do not run `memory sync` afterwards,
    because it rewrites the banks from the Claude Code files.
 
 Claude Code's memory files are not touched by any of these steps. The `cc-`
@@ -298,7 +301,9 @@ skipped, and `~` is expanded.
 
 - Each line must be an absolute path after `~` expansion. A relative line, or
   `.`, `/` or `~` alone, is refused: the sync stops with an error that names the
-  file and the line number, and nothing is written or injected.
+  file and the line number, and nothing is written or injected. A line
+  `isolate <path>` marks an isolated project instead (see
+  [Isolated projects](#isolated-projects)).
 - A project is excluded when its slug starts with a listed path's slug. The match
   is a prefix, so excluding `~/code/app` also excludes `~/code/app-two`. An
   ancestor path excludes everything below it: listing a parent directory that
@@ -317,6 +322,100 @@ skipped, and `~` is expanded.
 - Rows already mirrored for an excluded project are removed at the next sync,
   without an archive copy. Its rows in the `ccarchive` bank are purged too.
 
+## Isolated projects
+
+Exclusion keeps a project out of central memory. Isolation keeps it in central
+memory, in its own bank, out of every other project's reach. Mark a project with
+one line in the exclude file:
+
+```text
+isolate /absolute/path/to/project
+```
+
+- The keyword is lowercase, then one or more spaces or tabs, then an absolute
+  path. The path rules are those of exclude lines: a relative path, or `.`, `/`
+  or `~` alone, fails the whole list.
+- The line marks the project and every project whose path starts with it. A plain
+  line still excludes. Exclude wins when both apply, including an excluded
+  ancestor of an isolate path.
+- An older binary reads the marker as a relative path and refuses the list. A
+  downgrade fails closed: sync stops and the hook injects nothing. Once the
+  marker lines are deleted, though, an older binary ignores the registry file,
+  routes a sticky project's rows back into the shared bank, and does not refuse
+  `cci-` bank names. Never downgrade while isolated projects exist: first change
+  their lines to plain exclude lines and sync, or keep the marker lines.
+- **Storage.** Every kind (`user`, `feedback`, `project`, `reference`) of an
+  isolated project goes to bank `cci-p-<16 hex>`, never to `cc-global`. Archive
+  copies of its deleted rows go to bank `cci-archive`. The `cci-` prefix is
+  reserved: the REST routes refuse any bank name under it with HTTP 403, and the
+  core memory actions with an `InvalidParam` error. Neither echoes the name.
+- **Reading.** `memory recall` and `agent_recall` with scope `project` or `all`
+  include only the caller's own isolated bank. Scope `global` never includes an
+  isolated bank. The owner's own stale isolated-project rows left in a shared
+  bank can still be returned to the owner, and only to the owner. The SessionStart
+  hook never injects isolated rows, not even into the project's own session; the
+  native `MEMORY.md` still serves that project. A project is isolated for this
+  filter when its marker line names it or the registry lists it. So stale rows of
+  an isolated project left in a shared bank are dropped for every other caller,
+  also after the marker line is deleted, as long as the registry lists the
+  project. An unknown caller sees no isolated rows.
+- **Moving.** Changing a project from normal to isolated moves its rows into the
+  isolated bank. They are not archived to `ccarchive`. Sync writes the new copy
+  before it deletes the shared one, so an interruption (a crash, or the
+  SessionStart hook's 2-second budget) can leave a moved row in both banks for a
+  short time. The read filter hides the shared copy from every caller but the
+  owner, who can see the row twice until the next sync deletes it.
+- **Sticky.** A project stays isolated while it has rows in an isolated bank or
+  is listed in the registry file `~/.leankg/memory/isolated-projects` (one slug
+  per line, mode 0600). Sync rewrites that file under the sync lock, only when a
+  run that writes changes it, never on a dry run. A project is added when a sync
+  routes it as isolated, and removed only by the exclusion purge. So isolation
+  survives deleting the marker line even after the isolated bank empties, and its
+  rows never fall back into `cc-global`. An unreadable registry stops
+  `memory sync`, `memory migrate`, `memory recall` and `memory restore` with an
+  error that names the file, and the SessionStart hook injects nothing. A missing
+  registry lists nothing. Recall, restore and the hook read the registry once per
+  run, so a listed project stays isolated for them after its marker line is
+  deleted. Known limit: see [Known limits](#known-limits).
+- **Un-isolate.** Change the line to a plain exclude line and run
+  `leankg memory sync`. That purges the project's isolated rows, their archive
+  copies, and their search and vector entries. Then delete the line.
+- **Restore.** `memory restore` writes an isolated project only with
+  `--project SLUG`. Without it those rows are skipped and counted as
+  `skipped_isolated`. `--deleted --project SLUG` also restores its copies from
+  `cci-archive`.
+- **Output.** Sync summaries carry `isolated` fields and mark isolated banks
+  `(isolated)`. The `memory migrate` inventory shows an `isolated` flag. Its
+  `verify` reports reason `isolation` for a row in the wrong kind of bank. The
+  sync JSON carries `migrated` (omitted when zero): archive rows of isolated
+  projects moved from `ccarchive` to `cci-archive`. They are not counted in
+  `deleted`. The text summary does not print it.
+- **Long paths (over 200 characters).** Claude Code names such a project's
+  directory with the first 200 characters of its slug, a dash and a hash. This is
+  observed in the installed binary (version 2.1.329) and not documented, so it
+  depends on Claude Code's naming. Sync takes the stored slug from that directory
+  name. The caller key (`ProjectKey`) is the full slug and is never matched to a
+  directory, so the owner's key does not match its stored bank. An isolated
+  project with a path over 200 characters stores its memory but cannot recall it,
+  and a sibling that shares the first 200 characters gets none of it. Exclude and
+  isolate matching is capped at 200 characters and still works. See
+  [Known limits](#known-limits).
+
+### Adopting isolation
+
+You edit your own files; LeanKG never edits the exclude file.
+
+1. Back up the exclude file (`~/.config/leankg/memory-exclude`).
+2. Preview with a copy of the file: point `LEANKG_MEMORY_EXCLUDE_FILE` at the copy
+   and run `leankg memory migrate --dry-run --json`. A dry run writes nothing.
+3. In the real file, change the plain line to `isolate <same path>`.
+4. Run `leankg memory sync`.
+5. Run `leankg memory migrate --json`. Expect `"verified": true` and no
+   `isolation` mismatches.
+
+**Rollback:** change the line back to a plain exclude line, run
+`leankg memory sync`, then delete the line.
+
 ## Restore
 
 `memory restore` rebuilds Claude Code memory files from the banks. It is a way
@@ -327,9 +426,13 @@ to recover a memory that was deleted, or to move the store to a new machine.
 ```
 
 - Writes `<slug>/memory/<file>.md` and one `MEMORY.md` index per project under
-  `--into`. `--deleted` also restores rows kept in `ccarchive`. A live row wins
+  `--into`. `--deleted` also restores rows kept in `ccarchive`, and rows kept in
+  `cci-archive` for an isolated project only with `--project`. A live row wins
   over an archive copy of the same file.
 - Never overwrites: an existing file is kept and counted as skipped.
+- Reads the isolated registry before any write. An unreadable registry stops the
+  run with an error that names the file, and nothing is written under `--into`.
+  A project the registry lists is skipped as isolated unless `--project` names it.
 - Refuses `--into` set to the Claude Code projects directory or inside it, and
   refuses names that would leave `--into`. Nothing is written when any row is
   refused.
@@ -378,7 +481,9 @@ scope, because each session's server opens its own store.
   2.1.329) and is not documented by Claude Code. LeanKG matches the first 200
   characters of the slug, which is a prefix of such a name, so the hash is not
   needed. A project whose name shares those 200 characters with another project
-  is matched too (over-match, the safe direction).
+  is matched too (over-match, the safe direction). This match is for exclude and
+  isolate lines only. The caller key does not use it: see
+  [Isolated projects](#isolated-projects) for long paths.
 - **Exclude list: directory name override and Unicode.** `CLAUDE_CODE_PROJECT_DIR_NAME`,
   a Claude Code override of the project directory name, is not handled: a project
   that sets it may not be matched. Paths are not Unicode-normalised before slugging,
@@ -428,6 +533,36 @@ scope, because each session's server opens its own store.
   `SessionStart` hook is `echo LEANKG-PROBE-<random>`, start a session there, and
   ask the model to repeat any probe token it can see. (Check the settings file
   location and the hook field names against the current Claude Code docs.)
+- **Isolation is not a security boundary.** It prevents accidental leaks between
+  projects. The HTTP auth gate is off on loopback, and the caller supplies its own
+  working directory, so any local process that names an isolated project's
+  directory can read that project's memory.
+- **Isolation prefix match is by string.** `isolate /w/app` also isolates
+  `/w/app-old`. Over-isolating is the safe direction.
+- **Raw bank names.** `cc-` banks and `ccarchive` are still reachable by raw name
+  through the REST routes and core actions. This exposure predates isolation and
+  isolation does not change it.
+- **Long paths and worktrees.** For a project whose path is over 200 characters,
+  the worktree-to-main-root lookup finds no directory, so the key is the full
+  main-root slug. The long-path limit in [Isolated projects](#isolated-projects)
+  applies.
+- **Embeddings of isolated rows.** They use the same local provider as every other
+  row (default: the local sidecar). A remote embedding provider would send
+  isolated text off the machine.
+- **Isolated registry gap.** A marker on a project that has no memory files yet
+  adds nothing to the registry. If that marker is removed before the project has
+  a synced memory, a later file of the project routes to the shared bank.
+- **Telemetry.** At the Bodies level, a stored request, response or error body
+  that contains `cci-` (any case, anywhere) is stored as
+  `[redacted: isolated memory]`. The check sits at the one writer, so MCP, REST
+  and RPC capture are all covered; over-redaction is accepted. Three gaps remain.
+  At the Metadata level the recall event still records isolated bank names
+  (`cci-p-<hash>`, a hash of the slug with no text). The RPC capture stores an
+  error string in its outcome-reason field unredacted, which can carry a bank
+  name. The dashboard reads only what the writer stored and is not scoped by
+  project.
+- **Migrate dry run.** The excluded bucket is not in the dry-run inventory:
+  discovery drops excluded folders before the inventory is built.
 - **Single user, single machine.** There is no ownership column and no team
   mode. Every row belongs to the OS user that runs LeanKG.
 - **Custom memory directories are not read.** Only the default

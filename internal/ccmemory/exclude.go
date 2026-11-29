@@ -23,10 +23,17 @@ const maxSlugLen = 200
 
 // excludeList holds the slugs of the projects sync must never read, keep or
 // write. A project is excluded when its slug equals one of them or starts with
-// one of them, so over-matching is the safe direction.
+// one of them, so over-matching is the safe direction. isolated holds the slugs
+// of the projects whose memory is kept in a private bank: an isolate line marks
+// a project that is not excluded (see isolates).
 type excludeList struct {
 	prefixes []string
+	isolated []string
 }
+
+// isolateKeyword starts a marker line that isolates a project instead of
+// excluding it. It is matched in lowercase only.
+const isolateKeyword = "isolate"
 
 // loadExcludeList reads the exclude list from LEANKG_MEMORY_EXCLUDE_FILE, else
 // from ~/.config/leankg/memory-exclude. The file holds one project path per
@@ -62,8 +69,9 @@ func loadExcludeList() (excludeList, error) {
 // parseExcludeList turns the file content into prefixes. Each path gives its
 // slugs (see slugForms) in both the raw and the redacted form: stored rows keep
 // the slug masked by memory.Redact, as the scope check of a scoped sync does.
-// Each form is capped at maxSlugLen after it is computed. A bad line fails the
-// whole list; the error names the file and the line number only.
+// Each form is capped at maxSlugLen after it is computed. An isolate line goes
+// through the same steps into isolated. A bad line fails the whole list; the
+// error names the file and the line number only.
 func parseExcludeList(content, home, name string) (excludeList, error) {
 	var ex excludeList
 	for i, line := range strings.Split(content, "\n") {
@@ -71,15 +79,34 @@ func parseExcludeList(content, home, name string) (excludeList, error) {
 		if p == "" || strings.HasPrefix(p, "#") {
 			continue
 		}
-		path, err := excludePath(p, home)
+		arg, isolated := isolateArg(p)
+		if !isolated {
+			arg = p
+		}
+		path, err := excludePath(arg, home)
 		if err != nil {
 			return excludeList{}, fmt.Errorf("%s: line %d: %w", name, i+1, err)
 		}
+		dst := &ex.prefixes
+		if isolated {
+			dst = &ex.isolated
+		}
 		for _, slug := range slugForms(path) {
-			ex.prefixes = append(ex.prefixes, capSlug(slug), capSlug(memory.Redact(slug)))
+			*dst = append(*dst, capSlug(slug), capSlug(memory.Redact(slug)))
 		}
 	}
 	return ex, nil
+}
+
+// isolateArg reports whether p is an isolate marker line and returns the path
+// it names. The keyword must be followed by a space or a tab. A bare keyword is
+// not a marker, so it is read as a path and refused.
+func isolateArg(p string) (string, bool) {
+	rest, ok := strings.CutPrefix(p, isolateKeyword)
+	if !ok || rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
 }
 
 // capSlug keeps the first maxSlugLen characters of slug.
@@ -149,7 +176,18 @@ func expandHome(p, home string) string {
 
 // excludes reports whether slug is an excluded project or lies under one.
 func (ex excludeList) excludes(slug string) bool {
-	for _, p := range ex.prefixes {
+	return hasPrefixOf(ex.prefixes, slug)
+}
+
+// isolates reports whether slug lies under an isolated project and is not
+// excluded. An exclude line always wins over an isolate line.
+func (ex excludeList) isolates(slug string) bool {
+	return !ex.excludes(slug) && hasPrefixOf(ex.isolated, slug)
+}
+
+// hasPrefixOf reports whether slug starts with one of prefixes.
+func hasPrefixOf(prefixes []string, slug string) bool {
+	for _, p := range prefixes {
 		if strings.HasPrefix(slug, p) {
 			return true
 		}
