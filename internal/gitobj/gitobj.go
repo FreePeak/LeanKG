@@ -147,8 +147,10 @@ func ResolveCommit(ctx context.Context, root, rev string) (string, bool, error) 
 // outside refs/heads, a root that is not a repository top level, or GIT_DIR.
 // The caller then asks git, which decides.
 func readHeadRef(root string) (string, bool) {
-	if os.Getenv("GIT_DIR") != "" {
-		return "", false
+	for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_NAMESPACE"} {
+		if _, set := os.LookupEnv(name); set {
+			return "", false
+		}
 	}
 	gitDir := filepath.Join(root, ".git")
 	if info, err := os.Stat(gitDir); err == nil && !info.IsDir() {

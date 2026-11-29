@@ -304,3 +304,48 @@ func TestHeadCommitMatchesGitAcrossLayouts(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(root, ".git"))
 	check("GIT_DIR set", root, second)
 }
+
+// TestHeadCommitDefersToGitForLocationEnv: GIT_DIR, GIT_COMMON_DIR and
+// GIT_NAMESPACE move where git reads HEAD and its refs from, so a file read can
+// answer for another repository. With one of them set the file read must decline,
+// and HeadCommit must answer what git answers under the same environment.
+func TestHeadCommitDefersToGitForLocationEnv(t *testing.T) {
+	ctx := context.Background()
+	root, _, _ := twoCommitRepo(t)
+	other, _, _ := twoCommitRepo(t)
+
+	t.Run("GIT_COMMON_DIR", func(t *testing.T) {
+		t.Setenv("GIT_COMMON_DIR", filepath.Join(other, ".git"))
+		if _, ok := readHeadRef(root); ok {
+			t.Fatal("readHeadRef answered from the files with GIT_COMMON_DIR set; want ok=false")
+		}
+		want := gittest.Git(t, root, "rev-parse", "HEAD")
+		got, ok, err := HeadCommit(ctx, root)
+		if err != nil || !ok || got != want {
+			t.Fatalf("HeadCommit = %q, %v, %v; want git's %q, true, nil", got, ok, err, want)
+		}
+	})
+
+	t.Run("GIT_NAMESPACE", func(t *testing.T) {
+		t.Setenv("GIT_NAMESPACE", "ns")
+		if _, ok := readHeadRef(root); ok {
+			t.Fatal("readHeadRef answered from the files with GIT_NAMESPACE set; want ok=false")
+		}
+		want := gittest.Git(t, root, "rev-parse", "HEAD")
+		got, ok, err := HeadCommit(ctx, root)
+		if err != nil || !ok || got != want {
+			t.Fatalf("HeadCommit = %q, %v, %v; want git's %q, true, nil", got, ok, err, want)
+		}
+	})
+
+	t.Run("empty GIT_DIR", func(t *testing.T) {
+		// Git treats an empty GIT_DIR as set, not unset: it is not a repository.
+		t.Setenv("GIT_DIR", "")
+		if _, ok := readHeadRef(root); ok {
+			t.Fatal("readHeadRef answered from the files with an empty GIT_DIR set; want ok=false")
+		}
+		if got, ok, err := HeadCommit(ctx, root); err != nil || ok {
+			t.Fatalf("HeadCommit = %q, %v, %v; want no head and no error", got, ok, err)
+		}
+	})
+}
