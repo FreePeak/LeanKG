@@ -5,7 +5,7 @@
     "role": "admin",
     "via": "local"
   },
-  "checked": "kinds: impact, untested, tested, cochange; skipped 0 dirty file(s) with uncommitted changes; not checked: entry points, env conflicts, calls the graph does not resolve, co-change without imported git history",
+  "checked": "kinds: impact, untested, tested, cochange; skipped 0 dirty file(s) with uncommitted changes; not checked: entry points, env conflicts, calls the graph does not resolve; co-change not checked: no git history imported",
   "commit": "<SHA>",
   "findings": [
     {

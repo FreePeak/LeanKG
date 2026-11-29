@@ -8,6 +8,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/githistory"
 	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -30,6 +32,8 @@ const (
 	findingHighDependents = 10
 	// findingCoChangeMin is the co-change count a partner needs to be reported.
 	findingCoChangeMin = 3
+	// findingCoChangeMaxPerFile caps the co-change partners reported per file.
+	findingCoChangeMaxPerFile = 3
 	// findingDefaultLimit caps the findings of one answer when limit is unset.
 	findingDefaultLimit = 50
 )
@@ -204,15 +208,28 @@ func elementFindings(path string, fe findingElement) []keyedFinding {
 	return out
 }
 
-// cochangeFindings emits one low finding per co-change partner of a file that
-// has enough shared commits and is not itself in the diff. It is anchored on the
-// file's first hunk.
+// cochangeFindings emits one low finding for each of the strongest co-change
+// partners of a file: source code only, with enough shared commits, not itself
+// in the diff, at most findingCoChangeMaxPerFile of them (count descending, then
+// path ascending). It is anchored on the file's first hunk.
 func cochangeFindings(f findingFile, changed map[string]bool) []keyedFinding {
-	var out []keyedFinding
+	var partners []githistory.Partner
 	for _, p := range f.Partners {
-		if p.Count < findingCoChangeMin || changed[p.Path] {
-			continue
+		if p.Count >= findingCoChangeMin && !changed[p.Path] && isCoChangeSource(p.Path) {
+			partners = append(partners, p)
 		}
+	}
+	sort.Slice(partners, func(i, j int) bool {
+		if partners[i].Count != partners[j].Count {
+			return partners[i].Count > partners[j].Count
+		}
+		return partners[i].Path < partners[j].Path
+	})
+	if len(partners) > findingCoChangeMaxPerFile {
+		partners = partners[:findingCoChangeMaxPerFile]
+	}
+	var out []keyedFinding
+	for _, p := range partners {
 		first := f.Hunks[0]
 		out = append(out, keyedFinding{path: f.Path, line: first.Start, kind: findingKindCochange, f: Finding{
 			ID:    findingKindCochange + "-" + findingSlug(f.Path) + "-" + findingSlug(p.Path),
@@ -224,6 +241,14 @@ func cochangeFindings(f findingFile, changed map[string]bool) []keyedFinding {
 		}})
 	}
 	return out
+}
+
+// isCoChangeSource reports whether a co-change partner is source code: a file of
+// a registered language other than Markdown, outside testdata directories. Test
+// code stays eligible; JSON, YAML and other unregistered files do not.
+func isCoChangeSource(p string) bool {
+	lang, ok := langs.ExtLanguage(filepath.Ext(p))
+	return ok && lang != langs.Markdown && !strings.Contains("/"+p, "/testdata/")
 }
 
 // firstTestCaller returns the first caller whose file is test code.
@@ -314,7 +339,15 @@ func (e *Engine) queryFindings(ctx context.Context, req QueryRequest, a findings
 	if limit <= 0 {
 		limit = findingDefaultLimit
 	}
-	checked := fmt.Sprintf("kinds: impact, untested, tested, cochange; skipped %d dirty file(s) with uncommitted changes; not checked: entry points, env conflicts, calls the graph does not resolve, co-change without imported git history", skipped)
+	imported, err := githistory.Imported(ctx, e.st)
+	if err != nil {
+		return nil, err
+	}
+	cochange := "co-change not checked: no git history imported"
+	if imported {
+		cochange = "co-change checked from imported git history"
+	}
+	checked := fmt.Sprintf("kinds: impact, untested, tested, cochange; skipped %d dirty file(s) with uncommitted changes; not checked: entry points, env conflicts, calls the graph does not resolve; %s", skipped, cochange)
 	found, total := buildFindings(files, changed, limit)
 	if total > limit {
 		checked += fmt.Sprintf("; showing %d of %d findings (limit %d)", len(found), total, limit)

@@ -435,6 +435,20 @@ func (r *Registry) Codebase() string {
 	return r.codebase
 }
 
+// ExtLanguage maps a file extension to the registered language that owns it,
+// whatever the activation state. It serves callers with no activated registry
+// (a review of a diff). ok is false for an extension no profile registers.
+func ExtLanguage(ext string) (Language, bool) {
+	for _, p := range Default {
+		for _, e := range p.Exts {
+			if e == ext {
+				return p.Language, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ExtOwner maps a file extension to its ACTIVE language, honoring lazy
 // activation and header ownership. ok=false ⇒ extension not active, skip file.
 func (r *Registry) ExtOwner(ext string) (Language, bool) {

@@ -40,7 +40,7 @@ The skill's files disagree on the folder: `SKILL.md` says `.claude/storybooks/<n
 | `impact` | A changed element has transitive dependents. | `low` for 1-9 dependents, `med` for 10 or more |
 | `untested` | A changed function or method has no direct caller in a test file. Worded "assumed", because regex-tier TS/JS call edges are name matches. | `med`, or `high` at 10 or more dependents |
 | `tested` | A test file calls the changed element. | `ok` |
-| `cochange` | A file outside the diff changed together with a changed file at least 3 times. | `low` |
+| `cochange` | Top 3 source-file partners per changed file, 3 or more shared commits: a file outside the diff that changed with a changed file. | `low` |
 
 ## Output
 
@@ -73,7 +73,7 @@ Top-level keys the skill reads: `tool`, `ran`, `commit`, `checked`, `findings`. 
 - No entry-point detection. The skill's journey pages still use `callers` and `path`.
 - TS/JS extraction is thin: functions and classes only, no imports or JSX. Go and Java give the best results.
 - Env-conflict findings are not emitted.
-- `cochange` needs imported git history; `checked` says when it is absent.
+- `cochange` reports top 3 source-file partners per changed file, 3 or more shared commits, and needs imported git history; `checked` says when it is absent.
 
 ## Companion skill
 

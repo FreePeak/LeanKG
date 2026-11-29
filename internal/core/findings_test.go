@@ -182,6 +182,34 @@ func TestBuildFindingsCountsFindingsBeforeTheLimit(t *testing.T) {
 	}
 }
 
+func TestCoChangeKeepsTheTopThreeSourcePartners(t *testing.T) {
+	partners := []githistory.Partner{
+		{Path: "z.go", Count: 3},
+		{Path: "docs/prd.md", Count: 9},
+		{Path: "y.go", Count: 3},
+		{Path: "b_test.go", Count: 4},
+		{Path: "testdata/golden/status.json", Count: 7},
+		{Path: "a.go", Count: 5},
+	}
+	cochangeIDs := func(changed map[string]bool) string {
+		files := []findingFile{{Path: "core.go", Hunks: []gitobj.LineRange{{Start: 6, End: 6}}, Partners: partners}}
+		got, _ := buildFindings(files, changed, 50)
+		var ids []string
+		for _, f := range got {
+			if strings.HasPrefix(f.ID, "cochange-") {
+				ids = append(ids, f.ID)
+			}
+		}
+		return strings.Join(ids, ",")
+	}
+	if got := cochangeIDs(map[string]bool{"core.go": true}); got != "cochange-core-go-a-go,cochange-core-go-b-test-go,cochange-core-go-y-go" {
+		t.Fatalf("partners = %s, want a.go 5, b_test.go 4 and y.go 3 (docs and testdata excluded, z.go loses the path tie)", got)
+	}
+	if got := cochangeIDs(map[string]bool{"core.go": true, "a.go": true}); got != "cochange-core-go-b-test-go,cochange-core-go-y-go,cochange-core-go-z-go" {
+		t.Fatalf("partners = %s, want a partner in the diff skipped without taking a slot", got)
+	}
+}
+
 func TestBuildFindingsEmptyIsNotNil(t *testing.T) {
 	got, _ := buildFindings(nil, nil, 50)
 	if got == nil || len(got) != 0 {
@@ -189,11 +217,18 @@ func TestBuildFindingsEmptyIsNotNil(t *testing.T) {
 	}
 }
 
-// findingsRepo builds the repository the handler tests read and returns an
+// findingsRepo is seedFindingsRepo with its git history imported.
+func findingsRepo(t *testing.T) (*Engine, string, string) {
+	t.Helper()
+	return seedFindingsRepo(t, true)
+}
+
+// seedFindingsRepo builds the repository the handler tests read and returns an
 // engine over an index of its HEAD, plus the base commit (HEAD after the
 // fourth commit). core.go, other.go and lib.go change in the head commit, and
-// use.go gets an uncommitted edit after the index ran.
-func findingsRepo(t *testing.T) (*Engine, string, string) {
+// use.go gets an uncommitted edit after the index ran. importHistory decides
+// whether the git history is imported.
+func seedFindingsRepo(t *testing.T, importHistory bool) (*Engine, string, string) {
 	t.Helper()
 	gittest.SkipWithoutGit(t)
 	dir := t.TempDir()
@@ -235,8 +270,10 @@ func findingsRepo(t *testing.T) (*Engine, string, string) {
 		t.Fatal(err)
 	}
 	e := New(st, Options{ProjectDir: dir})
-	if _, err := e.Import(ctx, ImportRequest{Action: "git"}); err != nil {
-		t.Fatal(err)
+	if importHistory {
+		if _, err := e.Import(ctx, ImportRequest{Action: "git"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// An uncommitted edit to a file in the diff: findings must skip it.
 	gittest.WriteFile(t, dir, "use.go", useSrc("// reviewed\n// wip\n"))
@@ -371,6 +408,29 @@ func TestFindingsStaleIndexAnswersWithGuidance(t *testing.T) {
 	}
 	if out["commit"] != gittest.Git(t, dir, "rev-parse", "HEAD") {
 		t.Errorf("commit = %v, want the head commit even when stale", out["commit"])
+	}
+}
+
+func TestFindingsCheckedSaysWhetherHistoryWasImported(t *testing.T) {
+	const imported = "co-change checked from imported git history"
+	const notImported = "co-change not checked: no git history imported"
+
+	e, _, base := findingsRepo(t)
+	checked := findingsOf(t, e, map[string]any{"base": base}, 0)["checked"].(string)
+	if !strings.Contains(checked, imported) || strings.Contains(checked, notImported) {
+		t.Errorf("with history imported, checked = %q, want %q", checked, imported)
+	}
+
+	e, _, base = seedFindingsRepo(t, false)
+	out := findingsOf(t, e, map[string]any{"base": base}, 0)
+	checked = out["checked"].(string)
+	if !strings.Contains(checked, notImported) || strings.Contains(checked, imported) {
+		t.Errorf("without history, checked = %q, want %q", checked, notImported)
+	}
+	for _, f := range out["findings"].([]Finding) {
+		if strings.HasPrefix(f.ID, "cochange-") {
+			t.Errorf("without history no cochange finding may be emitted, got %s", f.ID)
+		}
 	}
 }
 
