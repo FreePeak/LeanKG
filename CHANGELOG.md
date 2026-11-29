@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.40.0](https://github.com/FreePeak/LeanKG/compare/v0.39.0...v0.40.0) (2026-11-29)
+
+
+### Features
+
+* **memory:** isolate sensitive projects in private per-project banks ([7b2f747](https://github.com/FreePeak/LeanKG/commit/7b2f747d5824675363557d2dfe64d0e7696db53b))
+* **memory:** isolate sensitive projects in private per-project banks ([f92ec5b](https://github.com/FreePeak/LeanKG/commit/f92ec5b3ef3cfa5072897fc36ea7eee5e317e7ce))
+
+
+### Bug Fixes
+
+* **memory:** keep the full caller directory in the hint up to 400 characters ([29403a1](https://github.com/FreePeak/LeanKG/commit/29403a1988a1a7f651d41fcf48d0937381ca76b7))
+* **memory:** keep the full caller directory in the hint up to 400 characters ([8076304](https://github.com/FreePeak/LeanKG/commit/8076304b3baf001147af283ae0e952c5dad4a32e))
+
 ## [0.39.0](https://github.com/FreePeak/LeanKG/compare/v0.38.0...v0.39.0) (2026-11-28)
 
 
