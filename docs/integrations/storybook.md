@@ -51,7 +51,7 @@ Top-level keys the skill reads: `tool`, `ran`, `commit`, `checked`, `findings`. 
   "tool": "leankg",
   "ran": "2026-11-29T10:00:00Z",
   "commit": "<sha>",
-  "checked": "kinds: impact, untested, tested, cochange; skipped 1 dirty file(s) with uncommitted changes; not checked: entry points, env conflicts, calls the graph does not resolve, co-change without imported git history",
+  "checked": "kinds: impact, untested, tested, cochange; skipped 1 dirty file(s) with uncommitted changes; not checked: entry points, env conflicts, calls the graph does not resolve; co-change checked from imported git history",
   "findings": [
     {
       "id": "untested-internal-billing-service-go-charge",
