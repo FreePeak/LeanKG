@@ -96,10 +96,12 @@ func HeadBlobs(ctx context.Context, root string) (blobs []Blob, ok bool, err err
 // root has one. ok is false when there is no commit to name: a directory
 // that is not a repository, or a repository with an unborn HEAD.
 //
-// It is deliberately one cheap git call: the status path asks for it on every
-// status request, and three subprocesses per request is a price nobody
-// notices until the fleet answers a hundred statuses a minute.
+// The id is read from the repository files when readHeadRef resolves it with
+// certainty, with no subprocess. Otherwise HeadCommit runs one git rev-parse.
 func HeadCommit(ctx context.Context, root string) (string, bool, error) {
+	if id, ok := readHeadRef(root); ok {
+		return id, true, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	out, stderr, err := runGit(ctx, root, "rev-parse", "--verify", "HEAD")
@@ -114,6 +116,135 @@ func HeadCommit(ctx context.Context, root string) (string, bool, error) {
 		return "", false, gitErr("git rev-parse HEAD failed", stderr, err)
 	}
 	return strings.TrimSpace(string(out)), true, nil
+}
+
+// ResolveCommit returns the full commit id that rev names. ok is false when rev
+// names no commit (an unknown ref, or an unborn HEAD). A git failure, such as a
+// directory that is not a repository, is an error.
+func ResolveCommit(ctx context.Context, root, rev string) (string, bool, error) {
+	if err := checkRef(rev); err != nil {
+		return "", false, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	out, stderr, err := runGit(ctx, root, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return "", false, nil
+		}
+		return "", false, gitErr("git rev-parse "+rev+" failed", stderr, err)
+	}
+	return strings.TrimSpace(string(out)), true, nil
+}
+
+// readHeadRef resolves HEAD from the repository files, so the common answer
+// costs a few small reads instead of a git subprocess. It covers a branch (a
+// loose ref or packed-refs, in a linked worktree too, where the branch lives in
+// the common dir) and a detached HEAD. ok is false for anything it does not
+// resolve with certainty: an unborn branch, reftable storage, a symbolic ref
+// outside refs/heads, a root without its own .git (a subdirectory of a
+// repository, or a directory that is not one), or GIT_DIR, GIT_COMMON_DIR or
+// GIT_NAMESPACE being set. The caller then asks git, which decides.
+func readHeadRef(root string) (string, bool) {
+	for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_NAMESPACE"} {
+		if _, set := os.LookupEnv(name); set {
+			return "", false
+		}
+	}
+	gitDir := filepath.Join(root, ".git")
+	if info, err := os.Stat(gitDir); err == nil && !info.IsDir() {
+		target, ok := PointerTarget(root, gitDir)
+		if !ok {
+			return "", false
+		}
+		gitDir = target
+	}
+	head, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return "", false
+	}
+	line := strings.TrimSpace(string(head))
+	if isObjectID(line) {
+		return line, true
+	}
+	ref, ok := strings.CutPrefix(line, "ref: ")
+	if !ok || !strings.HasPrefix(ref, "refs/heads/") {
+		return "", false
+	}
+	common := gitDir
+	if target, ok := CommonDir(gitDir); ok {
+		common = target
+	}
+	if b, err := os.ReadFile(filepath.Join(common, ref)); err == nil {
+		id := strings.TrimSpace(string(b))
+		return id, isObjectID(id)
+	}
+	return packedRef(filepath.Join(common, "packed-refs"), ref)
+}
+
+// PointerTarget reads a ".git" file ("gitdir: <path>", git's exact form, which
+// a linked worktree carries) and returns the directory it names. A relative path
+// is taken from worktree. ok is false when the file is unreadable or not a pointer.
+func PointerTarget(worktree, gitFile string) (string, bool) {
+	b, err := os.ReadFile(gitFile)
+	if err != nil {
+		return "", false
+	}
+	target, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "gitdir: ")
+	if !ok {
+		return "", false
+	}
+	return resolve(worktree, strings.TrimSpace(target)), true
+}
+
+// CommonDir returns the shared git directory that gitDir's "commondir" file
+// names. ok is false when there is no such file, as in a main repository's
+// git dir.
+func CommonDir(gitDir string) (string, bool) {
+	b, err := os.ReadFile(filepath.Join(gitDir, "commondir"))
+	if err != nil {
+		return "", false
+	}
+	return resolve(gitDir, strings.TrimSpace(string(b))), true
+}
+
+// resolve joins p onto base unless p is already absolute.
+func resolve(base, p string) string {
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
+	}
+	return filepath.Join(base, p)
+}
+
+// packedRef looks up ref in a packed-refs file ("<id> SP <ref>" lines; "#" and
+// "^" lines are comments and peeled tags).
+func packedRef(file, ref string) (string, bool) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", false
+	}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		id, name, found := strings.Cut(line, " ")
+		if found && name == ref && isObjectID(id) {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// isObjectID reports whether s is a full SHA-1 or SHA-256 object id in lower
+// hex, the form `git rev-parse` prints.
+func isObjectID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // HeadSnapshot returns the commit id HEAD points at together with THAT
@@ -224,6 +355,16 @@ const (
 	probeTimeout = 30 * time.Second
 	listTimeout  = 10 * time.Minute
 )
+
+// checkRef refuses a ref that git would read as an option. No valid ref starts
+// with a dash, and base "--output=<path>" would make `git diff` write its patch
+// to <path> and exit 0.
+func checkRef(ref string) error {
+	if strings.HasPrefix(ref, "-") {
+		return fmt.Errorf("gitobj: ref %q starts with a dash and would be read as a git option", ref)
+	}
+	return nil
+}
 
 // runGit runs git -C dir args with the read-only environment. It returns stdout
 // and stderr separately; the caller applies any deadline through ctx.

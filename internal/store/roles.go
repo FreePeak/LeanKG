@@ -46,6 +46,9 @@ type ElementReader interface {
 	// Elements enumerates every indexed element ordered by qualified_name
 	// (embed pipeline scan + parity fixtures).
 	Elements(ctx context.Context) ([]Element, error)
+	// ElementsInFile returns the elements whose file_path is path, ordered by
+	// line_start then qualified_name. A path with no elements is an empty slice.
+	ElementsInFile(ctx context.Context, path string) ([]Element, error)
 }
 
 // GraphReader reads relationship edges (graph traversal seeds; pure-Go BFS
@@ -250,6 +253,16 @@ type Identity interface {
 	OrgMembers(ctx context.Context, orgID string) ([]OrgMember, error)
 	ResourceClaim(ctx context.Context, resourceType, resourceID, ownerAccountID, orgID string) error
 	IsResourceOwner(ctx context.Context, resourceType, resourceID, accountID string) (bool, error)
+	// ResourceOrgs lists the org ids that claimed the resource (its org_id values).
+	ResourceOrgs(ctx context.Context, resourceType, resourceID string) ([]string, error)
+	// ResourceIDs lists the resources of resourceType that orgID claimed. It is
+	// the org-keyed visibility of a project: a token with an org sees only these.
+	ResourceIDs(ctx context.Context, resourceType, orgID string) ([]string, error)
+	// ClaimedResourceIDs lists each resource of resourceType that any org has
+	// claimed, once. A hosted restart reads it to route every registered project.
+	ClaimedResourceIDs(ctx context.Context, resourceType string) ([]string, error)
+	// ResourceRelease removes every claim on the resource.
+	ResourceRelease(ctx context.Context, resourceType, resourceID string) error
 }
 
 // Knowledge is the org/ops knowledge store (Rust db::mod.rs incidents /

@@ -27,6 +27,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
 	"github.com/FreePeak/LeanKG/internal/memory"
@@ -194,6 +195,21 @@ func seedActionCorpus(f *actionFixture) {
 	f.writeMemoryFile("MEMORY.md", "# Project Memory\n\n- Golden fixture corpus pins the L0-L3 ladder.\n")
 }
 
+// seedAgentRecall points HOME and CLAUDE_CONFIG_DIR at directories under the
+// fixture root (so the golden redaction covers them), seeds the central memory
+// and rebuilds the engine with the agent memory handle that serve wires.
+func seedAgentRecall(f *actionFixture) {
+	home := filepath.Join(f.root, "home")
+	config := filepath.Join(f.root, "config")
+	f.t.Setenv("HOME", home)
+	f.t.Setenv("CLAUDE_CONFIG_DIR", config)
+	seedRecallSource(f.t, home, filepath.Join(config, "projects"))
+	f.e = New(f.st, Options{
+		Memory: f.mem, Embedder: embed.Deterministic(8), ProjectDir: f.project,
+		AgentMemory: ccmemory.NewHandle(home, nil),
+	})
+}
+
 // writeMemoryFile places a file at the memory root, where the MEMORY.md
 // reads and the file-edit commands resolve it.
 func (f *actionFixture) writeMemoryFile(rel, content string) {
@@ -220,6 +236,14 @@ func seedGitRepo(f *actionFixture) {
 	f.writeProject("util.go", "package main\n\nfunc Util() {}\n")
 	gittest.Git(f.t, f.project, "add", ".")
 	gittest.Git(f.t, f.project, "commit", "-m", "second")
+}
+
+// seedGitIndexed seeds the git repository and indexes its HEAD, so findings
+// reads elements that match the commits.
+func seedGitIndexed(f *actionFixture) {
+	seedGitRepo(f)
+	_, err := f.e.Import(context.Background(), ImportRequest{Action: "repo", Path: f.project})
+	f.must(err)
 }
 
 func seedGitHistory(f *actionFixture) {
@@ -351,6 +375,8 @@ var actionCases = []actionCase{
 		run: qry(QueryRequest{Action: "memory", Query: "Golden"})},
 	{name: "query_memory_unknown_command", action: "query/memory", setup: seedActionCorpus,
 		run: qry(QueryRequest{Action: "memory", Args: map[string]any{"command": "bogus"}})},
+	{name: "query_memory_agent_recall", action: "query/memory", sub: "agent_recall", setup: seedAgentRecall,
+		run: qry(QueryRequest{Action: "memory", Query: "tabs", Args: map[string]any{"command": "agent_recall", "cwd": "/work/repo-beta"}})},
 
 	// --- query: ontology (args.cmd) -----------------------------------------
 	{name: "query_ontology_matches", action: "query/ontology", sub: "matches", setup: chain(seedActionCorpus, seedCatalog),
@@ -430,6 +456,10 @@ var actionCases = []actionCase{
 		run: qry(QueryRequest{Action: "cochange", Query: "main.go"})},
 	{name: "query_churn", action: "query/churn", setup: seedGitHistory,
 		run: qry(QueryRequest{Action: "churn"})},
+	{name: "query_findings", action: "query/findings", setup: seedGitIndexed,
+		run: qry(QueryRequest{Action: "findings", Args: map[string]any{"base": "HEAD~1"}})},
+	{name: "query_findings_missing_base", action: "query/findings", setup: seedGitRepo,
+		run: qry(QueryRequest{Action: "findings"})},
 	{name: "query_portfolio_summary", action: "query/portfolio", setup: chain(seedActionCorpus, seedPortfolioRegistry),
 		run: qry(QueryRequest{Action: "portfolio", Args: map[string]any{"cmd": "summary"}})},
 	{name: "query_portfolio_fanout", action: "query/portfolio", setup: chain(seedActionCorpus, seedPortfolioRegistry),
@@ -603,6 +633,7 @@ func TestActionGoldens(t *testing.T) {
 var (
 	actionReSeq     = regexp.MustCompile(`"seq":\s*-?\d+`)
 	actionReAt      = regexp.MustCompile(`"at":\s*-?\d+`)
+	actionReIndexed = regexp.MustCompile(`"indexed_at":\s*-?\d+`)
 	actionReBytes   = regexp.MustCompile(`"(size_bytes|free_bytes|live_bytes|wal_bytes|bloat_fraction)":\s*[0-9.e-]+`)
 	actionReSHA     = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
 	actionReRFC3339 = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})`)
@@ -624,6 +655,7 @@ func actionCanon(t *testing.T, v any, f *actionFixture) []byte {
 	s = actionReBytes.ReplaceAllString(s, `"$1":"<BYTES>"`)
 	s = actionReSeq.ReplaceAllLiteralString(s, `"seq":"<SEQ>"`)
 	s = actionReAt.ReplaceAllLiteralString(s, `"at":"<AT>"`)
+	s = actionReIndexed.ReplaceAllLiteralString(s, `"indexed_at":"<AT>"`)
 	s = actionReSHA.ReplaceAllLiteralString(s, "<SHA>")
 	s = actionReRFC3339.ReplaceAllLiteralString(s, "<TIME>")
 	s = actionReUnix.ReplaceAllString(s, `"$1":"<UNIX>"`)

@@ -67,6 +67,55 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 | FIX-WAVE-2026-10-22 | Seven defects found by measuring the live self-host's own stores, ledgers and registry — the scheduled maintenance pass that ran hourly and reclaimed nothing, the vector row that owned a whole page, the memory row with no stable identity, the telemetry ledger that was never purged, the registry that pruned itself only by hand, the heading that stored its descendants' bodies, and the store that never reconciled with the tree it indexed | 2026-10-22 | **DONE — 7 fixes, one PR each, all merged.** #564 (memory lifecycle), #565 (markdown sections), #566 (the scheduled pass does its job), #567 (the store's page size), #568 (the registry's automatic prune), #570 (the telemetry ledger), #571 (reconcile with HEAD) — each with a regression test that fails on `main` and passes on its branch. The per-defect rows live in the sections each fix inserted; this row is the wave's index |
 
 
+## central-agent-memory - Claude Code memories shared across repositories (2026-11-27, branch docs/central-agent-memory)
+
+Plan, decisions and task breakdown: [`docs/plan-central-agent-memory.md`](plan-central-agent-memory.md) (section 12). Implemented in PRs #619, #620 and #621; CAM-00 is DONE with item (a) not fully verified (see its row).
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| CAM-00 | Confirm three Claude Code facts on a real install (worktree memory directory, frontmatter keys, `SessionStart` stdout visible to the model) | **DONE** (#618) | Plan §12 (CAM-00); module `cc-source`, `cc-hook`; (a) not fully verified: no worktree session had a memory directory; ProjectKey tries the main-root slug first then the directory's own slug. (b) and (c) verified; A3 verified 2026-11-27, A2 supported, A6 open |
+| CAM-01 | Tracker rows and PRD requirement entry for the wave | **DONE** (#618) | Plan §12 (CAM-01); module all; `go test ./internal/archtest/ -count=1` |
+| CAM-02 | Export the Claude Code projects root and slug | **DONE** (#619) | Plan §12 (CAM-02); module `cc-source` |
+| CAM-03 | Move the frontmatter splitter and link extractor to a leaf package | **DONE** (#619) | Plan §12 (CAM-03); module `cc-source` |
+| CAM-04 | Parse and discover memory documents | **DONE** (#619) | Plan §12 (CAM-04); module `cc-source` |
+| CAM-05 | Project key, bank names and document ids | **DONE** (#619) | Plan §12 (CAM-05); module `cc-source` |
+| CAM-06 | Deny-list inside `memory.Redact` | **DONE** (#619) | Plan §12 (CAM-06); module `mem-scrub` |
+| CAM-07 | Batch document delete | **DONE** (#619) | Plan §12 (CAM-07); module `mem-bank-ops` |
+| CAM-08 | Injection over explicit banks with a filter and a budget | **DONE** (#619) | Plan §12 (CAM-08); module `mem-bank-ops` |
+| CAM-09 | Sync plan (pure diff) | **DONE** (#619) | Plan §12 (CAM-09); module `cc-sync` |
+| CAM-10 | Sync apply against a real memory root | **DONE** (#619) | Plan §12 (CAM-10); module `cc-sync` |
+| CAM-11 | `leankg memory sync` | **DONE** (#619) | Plan §12 (CAM-11); module `cc-sync` |
+| CAM-20 | `leankg memory migrate` (one verified, idempotent, non-destructive run) | **DONE** (#619) | Plan §12 (CAM-20); module `cc-sync` |
+| CAM-12 | Scoped recall function | **DONE** (#620) | Plan §12 (CAM-12); module `agent-recall` |
+| CAM-13 | `agent_recall` in the core dispatcher | **DONE** (#620) | Plan §12 (CAM-13); module `agent-recall` |
+| CAM-14 | MCP routing, schema text and serve wiring | **DONE** (#620) | Plan §12 (CAM-14); module `agent-recall` |
+| CAM-15 | `leankg memory recall` | **DONE** (#620) | Plan §12 (CAM-15); module `agent-recall` |
+| CAM-16 | `leankg memory hook` | **DONE** (#621) | Plan §12 (CAM-16); module `cc-hook` |
+| CAM-17 | Hook registration (`install --target claude-code --register-memory`) | **DONE** (#621) | Plan §12 (CAM-17); module `cc-hook` |
+| CAM-18 | Telemetry from the CLI paths | **DONE** (#621) | Plan §12 (CAM-18); module `cc-hook` |
+| CAM-19 | Reference documentation and full gate | **DONE** (#621) | Plan §12 (CAM-19); module all |
+
+## hosted-multi-tenant - one cell serves many orgs, each seeing only its own projects (2026-11-25, PRs #610, #611, #613, #614)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-HOST-01 | Hosted cell serves many orgs: org-bound tokens see only their org's projects; another org's project answers like an unknown one; every request names its project; routed stores read-only, home store writable; `serve --hosted` refusals | **DONE** (#610, #611) | `cmd/leankg/hosted.go:18-40` (`checkHostedFlags`, `hostedGateError`); `cmd/leankg/orgisolation_test.go` asserts: `checkIsolationMatrix` (`:182-220`) requires a project registered to another org to answer byte-identical to a nonexistent project, with no other org's name in the refusal; `TestOrgIsolationMatrixOverREST` (`:224`) and `TestOrgIsolationMatrixOverMCP` (`:249`) run that matrix; `TestRevokedOrgTokenIsRejected` (`:282`) expects 401 and `unauthorized`; `TestHostedRefusesOrgTokenWithoutProject` (`:323`) expects 400 and `LEANKG_ERROR_MISSING_PARAM` without a project; `TestProjectAdminIsolation` (`:344`) expects 403 for contributor and viewer registration, 409 for a second org claiming a project, and 404 after DELETE; `internal/errs/errs.go:146-149` |
+| FR-HOST-02 | Runtime project registration via POST/DELETE `/api/v1/projects` with ownership claims, restored at startup | **DONE** (#610, #611) | `cmd/leankg/projectadmin.go:18-41`; `cmd/leankg/main.go:620-621`; `internal/projects/projects.go:221-258` (`Restore`) |
+| FR-HOST-03 | Bounded open projects with idle eviction (`LEANKG_HOSTED_MAX_OPEN_PROJECTS`, default 64 hosted only); per-project PG pool cap (`LEANKG_PG_POOL_SIZE`, default 2) | **DONE** (#611) | `internal/projects/projects.go:84-107`; `internal/store/store_pg_pool.go:15` (`DefaultPGPoolSize = 2`) |
+| FR-HOST-04 | Secrets redacted before embedding; git credentials in the child environment only; `leankg connect --token-env` env-var Authorization header | **DONE** (#610: commits `ac475fa43c`, `a8451a4613`, `5cded47120`, `1d152f998a`, `1b62c8953b`) | `internal/embed/run.go:167`; `internal/sources/git.go:118-120,269`; `cmd/leankg/connect.go:53-59,196` |
+| FR-HOST-05 | Hosted error hygiene: no host paths in project errors; REST 401 hint names the token; REST `/health` public on hosted listeners; typed `LEANKG_ERROR_ROUTED_READ_ONLY` | **DONE** (#614) | `internal/auth/auth.go:190-194`; `cmd/leankg/helpers.go:61`; `internal/errs/errs.go:146-149` |
+| FR-HOST-06 | Release assets include SHA256SUMS | **DONE** (#613, first in v0.37.2) | `.github/workflows/release.yml:158-175` |
+
+Releases: v0.37.0 (2026-11-24), v0.37.1 (2026-11-24), v0.37.2 (2026-11-25, latest). Verified with `gh pr view` and `gh release list`.
+
+**Open items (not blocking; none is a regression):**
+
+- The embedding provider defaults to `local` (`cmd/leankg-embed/main.go:90`). A hosted deployment should set `LEANKG_EMBED_PROVIDER` explicitly (`.env.example:13`).
+- `leankg index <dir> --source` is refused only when the resolved source tree is not the store's project root. `runIndex` calls `sameIndexRoot` and returns `refusing to index ... into the store of ...` when the roots differ and the check returns no error (`cmd/leankg/helpers.go:371-372`). When the roots match, the run proceeds. The refused run leaves the project's elements in place (`cmd/leankg/indexroot_test.go:61-115`, `TestIndexSourceDoesNotSweepProject`). Hosted ingestion uses `leankg refresh --project <dir> --source <url> --ref-name <sha>` (`cmd/leankg/main.go:199`).
+- `refresh` embeds in the same run: its `Start` hook is `embedStartFromEnv()` (`cmd/leankg/refreshverb.go:42`, `cmd/leankg/helpers.go:290`).
+- `GITLAB_TOKEN` takes precedence over `GIT_TOKEN` in `sourceAuth` (`cmd/leankg/main.go:1170-1177`).
+- `session_recall` reads the top-level `query` only (`internal/core/actions.go:548-553`).
+
 ## v4.18-test-env-hermeticity — the suite's result must not depend on the operator's shell (2026-10-21, branch `fix/test-env-hermeticity`)
 
 **Why:** the embed provider is configured entirely by the `LEANKG_EMBED_*`

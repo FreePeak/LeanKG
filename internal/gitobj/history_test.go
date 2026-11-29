@@ -95,3 +95,42 @@ func TestIsAncestor(t *testing.T) {
 		t.Fatalf("unknown id should not be an ancestor: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestResolveCommitNamesAFullID(t *testing.T) {
+	root, ids := historyFixture(t)
+	ctx := context.Background()
+	got, ok, err := ResolveCommit(ctx, root, "HEAD~1")
+	if err != nil || !ok {
+		t.Fatalf("HEAD~1 should resolve: ok=%v err=%v", ok, err)
+	}
+	if got != ids[1] {
+		t.Fatalf("HEAD~1 = %s, want %s", got, ids[1])
+	}
+}
+
+func TestResolveCommitUnknownRevisionIsNotAnError(t *testing.T) {
+	root, _ := historyFixture(t)
+	got, ok, err := ResolveCommit(context.Background(), root, "no-such-ref")
+	if err != nil {
+		t.Fatalf("unknown ref is an answer, not an error: %v", err)
+	}
+	if ok || got != "" {
+		t.Fatalf("unknown ref resolved to %q (ok=%v), want nothing", got, ok)
+	}
+}
+
+// A dash-prefixed ref must be refused as an error, not read as a git option
+// and not resolved to nothing.
+func TestRefLookupsRefuseDashRef(t *testing.T) {
+	root, ids := historyFixture(t)
+	ctx := context.Background()
+	if _, _, err := ResolveCommit(ctx, root, "--output=x"); err == nil {
+		t.Fatal("ResolveCommit(--output=x) returned no error")
+	}
+	if _, err := IsAncestor(ctx, root, "--output=x"); err == nil {
+		t.Fatal("IsAncestor(--output=x) returned no error")
+	}
+	if ok, err := IsAncestor(ctx, root, ids[0]); err != nil || !ok {
+		t.Fatalf("IsAncestor(valid id) = %v, %v; want true, nil", ok, err)
+	}
+}

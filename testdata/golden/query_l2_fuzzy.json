@@ -1,4 +1,9 @@
 {
+  "access": {
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
   "freshness": "possibly_stale",
   "hits": [
     {
@@ -24,6 +29,7 @@
       "score": -9.869753979739507e-7
     }
   ],
+  "indexed_at": "<AT>",
   "limit": 10,
   "query": "beta",
   "retrieval": {

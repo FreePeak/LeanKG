@@ -222,3 +222,108 @@ func TestCompactRedactsRowIDs(t *testing.T) {
 		t.Fatalf("compaction left the raw key in the row id: %s", data)
 	}
 }
+
+// TestCompactPrefixLeavesOtherBanksAlone pins the scoped pass: CompactPrefix
+// rewrites only the banks whose name carries the prefix, so the post-sync
+// compaction never rewrites a bank the user owns. Compact (an empty prefix)
+// still rewrites every bank.
+func TestCompactPrefixLeavesOtherBanksAlone(t *testing.T) {
+	m := openTest(t)
+	ownPath := writeDuplicateBank(t, m, "cc-own")
+	foreignPath := writeDuplicateBank(t, m, "other-bank")
+	foreignBefore, err := os.ReadFile(foreignPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.CompactPrefix(context.Background(), "cc-"); err != nil {
+		t.Fatalf("CompactPrefix: %v", err)
+	}
+	if got := bankLines(t, m, "cc-own"); len(got) != 2 {
+		t.Fatalf("cc- bank holds %d rows after CompactPrefix, want 2 (duplicate collapsed): %v", len(got), got)
+	}
+	foreignAfter, err := os.ReadFile(foreignPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(foreignAfter) != string(foreignBefore) {
+		t.Fatalf("CompactPrefix rewrote a bank outside the prefix:\nbefore: %q\nafter:  %q", foreignBefore, foreignAfter)
+	}
+	if _, err := os.Stat(ownPath); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if got := bankLines(t, m, "other-bank"); len(got) != 2 {
+		t.Fatalf("Compact (no prefix) left %d rows in other-bank, want 2: %v", len(got), got)
+	}
+}
+
+// TestCompactPrefixMany pins the multi-prefix pass: CompactPrefix compacts
+// every bank matching ANY given prefix, and nothing else. The look-alike
+// banks (cci-archive, ccarchive) share a leading "cc" but not the prefix, so
+// they must stay byte-for-byte. An empty prefix list compacts nothing.
+func TestCompactPrefixMany(t *testing.T) {
+	m := openTest(t)
+	for _, bank := range []string{"cc-global", "cc-p-aaaa", "cci-p-bbbb"} {
+		writeDuplicateBank(t, m, bank)
+	}
+	untouched := map[string][]byte{}
+	for _, bank := range []string{"cci-archive", "ccarchive"} {
+		writeDuplicateBank(t, m, bank)
+		data, err := os.ReadFile(m.bankPath(bank))
+		if err != nil {
+			t.Fatal(err)
+		}
+		untouched[bank] = data
+	}
+
+	if err := m.CompactPrefix(context.Background(), "cc-", "cci-p-"); err != nil {
+		t.Fatalf("CompactPrefix: %v", err)
+	}
+	for _, bank := range []string{"cc-global", "cc-p-aaaa", "cci-p-bbbb"} {
+		if got := bankLines(t, m, bank); len(got) != 2 {
+			t.Fatalf("%s holds %d rows after CompactPrefix, want 2 (duplicate collapsed): %v", bank, len(got), got)
+		}
+	}
+	for bank, before := range untouched {
+		after, err := os.ReadFile(m.bankPath(bank))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(before) {
+			t.Fatalf("CompactPrefix rewrote %s, which matches no given prefix:\nbefore: %q\nafter:  %q", bank, before, after)
+		}
+	}
+
+	// Overlapping prefixes: "cc-p-" is inside "cc-", so cc-p-aaaa is matched
+	// by both. The pass must still compact it, and must not compact it twice.
+	if got := disjointPrefixes([]string{"cc-", "cc-p-", "cc-"}); len(got) != 1 || got[0] != "cc-" {
+		t.Fatalf("disjointPrefixes(cc-, cc-p-, cc-) = %q, want [cc-]", got)
+	}
+	if err := m.CompactPrefix(context.Background(), "cc-", "cc-p-"); err != nil {
+		t.Fatalf("CompactPrefix overlapping: %v", err)
+	}
+	if got := bankLines(t, m, "cc-p-aaaa"); len(got) != 2 {
+		t.Fatalf("cc-p-aaaa holds %d rows after overlapping CompactPrefix, want 2: %v", len(got), got)
+	}
+
+	// No prefixes: nothing is compacted, not even a bank that has duplicates.
+	writeDuplicateBank(t, m, "cc-none")
+	before, err := os.ReadFile(m.bankPath("cc-none"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CompactPrefix(context.Background()); err != nil {
+		t.Fatalf("CompactPrefix(): %v", err)
+	}
+	after, err := os.ReadFile(m.bankPath("cc-none"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("CompactPrefix() with no prefixes rewrote a bank:\nbefore: %q\nafter:  %q", before, after)
+	}
+}

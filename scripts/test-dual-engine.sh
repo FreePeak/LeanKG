@@ -42,7 +42,7 @@ if ! timeout 5 psql "$PG_URL" -At -c "select 1" >/dev/null 2>&1; then
   exit 1
 fi
 echo "== PG store tests =="
-LEANKG_TEST_PG_URL="$PG_URL" go test ./internal/store/ -run TestPG -count=1
+LEANKG_TEST_PG_URL="$PG_URL" go test ./internal/store/ -run 'TestPG|TestElementsInFile' -count=1
 
 echo "== e2e fixture =="
 go build -o "$SMOKE" ./cmd/leankg ./cmd/leankg-embed

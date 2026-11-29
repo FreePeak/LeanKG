@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
+	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/doctor"
@@ -123,6 +124,7 @@ var verbs = map[string]verbFunc{
 	"summarize":          cmdSummarize,
 	"register-project":   cmdRegisterProject,
 	"projects":           cmdProjects,
+	"memory":             cmdMemory,
 	"help":               showUsage,
 	"-h":                 showUsage,
 	"--help":             showUsage,
@@ -163,14 +165,14 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `leankg — LeanKG Go engine
+	fmt.Fprintf(os.Stderr, `leankg — LeanKG Go engine
 
 Usage:
   leankg query <text> [--kind name|impact] [--depth N] [--compress]
   leankg query <text> --action <a> [--to QN] [--lang L] [--pattern P] [--cmd C]
                  [--command workspace|document] [--path FILE] [--mode M]
                  [--lines SPEC] [--fresh] [--limit N] [--depth N]
-                 [--service NAME] [--env E]
+                 [--service NAME] [--env E] [--base REF] [--head REF]
   leankg run [--compress] -- <command> [args...]
   leankg detect-clusters [--path DIR] [--min-hub-edges N]
   leankg report [--project DIR] [--project-name NAME] [--out FILE]
@@ -200,6 +202,7 @@ Usage:
   leankg register <name> | unregister <name> | list | status-repo <name>
   leankg register-project <dir> [--name N] [--project DIR] [--engine sqlite|postgres]
   leankg projects [--json] [--forget DIR] [--project DIR] [--engine sqlite|postgres]
+  %s
   leankg obsidian <init|push|pull|watch|status> [--project DIR] [--vault PATH] [--debounce-ms N]
   leankg export [--output FILE] [--format json|dot|mermaid] [--markdown] [--out FILE]
                 [--file F] [--depth N] [--path P] [--community C] [--max-nodes N]
@@ -232,8 +235,9 @@ Usage:
 
 --action vocabulary: path|callers|callees|context|explain|pattern|lsp|compress|read|
 search|exact|fuzzy|semantic|element|impact|languages|prd|incidents|env_conflicts|
-service_context|portfolio (portfolio = #376 fleet read via the registry;
-queried through the same core wiring the MCP transports use).
+service_context|portfolio|findings (portfolio = #376 fleet read via the registry;
+queried through the same core wiring the MCP transports use; findings = review
+points for --base..--head, which needs an index built from the head commit).
 Time filters (audit --since/--until): RFC3339 | epoch seconds | 90s|30m|24h|7d.
 
 Defaults: --http 127.0.0.1:9699 (MCP streamable HTTP, loopback) when neither
@@ -243,7 +247,7 @@ token is configured (leankg auth token create, or LEANKG_TOKEN_ADMIN);
 --ui is the one deliberately public listener.
 LEANKG_PROJECT_DIRS (comma-separated) registers extra projects; REST/MCP
 requests select one with ?project= (dir path or name).
-`)
+`, memoryUsageText("  "))
 }
 
 // newScopedMCPServer builds the MCP server for a surface that already serves
@@ -270,6 +274,27 @@ func newScopedMCPServer(engine *core.Engine, router *projects.Router) *leankgmcp
 	srv.SetProjectRouter(router)
 	srv.SetProjectScoped(true)
 	return srv
+}
+
+// installServeDenyList loads <central root>/scrub.txt for serve. A hosted serve
+// loads nothing: its central root is the operator's personal memory and it
+// answers every token holder, so the operator's patterns would mask tenant
+// writes. A missing file installs nothing and logs nothing. A file that does not
+// load installs no list and logs one line; the error names the file and the
+// reason, never a pattern or the home path (ccmemory.InstallDenyList). serve runs
+// on either way.
+func installServeDenyList(hosted bool, logf func(string, ...any)) {
+	if hosted {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		logf("deny-list not loaded, serving without it: resolve home: %v", err)
+		return
+	}
+	if err := ccmemory.InstallDenyList(memory.GlobalRoot(home)); err != nil {
+		logf("deny-list not loaded, serving without it: %v", err)
+	}
 }
 
 // cmdServe labels serve's error for main. serve returns its error rather than
@@ -302,6 +327,20 @@ func serveGateOn(ctx context.Context, dir, engine, dbPath string) bool {
 	return gateOn
 }
 
+// centralMemoryWired reports whether serve hands agent_recall the central
+// memory. With the gate on every caller authenticates, so it is wired. With the
+// gate off every caller is Admin, so it is wired only while no listener binds
+// beyond loopback: a public listener would let anyone on the network read every
+// repository's memory. binds lists the listeners that start.
+func centralMemoryWired(gateOn bool, binds []string) bool {
+	for _, addr := range binds {
+		if servebind.Exposed(addr, gateOn) {
+			return false
+		}
+	}
+	return true
+}
+
 // uiFileGate refuses GET /api/file on a --ui listener bound beyond loopback
 // while no token gates it: with the gate off every caller resolves to Admin,
 // so the file reader would serve any file under the project root to the LAN.
@@ -320,6 +359,78 @@ func uiFileGate(st auth.Store, addr string, next http.Handler) http.Handler {
 	})
 }
 
+// rpcHandler is the ConnectRPC listener's handler: the service behind the
+// bearer gate. The service has no project selector and serves the default
+// project, so the caller's grant is checked against that project.
+func rpcHandler(st auth.Store, router *projects.Router, engine *core.Engine, rec telemetry.Recorder) http.Handler {
+	mux := http.NewServeMux()
+	// The descriptor types `args` as map<string,string>, so a typed action
+	// argument cannot be carried on this wire. The codec refuses by naming
+	// its own internal `value` field, which the caller never sent; this
+	// translates the refusal to name their value and this wire's limit.
+	rpc.Mount(mux, engine, rec)
+	// Liveness for the same reason the MCP, REST and UI mounts carry one:
+	// FR-SELF-01 asks for /health on every listener, and a ConnectRPC
+	// mux answers 404 for everything but the service route, so an
+	// orchestrator probe against this address saw a dead server that was
+	// in fact serving. Same envelope as the other listeners. It sits outside
+	// the default-project grant (a probe is not a project read) but inside the
+	// auth gate, so it still needs a token when the gate is on.
+	top := http.NewServeMux()
+	top.Handle("GET /health", auth.Require(auth.Viewer, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})))
+	// The catch-all declares no floor of its own: the RPC mux's procedures
+	// declare their roles (internal/rpc/capture.go), behind defaultProjectGate.
+	top.Handle("/", auth.Public(defaultProjectGate(router, st, mux)))
+	return auth.MiddlewareWithStore(st, top)
+}
+
+// dashboardHandler is the dashboard listener's handler. One address, two
+// surfaces: /api/ wins, the SPA fallback serves everything else (web.Handler
+// returns JSON 404 for unknown api/* paths). The API handler routes ?project=
+// like the REST and MCP mounts, so the dashboard follows the selected project.
+// The dashboard's project switcher is real only when this listener serves
+// several projects: hand the handler the router's Authorize, which bounds the
+// answer to the registered set and to the caller's grant (unknown selectors
+// still refuse). Authorize never opens a store or starts language servers, so
+// asking the UI about a path has no side effect.
+func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory) http.Handler {
+	switcher := func(ctx context.Context, path string) (string, error) {
+		if router == nil {
+			return "", errors.New("no project registry")
+		}
+		return router.Authorize(ctx, path)
+	}
+	dash := routeByProject(router, st, nil,
+		web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),
+		func(p *projects.Project) http.Handler {
+			return web.APIHandler(p.Engine, p.Memory, web.WithProjectDir(p.Dir), web.WithProjectSwitcher(switcher))
+		})
+	uiMux := http.NewServeMux()
+	// Liveness for container/orchestrator probes on this listener: the
+	// SPA fallback would answer 200 for /health anyway, but with HTML,
+	// which makes a health check that cannot tell a serving dashboard from
+	// a broken one. Same envelope as rest.Handler's /health.
+	uiMux.Handle("GET /health", auth.Public(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})))
+	// D1: /api/file serves any file under the project root. It needs the
+	// bearer token (Viewer minimum) whenever the gate is on. With the gate off
+	// it is served only on a loopback --ui bind; any other bind refuses it
+	// (uiFileGate), because the middleware resolves every caller to Admin when
+	// no token exists. The Render demo therefore needs a token for the viewer.
+	uiMux.Handle("GET /api/file", auth.Public(uiFileGate(st, addr, auth.MiddlewareWithStore(st, auth.Require(auth.Viewer, dash)))))
+	// The data routes are gated like REST: the gate resolves the caller (401 on
+	// no or unknown token while it is on) and the grant rides the request
+	// context into the router. The static shell below stays public.
+	uiMux.Handle("/api/", auth.Public(auth.MiddlewareWithStore(st, dash)))
+	uiMux.Handle("/", auth.Public(web.Handler()))
+	return uiMux
+}
+
 func serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	project := fs.String("project", "", "project directory (default cwd)")
@@ -335,6 +446,7 @@ func serve(ctx context.Context, args []string) error {
 	uiAddr := fs.String("ui", "", "dashboard address serving the embedded ui-v2 build (e.g. 127.0.0.1:8081; deliberately public — its API is unauthenticated)")
 	hindsightCompat := fs.Bool("hindsight-compat", false, "on the REST listener, mount the Hindsight-wire compat aliases (/v1/default/banks/...) that omp's memory.backend=hindsight speaks; requires --memory")
 	memoryGlobal := fs.Bool("memory-global", false, "keep the memory layer in ~/.leankg/memory instead of <project>/.leankg/memory (shared/portfolio memory root; requires --memory)")
+	hosted := fs.Bool("hosted", false, "serve a hosted control plane: every call names its project, routed project stores are read-only, the portfolio fan-out and the maintenance fleet are off, and POST/DELETE /api/v1/projects register projects (needs --rest and a token source; refuses --read-only, --memory-global, --ui, --rpc, --stdio)")
 	if err := cliexit.Parse(fs, args); err != nil {
 		return err
 	}
@@ -359,6 +471,12 @@ func serve(ctx context.Context, args []string) error {
 	}
 	if *stdio && (*httpAddr != "" || *restAddr != "" || *rpcAddr != "" || *uiAddr != "") {
 		return errors.New("--stdio is exclusive of --http/--rest/--rpc/--ui")
+	}
+	if err := checkHostedFlags(*hosted, hostedOpts{
+		readOnly: *readOnly, memoryGlobal: *memoryGlobal, stdio: *stdio,
+		rest: *restAddr, rpc: *rpcAddr, ui: *uiAddr,
+	}); err != nil {
+		return err
 	}
 	for _, l := range binds {
 		if err := servebind.Check(l.kind, l.addr, servebind.Options{GateOn: true}); err != nil {
@@ -399,6 +517,9 @@ func serve(ctx context.Context, args []string) error {
 	// by design (the Render demo serves --read-only --ui :${PORT}), so it keeps
 	// its own warning.
 	gateOn := serveGateOn(ctx, dir, eng, *dbFlag)
+	if *hosted && !gateOn {
+		return hostedGateError()
+	}
 	for _, l := range binds {
 		if err := servebind.Check(l.kind, l.addr, servebind.Options{GateOn: gateOn}); err != nil {
 			return err
@@ -447,6 +568,11 @@ afterSidecars:
 
 	memory.SetRecorder(rec)
 	session.SetRecorder(rec)
+
+	// The deny-list masks every memory write of this process, so it is loaded
+	// before any memory opens. It is read once here: restart serve after
+	// editing scrub.txt. A hosted serve loads none (installServeDenyList).
+	installServeDenyList(*hosted, log.Printf)
 
 	var mem *memory.Memory
 	if *withMemory {
@@ -512,7 +638,37 @@ afterSidecars:
 		sort.Strings(summary)
 		log.Printf("languages active: %s", strings.Join(summary, "; "))
 	}
-	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg})
+	// agent_recall reads the central memory banks through a lazy handle: it
+	// opens only once `leankg memory sync` has built the index, so serve never
+	// creates the central tree. --memory-global hands over its own handle.
+	// Hosted serving wires none: the central root is the operator's personal
+	// Claude Code memory, and a hosted server answers every token holder.
+	// It is also withheld when a listener is public and no token gates it: the
+	// central memory spans every repository, so anyone on the network could read
+	// it (centralMemoryWired). stdio starts no listener, so it is always wired.
+	var agentMem *ccmemory.Handle
+	if !*hosted {
+		binds := []string{addr, *restAddr, *rpcAddr, *uiAddr}
+		if *stdio {
+			binds = nil
+		}
+		if !centralMemoryWired(gateOn, binds) {
+			log.Printf("agent_recall: central memory not served: no auth token is configured and a listener binds beyond loopback, so every caller would be Admin; bind 127.0.0.1 or configure a token to serve it")
+		} else {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return fmt.Errorf("agent memory: resolve home: %w", err)
+			}
+			var global *memory.Memory
+			if *memoryGlobal {
+				global = mem
+			}
+			agentMem = ccmemory.NewHandle(home, global)
+			log.Printf("leankg central memory root %s", memory.GlobalRoot(home))
+			defer agentMem.Close()
+		}
+	}
+	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg, Hosted: *hosted, AgentMemory: agentMem})
 	defer engine.Close()
 
 	// Multi-project serving (LEANKG_PROJECT_DIRS): register the extra
@@ -527,12 +683,19 @@ afterSidecars:
 		PGURL:      projectcfg.PGURL(dir),
 		Memory:     *withMemory,
 		Embedder:   embedder,
+		Hosted:     *hosted,
 		Logf:       log.Printf,
 	})
 	router.SeedDefault(&projects.Project{
 		Dir: dir, Name: filepath.Base(dir), Store: st, Engine: engine, Memory: mem,
 	})
 	defer router.Close()
+	if *hosted {
+		// The claims in the home store are the registrations that survive a restart.
+		if err := restoreClaimedProjects(ctx, st, router); err != nil {
+			return err
+		}
+	}
 	if extra := router.List(); len(extra) > 1 {
 		log.Printf("projects registered: %s", strings.Join(extra, ", "))
 	}
@@ -561,7 +724,9 @@ afterSidecars:
 	//
 	// Skipped under --read-only (a reader takes no lock it may need to
 	// rewrite) and disabled by LEANKG_VACUUM_INTERVAL_HOURS=0.
-	if mode == store.RW {
+	if *hosted {
+		log.Printf("hosted mode: the maintenance fleet and the registry sweep are off; index projects with a worker")
+	} else if mode == store.RW {
 		interval := maintain.IntervalFromEnv(os.Getenv)
 		var keepModelIDs []string
 		if embedder != nil {
@@ -620,13 +785,13 @@ afterSidecars:
 	// already in use is reported before any of them starts serving.
 	var eps []endpoint
 	if addr != "" {
-		mcpSrv := leankgmcp.New(engine, leankgmcp.WithProjectRequired(router.MultiProject()))
+		mcpSrv := leankgmcp.New(engine, leankgmcp.WithProjectRequired(router.MultiProject() || router.Hosted()))
 		mcpSrv.SetProjectRouter(router)
 		mcpSrv.SetAuthStore(st)
 		mcpSrv.SetRecorder(rec) // plan v4.15 DS-04/DS-05: HTTP capture and headers
 		registerMCPSink(mcpSrv)
 		h := httpMux(mcpSrv.HTTPHandler())
-		h = routeByProject(router, h, func(p *projects.Project) http.Handler {
+		h = routeByProject(router, st, resolveCaller(st), h, func(p *projects.Project) http.Handler {
 			pSrv := newScopedMCPServer(p.Engine, router)
 			pSrv.SetAuthStore(st)
 			pSrv.SetRecorder(rec)
@@ -649,7 +814,7 @@ afterSidecars:
 		}
 		// Routing sits INSIDE the auth boundary: token gating applies
 		// before a selector is resolved or its name echoed back.
-		h := routeByProject(router, rest.Handler(engine, mem, restOpts...), func(p *projects.Project) http.Handler {
+		h := routeByProject(router, st, nil, rest.Handler(engine, mem, restOpts...), func(p *projects.Project) http.Handler {
 			return rest.Handler(p.Engine, p.Memory, restOpts...)
 		})
 		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
@@ -663,73 +828,18 @@ afterSidecars:
 		// bootstrap (the handlers enforce their own caller/account checks), and
 		// Rust registered them outside the auth middleware for the same reason.
 		// Everything else sits behind the bearer gate.
-		root := http.NewServeMux()
-		root.Handle("/api/v1/auth/", auth.Public(auth.Routes(st)))
-		root.Handle("/", auth.Public(auth.MiddlewareWithStore(st, h)))
+		root := restRoot(st, *hosted, projectAdminRoute(st, router, portfolioreg.Options{
+			Engine: eng, PGURL: projectcfg.PGURL(dir),
+		}), h)
 		log.Printf("leankg serve (REST) on %s", *restAddr)
 		eps = append(eps, endpoint{addr: *restAddr, h: root})
 	}
 	if *rpcAddr != "" {
-		mux := http.NewServeMux()
-		// Liveness for the same reason the MCP, REST and UI mounts carry one:
-		// FR-SELF-01 asks for /health on every listener, and a ConnectRPC
-		// mux answers 404 for everything but the service route, so an
-		// orchestrator probe against this address saw a dead server that was
-		// in fact serving. Same envelope as the other listeners.
-		mux.Handle("GET /health", auth.Public(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		})))
-		// The descriptor types `args` as map<string,string>, so a typed action
-		// argument cannot be carried on this wire. The codec refuses by naming
-		// its own internal `value` field, which the caller never sent; this
-		// translates the refusal to name their value and this wire's limit.
-		rpc.Mount(mux, engine, rec)
 		log.Printf("leankg serve (ConnectRPC: gRPC+gRPC-Web+JSON) on %s", *rpcAddr)
-		eps = append(eps, endpoint{addr: *rpcAddr, h: auth.MiddlewareWithStore(st, mux)})
+		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec)})
 	}
 	if *uiAddr != "" {
-		// One address, two surfaces: /api/ wins, the SPA fallback serves
-		// everything else (web.Handler returns JSON 404 for unknown
-		// api/* paths). The API handler routes ?project= like the REST
-		// and MCP mounts, so the dashboard follows the selected project.
-		// The dashboard's project switcher is real only when this listener
-		// serves several projects: hand the handler a resolver bounded to the
-		// registered set (unknown selectors still refuse).
-		// Resolve, never Open: the switch endpoint must not migrate a store or
-		// start language servers just because the UI asked about a path.
-		switcher := func(path string) (string, bool) {
-			if router == nil {
-				return "", false
-			}
-			dir, err := router.Resolve(path)
-			if err != nil {
-				return "", false
-			}
-			return dir, true
-		}
-		dash := routeByProject(router,
-			web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),
-			func(p *projects.Project) http.Handler {
-				return web.APIHandler(p.Engine, p.Memory, web.WithProjectDir(p.Dir), web.WithProjectSwitcher(switcher))
-			})
-		uiMux := http.NewServeMux()
-		// Liveness for container/orchestrator probes on this listener: the
-		// SPA fallback would answer 200 for /health anyway, but with HTML,
-		// which makes a health check that cannot tell a serving dashboard from
-		// a broken one. Same envelope as rest.Handler's /health.
-		uiMux.Handle("GET /health", auth.Public(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		})))
-		// D1: /api/file serves any file under the project root. It needs the
-		// bearer token (Viewer minimum) whenever the gate is on. With the gate off
-		// it is served only on a loopback --ui bind; any other bind refuses it
-		// (uiFileGate), because the middleware resolves every caller to Admin when
-		// no token exists. The Render demo therefore needs a token for the viewer.
-		uiMux.Handle("GET /api/file", auth.Public(uiFileGate(st, *uiAddr, auth.MiddlewareWithStore(st, auth.Require(auth.Viewer, dash)))))
-		uiMux.Handle("/api/", auth.Public(dash))
-		uiMux.Handle("/", auth.Public(web.Handler()))
+		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem)
 		log.Printf("leankg serve (UI) on %s", *uiAddr)
 		// The UI listener is deliberately NOT gated by the exposure rule: the
 		// dashboard is public by design (the Render demo serves

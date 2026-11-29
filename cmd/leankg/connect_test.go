@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -286,7 +287,7 @@ func TestWriteClientHTTPShapes(t *testing.T) {
 // argument (roots/list was dropped 2026-11-18). A hardcoded
 // absolute path is a stale machine moment waiting to happen — measured
 // 2026-10-11 on this machine: three configs carrying
-// `?project=/workspace-freepeak` (a Docker mount that exists nowhere on the
+// `?project=/workspace-other` (a Docker mount that exists nowhere on the
 // host) made every initialize fail with `unknown project`, so the clients
 // that read them dropped leankg from their tool list entirely.
 func TestWriteClientHTTPURLHasNoQuery(t *testing.T) {
@@ -521,6 +522,7 @@ func TestWriteClientConfigValidation(t *testing.T) {
 // TestRegisterCWDCreatesHook pins the fresh-settings.json shape.
 func TestRegisterCWDCreatesHook(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
 	if err := RegisterCWD(home, ClientClaudeCode, testExe); err != nil {
 		t.Fatal(err)
 	}
@@ -546,6 +548,7 @@ func TestRegisterCWDCreatesHook(t *testing.T) {
 // hook events survive; our hook is appended to SessionStart.
 func TestRegisterCWDMergesExistingHooks(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
 	path := filepath.Join(home, ".claude", "settings.json")
 	writeSeed(t, path, `{"model":"opus","hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"echo hi"}]}],"Stop":[{"hooks":[]}]}}`)
 	if err := RegisterCWD(home, ClientClaudeCode, ""); err != nil {
@@ -569,6 +572,7 @@ func TestRegisterCWDMergesExistingHooks(t *testing.T) {
 // no-op.
 func TestRegisterCWDIdempotent(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
 	path := filepath.Join(home, ".claude", "settings.json")
 	if err := RegisterCWD(home, ClientClaudeCode, ""); err != nil {
 		t.Fatal(err)
@@ -594,6 +598,7 @@ func TestRegisterCWDIdempotent(t *testing.T) {
 // the current entry; unrelated entries keep their position and content.
 func TestRegisterCWDReplacesLegacyGeneratedEntry(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
 	path := filepath.Join(home, ".claude", "settings.json")
 	writeSeed(t, path, `{"hooks":{"SessionStart":[`+
 		`{"matcher":"startup","hooks":[{"type":"command","command":"echo hi"}]},`+
@@ -617,6 +622,7 @@ func TestRegisterCWDReplacesLegacyGeneratedEntry(t *testing.T) {
 // run twice, so the legacy entry goes and the current one stays the only copy.
 func TestRegisterCWDRemovesLegacyWhenCurrentPresent(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
 	path := filepath.Join(home, ".claude", "settings.json")
 	writeSeed(t, path, `{"hooks":{"SessionStart":[`+
 		`{"matcher":"startup","hooks":[{"type":"command","command":"echo hi"}]},`+
@@ -641,6 +647,7 @@ func TestRegisterCWDRemovesLegacyWhenCurrentPresent(t *testing.T) {
 // the generated entry is appended after it.
 func TestRegisterCWDKeepsCustomizedEntry(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
 	path := filepath.Join(home, ".claude", "settings.json")
 	customised := `{"matcher":"*","hooks":[{"type":"command","command":"\"$HOME/.claude/hooks/freepeak-only\" env X=1 /path/leankg index --hook \"$CLAUDE_PROJECT_DIR\""}]}`
 	writeSeed(t, path, `{"hooks":{"SessionStart":[`+customised+`]}}`)
@@ -666,6 +673,7 @@ func TestRegisterCWDKeepsCustomizedEntry(t *testing.T) {
 // stays in place and the generated entry follows it.
 func TestRegisterCWDKeepsForeignHooksOfGeneratedEntry(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
 	path := filepath.Join(home, ".claude", "settings.json")
 	writeSeed(t, path, `{"hooks":{"SessionStart":[{"matcher":"*","hooks":[`+
 		`{"type":"command","command":"/old/bin/leankg index \"$CLAUDE_PROJECT_DIR\""},`+
@@ -726,5 +734,544 @@ func TestWriteClientCodexEmptyExeFallsBack(t *testing.T) {
 	want := "[mcp_servers.leankg]\ncommand = [\"leankg\", \"serve\", \"--stdio\", \"--memory\"]\n"
 	if got != want {
 		t.Fatalf("codex section:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// TestRegisterMemoryCreatesHook pins the fresh-settings.json shape: the three
+// memory hook events (see memoryHookEvents).
+func TestRegisterMemoryCreatesHook(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	got := readJSON(t, filepath.Join(home, ".claude", "settings.json"))
+	want := map[string]any{"hooks": memoryHookEvents(testExe)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %#v\nwant %#v", got, want)
+	}
+}
+
+// TestRegisterMemoryPreservesSettingsAndIndexHook: unrelated keys, other hook
+// events, and the index hook already present all survive; the memory entry is
+// appended beside the index entry.
+func TestRegisterMemoryPreservesSettingsAndIndexHook(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeed(t, path, `{"model":"opus","hooks":{"Stop":[{"hooks":[]}]}}`)
+	if err := RegisterCWD(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	got := readJSON(t, path)
+	if got["model"] != "opus" {
+		t.Fatalf("model setting lost: %#v", got)
+	}
+	hooks := got["hooks"].(map[string]any)
+	if _, ok := hooks["Stop"]; !ok {
+		t.Fatalf("Stop hooks lost: %#v", hooks)
+	}
+	ss := hooks["SessionStart"].([]any)
+	if len(ss) != 2 {
+		t.Fatalf("SessionStart entries = %d, want 2 (index + memory): %#v", len(ss), ss)
+	}
+	index := ss[0].(map[string]any)
+	if index["matcher"] != "startup|resume" {
+		t.Fatalf("index entry changed: %#v", index)
+	}
+	memory := ss[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if memory["command"] != testExe+" memory hook" {
+		t.Fatalf("memory command = %v", memory["command"])
+	}
+}
+
+// TestRegisterMemoryIdempotent: a second run leaves the file byte-identical.
+func TestRegisterMemoryIdempotent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
+	path := filepath.Join(home, ".claude", "settings.json")
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("second run changed bytes\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+}
+
+// TestRegisterMemoryKeepsForeignSessionStartEntries: a SessionStart entry
+// with a matcher and a foreign command is left as it is.
+func TestRegisterMemoryKeepsForeignSessionStartEntries(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeed(t, path, `{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[{"type":"command","command":"echo hi"}]}]}}`)
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	ss := readJSON(t, path)["hooks"].(map[string]any)["SessionStart"].([]any)
+	if len(ss) != 2 {
+		t.Fatalf("SessionStart entries = %d, want 2: %#v", len(ss), ss)
+	}
+	foreign := ss[0].(map[string]any)
+	if foreign["matcher"] != "startup" {
+		t.Fatalf("foreign entry changed: %#v", foreign)
+	}
+}
+
+// TestRegisterMemoryReplacesStaleBinaryPath: an earlier memory entry under a
+// different binary path is recognised by its ` memory hook` suffix and
+// replaced in place, so exactly one memory entry remains.
+func TestRegisterMemoryReplacesStaleBinaryPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // settings live under home, whatever the caller exports
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeed(t, path, `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/old/leankg memory hook","timeout":10}]}]}}`)
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	ss := readJSON(t, path)["hooks"].(map[string]any)["SessionStart"].([]any)
+	if len(ss) != 1 {
+		t.Fatalf("SessionStart entries = %d, want 1: %#v", len(ss), ss)
+	}
+	hook := ss[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if hook["command"] != testExe+" memory hook" {
+		t.Fatalf("command = %v, want %s", hook["command"], testExe+" memory hook")
+	}
+}
+
+// spacedExe is an executable path with a space in its directory name.
+const spacedExe = "/opt/my tools/leankg"
+
+// TestRegisterMemoryQuotesExecutablePathWithSpace: the hook command is run by a
+// shell, so a path with a space is written as one quoted word.
+func TestRegisterMemoryQuotesExecutablePathWithSpace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if err := RegisterMemory(home, ClientClaudeCode, spacedExe); err != nil {
+		t.Fatal(err)
+	}
+	got := readJSON(t, filepath.Join(home, ".claude", "settings.json"))
+	want := map[string]any{"hooks": memoryHookEvents(`'/opt/my tools/leankg'`)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %#v\nwant %#v", got, want)
+	}
+}
+
+// TestUnregisterMemoryRemovesQuotedExecutablePathWithSpace: the quoted entry
+// register writes is removed again, and the file is left as it was.
+func TestUnregisterMemoryRemovesQuotedExecutablePathWithSpace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeed(t, path, `{"model": "PLACEHOLDER_MODEL"}`)
+	before := readJSON(t, path)
+	if err := RegisterMemory(home, ClientClaudeCode, spacedExe); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnregisterMemory(home, ClientClaudeCode, spacedExe); err != nil {
+		t.Fatal(err)
+	}
+	if after := readJSON(t, path); !reflect.DeepEqual(after, before) {
+		t.Fatalf("after unregister = %#v\nwant %#v", after, before)
+	}
+}
+
+// TestRegisterMemoryReplacesLegacyUnquotedEntryWithSpace: an entry an earlier
+// release wrote, unquoted, for the same executable is replaced, not duplicated.
+func TestRegisterMemoryReplacesLegacyUnquotedEntryWithSpace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeedJSON(t, path, map[string]any{"hooks": memoryHookEvents(spacedExe)})
+	if err := RegisterMemory(home, ClientClaudeCode, spacedExe); err != nil {
+		t.Fatal(err)
+	}
+	got := readJSON(t, path)
+	if want := memoryHookEvents(`'/opt/my tools/leankg'`); !reflect.DeepEqual(got["hooks"], want) {
+		t.Fatalf("hooks = %#v\nwant %#v", got["hooks"], want)
+	}
+}
+
+// TestUnregisterMemoryRemovesLegacyUnquotedEntryWithSpace: entries an earlier
+// release registered are still removed.
+func TestUnregisterMemoryRemovesLegacyUnquotedEntryWithSpace(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeedJSON(t, path, map[string]any{"hooks": memoryHookEvents(spacedExe)})
+	if err := UnregisterMemory(home, ClientClaudeCode, spacedExe); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJSON(t, path); len(got) != 0 {
+		t.Fatalf("after unregister = %#v, want no hooks left", got)
+	}
+}
+
+// TestRegisterMemoryReplacesStaleQuotedBinaryPath: a quoted leankg entry for an
+// old path with a space is a generated entry and is replaced.
+func TestRegisterMemoryReplacesStaleQuotedBinaryPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeedJSON(t, path, map[string]any{"hooks": memoryHookEvents(`'/old dir/leankg'`)})
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	if got := readJSON(t, path); !reflect.DeepEqual(got, map[string]any{"hooks": memoryHookEvents(testExe)}) {
+		t.Fatalf("settings = %#v, want only the current entries", got)
+	}
+}
+
+// TestRegisterMemoryUnsupportedClient: only claude-code has a hook mechanism.
+func TestRegisterMemoryUnsupportedClient(t *testing.T) {
+	for _, c := range []string{ClientCursor, ClientCodex, ClientGemini, ClientOpencode, ClientOmp} {
+		if err := RegisterMemory(t.TempDir(), c, ""); !errors.Is(err, ErrUnsupportedClient) {
+			t.Fatalf("%s: err = %v, want ErrUnsupportedClient", c, err)
+		}
+	}
+}
+
+// TestRegisterHooksHonorClaudeConfigDir: Claude Code reads its settings from
+// $CLAUDE_CONFIG_DIR, so both hooks land in that directory and not under
+// <home>/.claude, where Claude Code would never look.
+func TestRegisterHooksHonorClaudeConfigDir(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(t.TempDir(), "claude-config")
+	t.Setenv("CLAUDE_CONFIG_DIR", cfg)
+	if err := RegisterCWD(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	ss := readJSON(t, filepath.Join(cfg, "settings.json"))["hooks"].(map[string]any)["SessionStart"].([]any)
+	if len(ss) != 2 {
+		t.Fatalf("SessionStart entries under CLAUDE_CONFIG_DIR = %d, want 2 (index + memory): %#v", len(ss), ss)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); !os.IsNotExist(err) {
+		t.Errorf("settings were written under <home>/.claude (stat err = %v)", err)
+	}
+}
+
+// TestRegisterMemoryKeepsForeignToolWithMemoryHookSuffix: a user's own tool that
+// ends in " memory hook" is not a leankg hook. It survives the add, and it also
+// survives the replacement of a stale leankg entry beside it.
+func TestRegisterMemoryKeepsForeignToolWithMemoryHookSuffix(t *testing.T) {
+	cases := map[string]string{
+		"add": `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/opt/acme/tool memory hook"}]}]}}`,
+		"stale replacement": `{"hooks":{"SessionStart":[` +
+			`{"hooks":[{"type":"command","command":"/opt/acme/tool memory hook"}]},` +
+			`{"hooks":[{"type":"command","command":"/old/leankg memory hook","timeout":10}]}]}}`,
+	}
+	for name, seed := range cases {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			path := filepath.Join(home, ".claude", "settings.json")
+			writeSeed(t, path, seed)
+			if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+				t.Fatal(err)
+			}
+			ss := readJSON(t, path)["hooks"].(map[string]any)["SessionStart"].([]any)
+			foreign := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "/opt/acme/tool memory hook"}}}
+			if len(ss) != 2 || !reflect.DeepEqual(ss[0], foreign) {
+				t.Fatalf("foreign tool not kept first: %#v", ss)
+			}
+			ours := ss[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+			if ours["command"] != testExe+" memory hook" {
+				t.Fatalf("leankg memory command = %v", ours["command"])
+			}
+		})
+	}
+}
+
+// TestRegisterCWDKeepsForeignToolWithIndexHookSuffix: the same rule for the index
+// hook. A foreign ` index --hook "$CLAUDE_PROJECT_DIR"` command is not replaced.
+func TestRegisterCWDKeepsForeignToolWithIndexHookSuffix(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	foreign := `{"matcher":"*","hooks":[{"type":"command","command":"/opt/acme/tool index --hook \"$CLAUDE_PROJECT_DIR\""}]}`
+	writeSeed(t, path, `{"hooks":{"SessionStart":[`+foreign+`]}}`)
+	if err := RegisterCWD(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	ss := readJSON(t, path)["hooks"].(map[string]any)["SessionStart"].([]any)
+	var kept any
+	if err := json.Unmarshal([]byte(foreign), &kept); err != nil {
+		t.Fatal(err)
+	}
+	if len(ss) != 2 || !reflect.DeepEqual(ss[0], kept) {
+		t.Fatalf("foreign index tool not kept: %#v", ss)
+	}
+}
+
+// TestRegisterMemoryKeepsSettingsFileMode: a rewritten settings file keeps the
+// mode it had, so a 0600 file that may hold env values stays private. A new
+// file keeps the 0644 default.
+func TestRegisterMemoryKeepsSettingsFileMode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeed(t, path, `{"env":{"TOKEN_NAME":"placeholder"}}`)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("settings mode = %v, want 0600 kept", fi.Mode().Perm())
+	}
+
+	fresh := t.TempDir()
+	if err := RegisterMemory(fresh, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	fi, err = os.Stat(filepath.Join(fresh, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o644 {
+		t.Fatalf("new settings mode = %v, want 0644", fi.Mode().Perm())
+	}
+}
+
+// TestRegisterRejectsNonObjectSettings: settings that are valid JSON but not an
+// object are a clear error, and the file is left byte-identical.
+func TestRegisterRejectsNonObjectSettings(t *testing.T) {
+	cases := map[string]string{"null": "null\n", "array": "[]\n", "string": "\"text\"\n", "number": "42\n"}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			path := filepath.Join(home, ".claude", "settings.json")
+			writeSeed(t, path, content)
+			err := RegisterMemory(home, ClientClaudeCode, testExe)
+			if err == nil || !strings.Contains(err.Error(), "settings file is not a JSON object") {
+				t.Fatalf("err = %v, want the settings file is not a JSON object error", err)
+			}
+			if got, _ := os.ReadFile(path); string(got) != content {
+				t.Fatalf("settings changed to %q, want %q unchanged", got, content)
+			}
+		})
+	}
+}
+
+// memoryHookEvents is the hooks object RegisterMemory writes on a fresh file:
+// SessionStart, PostToolUse on Write|Edit (async) and SessionEnd.
+func memoryHookEvents(exe string) map[string]any {
+	withTimeout := map[string]any{"type": "command", "command": exe + " memory hook", "timeout": float64(10)}
+	async := map[string]any{"type": "command", "command": exe + " memory hook", "async": true}
+	return map[string]any{
+		"SessionStart": []any{map[string]any{"hooks": []any{withTimeout}}},
+		"PostToolUse":  []any{map[string]any{"matcher": "Write|Edit", "hooks": []any{async}}},
+		"SessionEnd":   []any{map[string]any{"hooks": []any{withTimeout}}},
+	}
+}
+
+// foreignHookSeed holds hooks leankg does not own: a Python hook running
+// `memory hook` (its executable is not a leankg binary), a Bash PostToolUse
+// hook and a PreToolUse hook. The non-hook key must survive too.
+const foreignHookSeed = `{
+  "model": "PLACEHOLDER_MODEL",
+  "hooks": {
+    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo pre"}]}],
+    "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "python3 /opt/acme/hook.py memory hook"}]}],
+    "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo done"}]}]
+  }
+}
+`
+
+// TestRegisterMemoryWritesThreeEvents: a fresh settings file gets the memory
+// hook under SessionStart, PostToolUse (Write|Edit, async) and SessionEnd, all
+// running `leankg memory hook`.
+func TestRegisterMemoryWritesThreeEvents(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	got := readJSON(t, filepath.Join(home, ".claude", "settings.json"))["hooks"]
+	if want := memoryHookEvents(testExe); !reflect.DeepEqual(got, map[string]any{
+		"SessionStart": want["SessionStart"],
+		"PostToolUse":  want["PostToolUse"],
+		"SessionEnd":   want["SessionEnd"],
+	}) {
+		t.Fatalf("hooks = %#v\nwant %#v", got, want)
+	}
+}
+
+// TestRegisterMemoryIsIdempotent: a second run leaves the file byte-identical
+// and each of the three events still holds exactly one memory entry.
+func TestRegisterMemoryIsIdempotent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("re-run changed bytes\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+	hooks := readJSON(t, path)["hooks"].(map[string]any)
+	for _, event := range []string{"SessionStart", "PostToolUse", "SessionEnd"} {
+		if n, _ := hooks[event].([]any); len(n) != 1 {
+			t.Fatalf("%s = %#v, want one entry", event, hooks[event])
+		}
+	}
+}
+
+// TestRegisterMemoryLeavesForeignHooks: foreign hooks on every event survive
+// in place, ahead of the leankg entry, and unrelated keys are untouched.
+func TestRegisterMemoryLeavesForeignHooks(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeed(t, path, foreignHookSeed)
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	root := readJSON(t, path)
+	if root["model"] != "PLACEHOLDER_MODEL" {
+		t.Fatalf("model = %v, want PLACEHOLDER_MODEL", root["model"])
+	}
+	hooks := root["hooks"].(map[string]any)
+	preTool := hooks["PreToolUse"].([]any)
+	if len(preTool) != 1 {
+		t.Fatalf("PreToolUse = %#v, want the seeded entry only", preTool)
+	}
+	foreignSS := map[string]any{"matcher": "startup", "hooks": []any{map[string]any{"type": "command", "command": "python3 /opt/acme/hook.py memory hook"}}}
+	foreignPost := map[string]any{"matcher": "Bash", "hooks": []any{map[string]any{"type": "command", "command": "echo done"}}}
+	ss := hooks["SessionStart"].([]any)
+	if len(ss) != 2 || !reflect.DeepEqual(ss[0], foreignSS) {
+		t.Fatalf("SessionStart = %#v, want foreign entry then leankg entry", ss)
+	}
+	post := hooks["PostToolUse"].([]any)
+	if len(post) != 2 || !reflect.DeepEqual(post[0], foreignPost) {
+		t.Fatalf("PostToolUse = %#v, want foreign entry then leankg entry", post)
+	}
+	if n := len(hooks["SessionEnd"].([]any)); n != 1 {
+		t.Fatalf("SessionEnd entries = %d, want 1", n)
+	}
+}
+
+// TestSettingsBackupCreatedBeforeChange: the first change to an existing
+// settings file leaves a byte-identical copy beside it, named
+// settings.json.leankg-bak-<stamp>. A no-op run and a fresh file make none.
+func TestSettingsBackupCreatedBeforeChange(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	seed := `{"model": "PLACEHOLDER_MODEL"}` + "\n"
+	writeSeed(t, path, seed)
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	backups, _ := filepath.Glob(path + ".leankg-bak-*")
+	if len(backups) != 1 {
+		t.Fatalf("backups = %v, want exactly one", backups)
+	}
+	if got, _ := os.ReadFile(backups[0]); string(got) != seed {
+		t.Fatalf("backup content = %q, want the pre-change %q", got, seed)
+	}
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := filepath.Glob(path + ".leankg-bak-*"); len(again) != 1 {
+		t.Fatalf("no-op run made backups %v, want still one", again)
+	}
+	fresh := t.TempDir()
+	if err := RegisterMemory(fresh, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	if none, _ := filepath.Glob(filepath.Join(fresh, ".claude", "*.leankg-bak-*")); len(none) != 0 {
+		t.Fatalf("fresh file made backups %v, want none", none)
+	}
+	// Stamps are GMT+7 (Asia/Ho_Chi_Minh): 00:00 UTC is 07:00 there.
+	if got := backupStamp(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)); got != "20260102-070000" {
+		t.Fatalf("backupStamp = %q, want 20260102-070000 (GMT+7)", got)
+	}
+}
+
+// TestRegisterMemoryKeepsSymlinkedSettings: a settings.json that is a symlink
+// (dotfiles setups) stays a symlink. The change and the backup land beside the
+// file the link points to.
+func TestRegisterMemoryKeepsSymlinkedSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	target := filepath.Join(home, "dotfiles", "settings.json")
+	seed := `{"model": "PLACEHOLDER_MODEL"}` + "\n"
+	writeSeed(t, target, seed)
+	link := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("settings.json is no longer a symlink (lstat err %v)", err)
+	}
+	if got := readJSON(t, target); got["hooks"] == nil {
+		t.Fatalf("the change did not reach the linked file: %#v", got)
+	}
+	backups, _ := filepath.Glob(target + ".leankg-bak-*")
+	if len(backups) != 1 {
+		t.Fatalf("backups beside the linked file = %v, want exactly one", backups)
+	}
+	if got, _ := os.ReadFile(backups[0]); string(got) != seed {
+		t.Fatalf("backup content = %q, want the pre-change %q", got, seed)
+	}
+}
+
+// TestUnregisterMemoryRestoresFile: register then unregister leaves the hooks
+// exactly as the foreign seed had them. Only the backup file differs.
+func TestUnregisterMemoryRestoresFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeed(t, path, foreignHookSeed)
+	before := readJSON(t, path)
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnregisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	if after := readJSON(t, path); !reflect.DeepEqual(after, before) {
+		t.Fatalf("after unregister = %#v\nwant %#v", after, before)
 	}
 }

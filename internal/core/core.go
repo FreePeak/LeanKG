@@ -23,6 +23,8 @@ import (
 	"unicode"
 
 	"github.com/FreePeak/LeanKG/internal/astgrep"
+	"github.com/FreePeak/LeanKG/internal/auth"
+	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/compress"
 	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/errs"
@@ -62,11 +64,13 @@ var supersededTools = map[string]string{
 type Engine struct {
 	st         store.Backend
 	mem        *memory.Memory
+	agentMem   *ccmemory.Handle // central memory for agent_recall; nil when not configured
 	projectDir string
 	langsReg   *langs.Registry            // lazy language activation for the opened codebase
 	embedder   embed.Provider             // optional; nil ⇒ L3 degrades with reason
 	embedProbe embedHealth                // cached reachability of the embedder (status)
 	compressor *compress.LeanKGCompressor // context compression (reader/cmd/response paths, Rust parity)
+	hosted     bool                       // hosted mode: no portfolio fan-out
 
 	// lspMu guards the LSP pool and the closed flag. The pool is created on
 	// the first lsp query and shut down by Close (CX-45).
@@ -88,19 +92,30 @@ type Options struct {
 	// Langs is the language registry (lazy activation state) for the opened
 	// codebase; nil leaves every language idle.
 	Langs *langs.Registry
+	// Hosted turns off the fleet paths: a portfolio query fans out across
+	// registered projects, which a hosted server must not do.
+	Hosted bool
+	// AgentMemory is the central memory root query{action:"memory",
+	// command:"agent_recall"} reads; nil makes that command error.
+	AgentMemory *ccmemory.Handle
 }
 
-// wireMemoryVectors gives the memory layer the dense recall arm (RS-19): the
-// provider, and the calibrated noise floor of its collection.
-func (e *Engine) wireMemoryVectors() {
-	if e.mem == nil {
+// wireMemoryVectors gives the engine's memory layer the dense recall arm (RS-19).
+func (e *Engine) wireMemoryVectors() { e.wireVectors(e.mem) }
+
+// wireVectors gives mem the dense recall arm the engine's embedder and its
+// calibrated noise floor define. The central memory of agent_recall is wired
+// through it on every call, so a handle opened after the engine starts still
+// gets the arm.
+func (e *Engine) wireVectors(mem *memory.Memory) {
+	if mem == nil {
 		return
 	}
 	if e.embedder == nil {
-		e.mem.SetProvider(nil, nil)
+		mem.SetProvider(nil, nil)
 		return
 	}
-	e.mem.SetProvider(e.embedder, func(ctx context.Context) (float64, bool) {
+	mem.SetProvider(e.embedder, func(ctx context.Context) (float64, bool) {
 		return embed.ReadCalibration(ctx, e.st, embed.StampOf(e.embedder))
 	})
 }
@@ -119,8 +134,8 @@ func New(st store.Backend, opts Options) *Engine {
 		}
 	}
 	e := &Engine{
-		st: st, mem: opts.Memory, embedder: opts.Embedder, langsReg: opts.Langs,
-		projectDir: projectDir, compressor: compress.New(),
+		st: st, mem: opts.Memory, agentMem: opts.AgentMemory, embedder: opts.Embedder, langsReg: opts.Langs,
+		projectDir: projectDir, compressor: compress.New(), hosted: opts.Hosted,
 	}
 	if e.embedder != nil {
 		e.wireMemoryVectors()
@@ -207,6 +222,65 @@ func ResolveEnvelope(tool string) (string, error) {
 // the store's, shared with `doctor --deep`'s fleet probe.
 func (e *Engine) freshness(ctx context.Context, totalElements int) string {
 	return store.Freshness(ctx, e.st, totalElements)
+}
+
+// stampFreshness sets the freshness of a query answer over an index of els
+// elements: the state label, the time the index was last written (indexed_at,
+// unix seconds, the watermark time status reports) and, on a git-indexed store,
+// whether it still mirrors HEAD (head_sync; omitted when unknown). Every answer
+// gets its freshness here, once per request.
+func (e *Engine) stampFreshness(ctx context.Context, resp map[string]any, els int) {
+	resp["freshness"] = e.freshness(ctx, els)
+	if _, at, err := e.st.Watermark(ctx); err == nil && at > 0 {
+		resp["indexed_at"] = at
+	}
+	if hs := store.HeadSync(ctx, e.st); hs != store.HeadSyncUnknown {
+		resp["head_sync"] = hs
+	}
+}
+
+// stampProvenance is the one place a query answer gets retrieval{rung,reason}
+// and freshness. A rung a ladder step already set is kept. Freshness is derived
+// only when the answer has none, so an answer that already went through
+// searchPrelude is not counted twice. A store that cannot count still answers:
+// the freshness degrades to possibly_stale, as store.Freshness does.
+func (e *Engine) stampProvenance(ctx context.Context, resp map[string]any, rung, reason string) (map[string]any, error) {
+	if _, ok := resp["retrieval"]; !ok {
+		resp["retrieval"] = map[string]any{"rung": rung, "reason": reason}
+	}
+	if _, ok := resp["freshness"]; !ok {
+		els, err := e.st.ElementCount(ctx)
+		if err != nil {
+			resp["freshness"] = store.FreshnessPossiblyStale
+			return resp, nil
+		}
+		e.stampFreshness(ctx, resp, els)
+	}
+	return resp, nil
+}
+
+// stampAccess sets the access block of a query answer: the role the caller
+// holds and the source that decided it, whether a project grant restricts the
+// caller, the project the answer was built from, and on a portfolio fan-out the
+// withheld count (the same projects_withheld the fan-out reports, omitted when
+// zero). It names no identity (no account, org or token id, no scope) and no
+// project the caller cannot see: the router already applied the grant to the
+// served project. A context with no caller (stdio, the CLI) is an unrestricted
+// local admin. A portfolio answer spans several projects, so it has no project
+// key. An agent_recall answer spans every repository too, so it has none either. A
+// project-less engine (no ProjectDir) has none either.
+func (e *Engine) stampAccess(ctx context.Context, resp map[string]any, spansRepos bool) {
+	access := map[string]any{"role": auth.Admin.String(), "via": auth.ViaLocal, "restricted": false}
+	if ac, ok := auth.AuthFrom(ctx); ok {
+		access["role"], access["via"], access["restricted"] = ac.Role.String(), ac.Via, ac.ProjectRestricted()
+	}
+	if !spansRepos && e.projectDir != "" {
+		access["project"] = filepath.Base(e.projectDir)
+	}
+	if n, _ := resp["projects_withheld"].(int); n > 0 {
+		access["withheld"] = map[string]any{"projects": n}
+	}
+	resp["access"] = access
 }
 
 // ImportRequest is the import tool payload. The flat curation fields mirror
@@ -397,6 +471,11 @@ func writesStore(action string) bool {
 // the real cause, while a migration error would name the schema.
 func (e *Engine) ensureStoreSchema(ctx context.Context) error {
 	if e.st.Mode() == store.RO {
+		// A hosted engine's read-only store is a routed project: the writer is
+		// its only indexer, so refuse the write with the catalog's typed error.
+		if e.hosted {
+			return errs.NewError(errs.RoutedReadOnly, errs.RoutedReadOnly.Cause, "")
+		}
 		return nil
 	}
 	if err := e.st.Migrate(ctx); err != nil {
@@ -640,6 +719,8 @@ type QueryRequest struct {
 // retrieval{rung,reason} + freshness; memory/ontology/portfolio reads answer
 // with their own payload shape (command/banks/count) and do not.
 // "memory" additionally dispatches on args.command (session_recall, memories).
+// Every answer, whatever its shape, carries access (see stampAccess): who the
+// caller is allowed as and which project the answer came from.
 func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, error) {
 	// Resolve the scope ONCE, before the ladder, so an unknown value is refused
 	// even when the ladder answers at L1/L2 — otherwise a caller asking for
@@ -650,9 +731,13 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	if err != nil {
 		return nil, err
 	}
-	_, scopeName, serr := scopePredicate(env.Scope)
-	if serr != nil {
-		return nil, serr
+	scopeName := ""
+	if !memoryOwnsScope(req) {
+		_, name, serr := scopePredicate(env.Scope)
+		if serr != nil {
+			return nil, serr
+		}
+		scopeName = name
 	}
 	// The fusion weight is validated HERE, beside the scope contract and before
 	// the ladder, for the same reason: L3 degrades to L2 without ever reading a
@@ -678,7 +763,8 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	out, err := e.query(ctx, req)
 	if err == nil && out != nil {
-		if r, ok := out["retrieval"].(map[string]any); ok && r != nil {
+		e.stampAccess(ctx, out, spansRepositories(req))
+		if r, ok := out["retrieval"].(map[string]any); ok && r != nil && scopeName != "" {
 			r["scope"] = scopeName
 			// A weighted answer says so, for the same reason scope does — but
 			// ONLY when the rung that applies a weight actually ran. Measured on
@@ -742,7 +828,7 @@ func (e *Engine) query(ctx context.Context, req QueryRequest) (map[string]any, e
 	h, ok := queryActions[req.Action]
 	if !ok {
 		return nil, errs.NewError(errs.UnknownAction,
-			fmt.Sprintf("query action %q (valid: search, exact, fuzzy, semantic, element, impact, path, callers, callees, context, explain, memory, session, ontology, prd, incidents, env_conflicts, service_context, portfolio, history, cochange, churn; empty = ladder router)", req.Action), "")
+			fmt.Sprintf("query action %q (valid: search, exact, fuzzy, semantic, element, impact, path, callers, callees, context, explain, memory, session, ontology, prd, incidents, env_conflicts, service_context, portfolio, history, cochange, churn, findings; empty = ladder router)", req.Action), "")
 	}
 	return h(e, ctx, req)
 }
@@ -1782,6 +1868,9 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 // (default the project dir), bank (bank-name mode override). The caller ctx
 // travels with the recall, so recall events carry the caller identity (DS-09).
 func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, limit int, scopeName, cwd, bank string) (map[string]any, error) {
+	if err := checkMemoryBank(bank); err != nil {
+		return nil, err
+	}
 	if e.mem == nil {
 		return nil, fmt.Errorf("memory not initialized")
 	}
@@ -1868,6 +1957,19 @@ func parseFusionWeight(raw string) (fusionWeight, error) {
 		return fusionWeight{}, fmt.Errorf("query weight %q cannot be \"0,0\": both arms off ranks nothing", raw)
 	}
 	return fusionWeight{vector: nums[0], keyword: nums[1], raw: raw}, nil
+}
+
+// memoryOwnsScope reports whether req is agent_recall, the one memory command
+// whose args.scope is its own vocabulary (project, global, all; KD-9), not the
+// retrieval scope scopePredicate checks.
+func memoryOwnsScope(req QueryRequest) bool {
+	return req.Action == "memory" && req.Args["command"] == ccmemory.RecallCommand
+}
+
+// spansRepositories reports whether an answer is built from more than this
+// engine's project: a portfolio fan-out, or agent_recall over the central memory.
+func spansRepositories(req QueryRequest) bool {
+	return req.Action == PortfolioAction || memoryOwnsScope(req)
 }
 
 func scopePredicate(scope string) (store.ElementFilter, string, error) {

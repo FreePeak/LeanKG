@@ -28,24 +28,46 @@ func New() sessionlink.Adapter { return adapter{} }
 
 func (adapter) Client() string { return clientName }
 
-// root is the projects directory under the configured Claude config dir.
-func root(home string) string {
+// ConfigDir is the Claude Code config directory: $CLAUDE_CONFIG_DIR when set,
+// else <home>/.claude. Claude Code keeps its projects and settings.json there,
+// so every reader or writer of either goes through this one function.
+func ConfigDir(home string) string {
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
-		return filepath.Join(d, "projects")
+		return d
 	}
-	return filepath.Join(home, ".claude", "projects")
+	return filepath.Join(home, ".claude")
+}
+
+// ProjectsRoot is the projects directory under the configured Claude config dir.
+func ProjectsRoot(home string) string {
+	return filepath.Join(ConfigDir(home), "projects")
 }
 
 func (adapter) Detect(home string) bool {
-	fi, err := os.Stat(root(home))
+	fi, err := os.Stat(ProjectsRoot(home))
 	return err == nil && fi.IsDir()
 }
 
-func (adapter) Roots(home string) []string { return []string{root(home)} }
+func (adapter) Roots(home string) []string { return []string{ProjectsRoot(home)} }
 
-// slug maps a working directory to the store's directory name.
-func slug(cwd string) string {
-	return strings.NewReplacer("/", "-", ".", "-").Replace(cwd)
+// Slug maps a working directory to the store's directory name, as Claude Code
+// does: every character outside [A-Za-z0-9] becomes its own '-', with no
+// collapsing. Claude Code replaces UTF-16 code units, so a non-BMP rune gives
+// two dashes.
+func Slug(cwd string) string {
+	var b strings.Builder
+	b.Grow(len(cwd))
+	for _, r := range cwd {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+			b.WriteRune(r)
+		case r > 0xFFFF:
+			b.WriteString("--")
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
 }
 
 // Locate finds the transcript for c. An exact client session id is used when
@@ -55,7 +77,7 @@ func (a adapter) Locate(ctx context.Context, home string, c sessionlink.CallRef,
 	if err := ctx.Err(); err != nil {
 		return sessionlink.TranscriptRef{}, 0, err
 	}
-	r := root(home)
+	r := ProjectsRoot(home)
 	if c.ClientSessionID != "" {
 		return locateExact(ctx, r, c, rd)
 	}
@@ -70,7 +92,7 @@ func locateExact(ctx context.Context, r string, c sessionlink.CallRef, rd *sessi
 	var mains []string
 	unsupported := false
 	if c.Cwd != "" {
-		mains = append(mains, filepath.Join(r, slug(c.Cwd), sid+".jsonl"))
+		mains = append(mains, filepath.Join(r, Slug(c.Cwd), sid+".jsonl"))
 	}
 	if more, _ := filepath.Glob(filepath.Join(r, "*", sid+".jsonl")); len(more) > 0 {
 		mains = append(mains, more...)
@@ -115,7 +137,7 @@ func locateHeuristic(ctx context.Context, r string, c sessionlink.CallRef, rd *s
 	if c.Cwd == "" || c.Tool == "" {
 		return sessionlink.TranscriptRef{}, 0, sessionlink.ErrNotFound
 	}
-	dir := filepath.Join(r, slug(c.Cwd))
+	dir := filepath.Join(r, Slug(c.Cwd))
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return sessionlink.TranscriptRef{}, 0, sessionlink.ErrNotFound
 	}

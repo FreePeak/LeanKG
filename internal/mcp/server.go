@@ -12,12 +12,14 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/budget"
+	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -29,12 +31,19 @@ import (
 // (multi-project serving: LEANKG_PROJECT_DIRS). Implemented by
 // internal/projects; nil keeps the single-engine behavior.
 type ProjectRouter interface {
-	EngineFor(ctx context.Context, project string) (*core.Engine, error)
+	// EngineAs picks the project's engine for a caller limited to the projects
+	// visible admits (nil admits every project).
+	EngineAs(ctx context.Context, project string, visible func(dir string) bool) (*core.Engine, func(), error)
 	// MultiProject reports whether more than one project is registered. With a
 	// single project the default engine is unambiguous, so an omitted
 	// `project` argument is not an error — a stdio spawn is one agent session
 	// over one project and must keep working.
 	MultiProject() bool
+	// AuthorizeAs applies the caller's project grant and visibility to a
+	// selector without opening the project, and returns its directory.
+	AuthorizeAs(ctx context.Context, selector string, visible func(dir string) bool) (string, error)
+	// Hosted reports whether every call must name its project (no default).
+	Hosted() bool
 }
 
 // Server wraps the go-sdk server over one core engine. When router is set,
@@ -112,17 +121,23 @@ func WithProjectRequired(v bool) Option {
 }
 
 // engineFor picks the engine for one call: args.project when a router is
-// configured, else the wrapped engine.
-func (s *Server) engineFor(ctx context.Context, req *mcp.CallToolRequest) (*core.Engine, error) {
-	if s.router == nil {
-		return s.engine, nil
-	}
+// configured, else the wrapped engine. A caller limited to some projects (an
+// org-keyed token) is resolved through the router with its visibility, so a
+// project it may not see is refused exactly like an unknown one.
+func (s *Server) engineFor(ctx context.Context, req *mcp.CallToolRequest) (*core.Engine, func(), error) {
 	var args map[string]any
 	if req != nil && req.Params != nil && len(req.Params.Arguments) > 0 {
 		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
-			return nil, err
+			return nil, noRelease, err
 		}
 	}
+	if isAgentRecall(req, args) {
+		return s.centralEngine(ctx)
+	}
+	if s.router == nil {
+		return s.grantedEngine(ctx, s.engine)
+	}
+	visible := visibleOf(ctx)
 	// Fail closed: with several projects registered, an omitted `project` used
 	// to fall back to the serve process's cwd engine, so a question about
 	// another project got a confident answer built from the WRONG graph
@@ -131,22 +146,104 @@ func (s *Server) engineFor(ctx context.Context, req *mcp.CallToolRequest) (*core
 	// unanswerable without knowing which graph to search, so we refuse.
 	p, _ := args["project"].(string)
 	if p == "" {
-		if s.scoped || !s.router.MultiProject() {
+		// A hosted server never answers from a default project: every call names one.
+		if s.router.Hosted() {
+			return nil, noRelease, errs.NewError(errs.MissingParam,
+				"this server is hosted, so a tool call must name its project",
+				"add \"project\": \"<repo dir or name>\" to the tool arguments")
+		}
+		// A scoped server already serves the project the URL selected, and the
+		// routing layer checked that project against the caller's scope.
+		if s.scoped {
+			return s.grantedEngine(ctx, s.engine)
+		}
+		// An org-scoped caller is answered from the default project only when
+		// its org may see it.
+		if visible != nil {
+			return s.router.EngineAs(ctx, "", visible)
+		}
+		if !s.router.MultiProject() {
 			// One project registered: the wrapped engine is the only answer, and
 			// an agent that never learned about `project` must keep working.
-			return s.engine, nil
+			return s.grantedEngine(ctx, s.engine)
 		}
-		return nil, errs.NewError(errs.MissingParam,
+		return nil, noRelease, errs.NewError(errs.MissingParam,
 			"this server serves multiple projects (LEANKG_PROJECT_DIRS), so a tool call must name one",
 			"add \"project\": \"<repo dir or name>\" to the tool arguments, or from inside a repo run `leankg query …` against that project's own server")
 	}
-	return s.router.EngineFor(ctx, p)
+	return s.router.EngineAs(ctx, p, visible)
 }
+
+// isAgentRecall reports whether a call is query{action:"memory",
+// args.command:"agent_recall"}, the command that reads the central memory banks
+// (KD-7). args is the decoded tool arguments.
+func isAgentRecall(req *mcp.CallToolRequest, args map[string]any) bool {
+	if req == nil || req.Params == nil || req.Params.Name != core.ToolQuery || args["action"] != "memory" {
+		return false
+	}
+	nested, _ := args["args"].(map[string]any)
+	return nested["command"] == ccmemory.RecallCommand
+}
+
+// centralEngine answers agent_recall from the default engine, whatever project
+// the call names: the central banks are not per project (KD-8). A caller
+// limited to some projects, or to an organization's projects, is refused,
+// because the banks span every repository and no grant can narrow them.
+func (s *Server) centralEngine(ctx context.Context) (*core.Engine, func(), error) {
+	if auth.ProjectLimited(ctx) {
+		return nil, noRelease, auth.SpanningDenied()
+	}
+	return s.engine, noRelease, nil
+}
+
+// agentRecallIdentity hands the project argument of an agent_recall call to the
+// engine as the caller's identity: args.cwd, which the engine resolves to the
+// repository's bank. It never routes the call (KD-8). A relative project is
+// refused by the same rule the engine applies to cwd. Callers pass fields that
+// isAgentRecall has already matched, so args is a map.
+func agentRecallIdentity(fields map[string]any) error {
+	project, _ := fields["project"].(string)
+	if err := core.CheckAgentIdentity("project", project); err != nil {
+		return err
+	}
+	nested := fields["args"].(map[string]any)
+	if cwd, _ := nested["cwd"].(string); cwd == "" && project != "" {
+		nested["cwd"] = project
+	}
+	return nil
+}
+
+// grantedEngine refuses a caller whose grant or org scope does not cover the
+// project eng serves. A caller with no grant and no org scope is served as
+// before. With a router the router decides, so a basename shared by two
+// registered projects is refused here too. The wrapped engine is held for the
+// server's lifetime, so its lease is noRelease.
+func (s *Server) grantedEngine(ctx context.Context, eng *core.Engine) (*core.Engine, func(), error) {
+	grant, _ := auth.AuthFrom(ctx)
+	visible := visibleOf(ctx)
+	if !grant.ProjectRestricted() && visible == nil {
+		return eng, noRelease, nil
+	}
+	if s.router != nil {
+		if _, err := s.router.AuthorizeAs(ctx, eng.ProjectDir(), visible); err != nil {
+			return nil, noRelease, auth.ProjectDenied("")
+		}
+		return eng, noRelease, nil
+	}
+	if grant.ProjectAllowed(filepath.Base(eng.ProjectDir()), false) {
+		return eng, noRelease, nil
+	}
+	return nil, noRelease, auth.ProjectDenied("")
+}
+
+// noRelease is the lease of an engine the server holds for its own lifetime
+// (the wrapped engine), so there is nothing to release.
+func noRelease() {}
 
 // version is reported as the MCP serverInfo version. It must match the release
 // stamp in cmd/leankg/VERSION — release-please bumps both via their
 // x-release-please-version markers; version_test.go fails on drift.
-const version = "0.36.0" // x-release-please-version
+const version = "0.41.0" // x-release-please-version
 
 // serverInstructions is returned during MCP initialization. MCP clients may
 // add this to the model's system prompt; the shorter toolGuidance below keeps
@@ -289,12 +386,17 @@ func (s *Server) HTTPHandler() http.Handler {
 		&mcp.StreamableHTTPOptions{Stateless: true, PropagateRequestCancellation: true},
 	)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		role, anonymous, err := auth.RoleOrAnonymous(s.authStore, r)
+		ac, anonymous, err := auth.AuthOrAnonymous(s.authStore, r)
 		if err != nil {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
-		ctx := withCaller(r.Context(), caller{role: role, anonymous: anonymous})
+		visible, err := auth.ProjectScope(r.Context(), s.authStore, ac)
+		if err != nil {
+			http.Error(w, `{"error":"project scope unavailable"}`, http.StatusInternalServerError)
+			return
+		}
+		ctx := withCaller(r.Context(), caller{ac: ac, anonymous: anonymous, visible: visible})
 		if s.recorder().Level() != telemetry.Off {
 			ctx = telemetry.WithIdentity(ctx, identityFromHeaders(r), telemetry.TransportHTTP)
 		}
@@ -304,25 +406,40 @@ func (s *Server) HTTPHandler() http.Handler {
 
 type ctxKey int
 
-// caller is who an HTTP request resolved to. anonymous is set when the gate is
-// on and the request carried no Authorization header. A context without a
-// caller (stdio, which is inherently local) is Admin and not anonymous.
+// caller is who an HTTP request resolved to: its identity (role, project grant
+// and org, carried in ac) and whether it is the anonymous principal. anonymous is
+// set when the gate is on and the request carried no Authorization header. visible
+// limits the projects the caller may be served (nil admits all). A context
+// without a caller (stdio, which is inherently local) is Admin with no grant, not
+// anonymous, and unscoped.
 type caller struct {
-	role      auth.Role
+	ac        auth.AuthContext
 	anonymous bool
+	visible   func(dir string) bool
 }
 
 const callerKey ctxKey = 0
 
+// withCaller stores the caller, and its identity for the router and the
+// portfolio fan-out, which apply the project grant.
 func withCaller(ctx context.Context, c caller) context.Context {
-	return context.WithValue(ctx, callerKey, c)
+	return context.WithValue(auth.WithAuth(ctx, c.ac), callerKey, c)
+}
+
+// visibleOf returns the project visibility of the caller in ctx (nil for an
+// unscoped caller, including stdio).
+func visibleOf(ctx context.Context) func(dir string) bool {
+	if c, ok := ctx.Value(callerKey).(caller); ok {
+		return c.visible
+	}
+	return nil
 }
 
 // roleOf returns the caller role (Admin when ungated, which is the local
 // default; stdio transport is inherently local).
 func roleOf(ctx context.Context) auth.Role {
 	if c, ok := ctx.Value(callerKey).(caller); ok {
-		return c.role
+		return c.ac.Role
 	}
 	return auth.Admin
 }
@@ -430,16 +547,16 @@ func (s *Server) registerTools() {
 		Name: core.ToolQuery,
 		Description: "Query LeanKG. Empty action routes down the ladder: L1 exact " +
 			"identifier → L2 fuzzy keyword → L3 semantic (vectors). Every answer carries " +
-			"retrieval{rung,reason} + freshness. action=memory searches agent memory (args.command=view with args.path reads one file, =snapshot the MEMORY.md/USER.md core); " +
+			"retrieval{rung,reason} + freshness. action=memory searches agent memory (args.command=view with args.path reads one file, =snapshot the MEMORY.md/USER.md core); args.command=agent_recall ranks the central memory for the caller's repository (args.cwd, args.scope=project|global|all, args.types) and is not routed by project; " +
 			"action=exact|fuzzy|semantic pins a rung; graph verbs (impact/path/callers/callees/context/explain) and session/ontology reads are also available. " +
 			"Leave action empty/search for semantic questions; legacy tool name 'get' is superseded. " + toolGuidance,
 		InputSchema: s.schema(`{
 			"type": "object",
 			"properties": {
 				"query": {"type": "string", "description": "search text, identifier, or memory search text"},
-				"action": {"type": "string", "enum": ["search", "exact", "fuzzy", "semantic", "element", "impact", "path", "callers", "callees", "context", "explain", "memory", "session", "ontology", "prd", "incidents", "env_conflicts", "service_context", "portfolio", "pattern", "languages", "lsp", "compress", "history", "cochange", "churn"], "description": "empty = ladder router (L0-L3). Git history (after import git): history and cochange take the file path as query; churn ranks files by commit count (args.since = git date). Actions that NEED another argument (they error without it): path → args.to (target qualified name); pattern → args.pattern (AST pattern, e.g. \"func $F\"); lsp → args.lang (server language); service_context and env_conflicts → args.service; portfolio → args.cmd=summary for the T0 manifest, args.action pins each child's action. impact reads its traversal DEPTH from args.depth. ontology reads args.cmd (matches|trace|status|concept_search|feature_flow|traceability); org reads take args.pattern/args.env for filtering."},
-				"limit": {"type": "integer", "description": "max hits for search and the graph verbs (default 10; impact DEPTH comes from args.depth). This is the field those actions read; args.limit applies only to the full-scan tools pattern/lsp, and when both are sent this one wins."},
-				"args": {"type": "object", "description": "action params. scope: search — code|prod|all, the corpus to rank (default is everything, including test fixtures and archived docs; retrieval.scope reports it). weight: search — \"<vector>,<keyword>\" fusion weights, e.g. \"3,1\" trusts the vector arm more, \"1,0\" drops the keyword arm; unset is the engine's default (vector:keyword = 3:1) and retrieval.weight reports it. include_git: search|exact|fuzzy|semantic — true admits git history rows (commit, author, git:file), which a default search hides; history/cochange/churn always read them. cmd: ontology — one of matches|trace|status|concept_search|feature_flow|traceability. command: session — recall|canvas|lessons (node_id for recall). command: memory — session_recall|memories (plus scope/cwd/bank). main: memory — the query to search. depth: impact (traversal depth), path (max hops). to: path (target qualified name). pattern: pattern (AST pattern, e.g. \"func $F\"). lang: lsp (server language). mode/lines/fresh: read. cmd: portfolio (summary selects the T0 manifest); action: portfolio (pins each child's action); tool/response: compress. limit: pattern/lsp — these full-scan tools read args.limit, while search and the graph verbs read the TOP-LEVEL limit; sending both gives the top-level one precedence."},
+				"action": {"type": "string", "enum": ["search", "exact", "fuzzy", "semantic", "element", "impact", "path", "callers", "callees", "context", "explain", "memory", "session", "ontology", "prd", "incidents", "env_conflicts", "service_context", "portfolio", "pattern", "languages", "lsp", "compress", "history", "cochange", "churn", "findings"], "description": "empty = ladder router (L0-L3). Git history (after import git): history and cochange take the file path as query; churn ranks files by commit count (args.since = git date). findings turns the diff args.base..args.head (head defaults to HEAD) into review points; it needs args.base and an index built from head, and answers with guidance to re-import otherwise. Actions that NEED another argument (they error without it): path → args.to (target qualified name); pattern → args.pattern (AST pattern, e.g. \"func $F\"); lsp → args.lang (server language); service_context and env_conflicts → args.service; portfolio → args.cmd=summary for the T0 manifest, args.action pins each child's action. impact reads its traversal DEPTH from args.depth. ontology reads args.cmd (matches|trace|status|concept_search|feature_flow|traceability); org reads take args.pattern/args.env for filtering."},
+				"limit": {"type": "integer", "description": "max hits for search and the graph verbs (default 10; impact DEPTH comes from args.depth); max findings for findings (default 50). This is the field those actions read; args.limit applies only to the full-scan tools pattern/lsp, and when both are sent this one wins."},
+				"args": {"type": "object", "description": "action params. scope: search — code|prod|all, the corpus to rank (default is everything, including test fixtures and archived docs; retrieval.scope reports it). weight: search — \"<vector>,<keyword>\" fusion weights, e.g. \"3,1\" trusts the vector arm more, \"1,0\" drops the keyword arm; unset is the engine's default (vector:keyword = 3:1) and retrieval.weight reports it. include_git: search|exact|fuzzy|semantic — true admits git history rows (commit, author, git:file), which a default search hides; history/cochange/churn always read them. cmd: ontology — one of matches|trace|status|concept_search|feature_flow|traceability. command: session — recall|canvas|lessons (node_id for recall). command: memory — session_recall|memories|agent_recall (plus scope/cwd/bank; agent_recall takes cwd, scope=project|global|all and types, and its project argument is the caller's repository). main: memory — the query to search. depth: impact (traversal depth), path (max hops), findings (impact walk depth). base: findings (required git ref), head: findings (default HEAD). to: path (target qualified name). pattern: pattern (AST pattern, e.g. \"func $F\"). lang: lsp (server language). mode/lines/fresh: read. cmd: portfolio (summary selects the T0 manifest); action: portfolio (pins each child's action); tool/response: compress. limit: pattern/lsp — these full-scan tools read args.limit, while search and the graph verbs read the TOP-LEVEL limit; sending both gives the top-level one precedence."},
 				"project": {"type": "string", "description": "target project (dir path or name); only meaningful when the server serves multiple projects (LEANKG_PROJECT_DIRS)"}
 			},
 			"required": []
@@ -555,10 +672,11 @@ func (s *Server) handleImport(ctx context.Context, req *mcp.CallToolRequest) (*m
 	if err := unmarshalArgs(req, &in); err != nil {
 		return nil, err
 	}
-	eng, err := s.engineFor(ctx, req)
+	eng, release, err := s.engineFor(ctx, req)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	out, err := eng.Import(ctx, in)
 	if err != nil {
 		s.finishCall(ctx, eng, req, started, in.Action, out, nil, budget.Stats{}, err)
@@ -575,14 +693,20 @@ func (s *Server) handleQuery(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	if err := unmarshalArgs(req, &fields); err != nil {
 		return nil, err
 	}
+	if isAgentRecall(req, fields) {
+		if err := agentRecallIdentity(fields); err != nil {
+			return nil, err
+		}
+	}
 	in, err := core.DecodeQuery(fields)
 	if err != nil {
 		return nil, err
 	}
-	eng, err := s.engineFor(ctx, req)
+	eng, release, err := s.engineFor(ctx, req)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	ans, err := eng.QueryAnswer(ctx, in)
 	if err != nil {
 		s.finishCall(ctx, eng, req, started, in.Action, ans.Raw, nil, budget.Stats{}, err)
@@ -594,10 +718,11 @@ func (s *Server) handleQuery(ctx context.Context, req *mcp.CallToolRequest) (*mc
 
 func (s *Server) handleStatus(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	started := time.Now()
-	eng, err := s.engineFor(ctx, req)
+	eng, release, err := s.engineFor(ctx, req)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	out, err := eng.Status(ctx)
 	if err != nil {
 		s.finishCall(ctx, eng, req, started, "", out, nil, budget.Stats{}, err)

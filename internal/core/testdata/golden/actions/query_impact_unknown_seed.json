@@ -1,12 +1,24 @@
 {
+  "access": {
+    "project": "proj",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
   "action": "impact",
   "did_you_mean": [],
   "freshness": "possibly_stale",
   "guidance": "No indexed element matches the seed \"NoSuchSymbol\"; resolve it with query (action empty) to a qualified_name, then retry impact with that exact QN.",
   "hits": [],
+  "indexed_at": "<AT>",
   "limit": 10,
   "query": "NoSuchSymbol",
   "reachable": false,
+  "retrieval": {
+    "reason": "impact from seed NoSuchSymbol",
+    "rung": "graph",
+    "scope": "all"
+  },
   "scope": "all",
   "scope_applied": false
 }

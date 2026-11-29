@@ -1,5 +1,182 @@
 # Changelog
 
+## [0.41.0](https://github.com/FreePeak/LeanKG/compare/v0.40.0...v0.41.0) (2026-11-29)
+
+
+### Features
+
+* **query:** add findings action for storybook review points ([#629](https://github.com/FreePeak/LeanKG/issues/629)) ([9a92cc9](https://github.com/FreePeak/LeanKG/commit/9a92cc94213c533605eda6ef47647cd5f2044bc2))
+
+
+### Bug Fixes
+
+* **findings:** reject dash-prefixed git refs and run the PG leg of TestElementsInFile in the gate ([#632](https://github.com/FreePeak/LeanKG/issues/632)) ([877e61c](https://github.com/FreePeak/LeanKG/commit/877e61cbf52a500e5394368cf09948160040fd12))
+* **index:** resolve Room table names and Hilt provided types ([#633](https://github.com/FreePeak/LeanKG/issues/633)) ([83efe4f](https://github.com/FreePeak/LeanKG/commit/83efe4f50f7b0f25675285980ff57a44e47905ee))
+
+
+### Performance Improvements
+
+* **core:** avoid a git subprocess on every answer for head_sync ([#608](https://github.com/FreePeak/LeanKG/issues/608)) ([8fb3338](https://github.com/FreePeak/LeanKG/commit/8fb3338117d2b809e52cbb89fd3f4c5dd1f8630a))
+
+## [0.40.0](https://github.com/FreePeak/LeanKG/compare/v0.39.0...v0.40.0) (2026-11-29)
+
+
+### Features
+
+* **memory:** isolate sensitive projects in private per-project banks ([7b2f747](https://github.com/FreePeak/LeanKG/commit/7b2f747d5824675363557d2dfe64d0e7696db53b))
+* **memory:** isolate sensitive projects in private per-project banks ([f92ec5b](https://github.com/FreePeak/LeanKG/commit/f92ec5b3ef3cfa5072897fc36ea7eee5e317e7ce))
+
+
+### Bug Fixes
+
+* **memory:** keep the full caller directory in the hint up to 400 characters ([29403a1](https://github.com/FreePeak/LeanKG/commit/29403a1988a1a7f651d41fcf48d0937381ca76b7))
+* **memory:** keep the full caller directory in the hint up to 400 characters ([8076304](https://github.com/FreePeak/LeanKG/commit/8076304b3baf001147af283ae0e952c5dad4a32e))
+
+## [0.39.0](https://github.com/FreePeak/LeanKG/compare/v0.38.0...v0.39.0) (2026-11-28)
+
+
+### Features
+
+* **ccmemory:** make LeanKG the Claude Code memory authority ([f2a73d9](https://github.com/FreePeak/LeanKG/commit/f2a73d98eaf847615387456fbb7304611688b1c1))
+* **ccmemory:** make LeanKG the Claude Code memory authority ([aa0c17a](https://github.com/FreePeak/LeanKG/commit/aa0c17a42ad501630cf52d80e23b6a3547dd5bb9))
+
+## [0.38.0](https://github.com/FreePeak/LeanKG/compare/v0.37.2...v0.38.0) (2026-11-28)
+
+
+### Features
+
+* **ccmemory:** discover, identity, sync plan and apply, migrate (CAM-04, CAM-05, CAM-09, CAM-10, CAM-20) ([517c4c4](https://github.com/FreePeak/LeanKG/commit/517c4c45dea635e67fb0b41b26f863d6dc678d84))
+* **ccmemory:** scoped recall over the central banks (CAM-12) ([2786fe5](https://github.com/FreePeak/LeanKG/commit/2786fe503d7d9243aeb1b6725da94ee46e52274a))
+* central agent memory recall (CAM-12..CAM-15) ([1653344](https://github.com/FreePeak/LeanKG/commit/1653344f7885f8ecb0250ecadbe8c8360e6d2777))
+* central agent memory SessionStart hook, install registration and docs (CAM-16..CAM-19) ([6ac7e04](https://github.com/FreePeak/LeanKG/commit/6ac7e04705f59ce583e192d39f57fa8cdf40e43b))
+* central agent memory sync and migrate (CAM-02..CAM-11, CAM-20) ([14bb486](https://github.com/FreePeak/LeanKG/commit/14bb486eae12b7e0bf9cefb2f69e1decf0f1a9cb))
+* **cli:** leankg memory hook with telemetry (CAM-16, CAM-18) ([8898b49](https://github.com/FreePeak/LeanKG/commit/8898b49e83c9d61b79cbebad4592978322b840dd))
+* **cli:** leankg memory recall (CAM-15) ([e4214d2](https://github.com/FreePeak/LeanKG/commit/e4214d24e7295f9868b32ea31de3d135e6d9c9da))
+* **cli:** leankg memory sync and migrate (CAM-11, CAM-20) ([f1b7c38](https://github.com/FreePeak/LeanKG/commit/f1b7c38c2a668b45138170d67eb2eec8c24e8411))
+* **core:** agent_recall memory query command (CAM-13) ([f6faad0](https://github.com/FreePeak/LeanKG/commit/f6faad0cd1db80e62a669aed9da12ed2daed775d))
+* hook-only install mode and deny-list loading in serve (follow-ups to central agent memory) ([49ab52b](https://github.com/FreePeak/LeanKG/commit/49ab52b19a3c251506b00a45dd58cf3623e6499b))
+* **install:** add --hook-only to register the memory hook without the MCP entry ([2f9ab03](https://github.com/FreePeak/LeanKG/commit/2f9ab030b64c7bf01632da4c018f22ae8f306a19))
+* **install:** register the memory SessionStart hook (CAM-17) ([6b6065e](https://github.com/FreePeak/LeanKG/commit/6b6065ed7c547120593679a84d16c870843368f0))
+* **mcp:** answer agent_recall server-level and wire serve (CAM-14) ([20ef3f8](https://github.com/FreePeak/LeanKG/commit/20ef3f85576e8fc88955849393e096a190521f9c))
+* **memory:** batch document delete and InjectBanks (CAM-07, CAM-08) ([3695afc](https://github.com/FreePeak/LeanKG/commit/3695afc4fc423f940dc463bf11ab85467c84db61))
+* **memory:** user deny-list in Redact and global root helper (CAM-06) ([fcb0089](https://github.com/FreePeak/LeanKG/commit/fcb00891083afdabdf849e1d57084d3f14349157))
+* **serve:** load the central deny-list at startup ([df05397](https://github.com/FreePeak/LeanKG/commit/df05397432da4aab3657f4a1a3d9b02c51648cb3))
+* **sessionlink:** export Claude Code projects root and slug (CAM-02) ([662cbfd](https://github.com/FreePeak/LeanKG/commit/662cbfd02dd790807f475a7c4104b4b306443142))
+
+
+### Bug Fixes
+
+* **ccmemory:** discovery honors the sync budget; a cancelled scan writes and deletes nothing ([364ed5b](https://github.com/FreePeak/LeanKG/commit/364ed5b31f7386f15b486d8fd09242dc5d72dcdd))
+* **ccmemory:** install the deny-list before the migrate scope check ([a6da4d1](https://github.com/FreePeak/LeanKG/commit/a6da4d1a898a331bd269e158f6e05912f69cb964))
+* **ccmemory:** match scoped sync against the masked project slug (CAM-10) ([1484b69](https://github.com/FreePeak/LeanKG/commit/1484b698896aa9ccb33503cdbd723c18e27b2923))
+* **ccmemory:** never delete rows of a project whose scan failed (CAM-10, CAM-20) ([70a8e7e](https://github.com/FreePeak/LeanKG/commit/70a8e7e842aaf13e5df8bbc05a8ed2f337694e43))
+* **ccmemory:** no home path in handle errors; reject relative identity; cap recall limit (CAM-12, CAM-13) ([09166e4](https://github.com/FreePeak/LeanKG/commit/09166e4b93fc13dde1d904140e8d564c783e2ad8))
+* **core:** name no project on a cross-repository agent_recall answer; one command constant (CAM-13) ([1f41c54](https://github.com/FreePeak/LeanKG/commit/1f41c54cb3cbe5b7a37dae98d061367aadb88b78))
+* **core:** refuse agent_recall for restricted callers on every transport (CAM-13, CAM-14) ([b969a25](https://github.com/FreePeak/LeanKG/commit/b969a25381e83831ec87d08a07138712b5efef58))
+* **install:** honor CLAUDE_CONFIG_DIR, match only the leankg binary, keep file mode, reject non-object settings (CAM-17) ([d98d7f4](https://github.com/FreePeak/LeanKG/commit/d98d7f422642b15842a7ac7abff202bc27925373))
+* **memory:** compact one-line hook injection; never let an oversize memory suppress the block (CAM-16) ([8297856](https://github.com/FreePeak/LeanKG/commit/82978566ff7cca7df0a63b49ad5f312c7b6e7bbc))
+* **memory:** limit post-sync compaction to cc- banks (CAM-11, CAM-20) ([11349b4](https://github.com/FreePeak/LeanKG/commit/11349b4b0deccc903e1df6b0bad24477c4914758))
+* **memory:** recover in the memory hook; widen wall-clock test margins (CAM-16) ([a71e4ce](https://github.com/FreePeak/LeanKG/commit/a71e4ce42cbf5e4cd238a9b0d1a90421b41ca676))
+* **memory:** review fixes for hook-only install and deny-list ([5a9e431](https://github.com/FreePeak/LeanKG/commit/5a9e431e359a7103258771d58803ad82bf3dd1fc))
+* **memory:** run post-sync compaction inside the sync lock; reject empty-matching deny-list patterns (CAM-06, CAM-11) ([1d20868](https://github.com/FreePeak/LeanKG/commit/1d2086862872c89aa03ce951ef0afe3b73fc0b79))
+* **serve:** wire central memory only when it cannot be reached anonymously (CAM-14) ([49a707a](https://github.com/FreePeak/LeanKG/commit/49a707aaf7a079f21872ecc640ebae83d9402933))
+
+## [0.37.2](https://github.com/FreePeak/LeanKG/compare/v0.37.1...v0.37.2) (2026-11-25)
+
+
+### Bug Fixes
+
+* **auth:** REST 401 for a bearer token names the token, not the login ([d1b15c9](https://github.com/FreePeak/LeanKG/commit/d1b15c9248ef518914e84048116d6944317ed352))
+* **hosted:** no host paths in project errors, clearer 401 hint, public REST /health ([277e646](https://github.com/FreePeak/LeanKG/commit/277e646543acbb497817d00d80a48828d6751b40))
+* **projects:** hosted unknown-project errors name projects, never paths ([d353746](https://github.com/FreePeak/LeanKG/commit/d35374679284121bc0aa26d8ef8d764ad40a28a1))
+* **rest:** hosted /health answers without a token ([f7abc24](https://github.com/FreePeak/LeanKG/commit/f7abc240b7434e48ed80a6e4209dedc6fe251d72))
+
+## [0.37.1](https://github.com/FreePeak/LeanKG/compare/v0.37.0...v0.37.1) (2026-11-24)
+
+
+### Bug Fixes
+
+* **hosted:** build routed handlers per project instance ([e10e942](https://github.com/FreePeak/LeanKG/commit/e10e942c515bf8300574baa64209216bd7bf2f2d))
+* **hosted:** restore claimed projects into the router at startup ([b12c508](https://github.com/FreePeak/LeanKG/commit/b12c5087ff1d5a1d8298ebce1350aebfd6c51688))
+* **hosted:** restore registrations at startup and hold the open-project cap ([53645ae](https://github.com/FreePeak/LeanKG/commit/53645aeccd14371374277b895c0b4d2bbfb399b1))
+* **hosted:** typed refusal for graph writes on routed projects ([94d1fcf](https://github.com/FreePeak/LeanKG/commit/94d1fcf735588b425fafe17ab9f91c905915021f))
+* **projects:** hold the open-project cap when leases are released ([cba4260](https://github.com/FreePeak/LeanKG/commit/cba426013896dcde518c5df9a1a89ff44889d54b))
+
+## [0.37.0](https://github.com/FreePeak/LeanKG/compare/v0.36.0...v0.37.0) (2026-11-24)
+
+
+### Features
+
+* **auth:** enforce per-project token grants and report access on every answer ([35e724d](https://github.com/FreePeak/LeanKG/commit/35e724de587e5e6c2c06624dbc95478ce7c350db))
+* **auth:** enforce per-project token grants on every project-selecting surface ([3e9f3c1](https://github.com/FreePeak/LeanKG/commit/3e9f3c1a665bfaf82bda6c3980b918811a842805))
+* **bench:** pin the cross_tool benchmark and add a three-arm run ([54ce7de](https://github.com/FreePeak/LeanKG/commit/54ce7de31090ece83d2184c565a0ab52b8723672))
+* **bench:** pin the cross_tool benchmark and add a three-arm run ([7343ed1](https://github.com/FreePeak/LeanKG/commit/7343ed171548cc239b0088bf8c7a6889b1b874cb))
+* **connect:** write an env-var Authorization header for remote entries ([1b62c89](https://github.com/FreePeak/LeanKG/commit/1b62c8953baab8356b58c053a556370cb7b48176))
+* **core:** report the caller's access on every query answer ([ab22725](https://github.com/FreePeak/LeanKG/commit/ab227256bd308548483572e4f3db2ea83d783ac8))
+* **core:** stamp retrieval and freshness on every query answer ([dcc34c2](https://github.com/FreePeak/LeanKG/commit/dcc34c28a29aa153b1dec21c5af2bf3fb94496a2))
+* **core:** stamp retrieval and freshness on every query answer ([ea1afa3](https://github.com/FreePeak/LeanKG/commit/ea1afa3d81cea1923e3598d06574c9d3b4d83771))
+* **embed:** redact secrets from documents before embedding ([ac475fa](https://github.com/FreePeak/LeanKG/commit/ac475fa43c04799394518ef4ccbcbdb9819f7ddc))
+* hosted multi-tenant serving hooks ([99b6fe3](https://github.com/FreePeak/LeanKG/commit/99b6fe3c02e6ed716f09eeec7e6cb70a99fb76d0))
+* **mcp:** enforce org ownership on project selection ([7d43746](https://github.com/FreePeak/LeanKG/commit/7d43746e06298e21d747a467145cb277c889c8a6))
+* **projects:** add runtime Add/Remove and LRU eviction of open projects ([d19c589](https://github.com/FreePeak/LeanKG/commit/d19c5898e84dea9f8b387162c13b2acb26f00134))
+* **rest:** admin project registration with org ownership ([2f23b6c](https://github.com/FreePeak/LeanKG/commit/2f23b6ca4232a09f373463256cdc920fdb62fefc))
+* **serve:** add --hosted mode ([788eb19](https://github.com/FreePeak/LeanKG/commit/788eb191d201b9a83bb8e0658363bb604022a253))
+* **store:** cap the per-project Postgres pool at 2 connections ([2fb9139](https://github.com/FreePeak/LeanKG/commit/2fb9139c4c737ba856596c1e684179afa9876bde))
+
+
+### Bug Fixes
+
+* **auth:** a store failure does not count toward the login lockout ([7dcd0ec](https://github.com/FreePeak/LeanKG/commit/7dcd0eccdafa9c98396cb7384695f625ab6e3868))
+* **auth:** answer a register store failure generically and log the cause ([556e27a](https://github.com/FreePeak/LeanKG/commit/556e27aa50746dbcdd7670cdc699ab8722230ac9))
+* **auth:** answer store failures generically on every auth route ([c4b26bb](https://github.com/FreePeak/LeanKG/commit/c4b26bb0500f9a3ae79c306921cca7d9a8df7a38)), closes [#586](https://github.com/FreePeak/LeanKG/issues/586)
+* **auth:** cap public auth request bodies at 1 MiB with 413 ([4e38cb6](https://github.com/FreePeak/LeanKG/commit/4e38cb685c6e5cbc3a1adf40ad818b1ff4c783aa))
+* **auth:** gate auth write paths and harden registration and token listing ([499b0dc](https://github.com/FreePeak/LeanKG/commit/499b0dca5a07277fc9b10c175683b05f5a45dd2a))
+* **auth:** keep project grants through token minting and hide the registry path ([a389049](https://github.com/FreePeak/LeanKG/commit/a3890498fc4706986c2b676b80383e0dabb3f224))
+* **auth:** refuse token issuance from a process caller that cannot write ([d901a3b](https://github.com/FreePeak/LeanKG/commit/d901a3b511f8b2f805f92f368161aa81be60425c))
+* **auth:** spend hashing work on duplicate registration ([56e321a](https://github.com/FreePeak/LeanKG/commit/56e321a9619b1b561fd64af0fdae03fd63d947c0))
+* **bench:** fail closed on unlocked repos and describe the byte metric accurately ([f9fe0fc](https://github.com/FreePeak/LeanKG/commit/f9fe0fc016b74dbf89633cd0bc6de16e52f15206))
+* **cancel:** exit 130 on cancelled runs and honour ctx in the index walk ([ddd5192](https://github.com/FreePeak/LeanKG/commit/ddd5192d831c375aec25d7d3b0673f09066fcee8))
+* **cancel:** exit 130 when a run's child is killed by SIGINT or SIGTERM ([75489e3](https://github.com/FreePeak/LeanKG/commit/75489e39b2199bfbecb368cdcbb4e4683264c271)), closes [#589](https://github.com/FreePeak/LeanKG/issues/589)
+* **cancel:** keep ctx.Err, not ctx, in the gitobj Reader ([7dfe16e](https://github.com/FreePeak/LeanKG/commit/7dfe16e45c67beadb7b79288a8e4fe954f23328e)), closes [#589](https://github.com/FreePeak/LeanKG/issues/589)
+* **cli:** leankg-embed help exits 0 and surplus positional is a labelled usage error ([f555857](https://github.com/FreePeak/LeanKG/commit/f555857f4015366c9c30d4329a463c98297bd31a)), closes [#592](https://github.com/FreePeak/LeanKG/issues/592)
+* **cli:** read the PG URL from leankg.yaml in multi-project serve and the registry sweep ([631edf6](https://github.com/FreePeak/LeanKG/commit/631edf6fa2cdb90179b2944b52281fc77d0a59bc)), closes [#592](https://github.com/FreePeak/LeanKG/issues/592)
+* **cli:** report flag errors once, wrap store errors, add repo hygiene guard ([4ef4aed](https://github.com/FreePeak/LeanKG/commit/4ef4aed468176d969c09a09df03bf65f3e8be5a8))
+* **cmd:** pass the caller ctx to language activation in openEngine ([7c06b58](https://github.com/FreePeak/LeanKG/commit/7c06b5831fe291d4149f6ef89d4c4306fdffb35f)), closes [#590](https://github.com/FreePeak/LeanKG/issues/590)
+* **core:** count conflict separator only inside an open conflict block ([021f776](https://github.com/FreePeak/LeanKG/commit/021f77661bd9f968ad6ef9e9389b210935dff8af)), closes [#592](https://github.com/FreePeak/LeanKG/issues/592)
+* **core:** degrade freshness on a count error and tighten the provenance test ([e6a5067](https://github.com/FreePeak/LeanKG/commit/e6a5067ddbbe26284109efed5caae4406cd175b1))
+* **core:** degrade freshness on a count error and tighten the provenance test ([6c0d044](https://github.com/FreePeak/LeanKG/commit/6c0d04413d0455c621209f36c96d4b03db7b7bfa))
+* **dual-engine:** keep the e2e fixture out of the real portfolio registry ([d71cfd3](https://github.com/FreePeak/LeanKG/commit/d71cfd35306ba559e6e51dce0c229687dd21f644))
+* **embed:** cancel the embed ledger cleanly and reuse the started provider ([0cba766](https://github.com/FreePeak/LeanKG/commit/0cba7667fd6dead49fade6a63b13a0d93e3303e8))
+* **embed:** let a cancelled Probe waiter return at once ([96eb536](https://github.com/FreePeak/LeanKG/commit/96eb536be2f4f75a369fe649a322431aa76101a2)), closes [#587](https://github.com/FreePeak/LeanKG/issues/587)
+* **http:** cap ConnectRPC and federation push bodies at 1 MiB ([b33469c](https://github.com/FreePeak/LeanKG/commit/b33469c10326a89825ac7a0e4beca003b0597f43)), closes [#590](https://github.com/FreePeak/LeanKG/issues/590)
+* **http:** keep driver text out of federation publish faults ([44ba699](https://github.com/FreePeak/LeanKG/commit/44ba69937e507b4582a1e616a86c18ad2f958312)), closes [#590](https://github.com/FreePeak/LeanKG/issues/590)
+* **http:** keep driver text out of RPC and federation faults ([e91bf56](https://github.com/FreePeak/LeanKG/commit/e91bf5699178fa3fc1d82d97671b257fbc6401f9)), closes [#590](https://github.com/FreePeak/LeanKG/issues/590)
+* **http:** keep driver text out of server faults and the plain body error ([b867ce9](https://github.com/FreePeak/LeanKG/commit/b867ce9e1ca46c32d9cabaa06d55fec96c6aadc5)), closes [#590](https://github.com/FreePeak/LeanKG/issues/590)
+* **http:** keep the publish relationship cap visible to operators ([4bdc90e](https://github.com/FreePeak/LeanKG/commit/4bdc90efd0843643ced885d0e144cb66f97ffba1)), closes [#590](https://github.com/FreePeak/LeanKG/issues/590)
+* **http:** move the query-graph budget clamp into core ([cca94e4](https://github.com/FreePeak/LeanKG/commit/cca94e49c79e66c5d1c9ba2a05caeff93c0f997b)), closes [#590](https://github.com/FreePeak/LeanKG/issues/590)
+* **http:** return structured errors, cap bodies at 1 MiB, decode through httpx ([8f440dd](https://github.com/FreePeak/LeanKG/commit/8f440dd59150913fee6d0acc8341658479c94de6))
+* **index:** bound spans at the brace, drop comment call edges, order FindExact ([cc457cd](https://github.com/FreePeak/LeanKG/commit/cc457cdee2770d2401b5cbe5323e044b658b2629))
+* **index:** end spans at the real brace and drop comment call edges ([bd35621](https://github.com/FreePeak/LeanKG/commit/bd3562151a43f91bde2430bc957d3755d8dc9428))
+* **index:** roll back file records first and count only stored files ([978d7d5](https://github.com/FreePeak/LeanKG/commit/978d7d5b8356fcd6f6dd8a1b4da68b4bd3c58963)), closes [#591](https://github.com/FreePeak/LeanKG/issues/591)
+* **live:** make the harness hermetic and bounded ([971e449](https://github.com/FreePeak/LeanKG/commit/971e449de615a4a1a14591d71fddbdc0413dd7fc))
+* **memory:** keep redaction to real secret shapes and mask missed ones ([960da6c](https://github.com/FreePeak/LeanKG/commit/960da6cee7c6efb2b8d10011ae0b34a329fea38f)), closes [#591](https://github.com/FreePeak/LeanKG/issues/591)
+* **memory:** mask bare lkg_ secrets as well as minted tokens ([bb24b7f](https://github.com/FreePeak/LeanKG/commit/bb24b7f9747791705fcc0224c6584774040ae668)), closes [#591](https://github.com/FreePeak/LeanKG/issues/591)
+* **memory:** match pre-redaction bank rows by raw id and keep untouched rows ([2521716](https://github.com/FreePeak/LeanKG/commit/2521716a5d621dc6e5c8eb81ea212453595b1884)), closes [#591](https://github.com/FreePeak/LeanKG/issues/591)
+* **memory:** redact lessons and reflections before they are written ([a3576a5](https://github.com/FreePeak/LeanKG/commit/a3576a5d3bdd39b6e7eda6f9d8e290843684fa6c)), closes [#591](https://github.com/FreePeak/LeanKG/issues/591)
+* **memory:** redact secrets on write and compaction; roll back cancelled directories ([870317f](https://github.com/FreePeak/LeanKG/commit/870317faf9ed76871f1a7a07dcbe8801600ad334))
+* PR [#585](https://github.com/FreePeak/LeanKG/issues/585) review follow-ups ([#586](https://github.com/FreePeak/LeanKG/issues/586)-[#592](https://github.com/FreePeak/LeanKG/issues/592)) ([6bcf6b2](https://github.com/FreePeak/LeanKG/commit/6bcf6b26e2824c3ed929f1cc6f43e3bcb043dbbf))
+* **projects:** apply the open-project cap only in hosted mode ([355cdf0](https://github.com/FreePeak/LeanKG/commit/355cdf05eaff97069c1d8bdf50a6c13b3968d33e))
+* **rpc:** declare a role for the top-level RPC routes ([e553c3d](https://github.com/FreePeak/LeanKG/commit/e553c3d3268fd32331020c1b98d8d7cef7c0b3d3))
+* **serve:** keep URL-only checks off the MCP listener routing ([73c45c9](https://github.com/FreePeak/LeanKG/commit/73c45c9c7f6a3fad79a7531cb46848a09fb09af8))
+* **sources:** clean credentialed remotes from existing checkouts ([5cded47](https://github.com/FreePeak/LeanKG/commit/5cded47120e7b11e233ae104e3f0b59c4bed9b53))
+* **sources:** pass git credentials by environment, not the clone URL ([a8451a4](https://github.com/FreePeak/LeanKG/commit/a8451a461388219df6c9f81414b85a48673f183c))
+* **sources:** redact git credentials from errors and progress lines ([1d152f9](https://github.com/FreePeak/LeanKG/commit/1d152f998af20a7fc55f1b481a8139ff90561b4a))
+* **store:** align PostgreSQL FTS, migrations and org knowledge with SQLite ([031690d](https://github.com/FreePeak/LeanKG/commit/031690d1e086797f52c9199609ca217872af8a37))
+* **store:** correct stale pgvector and search comments ([1e124c0](https://github.com/FreePeak/LeanKG/commit/1e124c014f6cc145c3515ce654bb3b3c35317af1)), closes [#588](https://github.com/FreePeak/LeanKG/issues/588)
+* **store:** order PostgreSQL FindExact paths by C collation ([0fab142](https://github.com/FreePeak/LeanKG/commit/0fab1428be77e462b89beec2047232623c2722fd)), closes [#588](https://github.com/FreePeak/LeanKG/issues/588)
+* **store:** realign the knowledge FTS index after every VACUUM ([757f9d3](https://github.com/FreePeak/LeanKG/commit/757f9d3df564c052933418bbe2455884de44d4fd)), closes [#588](https://github.com/FreePeak/LeanKG/issues/588)
+* **store:** return degraded keyword hits with a nil error ([34218f2](https://github.com/FreePeak/LeanKG/commit/34218f261b5a29368e7fd2112471936ac9a819ff)), closes [#588](https://github.com/FreePeak/LeanKG/issues/588)
+
 ## [0.36.0](https://github.com/FreePeak/LeanKG/compare/v0.35.3...v0.36.0) (2026-11-18)
 
 

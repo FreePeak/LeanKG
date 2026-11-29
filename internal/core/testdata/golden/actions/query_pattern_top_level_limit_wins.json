@@ -1,4 +1,11 @@
 {
+  "access": {
+    "project": "proj",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
+  "freshness": "possibly_stale",
   "hits": [
     {
       "Col": 1,
@@ -13,6 +20,7 @@
       "Text": "func Beta() int {"
     }
   ],
+  "indexed_at": "<AT>",
   "query": "",
   "retrieval": {
     "reason": "structural pattern match (go)",

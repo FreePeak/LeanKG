@@ -17,12 +17,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/auth"
+	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/docindex"
+	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/memory"
@@ -30,6 +34,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/orgknowledge"
 	"github.com/FreePeak/LeanKG/internal/prdindex"
 	"github.com/FreePeak/LeanKG/internal/session"
+	"github.com/FreePeak/LeanKG/internal/sessionlink/claudecode"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -109,7 +114,7 @@ func init() {
 		"callees":         graphFanQuery((*Engine).graphCallees),
 		"context":         graphQuery((*Engine).graphContext),
 		"explain":         graphQuery((*Engine).graphExplain),
-		"memory":          queryAction((*Engine).queryMemory),
+		"memory":          queryMemoryAction,
 		"ontology":        queryAction((*Engine).queryOntology),
 		"compress":        queryAction((*Engine).queryCompress),
 		"languages":       envelopeOnly((*Engine).queryLanguages),
@@ -123,6 +128,7 @@ func init() {
 		"history":         queryAction((*Engine).gitHistoryQuery),
 		"cochange":        queryAction((*Engine).gitHistoryQuery),
 		"churn":           queryAction((*Engine).gitHistoryQuery),
+		"findings":        queryAction((*Engine).queryFindings),
 		"portfolio":       queryAction((*Engine).portfolioQuery),
 	}
 }
@@ -178,7 +184,10 @@ var queryMemoryCommands = map[string]queryMemoryHandler{
 	"view":           (*Engine).queryMemoryView,
 	"snapshot":       (*Engine).queryMemorySnapshot,
 	"search":         (*Engine).queryMemorySearch,
-	"":               (*Engine).queryMemorySearch,
+	// The key stays a literal: the registry guards read keys from source. It is
+	// pinned to ccmemory.RecallCommand by TestAgentRecallCommandIsRegistered.
+	"agent_recall": (*Engine).queryAgentRecall,
+	"":             (*Engine).queryMemorySearch,
 }
 
 // memoryReadCommands serves the read-only memory commands MemoryRead answers.
@@ -216,7 +225,7 @@ func (e *Engine) searchPrelude(ctx context.Context, req QueryRequest, env envelo
 		// ladder would otherwise answer "no elements indexed" (CX-45).
 		return searchScope{}, err
 	}
-	resp["freshness"] = e.freshness(ctx, els)
+	e.stampFreshness(ctx, resp, els)
 	// One population rule for every rung: the caller's scope, and git history
 	// rows hidden unless args.include_git is set (see searchKeep). A commit
 	// reference admits them for its own lookup. The rules are store-side
@@ -408,7 +417,7 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 			notes = append(notes, fmt.Sprintf("The name %q matched %d or more elements, the most the store returns for one name, so the seeds are a partial set; pass a qualified name for the full answer.", req.Query, graph.StoreFindExactLimit))
 		}
 		withGuidance(out, notes)
-		return out, nil
+		return e.stampProvenance(ctx, out, "graph", fmt.Sprintf("%s from seed %s", req.Action, seeds[0]))
 	})
 }
 
@@ -795,8 +804,16 @@ func (e *Engine) graphExplain(ctx context.Context, req QueryRequest, _ graphArgs
 }
 
 // queryMemoryArgs are the args of query{action:"memory"}: the sub-command key
-// and the reads that take a path, a cwd or a bank (the envelope carries scope).
+// and the reads that take a path, a cwd, a bank or a type list (the envelope
+// carries scope).
 type queryMemoryArgs struct {
+	memoryBaseArgs
+	Types []string `json:"types"`
+}
+
+// memoryBaseArgs are the args every query{action:"memory"} sub-command takes.
+// args.types is not among them: only agent_recall decodes it.
+type memoryBaseArgs struct {
 	envelopeArgs
 	Command string `json:"command"`
 	Path    string `json:"path"`
@@ -805,16 +822,112 @@ type queryMemoryArgs struct {
 	Bank    string `json:"bank"`
 }
 
+// queryMemoryAction decodes query{action:"memory"} args. Only agent_recall takes
+// args.types; for every other sub-command the args decode against memoryBaseArgs,
+// so types is an unknown key and is refused with the same error any unknown key gets.
+func queryMemoryAction(e *Engine, ctx context.Context, req QueryRequest) (map[string]any, error) {
+	if cmd, _ := req.Args["command"].(string); cmd == ccmemory.RecallCommand {
+		return queryAction((*Engine).queryMemory)(e, ctx, req)
+	}
+	base, err := decodeArgs[memoryBaseArgs](req.Args)
+	if err != nil {
+		return nil, err
+	}
+	return e.queryMemory(ctx, req, queryMemoryArgs{memoryBaseArgs: base})
+}
+
 func (e *Engine) queryMemory(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
 	h, ok := queryMemoryCommands[a.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search)", a.Command)
+		return nil, fmt.Errorf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search, agent_recall)", a.Command)
 	}
-	return h(e, ctx, req, a)
+	out, err := h(e, ctx, req, a)
+	if err != nil {
+		return nil, err
+	}
+	cmd := a.Command
+	if cmd == "" {
+		cmd = "search"
+	}
+	return e.stampProvenance(ctx, out, "memory", "agent memory "+cmd)
 }
 
 func (e *Engine) querySessionMemory(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
 	return e.SessionMemoryRead(ctx, a.Command, req.Query, req.Limit, a.Scope, a.Cwd, a.Bank)
+}
+
+// checkMemoryBank refuses a reserved (isolated) bank named in args.bank. The
+// bank-taking verbs (session_recall, memories, session_retain, delete_document)
+// call it before any memory root is opened, so a raw name cannot reach isolated
+// storage. The error names neither the bank nor its contents.
+func checkMemoryBank(bank string) error {
+	if memory.ReservedBank(bank) {
+		return errs.NewError(errs.InvalidParam,
+			"bank is reserved for isolated storage and cannot be addressed by name",
+			"omit args.bank to use the default bank for this scope")
+	}
+	return nil
+}
+
+// queryAgentRecall serves args.command=agent_recall (plan 6.5): ranked recall
+// over the central memory for the caller's repository. The caller is args.cwd,
+// else the engine's project directory, and it names an identity only; the
+// router, not this handler, decides which engine answers (KD-8).
+func (e *Engine) queryAgentRecall(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
+	if auth.ProjectLimited(ctx) {
+		return nil, auth.SpanningDenied()
+	}
+	if err := CheckAgentIdentity("cwd", a.Cwd); err != nil {
+		return nil, err
+	}
+	if e.agentMem == nil {
+		return nil, errors.New("agent_recall: central memory is not configured on this server")
+	}
+	mem, err := e.agentMem.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e.wireVectors(mem)
+	dir := a.Cwd
+	if dir == "" {
+		dir = e.projectDir
+	}
+	caller := ""
+	if dir != "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("agent_recall: resolve home: %w", err)
+		}
+		caller = ccmemory.ProjectKey(claudecode.ProjectsRoot(home), dir)
+	}
+	res, err := ccmemory.Recall(ctx, mem, ccmemory.RecallRequest{
+		Query: req.Query, Limit: req.Limit, Scope: a.Scope, Types: a.Types, Caller: caller,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"command":  res.Command,
+		"scope":    res.Scope,
+		"project":  res.Project,
+		"banks":    res.Banks,
+		"count":    res.Count,
+		"memories": res.Memories,
+	}, nil
+}
+
+// CheckAgentIdentity refuses a relative repository identity for agent_recall:
+// field is the argument name ("cwd" or "project"). A relative path names no
+// repository. ProjectKey would take it as a slug that matches no bank, and the
+// caller would silently get the global rows only. An empty value is no identity
+// and passes. The MCP layer and the engine share this rule.
+func CheckAgentIdentity(field, value string) error {
+	if value == "" || filepath.IsAbs(value) {
+		return nil
+	}
+	return errs.NewError(errs.InvalidParam,
+		field+" must be an absolute directory path for agent_recall",
+		"pass the repository's absolute path, or omit it to use this server's project")
 }
 
 // queryMemoryView reads one memory file by path (RS-21: was ConnectRPC-only).
@@ -941,7 +1054,11 @@ type lspArgs struct {
 }
 
 func (e *Engine) queryLSP(ctx context.Context, req QueryRequest, a lspArgs) (map[string]any, error) {
-	return e.lspQuery(ctx, withArgLimit(req, a.Limit), a, map[string]any{"query": req.Query})
+	out, err := e.lspQuery(ctx, withArgLimit(req, a.Limit), a, map[string]any{"query": req.Query})
+	if err != nil {
+		return nil, err
+	}
+	return e.stampProvenance(ctx, out, "lsp", "language server symbols ("+a.Lang+")")
 }
 
 // patternArgs are the args of query{action:"pattern"}.
@@ -953,7 +1070,13 @@ type patternArgs struct {
 }
 
 func (e *Engine) queryPattern(ctx context.Context, req QueryRequest, a patternArgs) (map[string]any, error) {
-	return e.patternQuery(ctx, withArgLimit(req, a.Limit), a, map[string]any{"query": req.Query})
+	out, err := e.patternQuery(ctx, withArgLimit(req, a.Limit), a, map[string]any{"query": req.Query})
+	if err != nil {
+		return nil, err
+	}
+	// patternQuery sets its own rung (ast-grep, or the L2 degrade); the
+	// fallback here is only for an answer that set none.
+	return e.stampProvenance(ctx, out, "ast-grep", "structural pattern match")
 }
 
 // withArgLimit applies args.limit to a full-scan action (pattern, lsp). The
@@ -1208,6 +1331,9 @@ func memFileEdit(op func(e *Engine, ctx context.Context, a memoryArgs) error) me
 }
 
 func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
+	if err := checkMemoryBank(a.Bank); err != nil {
+		return nil, err
+	}
 	scope, serr := memory.ParseScope(a.Scope)
 	if serr != nil {
 		return nil, serr
@@ -1241,6 +1367,9 @@ func (e *Engine) memCreate(ctx context.Context, req ImportRequest, a memoryArgs)
 // /v1/default/banks/{bank}/documents/{id}) and the MCP surface did not, so an
 // MCP client could never remove a memory row.
 func (e *Engine) memDeleteDocument(ctx context.Context, _ ImportRequest, a memoryArgs) (map[string]any, error) {
+	if err := checkMemoryBank(a.Bank); err != nil {
+		return nil, err
+	}
 	docID := strings.TrimSpace(a.DocumentID)
 	if docID == "" {
 		return nil, fmt.Errorf("memory: delete_document requires a document_id")

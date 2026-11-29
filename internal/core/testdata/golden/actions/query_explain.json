@@ -1,4 +1,10 @@
 {
+  "access": {
+    "project": "proj",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
   "action": "explain",
   "element": {
     "content": "func Alpha() int {\n\treturn Beta() + 1\n}",
@@ -14,6 +20,7 @@
   "in_by_type": {},
   "in_degree": 0,
   "in_samples": [],
+  "indexed_at": "<AT>",
   "limit": 10,
   "out_by_type": {
     "calls": 1
@@ -28,6 +35,11 @@
     }
   ],
   "query": "src/alpha.go::Alpha",
+  "retrieval": {
+    "reason": "explain from seed src/alpha.go::Alpha",
+    "rung": "graph",
+    "scope": "all"
+  },
   "scope": "all",
   "scope_applied": false
 }

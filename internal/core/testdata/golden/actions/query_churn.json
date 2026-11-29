@@ -1,4 +1,10 @@
 {
+  "access": {
+    "project": "proj",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
   "files": [
     {
       "commits": 2,
@@ -18,5 +24,12 @@
       "insertions": 3,
       "path": "util.go"
     }
-  ]
+  ],
+  "freshness": "fresh",
+  "indexed_at": "<AT>",
+  "retrieval": {
+    "reason": "git churn",
+    "rung": "git",
+    "scope": "all"
+  }
 }

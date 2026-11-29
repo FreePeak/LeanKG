@@ -110,6 +110,7 @@ func cmdConnect(ctx context.Context, args []string) error {
 	httpMode := fs.Bool("http", false, "write a remote (HTTP URL) entry instead of stdio")
 	url := fs.String("url", "", "remote MCP URL (with --http; default http://localhost:9699/mcp)")
 	project := fs.String("project", "", "explicit project path escape hatch (stdio only)")
+	tokenEnv := fs.String("token-env", "", "remote entry only: reference this env var (letters, digits, underscore) as the bearer; the token value is never written")
 	positional, err := parseInterspersed("connect", fs, args, 1)
 	if err != nil {
 		return err
@@ -132,6 +133,7 @@ func cmdConnect(ctx context.Context, args []string) error {
 		cfg.Mode = "stdio"
 		cfg.Project = *project
 	}
+	cfg.TokenEnv = *tokenEnv
 	if err := WriteClient(home, positional[0], cfg); err != nil {
 		return err
 	}
@@ -146,11 +148,24 @@ func cmdInstall(ctx context.Context, args []string) error {
 	url := fs.String("url", "", "remote MCP URL (with --http)")
 	project := fs.String("project", "", "explicit project path (stdio escape hatch)")
 	registerCWD := fs.Bool("register-cwd", false, "write a session-start hook running `leankg index --hook <project>` (claude-code)")
+	registerMemory := fs.Bool("register-memory", false, "write a session-start hook running `leankg memory hook` (claude-code)")
+	hookOnly := fs.Bool("hook-only", false, "with --register-memory: write only that hook, not the MCP entry (claude-code)")
+	unregisterMemory := fs.Bool("unregister-memory", false, "remove the memory hooks this tool wrote, leaving other hooks (claude-code)")
 	if _, err := parseInterspersed("install", fs, args, 0); err != nil {
 		return err
 	}
 	if *target == "" {
 		return fmt.Errorf("install requires --target (%s)", strings.Join(Clients(), "|"))
+	}
+	opts := InstallOptions{HTTP: *httpMode, URL: *url, Project: *project, RegisterCWD: *registerCWD, RegisterMemory: *registerMemory, HookOnly: *hookOnly, UnregisterMemory: *unregisterMemory}
+	if err := checkHookOnlyScope(opts); err != nil {
+		return err
+	}
+	if err := checkUnregisterScope(opts); err != nil {
+		return err
+	}
+	if *registerMemory && *target != ClientClaudeCode {
+		return fmt.Errorf("register-memory for %s: %w", *target, ErrUnsupportedClient)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -167,9 +182,17 @@ func cmdInstall(ctx context.Context, args []string) error {
 		cfg.Mode = "stdio"
 		cfg.Project = *project
 	}
-	opts := InstallOptions{HTTP: *httpMode, URL: cfg.URL, Project: *project, RegisterCWD: *registerCWD}
+	opts.URL = cfg.URL
 	if err := Install(home, *target, opts); err != nil {
 		return err
+	}
+	if *unregisterMemory {
+		fmt.Printf("unregistered %s session-start memory hooks\n", *target)
+		return nil
+	}
+	if *hookOnly {
+		fmt.Printf("registered %s session-start memory hook (MCP config not written)\n", *target)
+		return nil
 	}
 	fmt.Printf("installed %s (%s)%s\n", *target, cfg.Mode, registerHint(*registerCWD))
 	return nil

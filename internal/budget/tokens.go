@@ -58,6 +58,9 @@ var ToolBudgets = []ToolBudget{
 	{MaxTokens: 2000, Actions: []string{"get_dependents"}},
 	// Git history (after import git): a commit or co-change list per file.
 	{MaxTokens: 2000, Actions: []string{"history", "cochange", "churn"}},
+	// Git findings: up to 50 review points, each a few sentences. The 1000-token
+	// default would cut the list well short of its 50-finding limit.
+	{MaxTokens: 4000, Actions: []string{"findings"}},
 	// A PRD answer lists requirement sections; it has no Rust row to copy.
 	{MaxTokens: 4000, Actions: []string{"prd"}},
 	// Go actions beyond the Rust table.
@@ -311,8 +314,8 @@ func objectBytes(obj map[string]any) int {
 // envelopeKeys carry an answer's identity and provenance; shrinking may
 // shorten them but never removes them.
 var envelopeKeys = map[string]bool{
-	"query": true, "retrieval": true, "freshness": true, "guidance": true,
-	"action": true, "resolved_query": true, "resolved_to": true, "reachable": true,
+	"query": true, "retrieval": true, "freshness": true, "indexed_at": true, "head_sync": true, "guidance": true,
+	"access": true, "action": true, "resolved_query": true, "resolved_to": true, "reachable": true,
 	"command": true, "path": true, "mode": true, "limit": true, "count": true,
 	"tool": true, "cmd": true, "service": true, "env": true, "id": true,
 	"session_id": true, "node_id": true, "bank": true, "banks": true,

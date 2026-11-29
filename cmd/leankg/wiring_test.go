@@ -2,7 +2,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -487,4 +492,229 @@ func TestTelemetrySinksAreRaceFree(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+}
+
+// runInstallVerb runs the install verb in-process with HOME pinned to a fresh
+// temp dir, so the real ~/.claude is never touched.
+func runInstallVerb(t *testing.T, args ...string) (home string, err error) {
+	t.Helper()
+	home = t.TempDir()
+	return home, runInstallVerbIn(t, home, args...)
+}
+
+// runInstallVerbIn runs the install verb in-process with HOME pinned to home.
+// A second run that must reuse the first run's files passes the same home.
+func runInstallVerbIn(t *testing.T, home string, args ...string) error {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	return cmdInstall(context.Background(), args)
+}
+
+// TestInstallVerbRegisterMemoryWritesHook: --register-memory on claude-code
+// writes one SessionStart memory hook (timeout 10, no matcher), and a second
+// run against the same home leaves settings.json byte-identical.
+func TestInstallVerbRegisterMemoryWritesHook(t *testing.T) {
+	home := t.TempDir()
+	if err := runInstallVerbIn(t, home, "--target", "claude-code", "--register-memory"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".claude", "settings.json")
+	settings := readJSON(t, path)
+	ss := settings["hooks"].(map[string]any)["SessionStart"].([]any)
+	if len(ss) != 1 {
+		t.Fatalf("SessionStart entries = %d, want 1: %#v", len(ss), ss)
+	}
+	group := ss[0].(map[string]any)
+	if _, ok := group["matcher"]; ok {
+		t.Fatalf("group has matcher %v, want none", group["matcher"])
+	}
+	hook := group["hooks"].([]any)[0].(map[string]any)
+	cmd, _ := hook["command"].(string)
+	if !strings.HasSuffix(cmd, " memory hook") {
+		t.Fatalf("command = %q, want suffix %q", cmd, " memory hook")
+	}
+	if hook["timeout"] != float64(10) {
+		t.Fatalf("timeout = %v, want 10", hook["timeout"])
+	}
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runInstallVerbIn(t, home, "--target", "claude-code", "--register-memory"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatalf("second run changed settings.json:\nfirst:  %s\nsecond: %s", first, second)
+	}
+}
+
+// TestInstallVerbRegisterMemoryRejectsOtherTargets: --register-memory with a
+// non-claude target returns ErrUnsupportedClient before any file is written.
+func TestInstallVerbRegisterMemoryRejectsOtherTargets(t *testing.T) {
+	for _, target := range []string{"cursor", "codex", "gemini", "opencode", "omp", "xdev"} {
+		home, err := runInstallVerb(t, "--target", target, "--register-memory")
+		if !errors.Is(err, ErrUnsupportedClient) {
+			t.Fatalf("%s: err = %v, want ErrUnsupportedClient", target, err)
+		}
+		entries, rerr := os.ReadDir(home)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("%s: wrote %d entries under HOME, want none", target, len(entries))
+		}
+	}
+}
+
+// TestInstallVerbRegisterMemoryUsage: the install flag help lists
+// --register-memory next to --register-cwd.
+func TestInstallVerbRegisterMemoryUsage(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stderr
+	os.Stderr = w
+	_, runErr := runInstallVerb(t, "--help")
+	os.Stderr = saved
+	w.Close()
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(r); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(runErr, flag.ErrHelp) {
+		t.Fatalf("err = %v, want flag.ErrHelp", runErr)
+	}
+	if !strings.Contains(buf.String(), "-register-memory") {
+		t.Fatalf("usage lacks -register-memory:\n%s", buf.String())
+	}
+}
+
+// TestInstallVerbHookOnlyWritesHookNoMCPConfig: --hook-only with
+// --register-memory adds the memory SessionStart hook and leaves the MCP config
+// file (~/.claude.json) byte-identical, here seeded with a foreign key.
+func TestInstallVerbHookOnlyWritesHookNoMCPConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	mcpPath := filepath.Join(home, ".claude.json")
+	writeSeed(t, mcpPath, "{\"projects\": {}}\n")
+	if err := cmdInstall(context.Background(), []string{"--target", "claude-code", "--register-memory", "--hook-only"}); err != nil {
+		t.Fatal(err)
+	}
+	ss := readJSON(t, filepath.Join(home, ".claude", "settings.json"))["hooks"].(map[string]any)["SessionStart"].([]any)
+	if len(ss) != 1 {
+		t.Fatalf("SessionStart entries = %d, want 1: %#v", len(ss), ss)
+	}
+	hook := ss[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if cmd, _ := hook["command"].(string); !strings.HasSuffix(cmd, " memory hook") {
+		t.Fatalf("command = %q, want suffix %q", cmd, " memory hook")
+	}
+	got, err := os.ReadFile(mcpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "{\"projects\": {}}\n" {
+		t.Fatalf("--hook-only changed the MCP config to %q", got)
+	}
+}
+
+// TestInstallVerbHookOnlyAbsentMCPConfigStaysAbsent: with no MCP config file,
+// --hook-only still writes none.
+func TestInstallVerbHookOnlyAbsentMCPConfigStaysAbsent(t *testing.T) {
+	home, err := runInstallVerb(t, "--target", "claude-code", "--register-memory", "--hook-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("--hook-only created ~/.claude.json: stat err = %v", err)
+	}
+}
+
+// TestInstallVerbRegisterMemoryStillWritesMCPConfig: without --hook-only,
+// --register-memory keeps writing the leankg MCP entry to ~/.claude.json.
+func TestInstallVerbRegisterMemoryStillWritesMCPConfig(t *testing.T) {
+	home, err := runInstallVerb(t, "--target", "claude-code", "--register-memory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, _ := readJSON(t, filepath.Join(home, ".claude.json"))["mcpServers"].(map[string]any)
+	if _, ok := servers["leankg"]; !ok {
+		t.Fatalf("~/.claude.json has no leankg MCP entry: %#v", servers)
+	}
+}
+
+// TestInstallVerbHookOnlyUsageErrors: --hook-only without --register-memory, or
+// combined with a flag that writes an MCP entry or a second hook, is a usage
+// error (exit 2) and writes nothing.
+func TestInstallVerbHookOnlyUsageErrors(t *testing.T) {
+	cases := [][]string{
+		{"--target", "claude-code", "--hook-only"},
+		{"--target", "claude-code", "--hook-only", "--register-cwd"},
+		{"--target", "claude-code", "--hook-only", "--register-memory", "--register-cwd"},
+		{"--target", "claude-code", "--hook-only", "--register-memory", "--http"},
+		{"--target", "claude-code", "--hook-only", "--register-memory", "--project", "PLACEHOLDER_PROJECT"},
+		{"--target", "claude-code", "--hook-only", "--register-memory", "--url", "PLACEHOLDER_URL"},
+	}
+	for _, args := range cases {
+		home, err := runInstallVerb(t, args...)
+		var stderr bytes.Buffer
+		if code := cliexit.Finish(err, &stderr); code != 2 || !strings.Contains(stderr.String(), errHookOnlyScope.Error()) {
+			t.Fatalf("%v: exit = %d, stderr = %q; want usage exit 2 with %q", args, code, stderr.String(), errHookOnlyScope)
+		}
+		entries, rerr := os.ReadDir(home)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("%v: wrote %d entries under HOME, want none", args, len(entries))
+		}
+	}
+}
+
+// TestInstallVerbHookOnlyUnsupportedTarget: --hook-only on a client without a
+// hook mechanism returns ErrUnsupportedClient before any file is written.
+func TestInstallVerbHookOnlyUnsupportedTarget(t *testing.T) {
+	for _, target := range []string{"cursor", "codex", "gemini", "opencode", "omp", "xdev"} {
+		home, err := runInstallVerb(t, "--target", target, "--register-memory", "--hook-only")
+		if !errors.Is(err, ErrUnsupportedClient) {
+			t.Fatalf("%s: err = %v, want ErrUnsupportedClient", target, err)
+		}
+		entries, rerr := os.ReadDir(home)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("%s: wrote %d entries under HOME, want none", target, len(entries))
+		}
+	}
+}
+
+// TestInstallVerbHookOnlyIdempotent: a second --hook-only run against the same
+// home leaves the settings file byte-identical.
+func TestInstallVerbHookOnlyIdempotent(t *testing.T) {
+	home := t.TempDir()
+	if err := runInstallVerbIn(t, home, "--target", "claude-code", "--register-memory", "--hook-only"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".claude", "settings.json")
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runInstallVerbIn(t, home, "--target", "claude-code", "--register-memory", "--hook-only"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatalf("second --hook-only run changed settings.json:\nfirst:  %s\nsecond: %s", first, second)
+	}
 }

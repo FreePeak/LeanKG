@@ -143,17 +143,15 @@ func parseNumstat(line string) (HistoryFile, bool, error) {
 // that names no commit is false, not an error: the caller treats it as a
 // history that was rewritten away.
 func IsAncestor(ctx context.Context, root, ancestor string) (bool, error) {
+	if err := checkRef(ancestor); err != nil {
+		return false, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	_, stderr, err := runGit(ctx, root, "rev-parse", "--verify", "--quiet", ancestor+"^{commit}")
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == 1 {
-			return false, nil
-		}
-		return false, gitErr("git rev-parse "+ancestor+" failed", stderr, err)
+	if _, ok, err := ResolveCommit(ctx, root, ancestor); err != nil || !ok {
+		return false, err
 	}
-	_, stderr, err = runGit(ctx, root, "merge-base", "--is-ancestor", ancestor, "HEAD")
+	_, stderr, err := runGit(ctx, root, "merge-base", "--is-ancestor", ancestor, "HEAD")
 	if err == nil {
 		return true, nil
 	}

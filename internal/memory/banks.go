@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/FreePeak/LeanKG/internal/memory/reserved"
 )
 
 // Bank adapter: mnemopi-compatible JSONL transcript banks under
@@ -69,7 +71,15 @@ func BankName(cwd string) string {
 		base = abs
 	}
 	h := base36(wyhash64([]byte(abs), 0))
-	return sanitizeBank(base + "-" + h)
+	raw := base + "-" + h
+	name := sanitizeBank(raw)
+	if ReservedBank(name) {
+		// Keep directory-derived banks out of the reserved cci- namespace.
+		// The prefix goes in before sanitizeBank truncates, so the result
+		// stays within 64 chars.
+		name = sanitizeBank("x-" + raw)
+	}
+	return name
 }
 
 // sanitizeBank maps bank names to <=64 chars of [A-Za-z0-9_-]
@@ -91,6 +101,17 @@ func sanitizeBank(name string) string {
 		out = "_"
 	}
 	return out
+}
+
+// ReservedBankPrefix marks banks that existing `cc-` readers never list, so
+// isolated project memory stays out of shared recall.
+const ReservedBankPrefix = reserved.Prefix
+
+// ReservedBank reports whether name falls under ReservedBankPrefix. The check
+// runs on the sanitized name and ignores case: APFS resolves CCI-... to the same
+// file as cci-..., so a case-sensitive check would miss it.
+func ReservedBank(name string) bool {
+	return strings.HasPrefix(strings.ToLower(sanitizeBank(name)), ReservedBankPrefix)
 }
 
 // base36 renders v in lowercase base-36, mirroring bank.rs.
@@ -445,20 +466,33 @@ func (m *Memory) RetainReplacing(ctx context.Context, bank string, entries []Ent
 // DeleteDocument removes every row of one document from a bank and reports
 // how many rows went. A missing bank or unknown document deletes nothing.
 func (m *Memory) DeleteDocument(ctx context.Context, bank, documentID string) (int, error) {
+	return m.DeleteDocuments(ctx, bank, []string{documentID})
+}
+
+// DeleteDocuments removes every row whose document id is in ids, with one
+// rewrite of the bank and one delete event carrying the count. Each id
+// matches in both its raw form (a pre-redaction row keeps the id as the
+// client sent it) and its redacted form (a row written since redaction
+// stores the masked id). Blank ids are ignored; an empty list is a no-op.
+func (m *Memory) DeleteDocuments(ctx context.Context, bank string, ids []string) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if strings.TrimSpace(documentID) == "" {
+	drop := make(map[string]bool, 2*len(ids))
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		drop[id] = true
+		drop[Redact(id)] = true
+	}
+	if len(drop) == 0 {
 		return 0, nil
 	}
 	start := time.Now()
 	m.bankMu.Lock()
 	defer m.bankMu.Unlock()
-	stored := Redact(documentID) // a row written since redaction stores the redacted id
-	n, err := m.rewriteBankLocked(ctx, bank, func(e Entry) bool {
-		d := entryDocumentID(e)
-		return d == documentID || d == stored // a pre-redaction row keeps the raw id
-	})
+	n, err := m.rewriteBankLocked(ctx, bank, func(e Entry) bool { return drop[entryDocumentID(e)] })
 	if err != nil {
 		return 0, err
 	}
@@ -571,10 +605,10 @@ func writeBankFile(path, content string) error {
 	return nil
 }
 
-// compactBanks rewrites every bank file under the memory root with its
-// duplicate rows collapsed. Callers hold no lock: each bank is compacted
-// under bankMu.
-func (m *Memory) compactBanks(ctx context.Context) error {
+// compactBanks rewrites every bank file under the memory root whose name starts
+// with prefix (every bank when prefix is empty) with its duplicate rows
+// collapsed. Callers hold no lock: each bank is compacted under bankMu.
+func (m *Memory) compactBanks(ctx context.Context, prefix string) error {
 	banks, err := os.ReadDir(filepath.Join(m.root, "banks"))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -590,6 +624,9 @@ func (m *Memory) compactBanks(ctx context.Context) error {
 			continue
 		}
 		bank := strings.TrimSuffix(b.Name(), ".jsonl")
+		if !strings.HasPrefix(bank, prefix) {
+			continue
+		}
 		m.bankMu.Lock()
 		_, err := m.compactBankLocked(ctx, bank)
 		m.bankMu.Unlock()
@@ -816,15 +853,16 @@ func (m *Memory) RecallFiltered(ctx context.Context, banks []string, query strin
 // shared), ranked newest-first with stable bank/file order on equal
 // timestamps; empty-content rows are skipped (never recallable).
 func (m *Memory) recentBanks(banks []string, limit int) ([]Entry, error) {
-	rows, _, err := m.recentBanksCounting(banks, limit)
+	rows, _, err := m.recentBanksCounting(banks, limit, nil)
 	return rows, err
 }
 
 // recentBanksCounting is recentBanks that also reports how many rows the
 // banks hold. The cold path already parses every line of every file to sort
 // them, so the count is free — and it is what makes an injection block able
-// to say "22 more memories hidden" instead of silently showing a prefix.
-func (m *Memory) recentBanksCounting(banks []string, limit int) ([]Entry, int, error) {
+// to say "22 more memories hidden" instead of silently showing a prefix. A
+// non-nil keep drops rows before that count and before the limit.
+func (m *Memory) recentBanksCounting(banks []string, limit int, keep func(Entry) bool) ([]Entry, int, error) {
 	var rows []Entry
 	seenIDs := map[string]bool{}
 	for _, bank := range banks {
@@ -846,6 +884,9 @@ func (m *Memory) recentBanksCounting(banks []string, limit int) ([]Entry, int, e
 			if seenIDs[e.ID] || strings.TrimSpace(e.Content) == "" {
 				continue
 			}
+			if keep != nil && !keep(e) {
+				continue
+			}
 			seenIDs[e.ID] = true
 			rows = append(rows, e)
 		}
@@ -858,6 +899,38 @@ func (m *Memory) recentBanksCounting(banks []string, limit int) ([]Entry, int, e
 	return redactEntries(rows), total, nil
 }
 
+// InjectBanks is the one place an injection block is built and recorded. With
+// a query it is ranked recall over banks; without one it is the banks' newest
+// rows. keep (nil admits all) filters rows BEFORE the limit, so a rejected row
+// is never rendered and never counted in total. limit <= 0 means RecallLimit.
+// It returns the rendered block, the rows the recall kept (at most limit, the
+// list a caller may report on), how many leading rows the block carries, and
+// the total the recall counted. The ranked arm counts only what the recall
+// returned, as it always has (bm25 stops at its limit); the cold arm counts
+// every eligible row. render writes one line per row (nil is the full form,
+// "- " and the row content). It records one inject event.
+func (m *Memory) InjectBanks(ctx context.Context, banks []string, query string, limit, tokenBudget int, keep func(Entry) bool, render func(Entry) string) (text string, rows []Entry, injected, total int, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, 0, 0, err
+	}
+	if limit <= 0 {
+		limit = RecallLimit
+	}
+	start := time.Now()
+	if query == "" {
+		rows, total, err = m.recentBanksCounting(banks, limit, keep)
+	} else {
+		rows, err = m.RecallFiltered(ctx, banks, query, limit, keep)
+		total = len(rows)
+	}
+	if err != nil {
+		return "", nil, 0, 0, err
+	}
+	text, injected = injectRows(rows, limit, tokenBudget, total, render)
+	recordInject(ctx, banks, rows[:injected], text, start)
+	return text, rows, injected, total, nil
+}
+
 // InjectBlock renders ranked recall rows as the <memories>-equivalent
 // injection block (PRD FR-ZCP-07 recall/injection contract,
 // mnemopi/state.ts:914-922): one `- ` line per row, caller's rank order
@@ -866,18 +939,24 @@ func (m *Memory) recentBanksCounting(banks []string, limit int) ([]Entry, int, e
 // (never a truncated half-memory). An empty result returns "" so callers
 // skip the block entirely.
 func InjectBlock(entries []Entry, limit, tokenBudget int) string {
-	text, _ := injectRows(entries, limit, tokenBudget, len(entries))
+	text, _ := injectRows(entries, limit, tokenBudget, len(entries), nil)
 	return text
 }
 
+// fullLine is the default injection line: "- " and the row content.
+func fullLine(e Entry) string { return "- " + e.Content }
+
 // injectRows is InjectBlock that also reports how many leading entries the
-// block carries (the rows telemetry counts as injected).
-func injectRows(entries []Entry, limit, tokenBudget, total int) (string, int) {
+// block carries (the rows telemetry counts as injected). render nil means fullLine.
+func injectRows(entries []Entry, limit, tokenBudget, total int, render func(Entry) string) (string, int) {
 	if limit <= 0 {
 		limit = 8 // OMP recallLimit
 	}
 	if tokenBudget <= 0 {
 		tokenBudget = 5000 // OMP injectionTokenLimit
+	}
+	if render == nil {
+		render = fullLine
 	}
 	var b strings.Builder
 	b.WriteString("<memories>\n")
@@ -887,9 +966,12 @@ func injectRows(entries []Entry, limit, tokenBudget, total int) (string, int) {
 		if n == limit {
 			break
 		}
-		line := "- " + e.Content
+		line := render(e)
 		cost := (len(line) + 1) / 4 // compress.EstimateTokens shape: bytes/4
 		if used+cost > tokenBudget {
+			if n == 0 {
+				continue // an oversize entry must not hide the rows that fit
+			}
 			break
 		}
 		b.WriteString(line)

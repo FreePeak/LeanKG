@@ -1,16 +1,28 @@
 {
+  "access": {
+    "project": "proj",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
   "action": "callees",
   "callees": [
     "src/beta.go::Beta"
   ],
   "filtered_out": 0,
   "freshness": "possibly_stale",
+  "indexed_at": "<AT>",
   "limit": 10,
   "query": "src/alpha.go::Alpha",
   "rel_types": [
     "calls"
   ],
   "resolved": true,
+  "retrieval": {
+    "reason": "callees from seed src/alpha.go::Alpha",
+    "rung": "graph",
+    "scope": "all"
+  },
   "scope": "all",
   "scope_applied": true,
   "seed_counts": {

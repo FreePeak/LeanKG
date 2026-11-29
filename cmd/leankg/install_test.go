@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -273,5 +275,125 @@ func TestInstallXdevAllModes(t *testing.T) {
 				t.Fatalf("args = %v, want serve --stdio --memory", args)
 			}
 		})
+	}
+}
+
+// TestInstallRegisterMemoryWritesHook: --register-memory chains the memory
+// SessionStart hook after the MCP config write, with HOME and CLAUDE_CONFIG_DIR
+// pinned to temp dirs so the real ~/.claude/settings.json is never touched.
+func TestInstallRegisterMemoryWritesHook(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	if err := Install(home, ClientClaudeCode, InstallOptions{RegisterMemory: true}); err != nil {
+		t.Fatal(err)
+	}
+	settings := readJSON(t, filepath.Join(home, ".claude", "settings.json"))
+	ss := settings["hooks"].(map[string]any)["SessionStart"].([]any)
+	if len(ss) != 1 {
+		t.Fatalf("SessionStart entries = %d, want 1: %#v", len(ss), ss)
+	}
+	hook := ss[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	if hook["command"] != CurrentCommand()+" memory hook" {
+		t.Fatalf("command = %v, want %s", hook["command"], CurrentCommand()+" memory hook")
+	}
+}
+
+// TestInstallRegisterMemoryUnsupported: --register-memory on a client without
+// a hook mechanism surfaces ErrUnsupportedClient after the config write.
+func TestInstallRegisterMemoryUnsupported(t *testing.T) {
+	err := Install(t.TempDir(), ClientCursor, InstallOptions{RegisterMemory: true})
+	if err == nil || !strings.Contains(err.Error(), ErrUnsupportedClient.Error()) {
+		t.Fatalf("err = %v, want ErrUnsupportedClient", err)
+	}
+}
+
+// TestInstallRegisterMemoryIdempotent: a second install run leaves the
+// settings file byte-identical.
+func TestInstallRegisterMemoryIdempotent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	if err := Install(home, ClientClaudeCode, InstallOptions{RegisterMemory: true}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(home, ClientClaudeCode, InstallOptions{RegisterMemory: true}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("re-run changed bytes\nfirst:\n%s\nsecond:\n%s", first, second)
+	}
+}
+
+// TestInstallRegisterMemoryRejectsNonObjectSettings: the install path reports the
+// settings error and leaves the settings file byte-identical.
+func TestInstallRegisterMemoryRejectsNonObjectSettings(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeed(t, path, "null\n")
+	err := Install(home, ClientClaudeCode, InstallOptions{RegisterMemory: true})
+	if err == nil || !strings.Contains(err.Error(), "settings file is not a JSON object") {
+		t.Fatalf("err = %v, want the settings file is not a JSON object error", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "null\n" {
+		t.Fatalf("settings changed to %q", got)
+	}
+}
+
+// TestInstallHookOnlyRejectsMCPScope: Install itself refuses HookOnly combined
+// with a flag it cannot honour, before any file is written. cmdInstall checks
+// the same rule first; this pins the library entry point too.
+func TestInstallHookOnlyRejectsMCPScope(t *testing.T) {
+	cases := map[string]InstallOptions{
+		"http":         {HookOnly: true, RegisterMemory: true, HTTP: true},
+		"url":          {HookOnly: true, RegisterMemory: true, URL: "PLACEHOLDER_URL"},
+		"project":      {HookOnly: true, RegisterMemory: true, Project: "PLACEHOLDER_PROJECT"},
+		"register-cwd": {HookOnly: true, RegisterMemory: true, RegisterCWD: true},
+	}
+	for name, opts := range cases {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+			err := Install(home, ClientClaudeCode, opts)
+			if !errors.Is(err, errHookOnlyScope) {
+				t.Fatalf("Install(%+v) = %v, want %q", opts, err, errHookOnlyScope)
+			}
+			entries, rerr := os.ReadDir(home)
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("Install(%+v) wrote %d entries under HOME, want none", opts, len(entries))
+			}
+		})
+	}
+}
+
+// TestUnregisterMemoryRejectsCombinedFlags: --unregister-memory with a flag it
+// cannot combine (--register-memory here) is a usage error, and nothing is
+// written under HOME, through both Install and the cmdInstall flag parsing.
+func TestUnregisterMemoryRejectsCombinedFlags(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	err := Install(home, ClientClaudeCode, InstallOptions{UnregisterMemory: true, RegisterMemory: true})
+	if !errors.Is(err, errUnregisterScope) {
+		t.Fatalf("Install = %v, want %q", err, errUnregisterScope)
+	}
+	err = cmdInstall(context.Background(), []string{"--target", ClientClaudeCode, "--unregister-memory", "--register-memory"})
+	if !errors.Is(err, errUnregisterScope) {
+		t.Fatalf("cmdInstall = %v, want %q", err, errUnregisterScope)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("combined flags wrote %d entries under HOME, want none", len(entries))
 	}
 }

@@ -1,4 +1,9 @@
 {
+  "access": {
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
   "action": "impact",
   "depth": 2,
   "filtered_out": 0,
@@ -23,8 +28,14 @@
       "qn": "src/alpha.go::Alpha"
     }
   ],
+  "indexed_at": "<AT>",
   "limit": 10,
   "query": "src/beta.go::Beta",
+  "retrieval": {
+    "reason": "impact from seed src/beta.go::Beta",
+    "rung": "graph",
+    "scope": "all"
+  },
   "scope": "all",
   "scope_applied": true
 }

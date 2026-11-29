@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/embed/embedtest"
@@ -39,6 +40,10 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Setenv(portfolioreg.DBPathEnv, filepath.Join(regDir, "portfolio.db"))
+	// Hermeticity: the memory exclude list defaults to the developer's real
+	// ~/.config/leankg/memory-exclude. Point it at a path that does not exist
+	// (a missing file excludes nothing); CLI children inherit it too.
+	os.Setenv("LEANKG_MEMORY_EXCLUDE_FILE", filepath.Join(regDir, "memory-exclude-absent"))
 	// Hermeticity: `leankg index` embeds after it indexes, and the unset
 	// provider is local (it spawns llama-server). Every CLI child inherits this
 	// environment, so no test in the package reaches a real provider.
@@ -47,6 +52,10 @@ func TestMain(m *testing.M) {
 	// or LEANKG_PG_URL must never route a test to a shared Postgres.
 	os.Setenv("LEANKG_DB_ENGINE", store.EngineSQLite)
 	os.Unsetenv("LEANKG_PG_URL")
+	// The Claude config dir defaults to $HOME/.claude. An operator's
+	// CLAUDE_CONFIG_DIR would redirect settings.json and transcript roots away
+	// from the temp HOME the install and telemetry tests build.
+	os.Unsetenv("CLAUDE_CONFIG_DIR")
 	buildDir := ""
 	if !testing.Short() {
 		var err error
@@ -81,6 +90,19 @@ func TestSuitePinsSQLiteEngine(t *testing.T) {
 	}
 	if _, ok := os.LookupEnv("LEANKG_PG_URL"); ok {
 		t.Errorf("LEANKG_PG_URL is set in the test process; want it unset")
+	}
+}
+
+// TestSuiteResolvesClaudeSettingsInsideTemp guards the Claude config leak: the
+// install and telemetry tests build settings under a temp home, but
+// claudeSettingsPath follows CLAUDE_CONFIG_DIR first. An operator's value
+// (in this repo's shell, a symlink to the real ~/.claude/settings.json) would
+// redirect those writes into the real config, so the path must stay under the
+// temp home.
+func TestSuiteResolvesClaudeSettingsInsideTemp(t *testing.T) {
+	home := t.TempDir()
+	if got := claudeSettingsPath(home); !strings.HasPrefix(got, home+string(filepath.Separator)) {
+		t.Errorf("claudeSettingsPath(%q) = %q, outside the temp home (CLAUDE_CONFIG_DIR=%q)", home, got, os.Getenv("CLAUDE_CONFIG_DIR"))
 	}
 }
 

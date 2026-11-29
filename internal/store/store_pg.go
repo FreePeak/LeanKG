@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -50,6 +52,9 @@ func openPG(ctx context.Context, pgURL, projectDir string, mode Mode) (Backend, 
 	cfg, err := pgxpool.ParseConfig(pgURL)
 	if err != nil {
 		return nil, fmt.Errorf("store: parse pg dsn: %w", err)
+	}
+	for _, p := range configurePGPool(cfg, os.Getenv) {
+		log.Printf("store: %s", p)
 	}
 	schema, err := pgSchemaForDir(projectDir)
 	if err != nil {
@@ -534,6 +539,22 @@ func (s *PGStore) Elements(ctx context.Context) ([]Element, error) {
 	}
 	defer rows.Close()
 	return scanElements(rows)
+}
+
+// ElementsInFile returns the elements of one file, ordered by line_start. The
+// qualified_name tie-break uses COLLATE "C" to match the SQLite binary order.
+func (s *PGStore) ElementsInFile(ctx context.Context, path string) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+` FROM code_elements ce
+		WHERE ce.file_path = $1 ORDER BY ce.line_start, ce.qualified_name COLLATE "C"`, path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	els, err := scanElements(rows)
+	if els == nil {
+		els = []Element{}
+	}
+	return els, err
 }
 
 // Outgoing returns relationships sourced at `source`.

@@ -1,7 +1,14 @@
 {
+  "access": {
+    "project": "proj",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
   "action": "path",
   "depth": 2,
   "freshness": "possibly_stale",
+  "indexed_at": "<AT>",
   "limit": 10,
   "path": [
     "src/alpha.go::Alpha",
@@ -9,6 +16,11 @@
   ],
   "query": "src/alpha.go::Alpha",
   "reachable": true,
+  "retrieval": {
+    "reason": "path from seed src/alpha.go::Alpha",
+    "rung": "graph",
+    "scope": "all"
+  },
   "scope": "all",
   "scope_applied": false
 }
