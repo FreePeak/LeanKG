@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LeanKG knowledge-work report review and unified UI plan</title>
+<style>
+:root{--bg:#0d1117;--panel:#151b23;--panel2:#1c2430;--line:#2b3544;--text:#d9e0ea;--mute:#8b97a9;--accent:#58a6ff;--green:#3fb950;--red:#f85149;--amber:#d29922;--purple:#a371f7;--orange:#f0883e;--cyan:#39c5cf;--grey:#6e7681;--teal:#2dd4bf;--pink:#d672d6;--slate:#7d8fb3;
+--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 var(--sans)}
+header{padding:16px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{margin:0 0 4px;font-size:20px}
+header .sub{color:var(--mute);font-size:12.5px}
+header .sub code,code,.mono{font-family:var(--mono)}
+.pill{display:inline-block;padding:1px 8px;border-radius:10px;font:600 11px var(--mono);border:1px solid var(--line);background:var(--panel2);color:var(--mute);margin-right:6px}
+.layout{display:grid;grid-template-columns:300px minmax(0,1fr);gap:0;align-items:start}
+aside{position:sticky;top:0;max-height:100vh;overflow:auto;padding:14px;border-right:1px solid var(--line);background:var(--panel)}
+main{padding:16px 20px;min-width:0}
+aside section{margin-bottom:16px}
+aside h2{margin:0 0 8px;font:700 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
+button{font:600 12.5px var(--sans);color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:6px 10px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.on{background:#17314f;border-color:var(--accent);color:#fff}
+.scbtns{display:grid;gap:6px}
+.scbtns button{text-align:left}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.tog{display:flex;gap:8px;align-items:center;margin:4px 0;font-size:13px;cursor:pointer}
+.ctr{font:12px var(--mono);color:var(--mute);margin-left:4px}
+.sel-box{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12.5px}
+.sel-box h3{margin:0 0 6px;font-size:13.5px;line-height:1.35}
+.sel-box .k{font:700 10.5px var(--mono);color:var(--mute);text-transform:uppercase;letter-spacing:.06em;margin:8px 0 2px}
+.sel-box .v{white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
+.sel-box .ev code{display:block;color:var(--cyan);font-size:11.5px;word-break:break-all}
+.sel-box .gap{color:var(--orange)}
+textarea{width:100%;min-height:62px;margin-top:8px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px;font:12.5px var(--sans);resize:vertical}
+.cmt{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin-bottom:6px;font-size:12.5px}
+.cmt .on{font:600 11px var(--mono);color:var(--accent);cursor:pointer;display:block;margin-bottom:2px}
+.cmt button{float:right;padding:0 6px;font-size:11px}
+.empty{color:var(--mute);font-size:12.5px}
+.tabs{display:flex;gap:6px;margin-bottom:10px}
+.scdesc{color:var(--mute);font-size:13px;margin:0 0 10px}
+.svgwrap{overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel);max-height:78vh}
+.svgwrap svg{display:block;width:100%;min-width:760px;height:auto}
+.hidden{display:none!important}
+/* svg */
+svg text{font-family:var(--sans)}
+.dbg{fill:#10161e;stroke:var(--line)}
+.dtitle{font:700 13px var(--sans);fill:var(--text)}
+.dhead{font:700 10.5px var(--mono);fill:var(--mute);letter-spacing:.06em}
+.lane{fill:#131a23;stroke:none}
+.lanelbl{font:600 10px var(--mono);fill:var(--mute)}
+.node{cursor:pointer;--c:var(--grey)}
+.node .body{fill:var(--panel2);stroke:var(--c);stroke-width:1.5}
+.node:hover .body,.node:focus .body{stroke-width:3;fill:#222d3b}
+.node.sel .body{stroke:#fff;stroke-width:3.2;filter:drop-shadow(0 0 5px var(--c))}
+.node .tag{font:700 9px var(--mono);fill:var(--c)}
+.node .lbl{font-size:11px;fill:var(--text)}
+.node .evl{font:9px var(--mono);fill:var(--cyan)}
+.node .fate{font:700 9px var(--mono);fill:var(--mute)}
+.node.k-notdo .body{stroke-dasharray:5 3}
+.node.k-gate .body{stroke-dasharray:2 3}
+.k-critique{--c:var(--pink)}.k-slice{--c:var(--accent)}.k-gate{--c:var(--amber)}.k-notdo{--c:var(--grey)}.k-decision{--c:var(--teal)}
+.k-current{--c:var(--slate)}.k-target{--c:var(--green)}.k-risk{--c:var(--orange)}.k-fact{--c:var(--mute)}.k-keep{--c:var(--teal)}.k-removal{--c:var(--red)}.k-gapfact{--c:var(--orange)}.k-claim{--c:var(--grey)}
+.v-CONFIRMED{--c:var(--green)}.v-WRONG{--c:var(--red)}.v-STALE{--c:var(--amber)}.v-UNVERIFIABLE{--c:var(--purple)}.v-PARTLY-WRONG{--c:var(--orange)}.v-MISSED{--c:var(--cyan)}.v-NO-EFFECT{--c:var(--grey)}
+.gapm circle{fill:var(--orange);stroke:var(--bg);stroke-width:1.5}.gapm text,.cmtm text{font:700 10px var(--mono);fill:#111;text-anchor:middle}
+.cmtm circle{fill:var(--accent);stroke:var(--bg);stroke-width:1.5}
+.badge rect{stroke:none}.badge.impl rect{fill:var(--green)}.badge.todo rect{fill:#3a4452}
+.badge text{font:700 8.5px var(--mono);text-anchor:middle}.badge.impl text{fill:#04210d}.badge.todo text{fill:#cbd5e1}
+.edge{fill:none;stroke-width:1.5}
+.edge.dep{stroke:#aab6c8}.edge.flow{stroke:#6f7d91}.edge.rel{stroke:#6f7d91;stroke-dasharray:2 4}
+.edge.replace{stroke:var(--accent);stroke-width:2.6;stroke-dasharray:7 4}.edge.delete{stroke:var(--red);stroke-dasharray:6 4}.edge.gate{stroke:var(--amber);stroke-dasharray:2 3}
+.edge.hl{stroke-width:3.2;filter:drop-shadow(0 0 3px #fff6)}
+.elbl{font:9.5px var(--mono);fill:var(--mute);paint-order:stroke;stroke:#10161e;stroke-width:3px;text-anchor:middle}
+.mk-dep{fill:#aab6c8}.mk-flow{fill:#6f7d91}.mk-rel{fill:#6f7d91}.mk-replace{fill:var(--accent)}.mk-delete{fill:var(--red)}.mk-gate{fill:var(--amber)}
+/* legend */
+.legend,.panel{margin-top:14px;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px 14px}
+.legend h3,.panel h3{margin:0 0 8px;font-size:14px}
+.lg{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:6px 14px}
+.lgi{display:flex;gap:8px;align-items:flex-start;font-size:12px}
+.lgi b{display:block;font-size:12px}.lgi span.d{color:var(--mute)}
+.sw{flex:0 0 22px;height:14px;margin-top:2px;border-radius:4px;border:2px solid var(--c,var(--grey));background:var(--panel2)}
+.sw.k-notdo{border-style:dashed}
+.ls{flex:0 0 28px;height:0;margin-top:9px;border-top:2px solid #aab6c8}
+.ls.flow{border-color:#6f7d91}.ls.rel{border-top:2px dotted #6f7d91}.ls.replace{border-top:3px dashed var(--accent)}.ls.delete{border-top:2px dashed var(--red)}.ls.gate{border-top:2px dotted var(--amber)}
+.mkr{flex:0 0 22px;height:16px;border-radius:8px;text-align:center;font:700 10px/16px var(--mono);color:#111}
+.mkr.gap{background:var(--orange)}.mkr.comment{background:var(--accent)}.mkr.impl{background:var(--green);border-radius:3px}.mkr.todo{background:#3a4452;color:#cbd5e1;border-radius:3px}
+.mkr.fate,.mkr.ev{background:none;color:var(--mute)}.mkr.sel{background:none;border:2px solid #fff;border-radius:4px}
+h2.grp{font-size:15px;margin:18px 0 6px}
+details{border:1px solid var(--line);border-radius:8px;background:var(--panel);margin:8px 0}
+details summary{cursor:pointer;padding:8px 12px;font-weight:600;font-size:13.5px}
+details .in{padding:4px 12px 12px;overflow:auto}
+details .note{color:var(--mute);font-size:12.5px;margin:0 0 8px}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-align:top;word-break:break-word}
+th{background:var(--panel2);font:700 11px var(--mono);color:var(--mute);text-transform:uppercase}
+td.ev,td .e{font-family:var(--mono);font-size:11.5px;color:var(--cyan)}
+a{color:var(--accent)}
+.chk{display:flex;gap:8px;align-items:center;margin:3px 0;font-size:13px;cursor:pointer}
+.st-pill{display:inline-block;font:700 11px var(--mono);padding:1px 8px;border-radius:10px}
+.st-pill.IMPLEMENTED{background:#12331c;color:var(--green);border:1px solid var(--green)}
+.st-pill.NOTSTARTED{background:#262d38;color:var(--mute);border:1px solid var(--grey)}
+.gaplist li{margin:4px 0;cursor:pointer}.gaplist li:hover{color:#fff}
+.gaplist .id{font:11px var(--mono);color:var(--accent)}
+pre.out{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;white-space:pre-wrap;word-break:break-word;font:12px/1.5 var(--mono);max-height:340px;overflow:auto;margin:8px 0}
+.sumbar{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.sumbar .c{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;font-size:12.5px}
+.sumbar .c b{font:700 18px var(--mono);display:block}
+tr.click{cursor:pointer}tr.click:hover td{background:#1f2937}
+@media (max-width:900px){.layout{grid-template-columns:1fr}aside{position:static;max-height:none;border-right:0;border-bottom:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header>
+<h1 id="hTitle"></h1>
+<div class="sub" id="hSub"></div>
+</header>
+<div class="layout">
+<aside>
+<section><h2>Scenario</h2><div class="scbtns" id="scBtns"></div></section>
+<section><h2>Show</h2>
+<label class="tog"><input type="checkbox" id="tgGaps" checked> Gaps / risks</label>
+<label class="tog"><input type="checkbox" id="tgEv" checked> Evidence</label>
+<label class="tog"><input type="checkbox" id="tgNotdo" checked> Not-doing</label>
+<label class="tog"><input type="checkbox" id="tgStatus" checked> Status</label>
+</section>
+<section><h2>Step through</h2>
+<div class="row"><button id="prevBtn">Prev</button><button id="nextBtn">Next</button><button id="playBtn">Play</button><button id="resetBtn">Reset</button><span class="ctr" id="stepCtr"></span></div>
+</section>
+<section><h2>Selected step</h2>
+<div class="sel-box" id="selBox"></div>
+<textarea id="cmtText" placeholder="Comment on the selected step"></textarea>
+<div class="row" style="margin-top:6px"><button id="cmtAdd">Add</button></div>
+</section>
+<section><h2>Comments</h2><div id="cmtList"></div></section>
+</aside>
+<main>
+<div class="tabs"><button data-tab="diagram" class="on">Diagram</button><button data-tab="status">Status</button></div>
+<div id="tabDiagram">
+<p class="scdesc" id="scDesc"></p>
+<div class="svgwrap" id="svgWrap"></div>
+</div>
+<div id="tabStatus" class="hidden"></div>
+<div class="legend"><h3>Legend</h3><div id="legend"></div></div>
+<h2 class="grp">Reference</h2>
+<div id="refs"></div>
+<div class="panel"><h3>Prompt output</h3>
+<pre class="out" id="promptOut"></pre>
+<div class="row"><button id="copyBtn">Copy</button><span class="ctr" id="copyMsg"></span></div>
+</div>
+</main>
+</div>
+<script>
+// DATA-START
+const META = {"title":"LeanKG knowledge-work report review and unified Vercel-ready UI plan","repo":"leankg","branch":"main","date":"2026-11-29","basis":"Code-derived: read-only advisor analysis with file:line evidence. Not run-verified."};
+const SCENARIOS = [
+  {"id":"A","name":"Knowledge-work report review","desc":"Plan A: every claim of the report verified against the code, the critique, the new slices S1-S5, what is not being done, and the decisions.","dias":["A-claims","A-slices","A-critique","A-notdo","A-dec"]},
+  {"id":"B","name":"Unified Vercel UI architecture","desc":"Plan B: current two-SPA state transitioning to one ui/ SPA, one embed, a Vercel static deploy and a CORS allowlist; the backend contract, Vercel facts, risks, decisions and exclusions.","dias":["B-current","B-target","B-contract","B-vercel","B-risks","B-decisions","B-notdo"]},
+  {"id":"R","name":"Removal plan","desc":"Plan B removal order S7, S5, S6 with gates, and what must not be deleted. The parity checklist is in the Reference section.","dias":["B-removal","B-keep"]},
+  {"id":"ALL","name":"All slices","desc":"Slice dependency DAGs: Plan A (S1-S5) and Plan B (W0, S1-S8) with parallel lanes and implementation status.","dias":["A-slices","B-slices"]}
+];
+const DIAGRAMS = [
+  {"id":"A-claims","title":"Plan A: claim verification of the knowledge-work report (colored by verdict)","cols":4,"cw":236,"nw":220,"rh":94,"nh":80},
+  {"id":"A-slices","title":"Plan A: slices S1-S5 dependency DAG (parallel lanes)","cols":4,"cw":236,"nw":220,"rh":94,"nh":80,"colHeads":["Phase 0 (parallel)","Phase 1","Phase 2 (on request)","Done"],"lanes":["S1 lane","S3 lane","S4 lane","S5 lane"]},
+  {"id":"A-critique","title":"Plan A: strategy critique of the report","cols":3,"cw":316,"nw":300,"rh":94,"nh":80},
+  {"id":"A-notdo","title":"Plan A: not doing","cols":4,"cw":236,"nw":220,"rh":84,"nh":70},
+  {"id":"A-dec","title":"Plan A: decisions on the report's open questions","cols":4,"cw":236,"nw":220,"rh":94,"nh":80},
+  {"id":"B-current","title":"Plan B: current state (two SPAs, two embeds, two Go listeners)","cols":4,"cw":236,"nw":220,"rh":104,"nh":88,"colHeads":["SPA source","Embed","Go package","Listener"],"lanes":["Graph","Telemetry"]},
+  {"id":"B-target","title":"Plan B: target (one ui/, one embed, Vercel static deploy, CORS allowlist)","cols":4,"cw":236,"nw":220,"rh":104,"nh":88,"colHeads":["App","Embed / API layer","Handler / CORS / gating","Listeners / notes"]},
+  {"id":"B-contract","title":"Plan B: backend contract and what a different origin is missing","cols":4,"cw":236,"nw":220,"rh":94,"nh":80},
+  {"id":"B-vercel","title":"Plan B: Vercel configuration facts","cols":3,"cw":316,"nw":300,"rh":94,"nh":80},
+  {"id":"B-risks","title":"Plan B: risks and pre-existing smells","cols":4,"cw":236,"nw":220,"rh":94,"nh":80},
+  {"id":"B-decisions","title":"Plan B: open decisions with picks","cols":5,"cw":190,"nw":176,"rh":84,"nh":70},
+  {"id":"B-notdo","title":"Plan B: not doing","cols":3,"cw":316,"nw":300,"rh":70,"nh":56},
+  {"id":"B-slices","title":"Plan B: slices S1-S8 dependency DAG (parallel lanes)","cols":6,"cw":190,"nw":176,"rh":92,"nh":76,"colHeads":["Wave 0","Wave 1","Wave 2","Wave 3","Wave 4","Wave 5"],"lanes":["Go embed + removal","UI chain","Backend + Vercel"]},
+  {"id":"B-removal","title":"Plan B: removal order and gates","cols":6,"cw":190,"nw":176,"rh":110,"nh":96},
+  {"id":"B-keep","title":"Plan B: must NOT be deleted","cols":3,"cw":316,"nw":300,"rh":84,"nh":70}
+];
+const NODES = [
+  {"id":"a-collision","dia":"A-claims","c":0,"r":0,"kind":"claim","lbl":"Code indexer and docindex both write .md rows; DeleteByFile wipes the other","verdict":"STALE"},
+  {"id":"a-prd","dia":"A-claims","c":1,"r":0,"kind":"claim","lbl":"(a) docs/prd.md lists the collision as an open residual","verdict":"STALE"},
+  {"id":"a-linescan","dia":"A-claims","c":2,"r":0,"kind":"claim","lbl":"docindex is line scanning; goldmark is a later upgrade","verdict":"CONFIRMED"},
+  {"id":"a-goldmark","dia":"A-claims","c":3,"r":0,"kind":"claim","lbl":"(h) goldmark is a dependency","verdict":"WRONG"},
+  {"id":"a-sources","dia":"A-claims","c":0,"r":1,"kind":"claim","lbl":"(b) local/git/gcs supported; s3/sftp/gdrive refused","verdict":"CONFIRMED"},
+  {"id":"a-targets","dia":"A-claims","c":1,"r":1,"kind":"claim","lbl":"(c) install targets: claude-code, cursor, codex, gemini, opencode, omp, xdev; no antigravity","verdict":"CONFIRMED"},
+  {"id":"a-agpath","dia":"A-claims","c":2,"r":1,"kind":"claim","lbl":"(c) Antigravity MCP config path","verdict":"UNVERIFIABLE"},
+  {"id":"a-ccmemory","dia":"A-claims","c":3,"r":1,"kind":"claim","lbl":"(d) ccmemory only syncs Claude Code memory","verdict":"CONFIRMED"},
+  {"id":"a-recall","dia":"A-claims","c":0,"r":2,"kind":"claim","lbl":"(e) session_recall reads only the top-level query","verdict":"CONFIRMED"},
+  {"id":"a-zcp","dia":"A-claims","c":1,"r":2,"kind":"claim","lbl":"(e) FR-ZCP-01 clause 3 is open","verdict":"CONFIRMED"},
+  {"id":"a-githead","dia":"A-claims","c":2,"r":2,"kind":"claim","lbl":"(f) Git HEAD coupling blocks non-git folders","verdict":"PARTLY-WRONG"},
+  {"id":"a-orgk","dia":"A-claims","c":3,"r":2,"kind":"claim","lbl":"(g) orgknowledge has fixed entry types exposed through query/import","verdict":"WRONG"},
+  {"id":"a-ds26","dia":"A-claims","c":0,"r":3,"kind":"claim","lbl":"(i) DS-26 is deferred","verdict":"CONFIRMED"},
+  {"id":"a-saas","dia":"A-claims","c":1,"r":3,"kind":"claim","lbl":"leankg-saas ingests on GitHub push only","verdict":"CONFIRMED"},
+  {"id":"a-doclink","dia":"A-claims","c":2,"r":3,"kind":"claim","lbl":"Doc-to-code links: a real gap the report missed","verdict":"MISSED"},
+  {"id":"a-commits","dia":"A-claims","c":3,"r":3,"kind":"claim","lbl":"Recent commits 8fb33381 and 83efe4f5","verdict":"NO-EFFECT"},
+  {"id":"A-S1","dia":"A-slices","c":0,"r":0,"kind":"slice","lbl":"S1 fix(core): session_recall and memories read args.query","stk":"impl","branch":"fix/session-recall-args-query"},
+  {"id":"A-S3","dia":"A-slices","c":0,"r":1,"kind":"slice","lbl":"S3 feat(connect): install --target antigravity","stk":"impl","branch":"feat/install-target-antigravity"},
+  {"id":"A-S4","dia":"A-slices","c":0,"r":2,"kind":"slice","lbl":"S4 feat(index): documents edges from doc sections to linked files","stk":"impl","branch":"feat/doc-documents-edges"},
+  {"id":"A-S2","dia":"A-slices","c":1,"r":0,"kind":"slice","lbl":"S2 docs: close stale claims","stk":"todo"},
+  {"id":"A-S5","dia":"A-slices","c":2,"r":3,"kind":"slice","lbl":"S5 Doc frontmatter as element metadata (Phase 2)","stk":"todo"},
+  {"id":"A-done","dia":"A-slices","c":3,"r":1,"kind":"gate","lbl":"Done means","stk":"na"},
+  {"id":"c-stale","dia":"A-critique","c":0,"r":0,"kind":"critique","lbl":"Phase 1 is built on a stale finding"},
+  {"id":"c-goldmark","dia":"A-critique","c":1,"r":0,"kind":"critique","lbl":"goldmark is not needed"},
+  {"id":"c-srcmode","dia":"A-critique","c":2,"r":0,"kind":"critique","lbl":"source_mode git_head|working_tree|hybrid mostly repeats what exists"},
+  {"id":"c-orgtypes","dia":"A-critique","c":0,"r":1,"kind":"critique","lbl":"New orgknowledge types are a naming convention, not a feature"},
+  {"id":"c-memsync","dia":"A-critique","c":1,"r":1,"kind":"critique","lbl":"Cross-harness memory sync is speculative"},
+  {"id":"c-noconsumer","dia":"A-critique","c":2,"r":1,"kind":"critique","lbl":"UI, DS-26, gdrive/s3, PDF/DOCX and leankg-saas have no consumer"},
+  {"id":"c-skill","dia":"A-critique","c":0,"r":2,"kind":"critique","lbl":"Shipping a SKILL.md duplicates existing guidance"},
+  {"id":"c-zcp","dia":"A-critique","c":1,"r":2,"kind":"critique","lbl":"FR-ZCP-01 clause 3 cannot be built as written"},
+  {"id":"c-worth","dia":"A-critique","c":2,"r":2,"kind":"critique","lbl":"What is actually worth doing"},
+  {"id":"nd-gold","dia":"A-notdo","c":0,"r":0,"kind":"notdo","lbl":"goldmark and a markdown indexer rewrite"},
+  {"id":"nd-srcmode","dia":"A-notdo","c":1,"r":0,"kind":"notdo","lbl":"source_mode and indexing uncommitted files in git repos"},
+  {"id":"nd-parsers","dia":"A-notdo","c":2,"r":0,"kind":"notdo","lbl":"PDF/DOCX/CSV/HTML parsers"},
+  {"id":"nd-gdrive","dia":"A-notdo","c":3,"r":0,"kind":"notdo","lbl":"gdrive/s3 connectors"},
+  {"id":"nd-ui","dia":"A-notdo","c":0,"r":1,"kind":"notdo","lbl":"Knowledge Workspace UI and DS-26"},
+  {"id":"nd-types","dia":"A-notdo","c":1,"r":1,"kind":"notdo","lbl":"decision/artifact/glossary types and a new write action"},
+  {"id":"nd-mem","dia":"A-notdo","c":2,"r":1,"kind":"notdo","lbl":"Antigravity/Cursor memory sync"},
+  {"id":"nd-skill","dia":"A-notdo","c":3,"r":1,"kind":"notdo","lbl":"SKILL.md package"},
+  {"id":"nd-saas","dia":"A-notdo","c":0,"r":2,"kind":"notdo","lbl":"leankg-saas expansion"},
+  {"id":"nd-zcp","dia":"A-notdo","c":1,"r":2,"kind":"notdo","lbl":"Building FR-ZCP-01 clause 3"},
+  {"id":"d-ui","dia":"A-dec","c":0,"r":0,"kind":"decision","lbl":"E1. Where the Knowledge Workspace UI lives: neither app, for now"},
+  {"id":"d-wt","dia":"A-dec","c":1,"r":0,"kind":"decision","lbl":"E2. Switch to working-tree indexing automatically when .git is absent: already how it works"},
+  {"id":"d-gdrive","dia":"A-dec","c":2,"r":0,"kind":"decision","lbl":"E3. gdrive or local PDF/CSV first: neither"},
+  {"id":"d-zcp","dia":"A-dec","c":3,"r":0,"kind":"decision","lbl":"FR-ZCP-01 clause 3: mark it superseded"},
+  {"id":"bc-uiv2","dia":"B-current","c":0,"r":0,"kind":"current","lbl":"ui-v2/ (graph explorer SPA)","fate":"RENAME"},
+  {"id":"bc-embedweb","dia":"B-current","c":1,"r":0,"kind":"current","lbl":"internal/web/embed (embed #1)","fate":"KEEP"},
+  {"id":"bc-web","dia":"B-current","c":2,"r":0,"kind":"current","lbl":"internal/web (Go)","fate":"KEEP"},
+  {"id":"bc-serve","dia":"B-current","c":3,"r":0,"kind":"current","lbl":"leankg serve --ui ADDR (listener 1)","fate":"KEEP"},
+  {"id":"bc-uidash","dia":"B-current","c":0,"r":1,"kind":"current","lbl":"ui-dashboard/ (telemetry SPA)","fate":"MERGE"},
+  {"id":"bc-embeddash","dia":"B-current","c":1,"r":1,"kind":"current","lbl":"internal/dashboard/embed (embed #2)","fate":"DELETE"},
+  {"id":"bc-dash","dia":"B-current","c":2,"r":1,"kind":"current","lbl":"internal/dashboard (Go)","fate":"CHANGE"},
+  {"id":"bc-dashsrv","dia":"B-current","c":3,"r":1,"kind":"current","lbl":"leankg dashboard (listener 2)","fate":"KEEP"},
+  {"id":"bt-ui","dia":"B-target","c":0,"r":0,"kind":"target","lbl":"ui/ one React SPA","fate":"NEW"},
+  {"id":"bt-embed","dia":"B-target","c":1,"r":0,"kind":"target","lbl":"internal/web/embed (the one embed)","fate":"NEW"},
+  {"id":"bt-handler","dia":"B-target","c":2,"r":0,"kind":"target","lbl":"web.Handler() sole SPA handler","fate":"NEW"},
+  {"id":"bt-serve","dia":"B-target","c":3,"r":0,"kind":"target","lbl":"leankg serve --ui (graph + telemetry shell)","fate":"KEEP"},
+  {"id":"bt-vercel","dia":"B-target","c":0,"r":1,"kind":"target","lbl":"Vercel static deploy (Root Directory ui)","fate":"NEW"},
+  {"id":"bt-api","dia":"B-target","c":1,"r":1,"kind":"target","lbl":"One API layer: http.ts, connection.ts, probe.ts","fate":"NEW"},
+  {"id":"bt-cors","dia":"B-target","c":2,"r":1,"kind":"target","lbl":"httpx.CORS allowlist from LEANKG_UI_ORIGINS","fate":"NEW"},
+  {"id":"bt-dash","dia":"B-target","c":3,"r":1,"kind":"target","lbl":"leankg dashboard (handler via Options.UI)","fate":"KEEP"},
+  {"id":"bt-connect","dia":"B-target","c":0,"r":2,"kind":"target","lbl":"Connect page (#/connect) and bearer token","fate":"NEW"},
+  {"id":"bt-probe","dia":"B-target","c":1,"r":2,"kind":"target","lbl":"Module gating by probe","fate":"NEW"},
+  {"id":"bt-lna","dia":"B-target","c":2,"r":2,"kind":"target","lbl":"HTTPS and Local Network Access","fate":"NEW"},
+  {"id":"bt-consent","dia":"B-target","c":3,"r":2,"kind":"target","lbl":"Consent read-only when cross-origin","fate":"NEW"},
+  {"id":"x-cors","dia":"B-contract","c":0,"r":0,"kind":"gapfact","lbl":"1. CORS"},
+  {"id":"x-preflight","dia":"B-contract","c":1,"r":0,"kind":"gapfact","lbl":"2. Preflight"},
+  {"id":"x-login","dia":"B-contract","c":2,"r":0,"kind":"gapfact","lbl":"3. Login"},
+  {"id":"x-consent","dia":"B-contract","c":3,"r":0,"kind":"gapfact","lbl":"4. Consent writes"},
+  {"id":"x-https","dia":"B-contract","c":0,"r":1,"kind":"gapfact","lbl":"5. HTTPS"},
+  {"id":"x-stream","dia":"B-contract","c":1,"r":1,"kind":"gapfact","lbl":"6. Streaming"},
+  {"id":"x-csrf","dia":"B-contract","c":2,"r":1,"kind":"gapfact","lbl":"7. CSRF / origins"},
+  {"id":"x-hosted","dia":"B-contract","c":3,"r":1,"kind":"gapfact","lbl":"8. Hosted cells"},
+  {"id":"x-pick","dia":"B-contract","c":0,"r":2,"kind":"decision","lbl":"Pick: static SPA, runtime connection, CORS allowlist"},
+  {"id":"x-notused","dia":"B-contract","c":1,"r":2,"kind":"fact","lbl":"Not used by the UI: MCP, REST /api/v1 and /api/v2"},
+  {"id":"v-json","dia":"B-vercel","c":0,"r":0,"kind":"fact","lbl":"ui/vercel.json"},
+  {"id":"v-root","dia":"B-vercel","c":1,"r":0,"kind":"fact","lbl":"Root Directory ui, not workspaces"},
+  {"id":"v-node","dia":"B-vercel","c":2,"r":0,"kind":"fact","lbl":"Node 22.x via engines"},
+  {"id":"v-env","dia":"B-vercel","c":0,"r":1,"kind":"fact","lbl":"Environment variables"},
+  {"id":"v-deploy","dia":"B-vercel","c":1,"r":1,"kind":"fact","lbl":"Deploy by Git integration"},
+  {"id":"v-operator","dia":"B-vercel","c":2,"r":1,"kind":"fact","lbl":"Backend operator steps"},
+  {"id":"r-lna","dia":"B-risks","c":0,"r":0,"kind":"risk","lbl":"Loopback backend from Vercel"},
+  {"id":"r-csp","dia":"B-risks","c":1,"r":0,"kind":"risk","lbl":"CSP breakage (blob worker; inline styles from react-syntax-highlighter)"},
+  {"id":"r-tokens","dia":"B-risks","c":2,"r":0,"kind":"risk","lbl":"Theme token collisions"},
+  {"id":"r-worktrees","dia":"B-risks","c":3,"r":0,"kind":"risk","lbl":"15 checkouts under .worktrees/ may touch ui-v2"},
+  {"id":"r-bundle","dia":"B-risks","c":0,"r":1,"kind":"risk","lbl":"Bundle size from Sigma plus assistant-ui"},
+  {"id":"r-smell1","dia":"B-risks","c":1,"r":1,"kind":"risk","lbl":"Pre-existing smell: dashboard --allow-remote gates the shell too"},
+  {"id":"r-smell2","dia":"B-risks","c":2,"r":1,"kind":"risk","lbl":"Pre-existing smell: --token is passed on argv"},
+  {"id":"r-smell3","dia":"B-risks","c":3,"r":1,"kind":"risk","lbl":"Pre-existing smells: go-ui-assets-check missing from .PHONY; go-ui-assets skips npm ci"},
+  {"id":"bd1","dia":"B-decisions","c":0,"r":0,"kind":"decision","lbl":"1. ui/ from ui-v2"},
+  {"id":"bd2","dia":"B-decisions","c":1,"r":0,"kind":"decision","lbl":"2. HashRouter"},
+  {"id":"bd3","dia":"B-decisions","c":2,"r":0,"kind":"decision","lbl":"3. Token paste"},
+  {"id":"bd4","dia":"B-decisions","c":3,"r":0,"kind":"decision","lbl":"4. sessionStorage by default"},
+  {"id":"bd5","dia":"B-decisions","c":4,"r":0,"kind":"decision","lbl":"5. Telemetry API stays on leankg dashboard"},
+  {"id":"bd6","dia":"B-decisions","c":0,"r":1,"kind":"decision","lbl":"6. Vercel Git integration"},
+  {"id":"bd7","dia":"B-decisions","c":1,"r":1,"kind":"decision","lbl":"7. Drop Google Fonts"},
+  {"id":"bd8","dia":"B-decisions","c":2,"r":1,"kind":"decision","lbl":"8. Keep the CI job name"},
+  {"id":"bd9","dia":"B-decisions","c":3,"r":1,"kind":"decision","lbl":"9. Exact-origin CORS"},
+  {"id":"bd10","dia":"B-decisions","c":4,"r":1,"kind":"decision","lbl":"10. Keep the dashboard's file layout"},
+  {"id":"bn1","dia":"B-notdo","c":0,"r":0,"kind":"notdo","lbl":"Next.js / SSR, Vercel Functions, middleware or proxy rewrites"},
+  {"id":"bn2","dia":"B-notdo","c":1,"r":0,"kind":"notdo","lbl":"A new MCP tool, a REST login, OAuth or cookies"},
+  {"id":"bn3","dia":"B-notdo","c":2,"r":0,"kind":"notdo","lbl":"Moving the telemetry API into serve"},
+  {"id":"bn4","dia":"B-notdo","c":0,"r":1,"kind":"notdo","lbl":"Wildcard origins or credentials in CORS"},
+  {"id":"bn5","dia":"B-notdo","c":1,"r":1,"kind":"notdo","lbl":"npm workspaces or shared packages"},
+  {"id":"bn6","dia":"B-notdo","c":2,"r":1,"kind":"notdo","lbl":"Graph fixtures"},
+  {"id":"bn7","dia":"B-notdo","c":0,"r":2,"kind":"notdo","lbl":"Removing Go routes"},
+  {"id":"bn8","dia":"B-notdo","c":1,"r":2,"kind":"notdo","lbl":"Rebuilding the ops panels on /api/v2"},
+  {"id":"bn9","dia":"B-notdo","c":2,"r":2,"kind":"notdo","lbl":"A theme toggle or analytics"},
+  {"id":"B-W0","dia":"B-slices","c":0,"r":0,"kind":"slice","lbl":"W0 collect last-change dates (read-only)","stk":"todo","effort":"S"},
+  {"id":"B-S1","dia":"B-slices","c":0,"r":1,"kind":"slice","lbl":"S1 Rename ui-v2 to ui","stk":"todo","effort":"S"},
+  {"id":"B-S2","dia":"B-slices","c":0,"r":2,"kind":"slice","lbl":"S2 CORS allowlist","stk":"todo","effort":"M"},
+  {"id":"B-S7","dia":"B-slices","c":1,"r":1,"kind":"slice","lbl":"S7 Remove dead UI code","stk":"todo","effort":"S"},
+  {"id":"B-S3","dia":"B-slices","c":2,"r":1,"kind":"slice","lbl":"S3 Move telemetry into ui/","stk":"todo","effort":"L"},
+  {"id":"B-S4","dia":"B-slices","c":3,"r":1,"kind":"slice","lbl":"S4 Connection, bearer, module gating","stk":"todo","effort":"M"},
+  {"id":"B-S5","dia":"B-slices","c":4,"r":0,"kind":"slice","lbl":"S5 One embed for both listeners","stk":"todo","effort":"M"},
+  {"id":"B-S8","dia":"B-slices","c":4,"r":2,"kind":"slice","lbl":"S8 Vercel config","stk":"todo","effort":"S"},
+  {"id":"B-S6","dia":"B-slices","c":5,"r":0,"kind":"slice","lbl":"S6 Delete ui-dashboard","stk":"todo","effort":"S"},
+  {"id":"rm-s7","dia":"B-removal","c":0,"r":0,"kind":"removal","lbl":"1. S7: remove OpsPanels, vis-network, dead exports, Google Fonts, stale README","stk":"todo"},
+  {"id":"rm-g7","dia":"B-removal","c":1,"r":0,"kind":"gate","lbl":"Gate 1","stk":"na"},
+  {"id":"rm-s5","dia":"B-removal","c":2,"r":0,"kind":"removal","lbl":"2. S5: remove dashboard embed.go, embed/ and duplicate CSP","stk":"todo"},
+  {"id":"rm-g5","dia":"B-removal","c":3,"r":0,"kind":"gate","lbl":"Gate 2","stk":"na"},
+  {"id":"rm-s6","dia":"B-removal","c":4,"r":0,"kind":"removal","lbl":"3. S6: delete ui-dashboard/ and every reference","stk":"todo"},
+  {"id":"rm-g6","dia":"B-removal","c":5,"r":0,"kind":"gate","lbl":"Gate 3","stk":"na"},
+  {"id":"rm-rollback","dia":"B-removal","c":0,"r":1,"kind":"fact","lbl":"Rollback"},
+  {"id":"rm-parity","dia":"B-removal","c":5,"r":1,"kind":"fact","lbl":"Parity checklist (see tab)"},
+  {"id":"k-web","dia":"B-keep","c":0,"r":0,"kind":"keep","lbl":"The internal/web Go package"},
+  {"id":"k-embed","dia":"B-keep","c":1,"r":0,"kind":"keep","lbl":"internal/web/embed/"},
+  {"id":"k-dashapi","dia":"B-keep","c":2,"r":0,"kind":"keep","lbl":"The internal/dashboard API, consent, linker and browser code"},
+  {"id":"k-dashcmd","dia":"B-keep","c":0,"r":1,"kind":"keep","lbl":"leankg dashboard, including its --format table mode"},
+  {"id":"k-children","dia":"B-keep","c":1,"r":1,"kind":"keep","lbl":"The /api/graph/children route and its golden files"},
+  {"id":"k-e2e","dia":"B-keep","c":2,"r":1,"kind":"keep","lbl":"ui/e2e and playwright.embedded.config.ts"},
+  {"id":"k-docker","dia":"B-keep","c":0,"r":2,"kind":"keep","lbl":"The Dockerfile demo stage"},
+  {"id":"k-report","dia":"B-keep","c":1,"r":2,"kind":"keep","lbl":"internal/telemetry/report"},
+  {"id":"k-cijob","dia":"B-keep","c":2,"r":2,"kind":"keep","lbl":"The CI job name \"Frontend (ui-v2 e2e + dashboard unit)\""}
+];
+const EDGES = [
+  {"id":"e0","from":"a-prd","to":"a-collision","kind":"rel","lbl":"same finding"},
+  {"id":"e1","from":"a-goldmark","to":"a-linescan","kind":"rel","lbl":"dependency absent"},
+  {"id":"e2","from":"a-agpath","to":"a-targets","kind":"rel","lbl":"path unknown"},
+  {"id":"e3","from":"A-S1","to":"A-S2","kind":"dep","lbl":"touches prd-task-tracker.md"},
+  {"id":"e4","from":"A-S4","to":"A-S5","kind":"dep","lbl":"S4 helper reused"},
+  {"id":"e5","from":"A-S1","to":"A-done","kind":"dep","lbl":""},
+  {"id":"e6","from":"A-S2","to":"A-done","kind":"dep","lbl":""},
+  {"id":"e7","from":"A-S3","to":"A-done","kind":"dep","lbl":""},
+  {"id":"e8","from":"A-S4","to":"A-done","kind":"dep","lbl":""},
+  {"id":"e9","from":"bc-uiv2","to":"bc-embedweb","kind":"flow","lbl":"make go-ui-assets"},
+  {"id":"e10","from":"bc-embedweb","to":"bc-web","kind":"flow","lbl":"embed.FS"},
+  {"id":"e11","from":"bc-web","to":"bc-serve","kind":"flow","lbl":"Handler()"},
+  {"id":"e12","from":"bc-uidash","to":"bc-embeddash","kind":"flow","lbl":"make go-ui-dashboard"},
+  {"id":"e13","from":"bc-embeddash","to":"bc-dash","kind":"flow","lbl":"embed.go spaHandler"},
+  {"id":"e14","from":"bc-dash","to":"bc-dashsrv","kind":"flow","lbl":""},
+  {"id":"e15","from":"bt-ui","to":"bt-embed","kind":"flow","lbl":"make go-ui-assets"},
+  {"id":"e16","from":"bt-embed","to":"bt-handler","kind":"flow","lbl":""},
+  {"id":"e17","from":"bt-handler","to":"bt-serve","kind":"flow","lbl":""},
+  {"id":"e18","from":"bt-handler","to":"bt-dash","kind":"flow","lbl":"Options.UI"},
+  {"id":"e19","from":"bt-ui","to":"bt-vercel","kind":"flow","lbl":"Git integration"},
+  {"id":"e20","from":"bt-ui","to":"bt-api","kind":"rel","lbl":"contains"},
+  {"id":"e21","from":"bt-vercel","to":"bt-connect","kind":"flow","lbl":"user pastes URL + token"},
+  {"id":"e22","from":"bt-api","to":"bt-probe","kind":"flow","lbl":""},
+  {"id":"e23","from":"bt-connect","to":"bt-cors","kind":"flow","lbl":"cross-origin fetch + bearer"},
+  {"id":"e24","from":"bt-cors","to":"bt-serve","kind":"flow","lbl":""},
+  {"id":"e25","from":"bt-cors","to":"bt-dash","kind":"flow","lbl":""},
+  {"id":"e26","from":"bt-cors","to":"bt-lna","kind":"rel","lbl":""},
+  {"id":"e27","from":"bt-dash","to":"bt-consent","kind":"rel","lbl":""},
+  {"id":"e28","from":"bc-uiv2","to":"bt-ui","kind":"replace","lbl":"S1 rename"},
+  {"id":"e29","from":"bc-uidash","to":"bt-ui","kind":"replace","lbl":"S3 move sources"},
+  {"id":"e30","from":"bc-embedweb","to":"bt-embed","kind":"replace","lbl":"kept"},
+  {"id":"e31","from":"bc-embeddash","to":"bt-embed","kind":"delete","lbl":"S5 delete"},
+  {"id":"e32","from":"bc-web","to":"bt-handler","kind":"replace","lbl":"S5 gains CSP"},
+  {"id":"e33","from":"bc-dash","to":"bt-handler","kind":"delete","lbl":"S5 spaHandler removed"},
+  {"id":"e34","from":"bc-serve","to":"bt-serve","kind":"replace","lbl":"S2 CORS"},
+  {"id":"e35","from":"bc-dashsrv","to":"bt-dash","kind":"replace","lbl":"S2 CORS + Options.UI"},
+  {"id":"e36","from":"B-S1","to":"B-S7","kind":"dep","lbl":""},
+  {"id":"e37","from":"B-S7","to":"B-S3","kind":"dep","lbl":""},
+  {"id":"e38","from":"B-S3","to":"B-S4","kind":"dep","lbl":""},
+  {"id":"e39","from":"B-S4","to":"B-S5","kind":"dep","lbl":"Go work may start alongside"},
+  {"id":"e40","from":"B-S4","to":"B-S8","kind":"dep","lbl":""},
+  {"id":"e41","from":"B-S2","to":"B-S8","kind":"dep","lbl":""},
+  {"id":"e42","from":"B-S5","to":"B-S6","kind":"dep","lbl":"after tagged release"},
+  {"id":"e43","from":"rm-s7","to":"rm-g7","kind":"gate","lbl":""},
+  {"id":"e44","from":"rm-g7","to":"rm-s5","kind":"dep","lbl":"must pass"},
+  {"id":"e45","from":"rm-s5","to":"rm-g5","kind":"gate","lbl":""},
+  {"id":"e46","from":"rm-g5","to":"rm-s6","kind":"dep","lbl":"must pass"},
+  {"id":"e47","from":"rm-s6","to":"rm-g6","kind":"gate","lbl":""},
+  {"id":"e48","from":"rm-parity","to":"rm-g6","kind":"gate","lbl":"must be fully ticked"}
+];
+const STEPS = [
+  {"id":"st-a-collision","n":"a-collision","lbl":"(a) The code indexer and docindex both write .md rows and DeleteByFile wipes the other's","cond":"Fixed by CX-10 (#585). Docindex rows carry a doc: prefix and each file has exactly one producer; pinned by tests; tracker row CX-10 is done.","ev":"internal/index/candidates.go:174-185; internal/index/index.go:315-316; internal/docindex/docindex.go:150-156; internal/docindex/markdown_ownership_test.go:99-214; docs/plan-context-and-interfaces-refactor-tracker.md:28","gap":"The report's top P0 (markdown row collision) is built on this stale finding.","st":"STALE (fixed by CX-10, #585)"},
+  {"id":"st-a-prd","n":"a-prd","lbl":"(a) docs/prd.md lists the collision as an open residual","cond":"The docs still describe the collision as open although CX-10 fixed it.","ev":"docs/prd.md:94-99; docs/prd-task-tracker.md:545","gap":"Stale doc text; closing it is slice S2.","st":"STALE doc text"},
+  {"id":"st-a-linescan","n":"a-linescan","lbl":"docindex is line scanning, with goldmark as a later upgrade","cond":"CONFIRMED, but the reason to add goldmark is mostly gone: frontmatter and wikilinks are already parsed by internal/mdmeta, used by ccmemory and obsidian sync.","ev":"internal/docindex/docindex.go:47-49; internal/mdmeta/mdmeta.go:20,52; internal/ccmemory/source.go:74,82; internal/obsidian/sync.go:68,83","gap":"","st":"CONFIRMED"},
+  {"id":"st-a-goldmark","n":"a-goldmark","lbl":"(h) goldmark is a dependency","cond":"goldmark is absent from the module dependencies.","ev":"go.mod:5-16","gap":"Adding it would add a new dependency and a parser rewrite for little gain.","st":"WRONG (it is absent)"},
+  {"id":"st-a-sources","n":"a-sources","lbl":"(b) local, git and gcs sources are supported; s3, sftp and gdrive are refused","cond":"Source kinds match the report; gdrive needs OAuth and is deliberately refused.","ev":"internal/sources/sources.go:24-25,103,187-197","gap":"","st":"CONFIRMED"},
+  {"id":"st-a-targets","n":"a-targets","lbl":"(c) Install targets are claude-code, cursor, codex, gemini, opencode, omp, xdev; no antigravity","cond":"CONFIRMED. The missing antigravity target is slice S3.","ev":"cmd/leankg/connect.go:39-50","gap":"","st":"CONFIRMED"},
+  {"id":"st-a-agpath","n":"a-agpath","lbl":"(c) The Antigravity config path","cond":"Three sources disagree: the report says ~/.gemini/antigravity-cli/mcp_config.json; docs/archive/mcp-setup.md:82 says ~/.gemini/antigravity/mcp_config.json; this machine has ~/.gemini/config/mcp_config.json.","ev":"docs/archive/mcp-setup.md:82","gap":"S3 needs a spike (Step 0) to confirm the path and JSON shape from Antigravity's official docs.","st":"UNVERIFIABLE"},
+  {"id":"st-a-ccmemory","n":"a-ccmemory","lbl":"(d) ccmemory only syncs Claude Code memory","cond":"CONFIRMED (by design). The docindex route was rejected in the central-agent-memory plan.","ev":"internal/ccmemory/source.go:1-3; docs/plan-central-agent-memory.md:93","gap":"","st":"CONFIRMED (by design)"},
+  {"id":"st-a-recall","n":"a-recall","lbl":"(e) session_recall reads only the top-level query","cond":"CONFIRMED. args.query is decoded and then ignored; the call passes req.Query. The tracker's line numbers (548-553) are stale.","ev":"internal/core/actions.go:524; internal/core/actions.go:559-561; docs/prd-task-tracker.md:117","gap":"Real bug; fixed by slice S1.","st":"CONFIRMED; tracker line numbers stale"},
+  {"id":"st-a-zcp","n":"a-zcp","lbl":"(e) FR-ZCP-01 clause 3 is open","cond":"CONFIRMED; clause 2 was dropped 2026-11-18. No cwd-to-project table exists and the HTTP handler is stateless.","ev":"docs/prd-task-tracker.md:60","gap":"Cannot be built as written: HTTP calls carry no cwd, so there is no identity to key a cwd table on.","st":"CONFIRMED (open)"},
+  {"id":"st-a-githead","n":"a-githead","lbl":"(f) Git HEAD coupling blocks non-git folders","cond":"Folders without commits are already read from disk. The watcher watches the working tree when there is no git dir. head_sync reports unknown for non-git stores and is left out of answers. The only real gap is uncommitted files inside a git repo.","ev":"internal/index/index.go:352-377; internal/watch/watch.go:188-203; internal/store/headstate.go:120-127; internal/core/provenance_test.go:183-208","gap":"Only uncommitted files inside a git repo remain unindexed; indexing them would break blob-ID change detection and head_sync honesty.","st":"PARTLY WRONG"},
+  {"id":"st-a-orgk","n":"a-orgk","lbl":"(g) orgknowledge has fixed entry types, which get exposed through the existing query/import actions","cond":"KnowledgeType is a free-form string and there is no MCP import action that writes knowledge entries.","ev":"internal/orgknowledge/notes.go:32,61; internal/orgknowledge/orgknowledge_test.go:304; internal/core/actions.go:131-142","gap":"","st":"WRONG"},
+  {"id":"st-a-ds26","n":"a-ds26","lbl":"(i) DS-26 is deferred","cond":"CONFIRMED; it needs an LLM provider decision.","ev":"docs/prd-task-tracker.md:197; docs/plan-dashboard.md:42","gap":"","st":"CONFIRMED"},
+  {"id":"st-a-saas","n":"a-saas","lbl":"leankg-saas ingests on GitHub push only","cond":"CONFIRMED.","ev":"leankg-saas/docs/spec.md:8,147,164","gap":"","st":"CONFIRMED"},
+  {"id":"st-a-doclink","n":"a-doclink","lbl":"Doc-to-code links","cond":"A real gap the report missed: the doc-to-code join is listed as Unported.","ev":"docs/prd.md:3453","gap":"This is what the report's documents edge was reaching for; slice S4 ports it.","st":"MISSED GAP (real)"},
+  {"id":"st-a-commits","n":"a-commits","lbl":"Recent commits 8fb33381 and 83efe4f5","cond":"Neither affects the report. The head_sync change avoids a git call for non-git stores; the Room/Hilt change is unrelated.","ev":"internal/store/headstate.go:120-137","gap":"","st":"NO EFFECT"},
+  {"id":"st-A-S1","n":"A-S1","lbl":"S1. fix(core): session_recall and memories read args.query","cond":"Goal: use a.Query when it is set, otherwise the top-level query. First failing test: TestSessionRecallHonoursArgsQuery (retain two entries, alpha widget and beta gadget; call memory with args{command:session_recall, query:gadget} and an empty top-level query; assert the result matches what SessionRecall returns for gadget; the worker reads internal/memory for the exact rank/filter assertion). Acceptance: the new test passes and go test ./internal/core/ -count=1 stays green. Files: internal/core/actions.go, a new test file in internal/core/, docs/prd-task-tracker.md (remove the open item). Risk: low. Effort: low. Depends on: nothing.","ev":"internal/core/actions.go:559-561; docs/prd-task-tracker.md:117","gap":"","st":"IMPLEMENTED. Tests passing per the worker; uncommitted in a worktree under .worktrees/. Branch fix/session-recall-args-query."},
+  {"id":"st-A-S3","n":"A-S3","lbl":"S3. feat(connect): install --target antigravity","cond":"Step 0 (a spike that blocks the code): confirm the config path and JSON shape from Antigravity's official docs, given the three conflicting paths. Files: cmd/leankg/connect.go (targets and the path switch near line 112); cmd/leankg/connect_test.go (TestClients, config-block snapshot tables at :217/:259, unsupported-RegisterCWD loop at :707); cmd/leankg/connect_token_test.go if --token-env is refused; the AGENTS.md CLI row. First failing test: extend TestClients to expect antigravity, then a byte-identical config-block snapshot. Acceptance: entry written idempotently and keys from other servers preserved; --register-cwd returns ErrUnsupportedClient; the URL stays projectless; no SKILL.md added. Risk: the config format is unknown. Effort: medium. Depends on: nothing.","ev":"cmd/leankg/connect.go:39-50; cmd/leankg/connect_test.go:217; cmd/leankg/connect_test.go:259; cmd/leankg/connect_test.go:707; cmd/leankg/connect_token_test.go:32","gap":"Caveats: --token-env is refused for antigravity; docs/prd.md:3234 and docs/getting-started.md:90 still list the old targets.","st":"IMPLEMENTED. Tests passing per the worker; uncommitted. Branch feat/install-target-antigravity."},
+  {"id":"st-A-S4","n":"A-S4","lbl":"S4. feat(index): documents edges from doc sections to linked files","cond":"Goal: port the missing doc-to-code join. Files: new internal/index/doclinks.go, called from the markdown path in internal/index/extract.go/relations.go and from internal/docindex/docindex.go (both producers share it); reuse mdmeta.WikiLinks; bump extractorVersion so existing stores re-extract .md. Scope: only explicit relative links [x](path) and [[wikilinks]] that resolve to an indexed file; one new rel type, documents (do not reuse references, which is in callEdgeTypes). First failing test: internal/index/doclinks_test.go (docs/guide.md linking ../pkg/a.go yields a documents edge from the guide.md heading to the a.go node; external URL or missing file yields none; re-index after removing the link drops the edge). Acceptance: go test ./internal/index/ ./internal/docindex/ ./internal/graph/ -count=1 green; labelguard test still passes; no schema change, no PostgreSQL migration; a test pins that impact on pkg/a.go lists the doc. Effort: high. Depends on: nothing.","ev":"internal/index/relations.go:17; docs/prd.md:3453","gap":"Risk: graph.Impact follows every rel type, so impact output on code files changes (intended, pinned by a test). Caveats: links inside fenced code blocks yield edges; a link to a file indexed later gets no edge until the .md changes; import docs alone yields no code edges.","st":"IMPLEMENTED. Tests passing per the worker; uncommitted. Branch feat/doc-documents-edges."},
+  {"id":"st-A-S2","n":"A-S2","lbl":"S2. docs: close stale claims","cond":"Files: docs/prd.md:94-99 and docs/prd-task-tracker.md:545 (mark resolved by CX-10 #585, citing candidates.go:174-185); add an FR-ZCP-01 clause 3 note recording the decision (superseded by the project-is-required contract). Acceptance: a grep finds no doc still calling the collision open. Effort: low. Depends on: S1, because both touch prd-task-tracker.md.","ev":"docs/prd.md:94-99; docs/prd-task-tracker.md:545; internal/index/candidates.go:174-185","gap":"","st":"NOT STARTED"},
+  {"id":"st-A-S5","n":"A-S5","lbl":"S5. Doc frontmatter as element metadata","cond":"Only when someone asks. Trigger: a user needs to filter ADRs by status. Files: use mdmeta.SplitFrontmatter in the S4 helper. First failing test: a frontmatter status: accepted shows up in the element's metadata.","ev":"","gap":"","st":"NOT STARTED (Phase 2, on request)"},
+  {"id":"st-A-done","n":"A-done","lbl":"Done means (Plan A)","cond":"S1, S3 and S4 are merged with their new tests failing before the change and passing after; S2 is merged; make go-test, make go-vet and make dual-engine are green, with the pgvector container stopped afterwards (docker compose -f scripts/pgvector.compose.yml down).","ev":"","gap":"","st":"OPEN"},
+  {"id":"st-c-stale","n":"c-stale","lbl":"Phase 1 is built on a stale finding","cond":"The collision was fixed and pinned by tests. What remains is fixing two docs.","ev":"internal/docindex/markdown_ownership_test.go:99-214","gap":"","st":"CRITIQUE"},
+  {"id":"st-c-goldmark","n":"c-goldmark","lbl":"goldmark is not needed","cond":"mdmeta already covers frontmatter and wikilinks. Setext headings alone do not justify a new dependency or a parser rewrite.","ev":"internal/mdmeta/mdmeta.go:20,52","gap":"","st":"CRITIQUE"},
+  {"id":"st-c-srcmode","n":"c-srcmode","lbl":"source_mode git_head|working_tree|hybrid mostly repeats what exists","cond":"Non-git folders already index from disk. Indexing uncommitted files inside a git repo would break change detection by blob ID and make head_sync dishonest. It is the riskiest item for provenance and the least asked-for.","ev":"internal/index/index.go:352-357","gap":"","st":"CRITIQUE"},
+  {"id":"st-c-orgtypes","n":"c-orgtypes","lbl":"New orgknowledge types are a naming convention, not a feature","cond":"They would need a new MCP write action. glossary would duplicate ontology/concepts.yaml.","ev":"","gap":"","st":"CRITIQUE"},
+  {"id":"st-c-memsync","n":"c-memsync","lbl":"Cross-harness memory sync is speculative","cond":"The Antigravity knowledge-item format cannot be checked from here, and ccmemory is Claude-specific by design.","ev":"","gap":"","st":"CRITIQUE"},
+  {"id":"st-c-noconsumer","n":"c-noconsumer","lbl":"UI, DS-26, gdrive/s3, PDF/DOCX and leankg-saas have no consumer","cond":"They depend on decisions not yet made. gdrive needs OAuth; pure-Go PDF/DOCX extraction is weak; DS-26 needs an LLM provider.","ev":"internal/sources/sources.go:197","gap":"","st":"CRITIQUE"},
+  {"id":"st-c-skill","n":"c-skill","lbl":"Shipping a SKILL.md duplicates existing guidance","cond":"The leankg MCP server already sends that guidance as its server instructions.","ev":"","gap":"","st":"CRITIQUE"},
+  {"id":"st-c-zcp","n":"c-zcp","lbl":"FR-ZCP-01 clause 3 cannot be built as written","cond":"The handler is stateless and HTTP calls carry no cwd, so there is no identity to key a cwd table on. It needs a design decision first.","ev":"docs/prd-task-tracker.md:60","gap":"","st":"CRITIQUE"},
+  {"id":"st-c-worth","n":"c-worth","lbl":"What is actually worth doing","cond":"The session_recall bug fix, an antigravity install target, and porting the doc-to-code join (links from docs to code, which the report's documents edge was reaching for).","ev":"docs/prd.md:3453","gap":"","st":"CRITIQUE"},
+  {"id":"st-nd-gold","n":"nd-gold","lbl":"Not doing: goldmark and a markdown indexer rewrite","cond":"Reason: Collision fixed; mdmeta already covers frontmatter and wikilinks.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-nd-srcmode","n":"nd-srcmode","lbl":"Not doing: source_mode and indexing uncommitted files in git repos","cond":"Reason: Non-git folders already work; doing it in git repos breaks blob-ID change detection and head_sync honesty.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-nd-parsers","n":"nd-parsers","lbl":"Not doing: PDF/DOCX/CSV/HTML parsers","cond":"Reason: No consumer; pure-Go PDF quality is poor; would need a sidecar.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-nd-gdrive","n":"nd-gdrive","lbl":"Not doing: gdrive/s3 connectors","cond":"Reason: OAuth/SigV4 and credential custody; deliberately refused.","ev":"internal/sources/sources.go:187-197","gap":"","st":"NOT DOING"},
+  {"id":"st-nd-ui","n":"nd-ui","lbl":"Not doing: Knowledge Workspace UI and DS-26","cond":"Reason: No consumer; DS-26 is blocked on an LLM provider decision.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-nd-types","n":"nd-types","lbl":"Not doing: decision/artifact/glossary types and a new write action","cond":"Reason: Free-form type already exists; glossary duplicates the ontology.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-nd-mem","n":"nd-mem","lbl":"Not doing: Antigravity/Cursor memory sync","cond":"Reason: Unverifiable source formats.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-nd-skill","n":"nd-skill","lbl":"Not doing: SKILL.md package","cond":"Reason: Duplicates the MCP server instructions.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-nd-saas","n":"nd-saas","lbl":"Not doing: leankg-saas expansion","cond":"Reason: Separate repo; nothing is driving it.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-nd-zcp","n":"nd-zcp","lbl":"Not doing: Building FR-ZCP-01 clause 3","cond":"Reason: No connection identity on the stateless handler.","ev":"docs/prd-task-tracker.md:60","gap":"","st":"NOT DOING"},
+  {"id":"st-d-ui","n":"d-ui","lbl":"E1. Where the Knowledge Workspace UI lives: neither app, for now","cond":"There is no consumer, and S4's edges are already visible through query action=context.","ev":"","gap":"","st":"DECIDED"},
+  {"id":"st-d-wt","n":"d-wt","lbl":"E2. Switch to working-tree indexing automatically when .git is absent: already how it works","cond":"Add no config option.","ev":"internal/index/index.go:352-377","gap":"","st":"DECIDED"},
+  {"id":"st-d-gdrive","n":"d-gdrive","lbl":"E3. gdrive or local PDF/CSV first: neither","cond":"The local markdown link graph (S4) comes first. If one is forced later, local .txt/.csv goes ahead of gdrive because it needs no OAuth.","ev":"","gap":"","st":"DECIDED"},
+  {"id":"st-d-zcp","n":"d-zcp","lbl":"FR-ZCP-01 clause 3: mark it superseded","cond":"Superseded by the existing project-is-required contract. Reopen only together with a design for client-supplied identity.","ev":"docs/prd-task-tracker.md:60","gap":"","st":"DECIDED"},
+  {"id":"st-bc-uiv2","n":"bc-uiv2","lbl":"ui-v2/ graph explorer","cond":"React 19, Vite 8, Tailwind 4, Sigma 3, graphology. 5.4k LOC src, 0.95k test. Features: graph explorer with Force/Tree/Circles layouts, mega-graph gate, service topology, expand with paging, file tree and filters, clusters, code panel, search, query FAB (NL and raw), project switch, graph report, ops panels. Uses 11 /api/* routes through src/services/backend-client.ts. Build: make go-ui-assets -\u003e internal/web/embed -\u003e serve --ui. Tests: 9 vitest + 2 Playwright files; CI runs vitest, e2e against the embedded build, and a drift gate.","ev":"internal/web/api.go:85-95; Makefile:48-52; internal/web/web.go:14; cmd/leankg/main.go:400-431; cmd/leankg/main.go:841-856; .github/workflows/ci.yml:255-340","gap":"Dead or broken: OpsPanels.tsx fetches /api/incidents and /api/conflicts, which the UI listener does not have (they always get a JSON 404); vis-network.min.js is unreferenced; fetchChildren and set/getBackendBaseUrl have no callers; README still describes cargo and src/embed; index.html loads Google Fonts (third-party request, blocks a strict CSP).","st":"CURRENT. Fate: renamed to ui/ and becomes the base (S1)."},
+  {"id":"st-bc-embedweb","n":"bc-embedweb","lbl":"internal/web/embed (embed 1)","cond":"The ui-v2 build embedded into the binary; drift gate by build diff. Embed stamp dated 2026-10-11. Also ships vis-network.min.js, which no source references (only .gitattributes:28), making the binary bigger.","ev":"internal/web/web.go:14; Makefile:62-66; .github/workflows/ci.yml:337-340; internal/web/embed/ui-build.json","gap":"Two embed dirs, two provenance schemes and two drift gates (build diff here vs sha256 for the dashboard embed).","st":"CURRENT. Fate: kept as the one embed (refreshed in S7)."},
+  {"id":"st-bc-web","n":"bc-web","lbl":"internal/web Go package","cond":"2.97k LOC + 1.43k test. Graph API, SPA handler, and the analytics the CLI verbs use. Golden tests.","ev":"internal/web/web.go:19-48; cmd/leankg/graphverbs.go:17-102; cmd/leankg/exportverbs.go:133; cmd/leankg/featureverbs.go:38-45; internal/httpx/parity_test.go:24","gap":"Sends no security headers on the --ui shell (they exist only on the dashboard listener).","st":"CURRENT. Fate: kept; its Handler becomes the only SPA handler and gains CSP and security headers (S5)."},
+  {"id":"st-bc-serve","n":"bc-serve","lbl":"Go listener 1: leankg serve --ui","cond":"Graph module. The shell is public; /api/ sits behind auth.MiddlewareWithStore. /api/file needs Viewer and is refused on a non-loopback bind while the gate is off. Only the bearer header is read; no cookies. GET /health is public.","ev":"cmd/leankg/main.go:425-431; cmd/leankg/main.go:446; internal/auth/resolve.go:197","gap":"No Access-Control-Allow-* anywhere in internal/ or cmd/. The embedded UI sends no Authorization header (AGENTS.md, Project grants), so it stops working once the gate is on. The --ui flag help (main.go:446) still says its API is unauthenticated, false since main.go:425-429.","st":"CURRENT. Fate: kept; wrapped by CORS (S2)."},
+  {"id":"st-bc-uidash","n":"bc-uidash","lbl":"ui-dashboard/ telemetry SPA","cond":"React 19, Vite 8, Tailwind 4, react-router 7 (HashRouter), radix/shadcn, assistant-ui. 3.6k LOC src, 0.48k test. Features: consent-first index, overview, sessions, session detail with transcript replay, failures, tools, memory, evidence, settings/consent, fixtures mode. Uses /api/dashboard/v1/* through src/api/client.ts. Build: make go-ui-dashboard -\u003e internal/dashboard/embed -\u003e leankg dashboard. Tests: 6 vitest files; CI runs them plus a hash drift gate.","ev":"internal/dashboard/server.go:160-177; Makefile:75-81; internal/dashboard/embed.go:15; cmd/leankg/dashboard_web.go:110-121; .github/workflows/ci.yml:346-353","gap":"Duplicated plumbing with ui-v2: two fetch/error wrappers (backend-client.ts:21 fetchJson vs client.ts:65 requestJSON), two Vite projects with the same core dependencies, two lockfiles, two favicon.svg, two src/lib/utils.ts with different exports.","st":"CURRENT. Fate: sources move into ui/ with layout unchanged (S3); the directory is deleted in S6."},
+  {"id":"st-bc-embeddash","n":"bc-embeddash","lbl":"internal/dashboard/embed (embed 2)","cond":"The ui-dashboard build embedded into the binary, with its own ui-build.json provenance and a sha256 drift gate.","ev":"internal/dashboard/embed.go:15; Makefile:73-87; .github/workflows/ci.yml:353","gap":"Second embed, second provenance scheme, second drift gate.","st":"CURRENT. Fate: deleted in S5."},
+  {"id":"st-bc-dash","n":"bc-dash","lbl":"internal/dashboard Go package","cond":"0.96k LOC + 0.57k test. Telemetry API, consent (same-origin + CSRF), session linker, its own SPA handler, CSP. server_test.go covers it.","ev":"internal/dashboard/embed.go:21-55; internal/dashboard/server.go:31; internal/dashboard/server.go:183-200; internal/dashboard/consent.go:42-52","gap":"Duplicate SPA file server (vs internal/web/web.go:19-48) and a duplicate CSP.","st":"CURRENT. Fate: API, consent, linker and browser code kept; the SPA handler, embed and CSP are removed in favour of Options.UI (S5)."},
+  {"id":"st-bc-dashsrv","n":"bc-dashsrv","lbl":"Go listener 2: leankg dashboard","cond":"Telemetry module. Routes: GET /api/dashboard/v1/{overview,sessions,sessions/{id},sessions/{id}/transcript,calls/{id},failures,tools,memory,evidence,consent}. POST consent needs same origin plus X-CSRF-Token. Auth: none on loopback; --allow-remote --token checks a static bearer on every request, the shell included.","ev":"internal/dashboard/server.go:160-177; internal/dashboard/server.go:183-202; internal/dashboard/consent.go:42-52; cmd/leankg/dashboard_web.go:110-121","gap":"Pre-existing smells (reported, not fixed): --allow-remote gates the shell too, so remote use only works through the Vercel UI; --token is passed on argv where ps shows it.","st":"CURRENT. Fate: kept, including its --format table mode; wrapped by CORS (S2)."},
+  {"id":"st-bt-ui","n":"bt-ui","lbl":"ui/ one React SPA (git mv of ui-v2)","cond":"One package.json and one lockfile. React 19, Vite, Tailwind 4, react-router with HashRouter. ui-dashboard files move in with relative paths unchanged (src/pages, src/api, src/replay, src/fixtures, src/components/{ui,charts}, src/lib/{format,options,outcome,provenance}); add the @ alias to ui/vite.config.ts and tsconfig.app.json. Merges: src/lib/utils.ts keeps both exports (cn and generateId); index.css graph tokens renamed to graph-* where they collide (--color-accent, --font-sans); main.tsx, App.tsx and favicon merged; Google Fonts dropped. Routes: #/ graph explorer (so /?path=\u0026project=\u0026skipGraph= deep links keep working); telemetry keeps its paths, overview moves to #/overview; #/connect is the Connect page; both feature roots load lazily with React.lazy.","ev":"","gap":"Risk: theme token collisions (ui-v2/src/index.css:6-37 vs ui-dashboard/src/index.css:10-50); bundle size from Sigma plus assistant-ui, handled by route-level lazy loading.","st":"TARGET (not started)"},
+  {"id":"st-bt-embed","n":"bt-embed","lbl":"One embed: internal/web/embed","cond":"The only embed dir; one provenance scheme; one drift gate (make go-ui-assets-check). No vis-network.min.js.","ev":"","gap":"","st":"TARGET (not started)"},
+  {"id":"st-bt-handler","n":"bt-handler","lbl":"web.Handler() is the only SPA handler","cond":"Sets CSP, nosniff, frame and referrer headers; any path with an extension returns 404. Embedded CSP: default-src self; script-src self; worker-src self blob:; style-src self unsafe-inline; img-src self data:; font-src self data:; connect-src self; object-src none; base-uri none; form-action self; frame-ancestors none. worker-src blob: is required: ForceAtlas2 runs in a blob worker and the shipped bundle contains createObjectURL and new Worker. leankg dashboard gets the handler through dashboard.Options.UI, passed in from cmd, so internal/dashboard does not import internal/web.","ev":"internal/web/web.go:19-48; useSigma.ts:4","gap":"CSP breakage risk (blob worker; inline styles from react-syntax-highlighter): covered by the embedded e2e under the new CSP (S5) and the vercel-config test (S8).","st":"TARGET (not started)"},
+  {"id":"st-bt-serve","n":"bt-serve","lbl":"serve --ui listener serving the unified SPA","cond":"Graph module API unchanged. Same index.html as leankg dashboard. MCP tools/list still returns exactly 4 tools.","ev":"","gap":"","st":"TARGET (not started)"},
+  {"id":"st-bt-vercel","n":"bt-vercel","lbl":"Vercel static deployment of ui/","cond":"Static Vite SPA. Deploy via Git integration: production from main, a preview per PR; no deploy token anywhere (the CLI/Actions route would need a VERCEL_TOKEN secret). Project setup: Root Directory ui, done by a maintainer in the Vercel dashboard. Rejected: Next.js, a Vercel rewrite proxy.","ev":"","gap":"","st":"TARGET (not started)"},
+  {"id":"st-bt-api","n":"bt-api","lbl":"One API layer (src/api/http.ts, connection.ts, probe.ts)","cond":"http.ts is the dashboard requestJSON extended with base URL, bearer header, the 60 s timeout from fetchJson, and ApiError{status,code}; both the graph client and the telemetry client use it. connection.ts holds {graph, telemetry}: {baseUrl, token?}; default baseUrl is import.meta.env.VITE_LEANKG_API_URL ?? '' (empty means same origin). The token lives in sessionStorage, or in localStorage only when the user ticks remember; it never goes in a URL.","ev":"ui-v2/src/services/backend-client.ts:21; ui-dashboard/src/api/client.ts:65","gap":"","st":"TARGET (not started)"},
+  {"id":"st-bt-cors","n":"bt-cors","lbl":"CORS allowlist (httpx.CORS, LEANKG_UI_ORIGINS)","cond":"Exact origins, comma-separated; empty means today's behaviour. When the origin is allowed: ACAO set to that exact origin plus Vary: Origin; an OPTIONS with Access-Control-Request-Method gets 204 with Allow-Methods GET, POST, Allow-Headers Authorization, Content-Type, Max-Age 600 and does not call next. Never Allow-Credentials, never *. Outermost wrapper on both listeners so preflight (which carries no Authorization header) is answered before the auth gate and before dashboard.secure.","ev":"cmd/leankg/main.go:856; cmd/leankg/dashboard_web.go:121","gap":"Wildcard would let any website read a loopback server whose gate is off. Preflight must be answered before the auth gate.","st":"TARGET (not started)"},
+  {"id":"st-bt-dash","n":"bt-dash","lbl":"leankg dashboard listener using web.Handler() via Options.UI","cond":"Telemetry API unchanged; serves the unified build. GET / returns the same index.html as serve --ui.","ev":"cmd/leankg/dashboard_web.go:110","gap":"","st":"TARGET (not started)"},
+  {"id":"st-bt-connect","n":"bt-connect","lbl":"Connect page: server URL and pasted bearer token","cond":"Runtime Connect page takes a server URL and a bearer token. The UI needs a Viewer token, optionally scoped to projects, minted with leankg auth token create --role viewer [--scopes project:NAME]. Fixes the embedded copy too once the gate is on. Token in sessionStorage by default; never in a URL.","ev":"internal/auth/resolve.go:197","gap":"No REST path turns a password into a token for non-admins (/api/v1/auth/login returns an account, not a token: internal/auth/http.go:61-73).","st":"TARGET (not started)"},
+  {"id":"st-bt-probe","n":"bt-probe","lbl":"Module gating by probe","cond":"The app probes GET /api/index/status (graph) and GET /api/dashboard/v1/consent (telemetry): a JSON 200 shows the module; a 401 sends the user to Connect with token required; a 404, an HTML page or a network error hides the module; if neither module answers, the app shows Connect.","ev":"","gap":"","st":"TARGET (not started)"},
+  {"id":"st-bt-lna","n":"bt-lna","lbl":"HTTPS backend; loopback triggers Local Network Access","cond":"A Vercel page is HTTPS, so any non-loopback backend needs TLS (mixed content). A loopback backend triggers Chrome's Local Network Access permission (public to loopback needs loopback-network). Operator sets LEANKG_UI_ORIGINS=https://PROD_DOMAIN_PLACEHOLDER and puts TLS in front of serve --ui. Document the embedded UI as the local path and Vercel as the path for TLS backends.","ev":"","gap":"Safari mixed-content behaviour is unverified.","st":"TARGET (not started)"},
+  {"id":"st-bt-consent","n":"bt-consent","lbl":"Hosted UI shows consent read-only","cond":"Cross-origin consent writes stay refused on purpose; consent is a privacy control. The hosted UI shows consent read-only. Telemetry API stays on leankg dashboard.","ev":"internal/dashboard/consent.go:42-52","gap":"","st":"TARGET (not started)"},
+  {"id":"st-x-cors","n":"x-cors","lbl":"Cross-origin gap: 1. CORS","cond":"There is no Access-Control-Allow-* anywhere in internal/ or cmd/. Only the two UI listeners need it.","ev":"","gap":"Addressed by S2.","st":"GAP (addressed by the plan)"},
+  {"id":"st-x-preflight","n":"x-preflight","lbl":"Cross-origin gap: 2. Preflight","cond":"OPTIONS carries no Authorization header, so it has to be answered before the auth gate and before dashboard.secure.","ev":"internal/dashboard/server.go:183-200","gap":"","st":"GAP (addressed by the plan)"},
+  {"id":"st-x-login","n":"x-login","lbl":"Cross-origin gap: 3. Login","cond":"No REST path turns a password into a token for non-admins. The UI takes a pasted token, minted with leankg auth token create --role viewer [--scopes project:NAME].","ev":"internal/auth/http.go:61-73","gap":"","st":"GAP (addressed by the plan)"},
+  {"id":"st-x-consent","n":"x-consent","lbl":"Cross-origin gap: 4. Consent writes","cond":"Cross-origin consent writes stay refused on purpose; it is a privacy control. The hosted UI shows consent read-only.","ev":"","gap":"","st":"GAP (addressed by the plan)"},
+  {"id":"st-x-https","n":"x-https","lbl":"Cross-origin gap: 5. HTTPS","cond":"A Vercel page is HTTPS, so any non-loopback backend needs TLS (mixed content). A loopback backend triggers Chrome's Local Network Access permission (public to loopback needs loopback-network): https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access","ev":"","gap":"","st":"GAP (addressed by the plan)"},
+  {"id":"st-x-stream","n":"x-stream","lbl":"Cross-origin gap: 6. Streaming","cond":"Neither UI uses SSE. The browser calls the backend directly, so Vercel function and proxy limits never apply.","ev":"","gap":"","st":"GAP (addressed by the plan)"},
+  {"id":"st-x-csrf","n":"x-csrf","lbl":"Cross-origin gap: 7. CSRF / origins","cond":"Bearer header only, no cookies. The server echoes back the exact allowlisted origin and never sends Allow-Credentials. It must never send *, because that would let any website read a loopback server whose gate is off.","ev":"","gap":"","st":"GAP (addressed by the plan)"},
+  {"id":"st-x-hosted","n":"x-hosted","lbl":"Cross-origin gap: 8. Hosted cells","cond":"--hosted refuses --ui, and the leankg-saas spec lists a web UI as a non-goal. Version 1 targets self-hosted serve --ui, not SaaS cells.","ev":"leankg-saas/docs/spec.md:11","gap":"","st":"GAP (addressed by the plan)"},
+  {"id":"st-x-pick","n":"x-pick","lbl":"Pick: static SPA, runtime connection, and a CORS allowlist from LEANKG_UI_ORIGINS","cond":"Exact origins, comma-separated; empty means today's behaviour. Rejected: Vercel rewrite proxy (the destination is fixed per deployment, not per user, and tokens would pass through Vercel); Next.js (needs a server runtime, cannot be the embedded artifact, nothing here needs SSR).","ev":"","gap":"","st":"DECIDED"},
+  {"id":"st-x-notused","n":"x-notused","lbl":"Not used by the UI","cond":"MCP stays at 4 tools; authenticate only mints 24h admin tokens, over JSON-RPC on the MCP listener. REST /api/v1 and /api/v2 are not used; /api/v1/auth/login returns an account, not a token. Graph module routes: GET /api/index/status, /api/search, /api/file, /api/graph/{clusters,report,children,expand-service,service-topology}; POST /api/query, /api/query-graph, /api/project/switch; ?project= goes through routeByProject; GET /health public. With the gate on, a missing or unknown token gets 401 and a project outside a project:NAME grant gets 403 LEANKG_ERROR_PERMISSION_DENIED.","ev":"internal/mcp/authenticate.go:53-76; internal/auth/http.go:61-73; internal/auth/resolve.go:197; internal/rest/rest.go:128; internal/rest/rest.go:153","gap":"","st":"FACT"},
+  {"id":"st-v-json","n":"v-json","lbl":"ui/vercel.json","cond":"framework vite; installCommand npm ci; buildCommand npm run build; outputDirectory dist; ignoreCommand git diff --quiet HEAD^ HEAD ./ (exit 0 skips the build, exit 1 builds). headers for /(.*): the same CSP but with connect-src self https: http://127.0.0.1:* http://localhost:*, plus nosniff, X-Frame-Options DENY and Referrer-Policy no-referrer. /assets/(.*) gets Cache-Control public, max-age=31536000, immutable. No rewrites: the /(.*) to /index.html rewrite is for history routing and HashRouter does not need it. Docs: https://vercel.com/docs/project-configuration/vercel-json ; https://vercel.com/docs/frameworks/frontend/vite","ev":"","gap":"","st":"FACT (checked against the linked docs)"},
+  {"id":"st-v-root","n":"v-root","lbl":"Root Directory ui, not workspaces","cond":"Root Directory ui (https://vercel.com/docs/monorepos). The skip-unaffected-projects feature needs JS workspaces, so use ignoreCommand instead.","ev":"","gap":"","st":"FACT (checked against the linked docs)"},
+  {"id":"st-v-node","n":"v-node","lbl":"Node 22.x via engines","cond":"Set engines node 22.x in ui/package.json to match CI. Vercel offers 22, 24 and 26 (default 26), and engines overrides the project setting (https://vercel.com/docs/functions/runtimes/node-js/node-js-versions).","ev":".github/workflows/ci.yml:296","gap":"","st":"FACT (checked against the linked docs)"},
+  {"id":"st-v-env","n":"v-env","lbl":"Environment variables","cond":"VITE_* values are public (https://vite.dev/guide/env-and-mode). The only one is VITE_LEANKG_API_URL=API_BASE_URL_PLACEHOLDER, Production scope only, and optional. Previews get no variables; reviewers use ?fixtures. A variable change takes effect on the next deployment only (https://vercel.com/docs/environment-variables). No secrets anywhere.","ev":"","gap":"","st":"FACT (checked against the linked docs)"},
+  {"id":"st-v-deploy","n":"v-deploy","lbl":"Deploy by Git integration","cond":"Production from main, a preview per PR. The CLI/Actions route would need a VERCEL_TOKEN secret (https://vercel.com/kb/guide/how-can-i-use-github-actions-with-vercel), which this setup avoids.","ev":"","gap":"","st":"FACT (checked against the linked docs)"},
+  {"id":"st-v-operator","n":"v-operator","lbl":"Backend operator steps","cond":"Set LEANKG_UI_ORIGINS=https://PROD_DOMAIN_PLACEHOLDER and put TLS in front of serve --ui.","ev":"","gap":"","st":"FACT (checked against the linked docs)"},
+  {"id":"st-r-lna","n":"r-lna","lbl":"Loopback backend from Vercel","cond":"Chrome shows a Local Network Access prompt, and Safari's mixed-content behaviour is unverified. Mitigation: document the embedded UI as the local path and Vercel as the path for TLS backends.","ev":"","gap":"Chrome shows a Local Network Access prompt, and Safari's mixed-content behaviour is unverified. Mitigation: document the embedded UI as the local path and Vercel as the path for TLS backends.","st":"RISK"},
+  {"id":"st-r-csp","n":"r-csp","lbl":"CSP breakage (blob worker; inline styles from react-syntax-highlighter)","cond":"Mitigation: covered by the embedded e2e under the new CSP (S5) and the vercel-config test (S8).","ev":"","gap":"Mitigation: covered by the embedded e2e under the new CSP (S5) and the vercel-config test (S8).","st":"RISK"},
+  {"id":"st-r-tokens","n":"r-tokens","lbl":"Theme token collisions","cond":"Mitigation: rename the graph tokens, then check visually.","ev":"ui-v2/src/index.css:6-37; ui-dashboard/src/index.css:10-50","gap":"Mitigation: rename the graph tokens, then check visually.","st":"RISK"},
+  {"id":"st-r-worktrees","n":"r-worktrees","lbl":"15 checkouts under .worktrees/ may touch ui-v2","cond":"Mitigation: announce S1, keep it small and first, and rebase the others.","ev":"","gap":"Mitigation: announce S1, keep it small and first, and rebase the others.","st":"RISK"},
+  {"id":"st-r-bundle","n":"r-bundle","lbl":"Bundle size from Sigma plus assistant-ui","cond":"Mitigation: route-level lazy loading.","ev":"","gap":"Mitigation: route-level lazy loading.","st":"RISK"},
+  {"id":"st-r-smell1","n":"r-smell1","lbl":"Pre-existing smell: dashboard --allow-remote gates the shell too","cond":"Remote use only works through the Vercel UI. Reported, not fixed.","ev":"internal/dashboard/server.go:183-200","gap":"Remote use only works through the Vercel UI. Reported, not fixed.","st":"SMELL (reported, not fixed)"},
+  {"id":"st-r-smell2","n":"r-smell2","lbl":"Pre-existing smell: --token is passed on argv","cond":"ps shows it. Reported, not fixed.","ev":"","gap":"ps shows it. Reported, not fixed.","st":"SMELL (reported, not fixed)"},
+  {"id":"st-r-smell3","n":"r-smell3","lbl":"Pre-existing smells: go-ui-assets-check missing from .PHONY; go-ui-assets skips npm ci","cond":"Reported, not fixed.","ev":"Makefile:21; Makefile:49","gap":"Reported, not fixed.","st":"SMELL (reported, not fixed)"},
+  {"id":"st-bd1","n":"bd1","lbl":"1. ui/ from ui-v2","cond":"It is the larger tree, already owns the e2e/CI/Docker wiring, and the name is set before Vercel's Root Directory is.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bd2","n":"bd2","lbl":"2. HashRouter","cond":"No SPA fallback needed on Go or Vercel.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bd3","n":"bd3","lbl":"3. Token paste","cond":"Works for every role and grant with no new endpoint.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bd4","n":"bd4","lbl":"4. sessionStorage by default","cond":"The token dies with the tab.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bd5","n":"bd5","lbl":"5. Telemetry API stays on leankg dashboard","cond":"It has a per-user ledger, its own trust model and its own linker lifecycle.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bd6","n":"bd6","lbl":"6. Vercel Git integration","cond":"No deploy token anywhere.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bd7","n":"bd7","lbl":"7. Drop Google Fonts","cond":"No third-party request and a strict CSP.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bd8","n":"bd8","lbl":"8. Keep the CI job name","cond":"Changing it needs a ruleset admin change.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bd9","n":"bd9","lbl":"9. Exact-origin CORS","cond":"Previews use ?fixtures.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bd10","n":"bd10","lbl":"10. Keep the dashboard's file layout","cond":"Zero import rewrites.","ev":"","gap":"","st":"DECIDED (pick)"},
+  {"id":"st-bn1","n":"bn1","lbl":"Not doing: Next.js / SSR, Vercel Functions, middleware or proxy rewrites","cond":"Explicitly excluded by the plan.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-bn2","n":"bn2","lbl":"Not doing: A new MCP tool, a REST login, OAuth or cookies","cond":"Explicitly excluded by the plan.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-bn3","n":"bn3","lbl":"Not doing: Moving the telemetry API into serve","cond":"Explicitly excluded by the plan.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-bn4","n":"bn4","lbl":"Not doing: Wildcard origins or credentials in CORS","cond":"Explicitly excluded by the plan.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-bn5","n":"bn5","lbl":"Not doing: npm workspaces or shared packages","cond":"Explicitly excluded by the plan.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-bn6","n":"bn6","lbl":"Not doing: Graph fixtures","cond":"Explicitly excluded by the plan.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-bn7","n":"bn7","lbl":"Not doing: Removing Go routes","cond":"Explicitly excluded by the plan.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-bn8","n":"bn8","lbl":"Not doing: Rebuilding the ops panels on /api/v2","cond":"Explicitly excluded by the plan.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-bn9","n":"bn9","lbl":"Not doing: A theme toggle or analytics","cond":"Explicitly excluded by the plan.","ev":"","gap":"","st":"NOT DOING"},
+  {"id":"st-B-W0","n":"B-W0","lbl":"W0. Collect last meaningful change per path (low, read-only)","cond":"git log -1 --format='%cs %h %s' -- P for ui-v2, ui-dashboard, internal/web and internal/dashboard; du -h internal/web/embed/vis-network.min.js; return a table. The plan could not run git log with read-only tools, so last meaningful change per path is not measured; the only date known is the ui-v2 embed stamp 2026-10-11.","ev":"internal/web/embed/ui-build.json","gap":"","st":"NOT STARTED"},
+  {"id":"st-B-S1","n":"B-S1","lbl":"S1. Rename ui-v2 to ui","cond":"Files: git mv; Makefile:48-66; ci.yml working-dir, --prefix and cache paths (job name unchanged); Dockerfile:26; ontology/concepts.yaml:272,280; internal/archtest/scan_test.go:21; internal/httpx/errors_test.go:125; internal/docgen/docgen.go:82; cmd/leankg/wiring_test.go:374,467; internal/web/{web,api}.go comments; .gitattributes:24; .gitignore:94; CONTRIBUTING.md:36; GEMINI.md; AGENTS.md; CLAUDE.md; docs/prd*.md. First failing test: the internal/ontology repo-ontology test goes red after the mv. Acceptance: go test ./... and make go-ui-assets-check green; rg ui-v2 hits only docs/archive and the CI job name. Effort S. Order: first; parallel with S2.","ev":"Makefile:48-66; Dockerfile:26; ontology/concepts.yaml:272,280; internal/archtest/scan_test.go:21; internal/httpx/errors_test.go:125; internal/docgen/docgen.go:82; cmd/leankg/wiring_test.go:374,467; .gitattributes:24; .gitignore:94; CONTRIBUTING.md:36","gap":"Risk: 15 checkouts under .worktrees/ may touch ui-v2; announce S1, keep it small and first, rebase the others.","st":"NOT STARTED"},
+  {"id":"st-B-S2","n":"B-S2","lbl":"S2. CORS allowlist","cond":"Files: new internal/httpx/cors.go + cors_test.go; cmd/leankg/helpers.go (parse env); main.go:856 wrap and :446 help text; dashboard_web.go:121 wrap; docs/cli-reference.md; AGENTS.md. First failing test: TestCORSPreflightAllowedOriginSkipsNext. Acceptance: preflight from an allowed origin gets 204 with no token while the gate is on; 401s carry ACAO; other origins unchanged; *, paths and missing scheme exit 2 at startup. Effort M. Order: parallel with S1 and S7. Package P-S2 (high): httpx.CORS(origins []string, next http.Handler) and httpx.ParseOrigins; outermost wrapper on both listeners; a cmd/leankg test where, with the gate on, a preflight to /api/index/status gets 204 and a GET without a token gets 401 with ACAO.","ev":"cmd/leankg/main.go:856; cmd/leankg/main.go:446; cmd/leankg/dashboard_web.go:121","gap":"","st":"NOT STARTED"},
+  {"id":"st-B-S7","n":"B-S7","lbl":"S7. Dead UI code","cond":"Files: ui/src/components/OpsPanels.tsx, test/unit/ops-panels.test.tsx, EnvValue plumbing (FileTreePanel.tsx:11-13,349, App.tsx:9), ui/public/vis-network.min.js, fetchChildren, writeProjectToUrl, ui/index.html fonts, ui/README.md rewrite, .gitattributes:27-28; refreshed embed. First failing test: the existing e2e shell-parity.spec.ts stays green after the deletions. Acceptance: the embed no longer ships vis-network.min.js; drift gate green. Effort S. Order: after S1.","ev":"FileTreePanel.tsx:11-13,349; App.tsx:9; .gitattributes:27-28","gap":"","st":"NOT STARTED"},
+  {"id":"st-B-S3","n":"B-S3","lbl":"S3. Move telemetry into ui/","cond":"Files: git mv the ui-dashboard sources (layout kept); merge utils.ts, index.css, App.tsx, main.tsx; ui/package.json deps (react-router, radix-ui, @assistant-ui/react, class-variance-authority, clsx, tailwind-merge, tw-animate-css); vite.config.ts alias; tsconfig.app.json paths; vitest.config.ts include patterns + setupFiles. First failing test: ported app.smoke.test.tsx renders #/overview. Acceptance: all ported vitest files and embedded e2e green; ui-dashboard/ untouched. Effort L. Order: after S7. Packages: P-S3a (high) file moves, dependencies, config and the CSS merge, ending with a green build; P-S3b (high, same branch, after S3a) routes and App merge, smoke tests, e2e.","ev":"","gap":"","st":"NOT STARTED"},
+  {"id":"st-B-S4","n":"B-S4","lbl":"S4. Connection, bearer, module gating","cond":"Files: ui/src/api/{http,connection,probe}.ts + tests; ui/src/pages/connect.tsx; backend-client.ts and api/client.ts switched to http.ts; cross-module nav; consent read-only when not same-origin. First failing test: http.test.ts sends Authorization Bearer T to BASE/api/index/status and never puts the token in the URL. Acceptance: gate-on serve --ui usable with a Viewer token; a 403 grant miss is shown; probe covers 200 / 401 / 404-or-HTML / network error. Effort M. Order: after S3. Package P-S4 (high): token in sessionStorage by default.","ev":"","gap":"","st":"NOT STARTED"},
+  {"id":"st-B-S5","n":"B-S5","lbl":"S5. One embed for both listeners","cond":"Files: internal/dashboard/server.go:31,160-200 (Options.UI; drop the CSP and spaHandler use); delete internal/dashboard/embed.go and embed/; internal/web/web.go (any path with an extension returns 404, security headers); dashboard_web.go:110 passes web.Handler(); new internal/web/web_test.go; replace server_test.go:492-505. First failing tests: TestDashboardServesInjectedUI, TestHandlerSetsCSPWithBlobWorker. Acceptance: leankg dashboard serves the unified build; CGO_ENABLED=0 build, vet and test green. Effort M. Order: after S4 (the Go work can start alongside S4). Package P-S5 (high): also check the embedded e2e runs under the new CSP.","ev":"internal/dashboard/server.go:31; internal/dashboard/server.go:160-200; internal/web/web.go; cmd/leankg/dashboard_web.go:110; internal/dashboard/server_test.go:492-505","gap":"","st":"NOT STARTED"},
+  {"id":"st-B-S8","n":"B-S8","lbl":"S8. Vercel","cond":"Files: ui/vercel.json, ui/package.json engines, ui/.env.example, ui/test/unit/vercel-config.test.ts, ui/README.md deploy section. First failing test: vercel-config.test.ts checks for worker-src self blob:, no rewrites, outputDirectory dist. Acceptance: a preview loads; production connects to a TLS backend that has LEANKG_UI_ORIGINS set. Effort S. Order: after S2 and S4; parallel with S5. Package P-S8 (medium): the Vercel project setup (Root Directory ui) is done by a maintainer in the dashboard, not in code.","ev":"","gap":"","st":"NOT STARTED"},
+  {"id":"st-B-S6","n":"B-S6","lbl":"S6. Delete ui-dashboard","cond":"See the removal plan: delete ui-dashboard/, Makefile entries, CI steps, scan_test.go entry, report.go comment, AGENTS.md rows and live-doc mentions. First failing test: an rg gate. Effort S. Order: after S5 is in a tagged release. Package P-S6 (medium).","ev":"Makefile:21; Makefile:68-87; internal/archtest/scan_test.go:21; internal/telemetry/report/report.go:3","gap":"","st":"NOT STARTED"},
+  {"id":"st-rm-s7","n":"rm-s7","lbl":"Removal step 1 (S7): OpsPanels, vis-network, the dead exports, Google Fonts and the stale README","cond":"Removes dead UI code.","ev":"","gap":"","st":"NOT STARTED"},
+  {"id":"st-rm-g7","n":"rm-g7","lbl":"Gate for S7","cond":"rg OpsPanels|vis-network|fetchChildren|writeProjectToUrl returns nothing; vitest and e2e green; embed refreshed and drift gate green.","ev":"","gap":"","st":"OPEN"},
+  {"id":"st-rm-s5","n":"rm-s5","lbl":"Removal step 2 (S5): internal/dashboard/embed.go, internal/dashboard/embed/ (including its ui-build.json), and the duplicate CSP","cond":"Removes the second embed.","ev":"","gap":"","st":"NOT STARTED"},
+  {"id":"st-rm-g5","n":"rm-g5","lbl":"Gate for S5","cond":"S3 and S4 are merged (the unified bundle has the telemetry routes and module gating). rg spaHandler|dashboard/embed returns nothing. CGO_ENABLED=0 go build ./..., vet and test green. GET / from leankg dashboard --no-open returns the same index.html as serve --ui.","ev":"","gap":"","st":"OPEN"},
+  {"id":"st-rm-s6","n":"rm-s6","lbl":"Removal step 3 (S6): all of ui-dashboard/; Makefile line 21 (.PHONY entries) and lines 68-87 (UI_DASHBOARD_HASH, go-ui-dashboard, go-ui-dashboard-check); ci.yml ui-dashboard/package-lock.json cache line and the Dashboard unit tests and Dashboard embed drift gate steps; the scan_test.go:21 entry; the path in the internal/telemetry/report/report.go:3 comment; the AGENTS.md rows; mentions in docs/plan-dashboard.md, docs/plan-central-agent-memory.md and docs/prd*.md","cond":"Final removal.","ev":"Makefile:21; Makefile:68-87; internal/archtest/scan_test.go:21; internal/telemetry/report/report.go:3","gap":"","st":"NOT STARTED"},
+  {"id":"st-rm-g6","n":"rm-g6","lbl":"Gate for S6","cond":"The parity checklist is fully ticked; S5 has shipped in a tagged release; rg ui-dashboard hits only docs/archive; the CI frontend job is green.","ev":"","gap":"","st":"OPEN"},
+  {"id":"st-rm-rollback","n":"rm-rollback","lbl":"Rollback","cond":"Each slice is one squash PR with its embed committed, so git revert restores the previous bytes. Revert in reverse order (S6 before S5).","ev":"","gap":"","st":"FACT"},
+  {"id":"st-rm-parity","n":"rm-parity","lbl":"Parity checklist feeds Gate 3","cond":"Tick in the S3/S4 PRs, checked against the unified build. See the Feature parity checklist section; ops panels are removed in S7 because they never worked.","ev":"","gap":"","st":"OPEN"},
+  {"id":"st-k-web","n":"k-web","lbl":"Must NOT delete: The internal/web Go package","cond":"CLI verbs use it, and so do tests.","ev":"cmd/leankg/graphverbs.go:17-102; cmd/leankg/exportverbs.go:133; cmd/leankg/featureverbs.go:38-45; internal/httpx/parity_test.go:24","gap":"","st":"KEEP"},
+  {"id":"st-k-embed","n":"k-embed","lbl":"Must NOT delete: internal/web/embed/","cond":"The one embed that remains.","ev":"","gap":"","st":"KEEP"},
+  {"id":"st-k-dashapi","n":"k-dashapi","lbl":"Must NOT delete: The internal/dashboard API, consent, linker and browser code","cond":"","ev":"","gap":"","st":"KEEP"},
+  {"id":"st-k-dashcmd","n":"k-dashcmd","lbl":"Must NOT delete: leankg dashboard, including its --format table mode","cond":"","ev":"","gap":"","st":"KEEP"},
+  {"id":"st-k-children","n":"k-children","lbl":"Must NOT delete: The /api/graph/children route and its golden files","cond":"It is public API; reported as unused by the UI rather than removed.","ev":"","gap":"","st":"KEEP"},
+  {"id":"st-k-e2e","n":"k-e2e","lbl":"Must NOT delete: ui/e2e and playwright.embedded.config.ts","cond":"","ev":"","gap":"","st":"KEEP"},
+  {"id":"st-k-docker","n":"k-docker","lbl":"Must NOT delete: The Dockerfile demo stage","cond":"Its path is updated in S1.","ev":"","gap":"","st":"KEEP"},
+  {"id":"st-k-report","n":"k-report","lbl":"Must NOT delete: internal/telemetry/report","cond":"","ev":"","gap":"","st":"KEEP"},
+  {"id":"st-k-cijob","n":"k-cijob","lbl":"Must NOT delete: The CI job name \"Frontend (ui-v2 e2e + dashboard unit)\"","cond":"It is a required check, pinned in scripts/ci_workflow_guards.py:57 and in the repo ruleset.","ev":"scripts/ci_workflow_guards.py:57","gap":"","st":"KEEP"}
+];
+const TABLES = [
+  {"id":"t-a-sum","grp":"Plan A reference","title":"Plan A: summary","cols":["Summary"],"rows":[["I checked every claim in the report against the code. The report's top P0, the markdown row collision, was already fixed by CX-10 (#585). The working-tree mode it proposes already exists for folders that are not git repos. That leaves four small slices worth shipping now (S1, S2, S3, S4; S5 is on request). Everything else should be cut or deferred."],["Phase 0: S1, S3 and S4 run in parallel; their files do not overlap. Phase 1: S2 (depends on S1). Phase 2: S5 only when someone asks for it."]],"note":""},
+  {"id":"t-a-verify","title":"Plan A: verification table (claim, verdict, detail, evidence)","cols":["Claim","Verdict","Detail","Evidence"],"rows":[["(a) The code indexer and docindex both write .md rows and DeleteByFile wipes the other's","STALE (fixed by CX-10, #585)","Fixed by CX-10 (#585). Docindex rows carry a doc: prefix and each file has exactly one producer; pinned by tests; tracker row CX-10 is done. The report's top P0 (markdown row collision) is built on this stale finding.","internal/index/candidates.go:174-185; internal/index/index.go:315-316; internal/docindex/docindex.go:150-156; internal/docindex/markdown_ownership_test.go:99-214; docs/plan-context-and-interfaces-refactor-tracker.md:28"],["(a) docs/prd.md lists the collision as an open residual","STALE doc text","The docs still describe the collision as open although CX-10 fixed it. Stale doc text; closing it is slice S2.","docs/prd.md:94-99; docs/prd-task-tracker.md:545"],["docindex is line scanning, with goldmark as a later upgrade","CONFIRMED","CONFIRMED, but the reason to add goldmark is mostly gone: frontmatter and wikilinks are already parsed by internal/mdmeta, used by ccmemory and obsidian sync.","internal/docindex/docindex.go:47-49; internal/mdmeta/mdmeta.go:20,52; internal/ccmemory/source.go:74,82; internal/obsidian/sync.go:68,83"],["(h) goldmark is a dependency","WRONG (it is absent)","goldmark is absent from the module dependencies. Adding it would add a new dependency and a parser rewrite for little gain.","go.mod:5-16"],["(b) local, git and gcs sources are supported; s3, sftp and gdrive are refused","CONFIRMED","Source kinds match the report; gdrive needs OAuth and is deliberately refused.","internal/sources/sources.go:24-25,103,187-197"],["(c) Install targets are claude-code, cursor, codex, gemini, opencode, omp, xdev; no antigravity","CONFIRMED","CONFIRMED. The missing antigravity target is slice S3.","cmd/leankg/connect.go:39-50"],["(c) The Antigravity config path","UNVERIFIABLE","Three sources disagree: the report says ~/.gemini/antigravity-cli/mcp_config.json; docs/archive/mcp-setup.md:82 says ~/.gemini/antigravity/mcp_config.json; this machine has ~/.gemini/config/mcp_config.json. S3 needs a spike (Step 0) to confirm the path and JSON shape from Antigravity's official docs.","docs/archive/mcp-setup.md:82"],["(d) ccmemory only syncs Claude Code memory","CONFIRMED (by design)","CONFIRMED (by design). The docindex route was rejected in the central-agent-memory plan.","internal/ccmemory/source.go:1-3; docs/plan-central-agent-memory.md:93"],["(e) session_recall reads only the top-level query","CONFIRMED; tracker line numbers stale","CONFIRMED. args.query is decoded and then ignored; the call passes req.Query. The tracker's line numbers (548-553) are stale. Real bug; fixed by slice S1.","internal/core/actions.go:524; internal/core/actions.go:559-561; docs/prd-task-tracker.md:117"],["(e) FR-ZCP-01 clause 3 is open","CONFIRMED (open)","CONFIRMED; clause 2 was dropped 2026-11-18. No cwd-to-project table exists and the HTTP handler is stateless. Cannot be built as written: HTTP calls carry no cwd, so there is no identity to key a cwd table on.","docs/prd-task-tracker.md:60"],["(f) Git HEAD coupling blocks non-git folders","PARTLY WRONG","Folders without commits are already read from disk. The watcher watches the working tree when there is no git dir. head_sync reports unknown for non-git stores and is left out of answers. The only real gap is uncommitted files inside a git repo. Only uncommitted files inside a git repo remain unindexed; indexing them would break blob-ID change detection and head_sync honesty.","internal/index/index.go:352-377; internal/watch/watch.go:188-203; internal/store/headstate.go:120-127; internal/core/provenance_test.go:183-208"],["(g) orgknowledge has fixed entry types, which get exposed through the existing query/import actions","WRONG","KnowledgeType is a free-form string and there is no MCP import action that writes knowledge entries.","internal/orgknowledge/notes.go:32,61; internal/orgknowledge/orgknowledge_test.go:304; internal/core/actions.go:131-142"],["(i) DS-26 is deferred","CONFIRMED","CONFIRMED; it needs an LLM provider decision.","docs/prd-task-tracker.md:197; docs/plan-dashboard.md:42"],["leankg-saas ingests on GitHub push only","CONFIRMED","CONFIRMED.","leankg-saas/docs/spec.md:8,147,164"],["Doc-to-code links","MISSED GAP (real)","A real gap the report missed: the doc-to-code join is listed as Unported. This is what the report's documents edge was reaching for; slice S4 ports it.","docs/prd.md:3453"],["Recent commits 8fb33381 and 83efe4f5","NO EFFECT","Neither affects the report. The head_sync change avoids a git call for non-git stores; the Room/Hilt change is unrelated.","internal/store/headstate.go:120-137"]],"note":"","grp":"Plan A reference"},
+  {"id":"t-a-slices","title":"Plan A: slices S1-S5","cols":["Slice","Detail","Evidence","Status"],"rows":[["S1. fix(core): session_recall and memories read args.query","Goal: use a.Query when it is set, otherwise the top-level query. First failing test: TestSessionRecallHonoursArgsQuery (retain two entries, alpha widget and beta gadget; call memory with args{command:session_recall, query:gadget} and an empty top-level query; assert the result matches what SessionRecall returns for gadget; the worker reads internal/memory for the exact rank/filter assertion). Acceptance: the new test passes and go test ./internal/core/ -count=1 stays green. Files: internal/core/actions.go, a new test file in internal/core/, docs/prd-task-tracker.md (remove the open item). Risk: low. Effort: low. Depends on: nothing.","internal/core/actions.go:559-561; docs/prd-task-tracker.md:117","IMPLEMENTED. Tests passing per the worker; uncommitted in a worktree under .worktrees/. Branch fix/session-recall-args-query."],["S3. feat(connect): install --target antigravity","Step 0 (a spike that blocks the code): confirm the config path and JSON shape from Antigravity's official docs, given the three conflicting paths. Files: cmd/leankg/connect.go (targets and the path switch near line 112); cmd/leankg/connect_test.go (TestClients, config-block snapshot tables at :217/:259, unsupported-RegisterCWD loop at :707); cmd/leankg/connect_token_test.go if --token-env is refused; the AGENTS.md CLI row. First failing test: extend TestClients to expect antigravity, then a byte-identical config-block snapshot. Acceptance: entry written idempotently and keys from other servers preserved; --register-cwd returns ErrUnsupportedClient; the URL stays projectless; no SKILL.md added. Risk: the config format is unknown. Effort: medium. Depends on: nothing. Caveats: --token-env is refused for antigravity; docs/prd.md:3234 and docs/getting-started.md:90 still list the old targets.","cmd/leankg/connect.go:39-50; cmd/leankg/connect_test.go:217; cmd/leankg/connect_test.go:259; cmd/leankg/connect_test.go:707; cmd/leankg/connect_token_test.go:32","IMPLEMENTED. Tests passing per the worker; uncommitted. Branch feat/install-target-antigravity."],["S4. feat(index): documents edges from doc sections to linked files","Goal: port the missing doc-to-code join. Files: new internal/index/doclinks.go, called from the markdown path in internal/index/extract.go/relations.go and from internal/docindex/docindex.go (both producers share it); reuse mdmeta.WikiLinks; bump extractorVersion so existing stores re-extract .md. Scope: only explicit relative links [x](path) and [[wikilinks]] that resolve to an indexed file; one new rel type, documents (do not reuse references, which is in callEdgeTypes). First failing test: internal/index/doclinks_test.go (docs/guide.md linking ../pkg/a.go yields a documents edge from the guide.md heading to the a.go node; external URL or missing file yields none; re-index after removing the link drops the edge). Acceptance: go test ./internal/index/ ./internal/docindex/ ./internal/graph/ -count=1 green; labelguard test still passes; no schema change, no PostgreSQL migration; a test pins that impact on pkg/a.go lists the doc. Effort: high. Depends on: nothing. Risk: graph.Impact follows every rel type, so impact output on code files changes (intended, pinned by a test). Caveats: links inside fenced code blocks yield edges; a link to a file indexed later gets no edge until the .md changes; import docs alone yields no code edges.","internal/index/relations.go:17; docs/prd.md:3453","IMPLEMENTED. Tests passing per the worker; uncommitted. Branch feat/doc-documents-edges."],["S2. docs: close stale claims","Files: docs/prd.md:94-99 and docs/prd-task-tracker.md:545 (mark resolved by CX-10 #585, citing candidates.go:174-185); add an FR-ZCP-01 clause 3 note recording the decision (superseded by the project-is-required contract). Acceptance: a grep finds no doc still calling the collision open. Effort: low. Depends on: S1, because both touch prd-task-tracker.md.","docs/prd.md:94-99; docs/prd-task-tracker.md:545; internal/index/candidates.go:174-185","NOT STARTED"],["S5. Doc frontmatter as element metadata","Only when someone asks. Trigger: a user needs to filter ADRs by status. Files: use mdmeta.SplitFrontmatter in the S4 helper. First failing test: a frontmatter status: accepted shows up in the element's metadata.","","NOT STARTED (Phase 2, on request)"],["Done means (Plan A)","S1, S3 and S4 are merged with their new tests failing before the change and passing after; S2 is merged; make go-test, make go-vet and make dual-engine are green, with the pgvector container stopped afterwards (docker compose -f scripts/pgvector.compose.yml down).","","OPEN"]],"note":"","grp":"Plan A reference"},
+  {"id":"t-a-crit","title":"Plan A: strategy critique","cols":["Point","Why","Evidence"],"rows":[["Phase 1 is built on a stale finding","The collision was fixed and pinned by tests. What remains is fixing two docs.","internal/docindex/markdown_ownership_test.go:99-214"],["goldmark is not needed","mdmeta already covers frontmatter and wikilinks. Setext headings alone do not justify a new dependency or a parser rewrite.","internal/mdmeta/mdmeta.go:20,52"],["source_mode git_head|working_tree|hybrid mostly repeats what exists","Non-git folders already index from disk. Indexing uncommitted files inside a git repo would break change detection by blob ID and make head_sync dishonest. It is the riskiest item for provenance and the least asked-for.","internal/index/index.go:352-357"],["New orgknowledge types are a naming convention, not a feature","They would need a new MCP write action. glossary would duplicate ontology/concepts.yaml.",""],["Cross-harness memory sync is speculative","The Antigravity knowledge-item format cannot be checked from here, and ccmemory is Claude-specific by design.",""],["UI, DS-26, gdrive/s3, PDF/DOCX and leankg-saas have no consumer","They depend on decisions not yet made. gdrive needs OAuth; pure-Go PDF/DOCX extraction is weak; DS-26 needs an LLM provider.","internal/sources/sources.go:197"],["Shipping a SKILL.md duplicates existing guidance","The leankg MCP server already sends that guidance as its server instructions.",""],["FR-ZCP-01 clause 3 cannot be built as written","The handler is stateless and HTTP calls carry no cwd, so there is no identity to key a cwd table on. It needs a design decision first.","docs/prd-task-tracker.md:60"],["What is actually worth doing","The session_recall bug fix, an antigravity install target, and porting the doc-to-code join (links from docs to code, which the report's documents edge was reaching for).","docs/prd.md:3453"]],"note":"","grp":"Plan A reference"},
+  {"id":"t-a-notdo","title":"Plan A: not doing","cols":["Item","Reason","Evidence"],"rows":[["goldmark and a markdown indexer rewrite","Collision fixed; mdmeta already covers frontmatter and wikilinks.",""],["source_mode and indexing uncommitted files in git repos","Non-git folders already work; doing it in git repos breaks blob-ID change detection and head_sync honesty.",""],["PDF/DOCX/CSV/HTML parsers","No consumer; pure-Go PDF quality is poor; would need a sidecar.",""],["gdrive/s3 connectors","OAuth/SigV4 and credential custody; deliberately refused.","internal/sources/sources.go:187-197"],["Knowledge Workspace UI and DS-26","No consumer; DS-26 is blocked on an LLM provider decision.",""],["decision/artifact/glossary types and a new write action","Free-form type already exists; glossary duplicates the ontology.",""],["Antigravity/Cursor memory sync","Unverifiable source formats.",""],["SKILL.md package","Duplicates the MCP server instructions.",""],["leankg-saas expansion","Separate repo; nothing is driving it.",""],["Building FR-ZCP-01 clause 3","No connection identity on the stateless handler.","docs/prd-task-tracker.md:60"]],"note":"","grp":"Plan A reference"},
+  {"id":"t-a-dec","title":"Plan A: decisions on the report's open questions","cols":["Question","Decision","Evidence"],"rows":[["E1. Where the Knowledge Workspace UI lives: neither app, for now","There is no consumer, and S4's edges are already visible through query action=context.",""],["E2. Switch to working-tree indexing automatically when .git is absent: already how it works","Add no config option.","internal/index/index.go:352-377"],["E3. gdrive or local PDF/CSV first: neither","The local markdown link graph (S4) comes first. If one is forced later, local .txt/.csv goes ahead of gdrive because it needs no OAuth.",""],["FR-ZCP-01 clause 3: mark it superseded","Superseded by the existing project-is-required contract. Reopen only together with a design for client-supplied identity.","docs/prd-task-tracker.md:60"]],"note":"","grp":"Plan A reference"},
+  {"id":"t-b-goal","grp":"Plan B reference","title":"Plan B: goal and decision","cols":["Item","Content"],"rows":[["Goal","Build one React SPA in ui/ that serves as (a) the static Vercel deployment and (b) the one bundle embedded in the CGO-free binary, served by both leankg serve --ui and leankg dashboard. Then delete ui-dashboard/, internal/dashboard/embed* and the dead UI code."],["Deployment model","A static Vite SPA on Vercel. The browser calls the user's LeanKG server directly. A runtime Connect page takes a server URL and a bearer token, and the two UI listeners get a CORS allowlist."],["Code base","ui-v2 is renamed to ui/ and becomes the base. The ui-dashboard sources move in with their folder layout unchanged."],["Backends","Both Go servers keep their APIs. Only the SPA and its embed are merged."],["Rejected","Next.js, a Vercel proxy, and any new MCP tool or login endpoint."]],"note":""},
+  {"id":"t-b-inv","title":"Plan B: inventory of UI surfaces (paths repo-relative)","cols":["Surface","Stack / size","Features","API used","Build to embed to server","Tests / CI"],"rows":[["ui-v2/","React 19, Vite 8, Tailwind 4, Sigma 3, graphology. 5.4k LOC src, 0.95k test","Graph explorer: Force/Tree/Circles layouts, mega-graph gate, service topology, expand with paging, file tree and filters, clusters, code panel, search, query FAB (NL and raw), project switch, graph report, ops panels","11 /api/* routes (internal/web/api.go:85-95) through src/services/backend-client.ts","make go-ui-assets (Makefile:48-52) to internal/web/embed (web.go:14) to serve --ui (cmd/leankg/main.go:400-431, 841-856)","9 vitest + 2 Playwright files. CI runs vitest, e2e against the embedded build, and a drift gate (.github/workflows/ci.yml:255-340)"],["ui-dashboard/","React 19, Vite 8, Tailwind 4, react-router 7 (HashRouter), radix/shadcn, assistant-ui. 3.6k LOC src, 0.48k test","Telemetry: consent-first index, overview, sessions, session detail with transcript replay, failures, tools, memory, evidence, settings/consent, fixtures mode","/api/dashboard/v1/* (internal/dashboard/server.go:160-177) through src/api/client.ts","make go-ui-dashboard (Makefile:75-81) to internal/dashboard/embed (embed.go:15) to leankg dashboard (cmd/leankg/dashboard_web.go:110-121)","6 vitest files. CI runs them plus a hash drift gate (ci.yml:346-353)"],["internal/web (Go)","2.97k LOC + 1.43k test","Graph API, SPA handler (web.go:19-48), analytics the CLI verbs use","n/a","n/a","golden tests"],["internal/dashboard (Go)","0.96k + 0.57k test","Telemetry API, consent (same-origin + CSRF), session linker, its own SPA handler (embed.go:21-55), CSP (server.go:31)","n/a","n/a","server_test.go"]],"note":"No other web assets exist outside .worktrees/. Only these two index.html / vite.config.ts pairs and their built copies turned up. Last meaningful change per path is not measured (W0 collects it); the only date known is the ui-v2 embed stamp, 2026-10-11 (internal/web/embed/ui-build.json). The two apps cover different data (a code graph versus per-user telemetry), so this is a shell and plumbing merge, not a page dedupe.","grp":"Plan B reference"},
+  {"id":"t-b-dup","title":"Plan B: duplicated code","cols":["#","Duplication","Evidence"],"rows":[["1","Two SPA file servers","internal/web/web.go:19-48; internal/dashboard/embed.go:21-55"],["2","Two embed dirs, two provenance schemes and two drift gates (build diff vs sha256)","Makefile:62-66; Makefile:73-87; ci.yml:337-340; ci.yml:353"],["3","Two fetch/error wrappers (fetchJson and requestJSON)","ui-v2/src/services/backend-client.ts:21; ui-dashboard/src/api/client.ts:65"],["4","Two Vite projects with the same core dependencies, two lockfiles, two favicon.svg, and two src/lib/utils.ts files with different exports",""],["5","writeProjectToUrl repeats useGraphFilters","backend-client.ts:220; hooks/useGraphFilters.ts:59-60"],["6","Security headers exist only on the dashboard listener; the --ui shell sends none","internal/dashboard/server.go:183-200"]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-dead","title":"Plan B: dead or broken","cols":["#","Item","Evidence"],"rows":[["1","OpsPanels.tsx fetches /api/incidents and /api/conflicts; the UI listener has no such routes so they always get a JSON 404. The real data lives at /api/v2/incidents and /api/v2/env/diff on the REST listener","OpsPanels.tsx:64,84; internal/web/api.go:85-99; internal/rest/rest.go:128,153"],["2","vis-network.min.js sits in ui-v2/public and internal/web/embed but no source file references it (only .gitattributes:28); it makes the binary bigger",".gitattributes:28"],["3","fetchChildren and setBackendBaseUrl / getBackendBaseUrl have no callers","backend-client.ts:135; backend-client.ts:6-14"],["4","ui-v2/README.md still describes cargo and src/embed",""],["5","The --ui flag help says its API is unauthenticated; false since the gate was added","cmd/leankg/main.go:446; cmd/leankg/main.go:425-429"],["6","ui-v2/index.html loads Google Fonts: a third-party request from a local tool that gets in the way of a strict CSP","ui-v2/index.html:8-10"]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-contract","title":"Plan B: backend contract","cols":["Module","Routes","Auth","Notes"],"rows":[["Graph module (leankg serve --ui ADDR)","GET /api/index/status, /api/search, /api/file, /api/graph/{clusters,report,children,expand-service,service-topology}; POST /api/query, /api/query-graph, /api/project/switch. ?project= goes through routeByProject. GET /health is public.","The shell is public. /api/ sits behind auth.MiddlewareWithStore (main.go:427-429). /api/file needs Viewer and is refused on a non-loopback bind while the gate is off (main.go:425). Only the bearer header is read (internal/auth/resolve.go:197); no cookies. With the gate on: missing or unknown token 401; a project outside a project:NAME grant 403 LEANKG_ERROR_PERMISSION_DENIED.","The UI needs a Viewer token, optionally scoped to projects. Today the embedded UI sends no Authorization header (AGENTS.md, Project grants), so it stops working once the gate is on; the Connect flow fixes this for the embedded copy too."],["Telemetry module (leankg dashboard)","GET /api/dashboard/v1/{overview,sessions,sessions/{id},sessions/{id}/transcript,calls/{id},failures,tools,memory,evidence,consent}. POST consent needs the same origin plus X-CSRF-Token (internal/dashboard/consent.go:42-52).","None on loopback. --allow-remote --token checks a static bearer on every request, the shell included (server.go:183-202).",""],["Not used by the UI","MCP (stays at 4 tools; authenticate only mints 24h admin tokens over JSON-RPC on the MCP listener, internal/mcp/authenticate.go:53-76). REST /api/v1 and /api/v2 (/api/v1/auth/login returns an account, not a token: internal/auth/http.go:61-73).","",""]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-xo","title":"Plan B: what a different origin (Vercel) is missing","cols":["#","Gap","Detail","Evidence"],"rows":[["1","CORS","There is no Access-Control-Allow-* anywhere in internal/ or cmd/. Only the two UI listeners need it.",""],["2","Preflight","OPTIONS carries no Authorization header, so it has to be answered before the auth gate and before dashboard.secure.","internal/dashboard/server.go:183-200"],["3","Login","No REST path turns a password into a token for non-admins. The UI takes a pasted token, minted with leankg auth token create --role viewer [--scopes project:NAME].","internal/auth/http.go:61-73"],["4","Consent writes","Cross-origin consent writes stay refused on purpose; it is a privacy control. The hosted UI shows consent read-only.",""],["5","HTTPS","A Vercel page is HTTPS, so any non-loopback backend needs TLS (mixed content). A loopback backend triggers Chrome's Local Network Access permission (public to loopback needs loopback-network): https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access",""],["6","Streaming","Neither UI uses SSE. The browser calls the backend directly, so Vercel function and proxy limits never apply.",""],["7","CSRF / origins","Bearer header only, no cookies. The server echoes back the exact allowlisted origin and never sends Allow-Credentials. It must never send *, because that would let any website read a loopback server whose gate is off.",""],["8","Hosted cells","--hosted refuses --ui, and the leankg-saas spec lists a web UI as a non-goal. Version 1 targets self-hosted serve --ui, not SaaS cells.","leankg-saas/docs/spec.md:11"]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-csp","title":"Plan B: Content-Security-Policy (embedded vs Vercel)","cols":["Where","Policy"],"rows":[["Embedded (web.Handler)","default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"],["Vercel (ui/vercel.json headers for /(.*))","The same CSP but with connect-src 'self' https: http://127.0.0.1:* http://localhost:*; plus nosniff, X-Frame-Options: DENY and Referrer-Policy: no-referrer. /assets/(.*) gets Cache-Control: public, max-age=31536000, immutable."],["Why worker-src blob:","ForceAtlas2 runs in a blob worker (useSigma.ts:4) and the shipped bundle contains createObjectURL and new Worker."]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-vercel","title":"Plan B: Vercel configuration facts and cited docs","cols":["Fact","Detail","Source"],"rows":[["ui/vercel.json: ignoreCommand","git diff --quiet HEAD^ HEAD ./ ; exit 0 skips the build, exit 1 builds. Also framework vite, installCommand npm ci, buildCommand npm run build, outputDirectory dist.","https://vercel.com/docs/project-configuration/vercel-json"],["No rewrites","The documented /(.*) to /index.html rewrite is for history routing; HashRouter does not need it.","https://vercel.com/docs/frameworks/frontend/vite"],["Root Directory ui","The skip-unaffected-projects feature needs JS workspaces, so use ignoreCommand instead.","https://vercel.com/docs/monorepos"],["Node version","engines node 22.x in ui/package.json to match CI (ci.yml:296). Vercel offers 22, 24 and 26 (default 26); engines overrides the project setting.","https://vercel.com/docs/functions/runtimes/node-js/node-js-versions"],["VITE_* values are public","The only variable is VITE_LEANKG_API_URL=API_BASE_URL_PLACEHOLDER, Production scope only, optional. No secrets anywhere.","https://vite.dev/guide/env-and-mode"],["Variable changes","Take effect on the next deployment only. Previews get no variables; reviewers use ?fixtures.","https://vercel.com/docs/environment-variables"],["Deploy route","Git integration (production from main, a preview per PR). The CLI/Actions route would need a VERCEL_TOKEN secret, which this setup avoids.","https://vercel.com/kb/guide/how-can-i-use-github-actions-with-vercel"],["Local Network Access","A loopback backend from a public HTTPS page triggers Chrome's permission (loopback-network).","https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access"],["Backend operator","Set LEANKG_UI_ORIGINS=https://PROD_DOMAIN_PLACEHOLDER and put TLS in front of serve --ui.",""]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-slices","title":"Plan B: slices (one PR each, TDD)","cols":["#","Slice","Files","First failing test","Acceptance","Effort","Order / parallel"],"rows":[["S1","Rename ui-v2 to ui","git mv; Makefile:48-66; ci.yml working-dir, --prefix and cache paths (job name unchanged); Dockerfile:26; ontology/concepts.yaml:272,280; internal/archtest/scan_test.go:21; internal/httpx/errors_test.go:125; internal/docgen/docgen.go:82; cmd/leankg/wiring_test.go:374,467; internal/web/{web,api}.go comments; .gitattributes:24; .gitignore:94; CONTRIBUTING.md:36; GEMINI.md; AGENTS.md; CLAUDE.md; docs/prd*.md","internal/ontology repo-ontology test goes red after the mv","go test ./... and make go-ui-assets-check green; rg ui-v2 hits only docs/archive and the CI job name","S","First; parallel with S2"],["S2","CORS allowlist","new internal/httpx/cors.go + cors_test.go; cmd/leankg/helpers.go (parse env); main.go:856 wrap and :446 help text; dashboard_web.go:121 wrap; docs/cli-reference.md; AGENTS.md","TestCORSPreflightAllowedOriginSkipsNext","Preflight from an allowed origin gets 204 with no token while the gate is on; 401s carry ACAO; other origins unchanged; *, paths and missing scheme exit 2 at startup","M","Parallel with S1 and S7"],["S7","Dead UI code","ui/src/components/OpsPanels.tsx, test/unit/ops-panels.test.tsx, EnvValue plumbing (FileTreePanel.tsx:11-13,349, App.tsx:9), ui/public/vis-network.min.js, fetchChildren, writeProjectToUrl, ui/index.html fonts, ui/README.md rewrite, .gitattributes:27-28; refreshed embed","Existing e2e shell-parity.spec.ts stays green after the deletions","Embed no longer ships vis-network.min.js; drift gate green","S","After S1"],["S3","Move telemetry into ui/","git mv the ui-dashboard sources (layout kept); merge utils.ts, index.css, App.tsx, main.tsx; ui/package.json deps (react-router, radix-ui, @assistant-ui/react, class-variance-authority, clsx, tailwind-merge, tw-animate-css); vite.config.ts alias; tsconfig.app.json paths; vitest.config.ts include patterns + setupFiles","Ported app.smoke.test.tsx renders #/overview","All ported vitest files and embedded e2e green; ui-dashboard/ untouched","L","After S7"],["S4","Connection, bearer, module gating","ui/src/api/{http,connection,probe}.ts + tests; ui/src/pages/connect.tsx; backend-client.ts and api/client.ts switched to http.ts; cross-module nav; consent read-only when not same-origin","http.test.ts: sends Authorization Bearer T to BASE/api/index/status, never puts the token in the URL","Gate-on serve --ui usable with a Viewer token; a 403 grant miss is shown; probe covers 200 / 401 / 404-or-HTML / network error","M","After S3"],["S5","One embed for both listeners","internal/dashboard/server.go:31,160-200 (Options.UI; drop the CSP and spaHandler use); delete internal/dashboard/embed.go and embed/; internal/web/web.go (any path with an extension returns 404, security headers); dashboard_web.go:110 passes web.Handler(); new internal/web/web_test.go; replace server_test.go:492-505","TestDashboardServesInjectedUI, TestHandlerSetsCSPWithBlobWorker","leankg dashboard serves the unified build; CGO_ENABLED=0 build, vet and test green","M","After S4 (the Go work can start alongside S4)"],["S8","Vercel","ui/vercel.json, ui/package.json engines, ui/.env.example, ui/test/unit/vercel-config.test.ts, ui/README.md deploy section","vercel-config.test.ts checks for worker-src self blob:, no rewrites, outputDirectory dist","A preview loads; production connects to a TLS backend that has LEANKG_UI_ORIGINS set","S","After S2 and S4; parallel with S5"],["S6","Delete ui-dashboard","See the removal plan","rg gate","See the removal plan","S","After S5 is in a tagged release"]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-pk","title":"Plan B: haiku work packages","cols":["Package","Effort level","Scope"],"rows":[["Common block (every package)","n/a","The repo is the LeanKG Go module at the repo root; read CLAUDE.md and AGENTS.md first. Start in a new worktree: git fetch origin \u0026\u0026 git worktree add .worktrees/TYPE/NAME -b TYPE/NAME origin/main. TDD: write the named test, see it fail, then the minimum code to pass. Gates: make go-build \u0026\u0026 make go-test \u0026\u0026 make go-vet (CGO off); npm --prefix ui ci \u0026\u0026 npm --prefix ui test; after any UI change make go-ui-assets and make go-ui-assets-check, and commit the embed. rg excludes .worktrees/**, **/node_modules/** and docs/archive/**. No emojis, no hostnames/endpoints/personal paths (use API_BASE_URL_PLACEHOLDER), no AI attribution, no subagents. Return contract: diff summary, file:line for each change, trimmed test output (pass/fail lines), and anything left undone."],["W0","low, read-only","git log -1 --format='%cs %h %s' -- P for ui-v2, ui-dashboard, internal/web and internal/dashboard; du -h internal/web/embed/vis-network.min.js; return a table."],["P-S1","medium","Pure move plus reference updates. Leave the CI name: string as it is."],["P-S2","high","httpx.CORS(origins []string, next http.Handler). When the origin is allowed: set ACAO to that origin and Vary: Origin. For OPTIONS with Access-Control-Request-Method, answer 204 with Allow-Methods GET, POST, Allow-Headers Authorization, Content-Type and Max-Age 600, and do not call next. Otherwise pass the request through. Never send Allow-Credentials. Make it the outermost wrapper on both listeners. Add httpx.ParseOrigins. A cmd/leankg test: with the gate on, a preflight to /api/index/status gets 204, and a GET without a token gets 401 with ACAO."],["P-S7","medium","As in the S7 row."],["P-S3a","high","File moves, dependencies, config and the CSS merge, ending with a green build."],["P-S3b","high (same branch, after S3a)","Routes and App merge, smoke tests, e2e."],["P-S4","high","As in the S4 row. Token in sessionStorage by default."],["P-S5","high","As in the S5 row. Also check that the embedded e2e runs under the new CSP."],["P-S8","medium","As in the S8 row. The Vercel project setup (Root Directory ui) is done by a maintainer in the dashboard, not in code."],["P-S6","medium","See the removal plan."]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-rm","title":"Plan B: removal order and gates","cols":["Step","Removes","Gate"],"rows":[["1. S7","OpsPanels, vis-network, the dead exports, Google Fonts and the stale README","rg \"OpsPanels|vis-network|fetchChildren|writeProjectToUrl\" returns nothing; vitest and e2e green; embed refreshed and drift gate green"],["2. S5","internal/dashboard/embed.go, internal/dashboard/embed/ (including its ui-build.json), and the duplicate CSP","S3 and S4 are merged (the unified bundle has the telemetry routes and module gating); rg \"spaHandler|dashboard/embed\" returns nothing; CGO_ENABLED=0 go build ./..., vet and test green; GET / from leankg dashboard --no-open returns the same index.html as serve --ui"],["3. S6","All of ui-dashboard/; Makefile line 21 (.PHONY entries) and lines 68-87 (UI_DASHBOARD_HASH, go-ui-dashboard, go-ui-dashboard-check); ci.yml: the ui-dashboard/package-lock.json cache line and the \"Dashboard unit tests\" and \"Dashboard embed drift gate\" steps; the scan_test.go:21 entry; the path in the internal/telemetry/report/report.go:3 comment; the AGENTS.md rows; mentions in docs/plan-dashboard.md, docs/plan-central-agent-memory.md and docs/prd*.md","The parity checklist is fully ticked; S5 has shipped in a tagged release; rg ui-dashboard hits only docs/archive; the CI frontend job is green"],["Rollback","Each slice is one squash PR with its embed committed, so git revert restores the previous bytes.","Revert in reverse order (S6 before S5)"]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-keep","title":"Plan B: must NOT be deleted","cols":["Item","Why","Evidence"],"rows":[["The internal/web Go package","CLI verbs use it, and so do tests.","cmd/leankg/graphverbs.go:17-102; cmd/leankg/exportverbs.go:133; cmd/leankg/featureverbs.go:38-45; internal/httpx/parity_test.go:24"],["internal/web/embed/","The one embed that remains.",""],["The internal/dashboard API, consent, linker and browser code","",""],["leankg dashboard, including its --format table mode","",""],["The /api/graph/children route and its golden files","It is public API; reported as unused by the UI rather than removed.",""],["ui/e2e and playwright.embedded.config.ts","",""],["The Dockerfile demo stage","Its path is updated in S1.",""],["internal/telemetry/report","",""],["The CI job name \"Frontend (ui-v2 e2e + dashboard unit)\"","It is a required check, pinned in scripts/ci_workflow_guards.py:57 and in the repo ruleset.","scripts/ci_workflow_guards.py:57"]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-risk","title":"Plan B: risks","cols":["Risk","Mitigation / note","Evidence"],"rows":[["Loopback backend from Vercel","Chrome shows a Local Network Access prompt, and Safari's mixed-content behaviour is unverified. Mitigation: document the embedded UI as the local path and Vercel as the path for TLS backends.",""],["CSP breakage (blob worker; inline styles from react-syntax-highlighter)","Mitigation: covered by the embedded e2e under the new CSP (S5) and the vercel-config test (S8).",""],["Theme token collisions","Mitigation: rename the graph tokens, then check visually.","ui-v2/src/index.css:6-37; ui-dashboard/src/index.css:10-50"],["15 checkouts under .worktrees/ may touch ui-v2","Mitigation: announce S1, keep it small and first, and rebase the others.",""],["Bundle size from Sigma plus assistant-ui","Mitigation: route-level lazy loading.",""],["Pre-existing smell: dashboard --allow-remote gates the shell too","Remote use only works through the Vercel UI. Reported, not fixed.","internal/dashboard/server.go:183-200"],["Pre-existing smell: --token is passed on argv","ps shows it. Reported, not fixed.",""],["Pre-existing smells: go-ui-assets-check missing from .PHONY; go-ui-assets skips npm ci","Reported, not fixed.","Makefile:21; Makefile:49"]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-dec","title":"Plan B: open decisions with picks","cols":["Decision","Why"],"rows":[["1. ui/ from ui-v2","It is the larger tree, already owns the e2e/CI/Docker wiring, and the name is set before Vercel's Root Directory is."],["2. HashRouter","No SPA fallback needed on Go or Vercel."],["3. Token paste","Works for every role and grant with no new endpoint."],["4. sessionStorage by default","The token dies with the tab."],["5. Telemetry API stays on leankg dashboard","It has a per-user ledger, its own trust model and its own linker lifecycle."],["6. Vercel Git integration","No deploy token anywhere."],["7. Drop Google Fonts","No third-party request and a strict CSP."],["8. Keep the CI job name","Changing it needs a ruleset admin change."],["9. Exact-origin CORS","Previews use ?fixtures."],["10. Keep the dashboard's file layout","Zero import rewrites."]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-notdo","title":"Plan B: not doing","cols":["Item"],"rows":[["Next.js / SSR, Vercel Functions, middleware or proxy rewrites"],["A new MCP tool, a REST login, OAuth or cookies"],["Moving the telemetry API into serve"],["Wildcard origins or credentials in CORS"],["npm workspaces or shared packages"],["Graph fixtures"],["Removing Go routes"],["Rebuilding the ops panels on /api/v2"],["A theme toggle or analytics"]],"note":"","grp":"Plan B reference"},
+  {"id":"t-b-effort","title":"Plan B: effort estimates","cols":["Slice","Effort"],"rows":[["W0","S"],["S1","S"],["S2","M"],["S7","S"],["S3","L"],["S4","M"],["S5","M"],["S8","S"],["S6","S"]],"note":"","grp":"Plan B reference"},
+  {"id":"t-done","title":"Done means","cols":["Plan","Criteria"],"rows":[["Plan A","S1, S3 and S4 are merged with their new tests failing before the change and passing after; S2 is merged; make go-test, make go-vet and make dual-engine are green, with the pgvector container stopped afterwards (docker compose -f scripts/pgvector.compose.yml down)."],["Plan B","rg -n \"ui-dashboard|ui-v2\" -g '!docs/archive/**' -g '!.worktrees/**' returns only the pinned CI job name. There is one ui/ tree, one lockfile and one embed dir; internal/dashboard/embed* is gone."],["Plan B","make go-build go-test go-vet is green with CGO off. npm --prefix ui test is green, including the 6 ported telemetry test files. The embedded Playwright e2e is green, and make go-ui-assets-check is green."],["Plan B","GET / returns the same index.html from serve --ui and from leankg dashboard."],["Plan B","With LEANKG_UI_ORIGINS set to one origin, a preflight from that origin gets 204 plus ACAO, and a request from any other origin gets no ACAO. With the variable unset, response headers are the same as on main."],["Plan B","The Vercel production deploy from ui/ connects to a TLS serve --ui with a Viewer token, and grep -r lkg_ ui/dist finds nothing."],["Plan B","MCP tools/list still returns exactly 4 tools."]],"note":"","grp":"Both plans"}
+];
+const CHECKLIST = [
+  {"g":"Graph","items":["Force/Tree/Circles layouts","mega-graph skip and Load graph anyway","service topology","double-click expand, paging, breadcrumbs","file tree, node/edge filters, focus depth","cluster legend","code panel, including the D1 403 message","header search","Query FAB, NL and Advanced","status bar","project switch, ?project=, 403 on a withheld project","graph report","?path / ?skipGraph / ?expand"],"note":"Ops panels: removed in S7 because they never worked."},
+  {"g":"Telemetry","items":["consent-first redirect, once per tab","overview with the since window and capture banner","session filters","session detail and transcript replay","failures by group","tools","memory (bank, since)","evidence","consent POST (same-origin, CSRF)","fixtures (?fixtures, VITE_FIXTURES=1)","mobile nav","error boundary and loading states","light/dark via prefers-color-scheme"],"note":""}
+];
+const STATUS = [
+  {"plan":"A","slice":"S1","title":"session_recall honors args.query","branch":"fix/session-recall-args-query","state":"IMPLEMENTED","tests":"Passing per the worker","commit":"Uncommitted in a worktree under .worktrees/","caveats":[]},
+  {"plan":"A","slice":"S3","title":"install --target antigravity","branch":"feat/install-target-antigravity","state":"IMPLEMENTED","tests":"Passing per the worker","commit":"Uncommitted in a worktree under .worktrees/","caveats":["--token-env is refused for antigravity","docs/prd.md:3234 and docs/getting-started.md:90 still list the old targets","The config path was UNVERIFIABLE in the plan (three conflicting sources)"]},
+  {"plan":"A","slice":"S4","title":"documents edges from doc sections to linked files","branch":"feat/doc-documents-edges","state":"IMPLEMENTED","tests":"Passing per the worker","commit":"Uncommitted in a worktree under .worktrees/","caveats":["Links inside fenced code blocks yield edges","A link to a file indexed later gets no edge until the .md changes","import docs alone yields no code edges"]},
+  {"plan":"A","slice":"S2","title":"docs: close stale claims","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":["Depends on S1 (both touch docs/prd-task-tracker.md)"]},
+  {"plan":"A","slice":"S5","title":"Doc frontmatter as element metadata","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":["Phase 2: only when someone asks"]},
+  {"plan":"B","slice":"W0","title":"Collect last meaningful change per path","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":[]},
+  {"plan":"B","slice":"S1","title":"Rename ui-v2 to ui","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":[]},
+  {"plan":"B","slice":"S2","title":"CORS allowlist","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":[]},
+  {"plan":"B","slice":"S7","title":"Dead UI code","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":[]},
+  {"plan":"B","slice":"S3","title":"Move telemetry into ui/","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":[]},
+  {"plan":"B","slice":"S4","title":"Connection, bearer, module gating","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":[]},
+  {"plan":"B","slice":"S5","title":"One embed for both listeners","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":[]},
+  {"plan":"B","slice":"S8","title":"Vercel","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":[]},
+  {"plan":"B","slice":"S6","title":"Delete ui-dashboard","branch":"","state":"NOT STARTED","tests":"","commit":"","caveats":["After S5 is in a tagged release"]}
+];
+const LEGEND = {"kinds":[{"k":"claim","tag":"CLAIM","label":"Claim node (Plan A)","desc":"A claim of the report; border and tag colored by verdict."},{"k":"critique","tag":"CRITIQUE","label":"Critique point","desc":"A strategy critique of the report."},{"k":"slice","tag":"SLICE","label":"Slice","desc":"One PR-sized unit of work; status badge shows implementation state."},{"k":"gate","tag":"GATE","label":"Gate / done","desc":"Acceptance or removal gate that must pass."},{"k":"notdo","tag":"NOT DOING","label":"Not doing","desc":"Explicitly excluded item (dashed). Hidden by the Not-doing toggle."},{"k":"decision","tag":"DECISION","label":"Decision / pick","desc":"A decision with the chosen answer."},{"k":"current","tag":"CURRENT","label":"Current-state component","desc":"Exists today (Plan B)."},{"k":"target","tag":"TARGET","label":"Target component","desc":"Exists after the plan (Plan B)."},{"k":"risk","tag":"RISK","label":"Risk or smell","desc":"Risk or pre-existing smell. Hidden by the Gaps/risks toggle."},{"k":"fact","tag":"FACT","label":"Fact","desc":"A checked fact (contract, Vercel, rollback)."},{"k":"keep","tag":"KEEP","label":"Must not delete","desc":"Protected from the removal plan."},{"k":"removal","tag":"REMOVAL","label":"Removal step","desc":"A removal step, in order."},{"k":"gapfact","tag":"X-ORIGIN GAP","label":"Cross-origin gap","desc":"What a different origin is missing. Hidden by the Gaps/risks toggle."}],"verdicts":[{"k":"CONFIRMED","label":"CONFIRMED","desc":"Claim holds against the code."},{"k":"WRONG","label":"WRONG","desc":"Claim is false."},{"k":"STALE","label":"STALE","desc":"Was true, already fixed or docs are out of date."},{"k":"UNVERIFIABLE","label":"UNVERIFIABLE","desc":"Cannot be checked from here."},{"k":"PARTLY-WRONG","label":"PARTLY WRONG","desc":"Partly right; the real gap is smaller."},{"k":"MISSED","label":"MISSED GAP","desc":"A real gap the report did not mention."},{"k":"NO-EFFECT","label":"NO EFFECT","desc":"Does not affect the report."}],"edges":[{"k":"dep","label":"Dependency","desc":"Solid arrow: the target waits for the source."},{"k":"flow","label":"Flow","desc":"Light arrow: build, call or data flow."},{"k":"rel","label":"Relation","desc":"Dotted line: related, no ordering."},{"k":"replace","label":"Transition","desc":"Thick dashed blue: current component becomes the target one."},{"k":"delete","label":"Removed in transition","desc":"Red dashed: component is deleted or folded away."},{"k":"gate","label":"Gate","desc":"Amber dotted: a step is guarded by a gate."}],"markers":[{"k":"gap","label":"Gap marker (!)","desc":"Orange dot top right: the step has a gap or risk note. Toggle: Gaps / risks."},{"k":"comment","label":"Comment marker (C)","desc":"Blue dot top left: you added a comment to the step."},{"k":"impl","label":"IMPL badge","desc":"Slice implemented per its worker (uncommitted). Toggle: Status."},{"k":"todo","label":"TODO badge","desc":"Slice not started. Toggle: Status."},{"k":"fate","label":"Fate tag","desc":"KEEP, RENAME, MERGE, CHANGE, DELETE or NEW for a component in the transition."},{"k":"sel","label":"Selected outline","desc":"Bright outline: the node of the selected step. Hover highlights a node."},{"k":"ev","label":"Evidence line","desc":"Monospace line under the label: first file:line. Toggle: Evidence."}]};
+// DATA-END
+
+(function(){
+'use strict';
+var SVGNS='http://www.w3.org/2000/svg';
+function el(tag,attrs,kids,ns){var e=ns?document.createElementNS(SVGNS,tag):document.createElement(tag);
+ if(attrs){for(var k in attrs){var v=attrs[k];if(v===null||v===undefined||v===false)continue;if(k==='text')e.textContent=v;else e.setAttribute(k,v===true?'':v);}}
+ if(kids){(Array.isArray(kids)?kids:[kids]).forEach(function(c){if(c==null)return;e.appendChild(typeof c==='string'?document.createTextNode(c):c);});}
+ return e;}
+function sv(tag,attrs,kids){return el(tag,attrs,kids,true);}
+function $(id){return document.getElementById(id);}
+var NODE={},STEP_BY_NODE={},STEP={},DIA={},KIND={},VERD={};
+NODES.forEach(function(n){NODE[n.id]=n;});
+STEPS.forEach(function(s){STEP[s.id]=s;STEP_BY_NODE[s.n]=s;});
+DIAGRAMS.forEach(function(d){DIA[d.id]=d;});
+LEGEND.kinds.forEach(function(k){KIND[k.k]=k;});
+LEGEND.verdicts.forEach(function(k){VERD[k.k]=k;});
+var state={sc:SCENARIOS[0].id,cur:null,tog:{gaps:true,ev:true,notdo:true,status:true},comments:[],ticks:{},tab:'diagram',timer:null,cid:0};
+function SC(){for(var i=0;i<SCENARIOS.length;i++)if(SCENARIOS[i].id===state.sc)return SCENARIOS[i];return SCENARIOS[0];}
+function nodeVisible(n){
+ if(SC().dias.indexOf(n.dia)<0)return false;
+ if(n.kind==='notdo'&&!state.tog.notdo)return false;
+ if((n.kind==='risk'||n.kind==='gapfact')&&!state.tog.gaps)return false;
+ return true;}
+function steps(){return STEPS.filter(function(s){return nodeVisible(NODE[s.n]);});}
+function curIdx(list){for(var i=0;i<list.length;i++)if(list[i].id===state.cur)return i;return -1;}
+function ensureCur(){var l=steps();if(curIdx(l)<0)state.cur=l.length?l[0].id:null;}
+function evItems(s){return s&&s.ev?s.ev.split(/;\s*/).filter(Boolean):[];}
+function wrap(text,cpl,maxLines){
+ var words=String(text).split(/\s+/),lines=[],cur='';
+ words.forEach(function(w){if(!cur)cur=w;else if((cur+' '+w).length<=cpl)cur+=' '+w;else{lines.push(cur);cur=w;}});
+ if(cur)lines.push(cur);
+ var out=[];lines.forEach(function(l){while(l.length>cpl){out.push(l.slice(0,cpl));l=l.slice(cpl);}out.push(l);});
+ if(out.length>maxLines){var t=out.slice(0,maxLines),last=t[maxLines-1];if(last.length>cpl-1)last=last.slice(0,cpl-1);t[maxLines-1]=last+'…';return t;}
+ return out;}
+function trunc(t,n){return t.length>n?t.slice(0,Math.max(1,n-1))+'…':t;}
+function commentsFor(id){return state.comments.filter(function(c){return c.step===id;});}
+
+/* ---------- layout ---------- */
+function layout(){
+ var sc=SC(),pos={},blocks=[],y=8,W=0;
+ DIAGRAMS.filter(function(d){return sc.dias.indexOf(d.id)>=0;}).forEach(function(d){
+  var ns=NODES.filter(function(n){return n.dia===d.id&&nodeVisible(n);});
+  if(!ns.length)return;
+  var rows=Math.max.apply(null,ns.map(function(n){return n.r;}))+1,lm=d.lanes?96:0,hh=d.colHeads?22:0,top=y+34+hh;
+  ns.forEach(function(n){pos[n.id]={x:12+lm+n.c*d.cw,y:top+n.r*d.rh,w:d.nw,h:d.nh};});
+  var height=34+hh+rows*d.rh;
+  blocks.push({d:d,y:y,height:height,lm:lm,hh:hh,rows:rows,top:top,w:12+lm+d.cols*d.cw+4});
+  W=Math.max(W,12+lm+d.cols*d.cw+16);y+=height+14;});
+ return {pos:pos,blocks:blocks,W:Math.max(W,400),H:y};}
+function anchor(a,b){
+ if(b.x>a.x+a.w-6)return {x1:a.x+a.w,y1:a.y+a.h/2,x2:b.x,y2:b.y+b.h/2,h:true};
+ if(b.x+b.w<a.x+6)return {x1:a.x,y1:a.y+a.h/2,x2:b.x+b.w,y2:b.y+b.h/2,h:true};
+ if(b.y>a.y)return {x1:a.x+a.w/2,y1:a.y+a.h,x2:b.x+b.w/2,y2:b.y,h:false};
+ return {x1:a.x+a.w/2,y1:a.y,x2:b.x+b.w/2,y2:b.y+b.h,h:false};}
+function edgePath(a){
+ if(a.h){var dx=Math.max(24,Math.abs(a.x2-a.x1)/2);var s=a.x2>=a.x1?1:-1;return 'M'+a.x1+' '+a.y1+' C'+(a.x1+s*dx)+' '+a.y1+' '+(a.x2-s*dx)+' '+a.y2+' '+a.x2+' '+a.y2;}
+ var dy=Math.max(20,Math.abs(a.y2-a.y1)/2);var t=a.y2>=a.y1?1:-1;return 'M'+a.x1+' '+a.y1+' C'+a.x1+' '+(a.y1+t*dy)+' '+a.x2+' '+(a.y2-t*dy)+' '+a.x2+' '+a.y2;}
+
+/* ---------- diagram ---------- */
+function drawDiagram(){
+ var L=layout(),box=$('svgWrap');box.textContent='';
+ var svg=sv('svg',{viewBox:'0 0 '+L.W+' '+L.H,role:'img','aria-label':'Diagram for scenario '+SC().name});
+ var defs=sv('defs');
+ ['dep','flow','rel','replace','delete','gate'].forEach(function(k){
+  defs.appendChild(sv('marker',{id:'ar-'+k,viewBox:'0 0 10 10',refX:'9',refY:'5',markerWidth:'7',markerHeight:'7',orient:'auto-start-reverse'},[sv('path',{d:'M0 0L10 5L0 10z',class:'mk-'+k})]));});
+ svg.appendChild(defs);
+ if(!L.blocks.length){svg.appendChild(sv('text',{x:20,y:40,fill:'#8b97a9','font-size':14,text:'No visible nodes: enable a toggle in Show.'}));}
+ L.blocks.forEach(function(b){
+  var g=sv('g',{'data-dia':b.d.id});
+  g.appendChild(sv('rect',{class:'dbg',x:4,y:b.y,width:L.W-8,height:b.height,rx:10}));
+  g.appendChild(sv('text',{class:'dtitle',x:16,y:b.y+21,text:b.d.title}));
+  if(b.d.colHeads)b.d.colHeads.forEach(function(t,i){g.appendChild(sv('text',{class:'dhead',x:12+b.lm+i*b.d.cw+4,y:b.y+44,text:t.toUpperCase()}));});
+  if(b.d.lanes)for(var r=0;r<b.rows;r++){
+   g.appendChild(sv('rect',{class:'lane',x:8,y:b.top+r*b.d.rh-4,width:L.W-16,height:b.d.rh-4,rx:6}));
+   var lb=wrap(b.d.lanes[r]||'',15,3);lb.forEach(function(t,i){g.appendChild(sv('text',{class:'lanelbl',x:14,y:b.top+r*b.d.rh+(b.d.nh/2)-((lb.length-1)*6)+i*12,text:t}));});}
+  svg.appendChild(g);});
+ var sel=state.cur?STEP[state.cur]:null,selNode=sel?sel.n:null;
+ var eg=sv('g');
+ EDGES.forEach(function(e){
+  var a=L.pos[e.from],c=L.pos[e.to];if(!a||!c)return;
+  var an=anchor(a,c);
+  var hl=selNode&&(e.from===selNode||e.to===selNode);
+  eg.appendChild(sv('path',{class:'edge '+e.kind+(hl?' hl':''),d:edgePath(an),'marker-end':'url(#ar-'+e.kind+')'},e.lbl?[sv('title',{text:e.kind+': '+e.from+' -> '+e.to+' ('+e.lbl+')'})]:null));
+  var gp=an.h?Math.abs(an.x2-an.x1):Math.abs(an.y2-an.y1);
+  if(e.lbl&&(an.h?gp>=e.lbl.length*5.4+14:gp>=26))eg.appendChild(sv('text',{class:'elbl',x:(an.x1+an.x2)/2,y:(an.y1+an.y2)/2-3,text:e.lbl}));});
+ svg.appendChild(eg);
+ var selEl=null;
+ NODES.forEach(function(n){
+  var p=L.pos[n.id];if(!p)return;var st=STEP_BY_NODE[n.id];
+  var g=sv('g',{class:'node k-'+n.kind+(n.verdict?' v-'+n.verdict:'')+(n.id===selNode?' sel':''),transform:'translate('+p.x+' '+p.y+')',tabindex:'0','data-id':n.id,role:'button','aria-label':st.lbl});
+  g.appendChild(sv('title',{text:st.lbl+(st.st?' ['+st.st+']':'')}));
+  g.appendChild(sv('rect',{class:'body',width:p.w,height:p.h,rx:8}));
+  var tag=n.verdict?VERD[n.verdict].label:KIND[n.kind].tag;
+  var hasC=commentsFor(st.id).length>0,hasGap=state.tog.gaps&&st.gap,x0=hasC?18:10;
+  g.appendChild(sv('text',{class:'tag',x:x0,y:14,text:tag}));
+  if(n.fate)g.appendChild(sv('text',{class:'fate',x:p.w-(hasGap?20:10),y:14,'text-anchor':'end',text:n.fate}));
+  var ev=state.tog.ev?evItems(st)[0]:null;
+  var avail=p.h-27-(ev?14:6),maxL=Math.max(1,Math.floor(avail/12.5)),cpl=Math.floor((p.w-16)/5.8);
+  wrap(n.lbl,cpl,maxL).forEach(function(t,i){g.appendChild(sv('text',{class:'lbl',x:10,y:27+i*12.5,text:t}));});
+  var badge=state.tog.status&&(n.stk==='impl'||n.stk==='todo');
+  if(ev)g.appendChild(sv('text',{class:'evl',x:10,y:p.h-7,text:trunc(ev,Math.floor((p.w-(badge?64:18))/5.3))}));
+  if(badge)g.appendChild(sv('g',{class:'badge '+n.stk,transform:'translate('+(p.w-44)+' '+(p.h-18)+')'},[sv('rect',{width:38,height:13,rx:3}),sv('text',{x:19,y:10,text:n.stk==='impl'?'IMPL':'TODO'})]));
+  if(hasGap)g.appendChild(sv('g',{class:'gapm',transform:'translate('+(p.w-4)+' 3)'},[sv('circle',{r:8}),sv('text',{y:3.5,text:'!'})]));
+  if(hasC)g.appendChild(sv('g',{class:'cmtm',transform:'translate(5 3)'},[sv('circle',{r:8}),sv('text',{y:3.5,text:'C'})]));
+  g.addEventListener('click',function(){select(st.id);});
+  g.addEventListener('keydown',function(ev2){if(ev2.key==='Enter'||ev2.key===' '){ev2.preventDefault();select(st.id);}});
+  svg.appendChild(g);if(n.id===selNode)selEl=g;});
+ box.appendChild(svg);
+ return selEl;}
+
+/* ---------- panels ---------- */
+function renderScenarioButtons(){
+ var c=$('scBtns');c.textContent='';
+ SCENARIOS.forEach(function(s){var b=el('button',{class:s.id===state.sc?'on':'','data-sc':s.id,text:s.name});b.addEventListener('click',function(){state.sc=s.id;state.tab='diagram';state.cur=null;ensureCur();renderAll(true);});c.appendChild(b);});}
+function renderSelected(){
+ var box=$('selBox');box.textContent='';var s=state.cur?STEP[state.cur]:null;
+ if(!s){box.appendChild(el('div',{class:'empty',text:'No step selected.'}));return;}
+ var n=NODE[s.n];
+ box.appendChild(el('h3',{text:s.lbl}));
+ box.appendChild(el('div',null,[el('span',{class:'pill',text:n.verdict?VERD[n.verdict].label:KIND[n.kind].tag}),n.fate?el('span',{class:'pill',text:'fate: '+n.fate}):null,n.effort?el('span',{class:'pill',text:'effort: '+n.effort}):null,n.branch?el('span',{class:'pill',text:n.branch}):null]));
+ if(s.cond){box.appendChild(el('div',{class:'k',text:'Condition / detail'}));box.appendChild(el('div',{class:'v',text:s.cond}));}
+ if(state.tog.ev){box.appendChild(el('div',{class:'k',text:'Evidence'}));var ev=el('div',{class:'v ev'});var it=evItems(s);
+  if(it.length)it.forEach(function(x){ev.appendChild(el('code',{text:x}));});else ev.appendChild(el('span',{class:'empty',text:'none cited in the source plan'}));box.appendChild(ev);}
+ if(state.tog.gaps&&s.gap){box.appendChild(el('div',{class:'k',text:'Gap note'}));box.appendChild(el('div',{class:'v gap',text:s.gap}));}
+ if(s.st){box.appendChild(el('div',{class:'k',text:'Status'}));box.appendChild(el('div',{class:'v',text:s.st}));}}
+function renderComments(){
+ var c=$('cmtList');c.textContent='';
+ if(!state.comments.length){c.appendChild(el('div',{class:'empty',text:'No comments yet.'}));return;}
+ state.comments.forEach(function(cm){
+  var b=el('button',{title:'Delete',text:'x'});b.addEventListener('click',function(){state.comments=state.comments.filter(function(x){return x.id!==cm.id;});renderAll(false);});
+  var on=el('span',{class:'on',text:STEP[cm.step].lbl});on.addEventListener('click',function(){select(cm.step);});
+  c.appendChild(el('div',{class:'cmt'},[b,on,el('div',{text:cm.text})]));});}
+function renderCounter(){var l=steps(),i=curIdx(l);$('stepCtr').textContent=l.length?('Step '+(i+1)+' / '+l.length):'No steps';
+ $('playBtn').textContent=state.timer?'Pause':'Play';}
+function cellNode(t){
+ var parts=String(t).split(/(https?:\/\/[^\s;,)]+)/),out=[];
+ parts.forEach(function(p){if(/^https?:\/\//.test(p))out.push(el('a',{href:p,target:'_blank',rel:'noopener noreferrer',text:p}));else if(p)out.push(p);});
+ return out;}
+function tableEl(t){
+ var tb=el('table');tb.appendChild(el('thead',null,[el('tr',null,t.cols.map(function(c){return el('th',{text:c});}))]));
+ var body=el('tbody');t.rows.forEach(function(r){body.appendChild(el('tr',null,r.map(function(c,i){var evc=/^evidence$|^source$/i.test(t.cols[i]);return el('td',{class:evc?'ev':''},cellNode(c));})));});
+ tb.appendChild(body);return tb;}
+function renderRefs(){
+ var c=$('refs');c.textContent='';var grp=null;
+ ['Plan A reference','Plan B reference','Both plans'].forEach(function(g){
+  c.appendChild(el('h2',{class:'grp',text:g}));
+  TABLES.filter(function(t){return t.grp===g;}).forEach(function(t){
+   var d=el('details',{id:t.id});d.appendChild(el('summary',{text:t.title+' ('+t.rows.length+' rows)'}));
+   var inn=el('div',{class:'in'});if(t.note)inn.appendChild(el('p',{class:'note',text:t.note}));inn.appendChild(tableEl(t));d.appendChild(inn);c.appendChild(d);});
+  if(g==='Plan B reference'){
+   var d=el('details',{id:'parity'});var n=0,tot=0;CHECKLIST.forEach(function(gr){tot+=gr.items.length;});
+   var sm=el('summary');d.appendChild(sm);var inn=el('div',{class:'in'});
+   CHECKLIST.forEach(function(gr){inn.appendChild(el('h4',{text:gr.g}));
+    gr.items.forEach(function(it,i){var key=gr.g+':'+i;var cb=el('input',{type:'checkbox','data-key':key});cb.checked=!!state.ticks[key];if(cb.checked)n++;
+     cb.addEventListener('change',function(){state.ticks[key]=cb.checked;renderRefs();renderPrompt();});
+     inn.appendChild(el('label',{class:'chk'},[cb,it]));});
+    if(gr.note)inn.appendChild(el('p',{class:'note',text:gr.note}));});
+   inn.appendChild(el('p',{class:'note',text:'Ticks live in memory only and reset on reload. Tick in the S3/S4 PRs, checked against the unified build.'}));
+   sm.textContent='Feature parity checklist ('+n+' / '+tot+' ticked)';d.appendChild(inn);
+   if(state.openParity)d.setAttribute('open','');
+   d.addEventListener('toggle',function(){state.openParity=d.open;});
+   c.appendChild(d);}});
+ var gd=el('details',{id:'gaps'});var gl=STEPS.filter(function(s){return s.gap;});
+ gd.appendChild(el('summary',{text:'All gaps and risks ('+gl.length+' steps carry a gap note)'}));
+ var ul=el('ul',{class:'gaplist'});gl.forEach(function(s){var li=el('li',null,[el('span',{class:'id',text:s.n+' '}),s.lbl+': '+s.gap]);li.addEventListener('click',function(){select(s.id);window.scrollTo({top:0});});ul.appendChild(li);});
+ gd.appendChild(el('div',{class:'in'},[ul]));c.appendChild(gd);}
+function renderLegend(){
+ var c=$('legend');c.textContent='';
+ function sec(title,items,mk){c.appendChild(el('h4',{style:'margin:10px 0 6px;font-size:12px;color:#8b97a9',text:title}));
+  var g=el('div',{class:'lg'});items.forEach(function(i){g.appendChild(mk(i));});c.appendChild(g);}
+ sec('Node kinds',LEGEND.kinds,function(k){return el('div',{class:'lgi'},[el('div',{class:'sw k-'+k.k}),el('div',null,[el('b',{text:k.label}),el('span',{class:'d',text:k.desc})])]);});
+ sec('Claim verdicts (Plan A)',LEGEND.verdicts,function(k){return el('div',{class:'lgi'},[el('div',{class:'sw k-claim v-'+k.k}),el('div',null,[el('b',{text:k.label}),el('span',{class:'d',text:k.desc})])]);});
+ sec('Edges',LEGEND.edges,function(k){return el('div',{class:'lgi'},[el('div',{class:'ls '+k.k}),el('div',null,[el('b',{text:k.label}),el('span',{class:'d',text:k.desc})])]);});
+ sec('Markers',LEGEND.markers,function(k){var g={gap:'!',comment:'C',impl:'IMPL',todo:'TODO',fate:'KEEP',sel:'',ev:'f:1'}[k.k];return el('div',{class:'lgi'},[el('div',{class:'mkr '+k.k,text:g}),el('div',null,[el('b',{text:k.label}),el('span',{class:'d',text:k.desc})])]);});}
+function renderStatus(){
+ var c=$('tabStatus');c.textContent='';
+ var impl=STATUS.filter(function(s){return s.state==='IMPLEMENTED';}).length;
+ c.appendChild(el('p',{class:'scdesc',text:'Implementation status of the slices. Plan A S1, S3 and S4 are implemented with tests passing per their workers, uncommitted in worktrees under .worktrees/. Plan A S2 and S5 and all Plan B slices are not started. Click a row to open the slice in the DAG.'}));
+ c.appendChild(el('div',{class:'sumbar'},[el('div',{class:'c'},[el('b',{text:String(impl)}),'implemented (uncommitted)']),el('div',{class:'c'},[el('b',{text:String(STATUS.length-impl)}),'not started']),el('div',{class:'c'},[el('b',{text:String(STATUS.length)}),'slices total'])]));
+ var tb=el('table');tb.appendChild(el('thead',null,[el('tr',null,['Plan','Slice','Title','State','Branch','Tests','Commit','Caveats'].map(function(h){return el('th',{text:h});}))]));
+ var body=el('tbody');
+ STATUS.forEach(function(s){var tr=el('tr',{class:'click'},[el('td',{text:s.plan}),el('td',{class:'mono',text:s.slice}),el('td',{text:s.title}),el('td',null,[el('span',{class:'st-pill '+s.state.replace(' ',''),text:s.state})]),el('td',{class:'mono',text:s.branch}),el('td',{text:s.tests}),el('td',{text:s.commit}),el('td',null,s.caveats.map(function(x){return el('div',{text:x});}))]);
+  tr.addEventListener('click',function(){state.sc='ALL';state.tab='diagram';select(s.plan+'-'+s.slice,true);});body.appendChild(tr);});
+ tb.appendChild(body);c.appendChild(tb);}
+function buildPrompt(){
+ var sc=SC(),s=state.cur?STEP[state.cur]:null,L=[];
+ L.push('Context: LeanKG plan review ('+META.repo+', branch '+META.branch+', '+META.date+'). '+META.basis+' Plan A reviews the knowledge-work report and proposes slices S1-S5; Plan B plans one unified Vercel-ready UI and the removal of the old UIs. Playground scenario: '+sc.name+'.');
+ if(s){var n=NODE[s.n];L.push('');L.push('Currently selected step: '+s.lbl+' ('+(n.verdict?VERD[n.verdict].label:KIND[n.kind].tag)+').');
+  if(s.cond)L.push('Detail: '+s.cond);if(evItems(s).length)L.push('Evidence: '+evItems(s).join(', '));if(s.gap)L.push('Gap note: '+s.gap);if(s.st)L.push('Status: '+s.st);}
+ if(state.comments.length){L.push('');L.push('My comments:');state.comments.forEach(function(c,i){L.push((i+1)+'. On "'+STEP[c.step].lbl+'": '+c.text);});
+  L.push('');L.push('Please address each comment: say whether the plan should change, what the change is, and which files and tests it touches.');}
+ else{L.push('');L.push('No comments added yet. Add comments to steps in the sidebar and they appear here.');}
+ var tot=0,done=[];CHECKLIST.forEach(function(g){tot+=g.items.length;g.items.forEach(function(it,i){if(state.ticks[g.g+':'+i])done.push(g.g+': '+it);});});
+ if(done.length){L.push('');L.push('Parity checklist: '+done.length+' of '+tot+' ticked ('+done.join('; ')+').');}
+ return L.join('\n');}
+function renderPrompt(){$('promptOut').textContent=buildPrompt();}
+function renderHeader(){
+ $('hTitle').textContent=META.title;var sub=$('hSub');sub.textContent='';
+ sub.appendChild(el('span',{class:'pill',text:'repo: '+META.repo}));sub.appendChild(el('span',{class:'pill',text:'branch: '+META.branch}));sub.appendChild(el('span',{class:'pill',text:META.date}));
+ sub.appendChild(document.createTextNode(META.basis));}
+function renderTab(){
+ $('tabDiagram').classList.toggle('hidden',state.tab!=='diagram');$('tabStatus').classList.toggle('hidden',state.tab!=='status');
+ var bs=document.querySelectorAll('[data-tab]');for(var i=0;i<bs.length;i++)bs[i].classList.toggle('on',bs[i].getAttribute('data-tab')===state.tab);}
+function renderAll(scroll){
+ ensureCur();renderScenarioButtons();$('scDesc').textContent=SC().desc;
+ var selEl=drawDiagram();renderSelected();renderComments();renderCounter();renderStatus();renderRefs();renderLegend();renderPrompt();renderTab();
+ if(scroll&&selEl){try{selEl.scrollIntoView({block:'nearest',inline:'nearest'});}catch(e){}}}
+function select(id,force){
+ var s=STEP[id];if(!s)return;var n=NODE[s.n];
+ if(!nodeVisible(n)){
+  if(n.kind==='notdo')state.tog.notdo=true;if(n.kind==='risk'||n.kind==='gapfact')state.tog.gaps=true;
+  if(SC().dias.indexOf(n.dia)<0){for(var i=0;i<SCENARIOS.length;i++)if(SCENARIOS[i].dias.indexOf(n.dia)>=0){state.sc=SCENARIOS[i].id;break;}}
+  $('tgGaps').checked=state.tog.gaps;$('tgNotdo').checked=state.tog.notdo;}
+ state.cur=id;state.tab='diagram';renderAll(true);}
+function move(d){var l=steps();if(!l.length)return;var i=curIdx(l);i=Math.max(0,Math.min(l.length-1,(i<0?0:i+d)));state.cur=l[i].id;renderAll(true);return i===l.length-1;}
+function stop(){if(state.timer){clearInterval(state.timer);state.timer=null;}}
+function bind(){
+ $('prevBtn').addEventListener('click',function(){stop();move(-1);});
+ $('nextBtn').addEventListener('click',function(){stop();move(1);});
+ $('resetBtn').addEventListener('click',function(){stop();var l=steps();state.cur=l.length?l[0].id:null;renderAll(true);});
+ $('playBtn').addEventListener('click',function(){if(state.timer){stop();renderCounter();return;}
+  state.timer=setInterval(function(){var l=steps();if(curIdx(l)>=l.length-1){stop();renderCounter();return;}move(1);},1400);renderCounter();});
+ [['tgGaps','gaps'],['tgEv','ev'],['tgNotdo','notdo'],['tgStatus','status']].forEach(function(p){$(p[0]).addEventListener('change',function(){state.tog[p[1]]=$(p[0]).checked;renderAll(false);});});
+ $('cmtAdd').addEventListener('click',function(){var t=$('cmtText').value.trim();if(!t||!state.cur)return;state.comments.push({id:++state.cid,step:state.cur,text:t});$('cmtText').value='';renderAll(false);});
+ var tb=document.querySelectorAll('[data-tab]');for(var i=0;i<tb.length;i++)(function(b){b.addEventListener('click',function(){state.tab=b.getAttribute('data-tab');renderTab();});})(tb[i]);
+ $('copyBtn').addEventListener('click',function(){
+  var text=$('promptOut').textContent;
+  function done(ok){$('copyMsg').textContent=ok?'Copied!':'Copy failed: select the text manually';setTimeout(function(){$('copyMsg').textContent='';},2000);}
+  function fallback(){var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();var ok=false;try{ok=document.execCommand('copy');}catch(e){}document.body.removeChild(ta);done(ok);}
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){done(true);},fallback);}else fallback();});
+ document.addEventListener('keydown',function(e){var t=e.target&&e.target.tagName;if(t==='TEXTAREA'||t==='INPUT')return;if(e.key==='ArrowRight'){stop();move(1);}else if(e.key==='ArrowLeft'){stop();move(-1);}});}
+renderHeader();bind();renderAll(false);
+window.__playground={state:state,steps:steps,select:select,layout:layout};
+})();
+</script>
+</body>
+</html>
