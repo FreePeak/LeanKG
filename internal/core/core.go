@@ -309,6 +309,12 @@ type ImportRequest struct {
 	// other curation fields, so one lookup path serves both call shapes.
 	DocumentID string `json:"document_id,omitempty"`
 	Bank       string `json:"bank,omitempty"`
+	// Scope, Cwd and RetainedThroughUserTurn are the session_retain / bank-row
+	// selectors an agent sends flat. withFlatArgs folds them into args, so they
+	// are not dropped without a word.
+	Scope                   string `json:"scope,omitempty"`
+	Cwd                     string `json:"cwd,omitempty"`
+	RetainedThroughUserTurn *int   `json:"retained_through_user_turn,omitempty"`
 	// Tags is the first-class tag list for action=memory command=session_retain
 	// (K2). normalizeTags folds it into args.tags, so one lookup path serves
 	// both call shapes.
@@ -383,7 +389,7 @@ func (r ImportRequest) withFlatArgs() ImportRequest {
 		"content": r.Content, "old": r.Old, "new": r.New, "text": r.Text,
 		"file": r.File, "payload": r.Payload, "summary": r.Summary,
 		"session_id": r.SessionID, "node_id": r.NodeID, "new_path": r.NewPath,
-		"document_id": r.DocumentID, "bank": r.Bank,
+		"document_id": r.DocumentID, "bank": r.Bank, "scope": r.Scope, "cwd": r.Cwd,
 	} {
 		if v != "" {
 			flat[k] = v
@@ -406,6 +412,9 @@ func (r ImportRequest) withFlatArgs() ImportRequest {
 	}
 	if r.InsertAt != nil {
 		flat["insert_line"] = *r.InsertAt
+	}
+	if r.RetainedThroughUserTurn != nil {
+		flat["retained_through_user_turn"] = *r.RetainedThroughUserTurn
 	}
 	if len(flat) == 0 {
 		return r.normalizeTags()

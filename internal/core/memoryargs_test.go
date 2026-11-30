@@ -354,3 +354,20 @@ func TestSessionRetainSkipCarriesCursorWarning(t *testing.T) {
 		t.Fatalf("a retain that wrote rows carries a warning: %#v", appended)
 	}
 }
+
+// scope, cwd and retained_through_user_turn at the top level of import fold into
+// args, and an explicit args value still wins over the flat one.
+func TestImportFlatScopeCwdAndCursorFoldIntoArgs(t *testing.T) {
+	cursor := 5
+	folded := ImportRequest{
+		Action: "memory", Command: "session_retain",
+		Scope: "global", Cwd: "/work/example-repo-a", RetainedThroughUserTurn: &cursor,
+		Args: map[string]any{"cwd": "/work/example-repo-b"},
+	}.withFlatArgs()
+	if folded.Args["scope"] != "global" || folded.Args["retained_through_user_turn"] != 5 {
+		t.Fatalf("flat scope/cursor not folded into args: %#v", folded.Args)
+	}
+	if folded.Args["cwd"] != "/work/example-repo-b" {
+		t.Fatalf("args.cwd = %v, want the explicit args value to win", folded.Args["cwd"])
+	}
+}
