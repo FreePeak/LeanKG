@@ -36,18 +36,19 @@ var ErrUnsupportedClient = errors.New("client has no hook mechanism; register th
 
 // Supported client names (order matches the CLI listing).
 const (
-	ClientClaudeCode = "claude-code"
-	ClientCursor     = "cursor"
-	ClientCodex      = "codex"
-	ClientGemini     = "gemini"
-	ClientOpencode   = "opencode"
-	ClientOmp        = "omp"
-	ClientXdev       = "xdev"
+	ClientClaudeCode  = "claude-code"
+	ClientCursor      = "cursor"
+	ClientCodex       = "codex"
+	ClientGemini      = "gemini"
+	ClientOpencode    = "opencode"
+	ClientOmp         = "omp"
+	ClientXdev        = "xdev"
+	ClientAntigravity = "antigravity"
 )
 
 // Clients returns the supported client names.
 func Clients() []string {
-	return []string{ClientClaudeCode, ClientCursor, ClientCodex, ClientGemini, ClientOpencode, ClientOmp, ClientXdev}
+	return []string{ClientClaudeCode, ClientCursor, ClientCodex, ClientGemini, ClientOpencode, ClientOmp, ClientXdev, ClientAntigravity}
 }
 
 // tokenEnvPattern is the only shape --token-env accepts: a bare variable name.
@@ -119,6 +120,10 @@ func clientConfigPath(homeDir, client string) (string, error) {
 		// xdev reads one MCP config, a YAML file, and has no `xdev mcp`
 		// subcommand of its own (docs/decisions/leankg-memory-backend K9).
 		return filepath.Join(homeDir, ".xdev", "agent", "mcp.yml"), nil
+	case ClientAntigravity:
+		// Antigravity's global MCP file per its official docs
+		// (antigravity.google/docs/mcp): mcpServers map, applies to all projects.
+		return filepath.Join(homeDir, ".gemini", "config", "mcp_config.json"), nil
 	default:
 		return "", fmt.Errorf("unknown client %q (valid: %s)", client, strings.Join(Clients(), ", "))
 	}
@@ -193,6 +198,9 @@ func jsonEntry(client string, cfg Config) map[string]any {
 			entry = map[string]any{"type": "remote", "url": cfg.mergedURL(), "enabled": true}
 		case ClientOmp:
 			entry = map[string]any{"type": "http", "url": cfg.mergedURL(), "enabled": true}
+		case ClientAntigravity:
+			// Antigravity's remote key is serverUrl (url is an alias; no type key).
+			entry = map[string]any{"serverUrl": cfg.mergedURL()}
 		default: // claude-code, cursor, gemini
 			entry = map[string]any{"type": "http", "url": cfg.mergedURL()}
 		}
@@ -247,7 +255,7 @@ func absolutize(p string) string {
 }
 
 // ---------------------------------------------------------------------------
-// Shared JSON plumbing (claude-code / cursor / gemini / opencode / omp)
+// Shared JSON plumbing (claude-code / cursor / gemini / opencode / omp / antigravity)
 // ---------------------------------------------------------------------------
 
 // readJSONConfig reads a JSON config; a missing file reads as an empty map
