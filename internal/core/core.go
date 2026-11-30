@@ -741,7 +741,7 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 		return nil, err
 	}
 	scopeName := ""
-	if !memoryOwnsScope(req) {
+	if !memoryOwnsScope(req) && !sessionMemoryOwnsScope(req) {
 		_, name, serr := scopePredicate(env.Scope)
 		if serr != nil {
 			return nil, serr
@@ -1973,6 +1973,24 @@ func parseFusionWeight(raw string) (fusionWeight, error) {
 // retrieval scope scopePredicate checks.
 func memoryOwnsScope(req QueryRequest) bool {
 	return req.Action == "memory" && req.Args["command"] == ccmemory.RecallCommand
+}
+
+// sessionMemoryOwnsScope reports whether req is session_recall or memories
+// carrying a memory scope (per-project, global, per-project-tagged) in
+// args.scope, a vocabulary scopePredicate does not know. Any other value,
+// including none, stays an envelope scope. Unlike agent_recall these read this
+// project's own banks, so they do not span repositories.
+func sessionMemoryOwnsScope(req QueryRequest) bool {
+	if req.Action != "memory" {
+		return false
+	}
+	cmd, _ := req.Args["command"].(string)
+	scope, _ := req.Args["scope"].(string)
+	if scope == "" || (cmd != "session_recall" && cmd != "memories") {
+		return false
+	}
+	_, err := memory.ParseScope(scope)
+	return err == nil
 }
 
 // spansRepositories reports whether an answer is built from more than this

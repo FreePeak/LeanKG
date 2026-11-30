@@ -49,3 +49,34 @@ func TestImportSessionRetainHonoursTopLevelScopeAndCursor(t *testing.T) {
 		t.Fatalf("shared bank holds %d rows, want 1", n)
 	}
 }
+
+// TestQuerySessionMemoryReadsMemoryScopes pins that session_recall and
+// memories accept the memory scope values. They were refused with "unknown
+// scope (valid: all, code, prod)", so a row written with scope:global could
+// not be read back through the scope that wrote it.
+func TestQuerySessionMemoryReadsMemoryScopes(t *testing.T) {
+	session, _ := newMemoryTestServer(t)
+	callMemoryTool(t, session, "import", map[string]any{
+		"action": "memory", "command": "session_retain", "session_id": "s-scope",
+		"args": map[string]any{"scope": "global", "turns": []string{"pgvector holds the shared vectors"}},
+	})
+
+	for _, command := range []string{"session_recall", "memories"} {
+		for _, scope := range []string{"global", "per-project-tagged"} {
+			out := callMemoryTool(t, session, "query", map[string]any{
+				"action": "memory", "query": "pgvector",
+				"args": map[string]any{"command": command, "scope": scope},
+			})
+			if out["count"] != float64(1) {
+				t.Fatalf("%s scope=%s count = %v, want 1: %v", command, scope, out["count"], out)
+			}
+		}
+		out := callMemoryTool(t, session, "query", map[string]any{
+			"action": "memory", "query": "pgvector",
+			"args": map[string]any{"command": command, "scope": "per-project"},
+		})
+		if out["count"] != float64(0) {
+			t.Fatalf("%s scope=per-project count = %v, want 0 (the row is in the shared bank): %v", command, out["count"], out)
+		}
+	}
+}
