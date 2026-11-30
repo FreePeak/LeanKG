@@ -292,9 +292,21 @@ func (m *Memory) SessionRetain(ctx context.Context, scope Scope, cwd, bank, sess
 // SessionRetain: a non-empty bank reads that bank only; otherwise
 // scope.ReadBanks merges in matrix order (project first, shared appended
 // in tagged mode; bank.rs:88-95). Returns the consulted banks plus the
-// ranked rows; limit <= 0 means 8 (the OMP recallLimit).
+// ranked rows; limit <= 0 means 8 (the OMP recallLimit). An empty query has
+// nothing to rank on, so it returns the banks' newest rows, the same cold read
+// FirstTurnMemories does.
 func (m *Memory) SessionRecall(ctx context.Context, scope Scope, cwd, bank, query string, limit int) (banks []string, entries []Entry, err error) {
 	banks = m.sessionReadBanks(scope, cwd, bank)
+	if query == "" {
+		if err := ctx.Err(); err != nil {
+			return banks, nil, err
+		}
+		if limit <= 0 {
+			limit = 8
+		}
+		entries, err = m.recentBanks(banks, limit)
+		return banks, entries, err
+	}
 	entries, err = m.RecallBanks(ctx, banks, query, limit)
 	return banks, entries, err
 }

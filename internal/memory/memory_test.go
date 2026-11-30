@@ -865,3 +865,24 @@ func TestInjectBlockOversizeFirstEntryDoesNotHideTheRest(t *testing.T) {
 		t.Fatalf("block = %q, want the fitting entry and no oversize one", got)
 	}
 }
+
+// SessionRecall with no query has nothing to rank on, so it returns the banks'
+// newest rows (what FirstTurnMemories renders) instead of an empty list.
+func TestSessionRecallEmptyQueryReturnsNewestRows(t *testing.T) {
+	m := openTest(t)
+	ctx := context.Background()
+	if _, err := m.SessionRetain(ctx, ScopePerProject, "", "", "sess-recent", []string{"older kubernetes note", "newer postgres note"}, 1, nil); err != nil {
+		t.Fatalf("retain: %v", err)
+	}
+	_, got, err := m.SessionRecall(ctx, ScopePerProject, "", "", "", 8)
+	if err != nil {
+		t.Fatalf("SessionRecall: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("empty-query recall returned %d rows, want 2: %+v", len(got), got)
+	}
+	_, capped, _ := m.SessionRecall(ctx, ScopePerProject, "", "", "", 1)
+	if len(capped) != 1 {
+		t.Fatalf("limit 1 returned %d rows, want 1", len(capped))
+	}
+}

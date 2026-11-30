@@ -80,3 +80,29 @@ func TestQuerySessionMemoryReadsMemoryScopes(t *testing.T) {
 		}
 	}
 }
+
+// TestQuerySessionRecallWithoutQueryReturnsRecentRows pins that session_recall
+// with no query answers the same recent rows memories does. The server
+// instructions tell a caller to call session_recall at session start, when
+// there is nothing to search on, and it used to return count 0 over a bank
+// that held rows.
+func TestQuerySessionRecallWithoutQueryReturnsRecentRows(t *testing.T) {
+	session, _ := newMemoryTestServer(t)
+	callMemoryTool(t, session, "import", map[string]any{
+		"action": "memory", "command": "session_retain", "session_id": "s-recent",
+		"args": map[string]any{"turns": []string{"first note about pgvector", "second note about sqlite"}},
+	})
+
+	recall := callMemoryTool(t, session, "query", map[string]any{
+		"action": "memory", "args": map[string]any{"command": "session_recall"},
+	})
+	if recall["count"] != float64(2) {
+		t.Fatalf("session_recall without a query count = %v, want 2: %v", recall["count"], recall)
+	}
+	memories := callMemoryTool(t, session, "query", map[string]any{
+		"action": "memory", "args": map[string]any{"command": "memories"},
+	})
+	if memories["count"] != recall["count"] {
+		t.Fatalf("memories count = %v, session_recall count = %v, want them equal", memories["count"], recall["count"])
+	}
+}
