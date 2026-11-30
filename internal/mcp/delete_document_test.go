@@ -169,3 +169,38 @@ func TestImportSchemaAdvertisesDeleteDocument(t *testing.T) {
 	}
 	t.Fatal("import tool not registered")
 }
+
+// TestImportDeleteDocumentRemovesSessionRetainRowByRowID pins that a row
+// session_retain wrote can be deleted. The schema says document_id is "the id
+// a retain stores, or the row id", but retain metadata carries no document_id,
+// so deleting by the row id reported ok:true with memory_units_deleted:0 and
+// left the row in place.
+func TestImportDeleteDocumentRemovesSessionRetainRowByRowID(t *testing.T) {
+	session, mem := newMemoryTestServer(t)
+	retained := callMemoryTool(t, session, "import", map[string]any{
+		"action": "memory", "command": "session_retain", "session_id": "s-del",
+		"args": map[string]any{"turns": []string{"a note about pgvector", "a note about sqlite"}},
+	})
+	bank, _ := retained["bank"].(string)
+	recalled := callMemoryTool(t, session, "query", map[string]any{
+		"action": "memory", "args": map[string]any{"command": "session_recall"},
+	})
+	rows, _ := recalled["memories"].([]any)
+	if len(rows) != 2 {
+		t.Fatalf("fixture holds %d rows, want 2: %v", len(rows), recalled)
+	}
+	rowID, _ := rows[0].(map[string]any)["id"].(string)
+	if rowID == "" {
+		t.Fatalf("recalled row has no id: %v", rows[0])
+	}
+
+	out := callMemoryTool(t, session, "import", map[string]any{
+		"action": "memory", "command": "delete_document", "document_id": rowID,
+	})
+	if out["memory_units_deleted"] != float64(1) {
+		t.Fatalf("memory_units_deleted = %v, want 1: the row id matched nothing (%v)", out["memory_units_deleted"], out)
+	}
+	if n := bankRowCount(t, mem, bank); n != 1 {
+		t.Fatalf("bank holds %d rows after the delete, want 1", n)
+	}
+}
