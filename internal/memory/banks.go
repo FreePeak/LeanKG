@@ -292,9 +292,21 @@ func (m *Memory) SessionRetain(ctx context.Context, scope Scope, cwd, bank, sess
 // SessionRetain: a non-empty bank reads that bank only; otherwise
 // scope.ReadBanks merges in matrix order (project first, shared appended
 // in tagged mode; bank.rs:88-95). Returns the consulted banks plus the
-// ranked rows; limit <= 0 means 8 (the OMP recallLimit).
+// ranked rows; limit <= 0 means 8 (the OMP recallLimit). An empty query has
+// nothing to rank on, so it returns the banks' newest rows, the same cold read
+// FirstTurnMemories does.
 func (m *Memory) SessionRecall(ctx context.Context, scope Scope, cwd, bank, query string, limit int) (banks []string, entries []Entry, err error) {
 	banks = m.sessionReadBanks(scope, cwd, bank)
+	if query == "" {
+		if err := ctx.Err(); err != nil {
+			return banks, nil, err
+		}
+		if limit <= 0 {
+			limit = 8
+		}
+		entries, err = m.recentBanks(banks, limit)
+		return banks, entries, err
+	}
 	entries, err = m.RecallBanks(ctx, banks, query, limit)
 	return banks, entries, err
 }
@@ -469,8 +481,9 @@ func (m *Memory) DeleteDocument(ctx context.Context, bank, documentID string) (i
 	return m.DeleteDocuments(ctx, bank, []string{documentID})
 }
 
-// DeleteDocuments removes every row whose document id is in ids, with one
-// rewrite of the bank and one delete event carrying the count. Each id
+// DeleteDocuments removes every row whose document id, or row id, is in ids
+// (a session_retain row carries no document id, so its row id is the handle),
+// with one rewrite of the bank and one delete event carrying the count. Each id
 // matches in both its raw form (a pre-redaction row keeps the id as the
 // client sent it) and its redacted form (a row written since redaction
 // stores the masked id). Blank ids are ignored; an empty list is a no-op.
@@ -492,7 +505,7 @@ func (m *Memory) DeleteDocuments(ctx context.Context, bank string, ids []string)
 	start := time.Now()
 	m.bankMu.Lock()
 	defer m.bankMu.Unlock()
-	n, err := m.rewriteBankLocked(ctx, bank, func(e Entry) bool { return drop[entryDocumentID(e)] })
+	n, err := m.rewriteBankLocked(ctx, bank, func(e Entry) bool { return drop[entryDocumentID(e)] || drop[e.ID] })
 	if err != nil {
 		return 0, err
 	}

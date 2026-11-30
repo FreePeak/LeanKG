@@ -305,3 +305,69 @@ func TestSessionRetainTagsAsCommaString(t *testing.T) {
 		t.Fatalf("tags = %#v, want both tags split out of the string", row.Metadata["tags"])
 	}
 }
+
+// A retain that omits retained_through_user_turn stores cursor 0, and every
+// later batch for the session is then skipped as already covered. The cursor is
+// what keeps a re-sent transcript idempotent, so the gate stays, but a caller
+// that sends only NEW turns must be told why nothing was written instead of
+// reading ok:true and losing the memory silently.
+func TestSessionRetainSkipCarriesCursorWarning(t *testing.T) {
+	e, _ := newEngine(t)
+	ctx := context.Background()
+	retain := func(turns []any, args map[string]any) map[string]any {
+		t.Helper()
+		merged := map[string]any{"session_id": "s1", "turns": turns}
+		for k, v := range args {
+			merged[k] = v
+		}
+		out, err := e.Import(ctx, ImportRequest{Action: "memory", Command: "session_retain", Args: merged})
+		if err != nil {
+			t.Fatalf("session_retain: %v", err)
+		}
+		return out
+	}
+
+	first := retain([]any{"first turn about kubernetes"}, nil)
+	if first["written"] != 1 {
+		t.Fatalf("first retain written = %v, want 1: %#v", first["written"], first)
+	}
+	if _, ok := first["warning"]; ok {
+		t.Fatalf("a retain that wrote rows carries a warning: %#v", first)
+	}
+
+	skipped := retain([]any{"a new turn without a cursor"}, nil)
+	if skipped["written"] != 0 || skipped["skipped"] != 1 {
+		t.Fatalf("second retain = %#v, want written 0 skipped 1", skipped)
+	}
+	warning, _ := skipped["warning"].(string)
+	for _, want := range []string{"retained_through_user_turn", "stored cursor 0", "supplied 0"} {
+		if !strings.Contains(warning, want) {
+			t.Fatalf("warning = %q, want it to contain %q (the skip is otherwise silent)", warning, want)
+		}
+	}
+
+	appended := retain([]any{"a new turn with a cursor"}, map[string]any{"retained_through_user_turn": 1})
+	if appended["written"] != 1 {
+		t.Fatalf("retain with a larger cursor = %#v, want written 1", appended)
+	}
+	if _, ok := appended["warning"]; ok {
+		t.Fatalf("a retain that wrote rows carries a warning: %#v", appended)
+	}
+}
+
+// scope, cwd and retained_through_user_turn at the top level of import fold into
+// args, and an explicit args value still wins over the flat one.
+func TestImportFlatScopeCwdAndCursorFoldIntoArgs(t *testing.T) {
+	cursor := 5
+	folded := ImportRequest{
+		Action: "memory", Command: "session_retain",
+		Scope: "global", Cwd: "/work/example-repo-a", RetainedThroughUserTurn: &cursor,
+		Args: map[string]any{"cwd": "/work/example-repo-b"},
+	}.withFlatArgs()
+	if folded.Args["scope"] != "global" || folded.Args["retained_through_user_turn"] != 5 {
+		t.Fatalf("flat scope/cursor not folded into args: %#v", folded.Args)
+	}
+	if folded.Args["cwd"] != "/work/example-repo-b" {
+		t.Fatalf("args.cwd = %v, want the explicit args value to win", folded.Args["cwd"])
+	}
+}

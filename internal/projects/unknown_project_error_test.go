@@ -83,3 +83,76 @@ func TestUnknownProjectErrorListsASmallRegistry(t *testing.T) {
 		t.Fatalf("a small registry must still be named in full: %q", err.Error())
 	}
 }
+
+// TestUnknownProjectErrorHintsAtAParentFolder covers a working folder that is
+// the parent of registered repositories: the error says so and names examples.
+func TestUnknownProjectErrorHintsAtAParentFolder(t *testing.T) {
+	base := t.TempDir()
+	parent := filepath.Join(base, "workspace")
+	dirA := filepath.Join(parent, "alpha")
+	dirB := filepath.Join(parent, "beta")
+	other := filepath.Join(base, "other-repo")
+	for _, d := range []string{dirA, dirB, other} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := NewRouter(other, Config{ExtraDirs: []string{dirA, dirB}})
+
+	_, err := r.resolve(parent)
+	if err == nil {
+		t.Fatal("a parent folder of projects must not resolve")
+	}
+	msg := err.Error()
+	for _, want := range []string{"parent of 2 registered project(s)", canonical(dirA), canonical(dirB),
+		"session_retain", "leankg memory sync", "never fall back", "unknown project"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("parent hint missing %q: %q", want, msg)
+		}
+	}
+	if strings.Contains(msg, "is a memory id") {
+		t.Errorf("parent hint must not claim a memory id: %q", msg)
+	}
+}
+
+// TestUnknownProjectErrorHintsAtAMemoryID covers a cc-p-<hex> bank id used as a project.
+func TestUnknownProjectErrorHintsAtAMemoryID(t *testing.T) {
+	base := t.TempDir()
+	def := filepath.Join(base, "primary")
+	if err := os.MkdirAll(def, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRouter(def, Config{})
+	for _, sel := range []string{"cc-p-0123456789abcdef", "cc-global"} {
+		_, err := r.resolve(sel)
+		if err == nil {
+			t.Fatalf("%s must not resolve", sel)
+		}
+		msg := err.Error()
+		for _, want := range []string{"is a memory id, not a project", "agent_recall", "session_retain",
+			"leankg memory sync", "never fall back"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("%s: memory-id hint missing %q: %q", sel, want, msg)
+			}
+		}
+	}
+}
+
+// TestUnknownProjectErrorPlainNameHasNoMemoryHint keeps the ordinary message unchanged.
+func TestUnknownProjectErrorPlainNameHasNoMemoryHint(t *testing.T) {
+	base := t.TempDir()
+	def := filepath.Join(base, "primary")
+	if err := os.MkdirAll(def, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRouter(def, Config{})
+	_, err := r.resolve("ccfoo-not-a-project")
+	if err == nil {
+		t.Fatal("unknown name must error")
+	}
+	for _, bad := range []string{"memory id", "parent of", "session_retain"} {
+		if strings.Contains(err.Error(), bad) {
+			t.Errorf("plain unknown name must not carry %q: %q", bad, err.Error())
+		}
+	}
+}

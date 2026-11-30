@@ -459,10 +459,50 @@ func (r *Router) unknownProjectError(selector string, known []string) error {
 	msg := fmt.Sprintf("unknown project %q — pass the absolute path of the repository you are working in "+
 		"(a path inside a registered project resolves to that project), or the project's name; known projects: %s",
 		selector, strings.Join(parts, ", "))
+	if hint := memorySelectorHint(selector, known); hint != "" {
+		msg += " " + hint
+	}
 	if more > 0 {
 		msg += fmt.Sprintf(" (+%d more)", more)
 	}
 	return errors.New(msg + " (queries never fall back to another project's data)")
+}
+
+// memoryWriteHint closes both memory hints: writes need a registered repository.
+const memoryWriteHint = "Memory writes (session_retain, lesson) need a registered repository; " +
+	"Claude Code file-based memory is synced by `leankg memory sync`."
+
+// maxParentExamplesInError bounds the example paths the parent-folder hint names.
+const maxParentExamplesInError = 3
+
+// memorySelectorHint explains two selectors a memory caller commonly sends that
+// can never resolve: a folder that is the parent of registered projects, and a
+// memory bank id (cc-p-..., cc-...). It returns "" for any other selector. It
+// only words the error; resolution is unchanged.
+func memorySelectorHint(selector string, known []string) string {
+	if isPathSelector(selector) {
+		sel := canonical(selector)
+		var under []string
+		for _, d := range known {
+			if d != sel && strings.HasPrefix(d, sel+string(filepath.Separator)) {
+				under = append(under, d)
+			}
+		}
+		if len(under) == 0 {
+			return ""
+		}
+		shown := under
+		if len(shown) > maxParentExamplesInError {
+			shown = shown[:maxParentExamplesInError]
+		}
+		return fmt.Sprintf("%q is a parent of %d registered project(s) (e.g. %s); a memory write must name one repository. %s",
+			selector, len(under), strings.Join(shown, ", "), memoryWriteHint)
+	}
+	if strings.HasPrefix(selector, "cc-") {
+		return fmt.Sprintf("%q is a memory id, not a project: projects are named by repository path or name; "+
+			"agent_recall needs no project. %s", selector, memoryWriteHint)
+	}
+	return ""
 }
 
 // hostedUnknownError is the unknown-project answer on a hosted server. The

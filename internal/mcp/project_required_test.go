@@ -209,3 +209,18 @@ func newProjectServerForTest(t *testing.T, opts ...Option) (*Server, *mcp.Client
 	t.Cleanup(func() { session.Close() })
 	return srv, session
 }
+
+// TestInstructionsStateMemoryWriteNeedsRegisteredProject pins the sentence that
+// tells an agent in an unregistered working folder what it can and cannot do.
+func TestInstructionsStateMemoryWriteNeedsRegisteredProject(t *testing.T) {
+	_, session := newProjectServerForTest(t, WithProjectRequired(true))
+	initialize := session.InitializeResult()
+	if initialize == nil {
+		t.Fatal("client has no initialize result")
+	}
+	for _, want := range []string{"registered repository", "session_retain", "lesson", "inside args", "agent_recall"} {
+		if !strings.Contains(initialize.Instructions, want) {
+			t.Fatalf("instructions missing %q: %s", want, initialize.Instructions)
+		}
+	}
+}
