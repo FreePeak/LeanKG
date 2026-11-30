@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.43.0](https://github.com/FreePeak/LeanKG/compare/v0.42.0...v0.43.0) (2026-11-30)
+
+
+### Features
+
+* **scripts:** add instruction-file lint for CLAUDE.md and AGENTS.md ([#648](https://github.com/FreePeak/LeanKG/issues/648)) ([c650f67](https://github.com/FreePeak/LeanKG/commit/c650f677134c972b7cf0189f9d9aad5f05e0fd95))
+
+
+### Bug Fixes
+
+* **memory:** make agent memory save and recall usable from Claude Code ([#650](https://github.com/FreePeak/LeanKG/issues/650)) ([7ce98f9](https://github.com/FreePeak/LeanKG/commit/7ce98f97c2662eef2d1f9e96c63f01199f49e007))
+
 ## [0.42.0](https://github.com/FreePeak/LeanKG/compare/v0.41.0...v0.42.0) (2026-11-29)
 
 
