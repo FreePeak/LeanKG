@@ -35,10 +35,10 @@ This document is the working plan for one wave. When the wave lands, its outcome
 | DS-19 | P2 | no memory effectiveness metrics | none | recall hit rate, injected vs returned rows, age, write/skip/dedup, never-recalled share, reuse |
 | DS-20 | P3 | `dashboard` prints text tables only | `cmdDashboard` (`cmd/leankg/metrics.go:63-88`, dispatch `main.go:99`) | `leankg dashboard` serves the web UI on loopback and opens the browser; `--format text\|json` keeps today's output |
 | DS-21 | P3 | no dashboard API | n/a | `/api/dashboard/v1/*` read API over the telemetry store |
-| DS-22 | P3 | no dashboard UI | `ui-v2` is the graph explorer (React 19.2, Vite 8, Tailwind 4, no shadcn or router) | new `ui-dashboard/` SPA: React 19 + Vite + Tailwind 4 + shadcn + assistant-ui |
+| DS-22 | P3 | no dashboard UI | `ui` is the graph explorer (React 19.2, Vite 8, Tailwind 4, no shadcn or router) | new `ui-dashboard/` SPA: React 19 + Vite + Tailwind 4 + shadcn + assistant-ui |
 | DS-23 | P3 | no way to read a session the way the agent experienced it | n/a | session replay on assistant-ui's read-only `useExternalStoreRuntime`, with custom LeanKG tool renderers |
 | DS-24 | P3 | no in-product consent step | n/a | first-run consent screen and Settings page, mirrored by `leankg telemetry` |
-| DS-25 | P3 | build and embed | `go-ui-assets` covers `ui-v2` only (`Makefile:45-49`) | `make go-ui-dashboard`, `go:embed` into `internal/dashboard/embed`, CI check |
+| DS-25 | P3 | build and embed | `go-ui-assets` covers `ui` only (`Makefile:45-49`) | `make go-ui-dashboard`, `go:embed` into `internal/dashboard/embed`, CI check |
 | DS-26 | P4 (deferred) | "ask about my metrics" chat | n/a | assistant-ui `react-data-stream` runtime behind a Go endpoint; needs an LLM provider decision |
 | DS-27 | P4 (deferred) | telemetry on PostgreSQL | n/a | a `telemetry.Store` PG implementation once the SQLite one is proven |
 
@@ -50,7 +50,7 @@ This document is the working plan for one wave. When the wave lands, its outcome
 - Verbs are a plain `switch os.Args[1]` (`cmd/leankg/main.go:56-170`), with stdlib `flag` and `parseInterspersed`.
 - **`dashboard` already exists.** It prints the H10/FR-PLG-8 usage buckets as text or JSON (`cmd/leankg/metrics.go:58-88`, `internal/metrics/dashboard.go:86`). Changing its default is a CLI behavior change (decided: §6.1).
 - The HTTP server pattern to copy is `serve --ui` (`main.go:503-554`) plus `serveHTTP` (`helpers.go:34`), which has graceful shutdown and a non-loopback warning. No verb opens a browser today.
-- The SPA embed pattern is `//go:embed all:embed` with an `index.html` fallback (`internal/web/web.go:14-48`), and `make go-ui-assets` copies `ui-v2/dist` into it (`Makefile:45-49`).
+- The SPA embed pattern is `//go:embed all:embed` with an `index.html` fallback (`internal/web/web.go:14-48`), and `make go-ui-assets` copies `ui/dist` into it (`Makefile:45-49`).
 
 ### 1.2 MCP capture surface
 - **One middleware sees every method on both transports:** `s.srv.AddReceivingMiddleware(resolveToolNames)` (`internal/mcp/server.go:97`, body `:106-117`). That covers `initialize`, `tools/call` and errors raised before a handler runs.
@@ -351,7 +351,7 @@ There is no in-session counterfactual, so two clearly separated panels:
 
 #### DS-22 `ui-dashboard/` SPA
 - **Stack:**
-  - React 19, Vite, TypeScript and Tailwind 4, matching `ui-v2`
+  - React 19, Vite, TypeScript and Tailwind 4, matching `ui`
   - shadcn components, added via its CLI
   - `@assistant-ui/react` pinned to `~0.15.26` (MIT, peers React 18/19; pre-1.0 churn, hence the minor pin)
   - charts follow the repo's palette and the dataviz rules
@@ -364,7 +364,7 @@ There is no in-session counterfactual, so two clearly separated panels:
   - **Memory:** DS-19
   - **Evidence:** the observational and controlled panels from DS-18, labelled
   - **Settings:** consent (DS-24), retention, dropped events, store size
-- **Why a new app rather than a route in `ui-v2`:** `ui-v2` has no router or shadcn, and its graph bundle is heavy. A separate app keeps the assistant-ui deps out of the graph explorer and lets `serve --ui` and `dashboard` ship independently. (Decided: §6.4.)
+- **Why a new app rather than a route in `ui`:** `ui` has no router or shadcn, and its graph bundle is heavy. A separate app keeps the assistant-ui deps out of the graph explorer and lets `serve --ui` and `dashboard` ship independently. (Decided: §6.4.)
 - **Tests:** Vitest for data mappers; a Playwright smoke run against a seeded telemetry DB.
 
 #### DS-23 Session replay on assistant-ui
@@ -486,5 +486,5 @@ DS-01..DS-25 as specified. The work was split into eight parallel agents with di
 ### Reported, not changed (outside scope)
 - ~~`internal/errs` audit walks `.worktrees/`, so it fails in the main checkout whenever a worktree carries new `LEANKG_ERROR_` literals.~~ **FIXED in #465** — the walker now skips `.worktrees` like `.git`, pinned by `TestWalkerSkipsWorktrees`.
 - ~~`main.go` discards the return of `restauto.RegisterAutoConfig`, so `/api/v1/mcp/auto-config` is never mounted.~~ **FIXED in #463** — the returned mux is now assigned on both call sites.
-- `ui-dashboard` dev dependency `vitest` 3.x carries an advisory via `tinypool` (same range as `ui-v2`); the fix is a major upgrade.
+- `ui-dashboard` dev dependency `vitest` 3.x carries an advisory via `tinypool` (same range as `ui`); the fix is a major upgrade.
 - Changes needed in other repos (owner rule 10): xdev should export `XDEV_SESSION_ID` to MCP children and send `X-LeanKG-Session`; the Claude Code memory hook should send `X-LeanKG-Session`.

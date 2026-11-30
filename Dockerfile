@@ -1,6 +1,6 @@
 # LeanKG Go engine — container deploy (Render `leankg.onrender.com`, Docker runtime).
 #
-# One CGO-free binary, three stages. The ui-v2 dashboard is a checked-in build
+# One CGO-free binary, three stages. The ui dashboard is a checked-in build
 # under internal/web/embed consumed by //go:embed, so there is no Node stage
 # here: `make go-ui-assets` is what re-syncs that directory, and this image
 # ships whatever revision the tree carries (see embed/ui-build.json).
@@ -23,7 +23,7 @@ RUN go build -trimpath -ldflags "-s -w" -o /out/leankg ./cmd/leankg \
 FROM alpine:3.22 AS demo
 COPY --from=build /out/leankg /usr/local/bin/leankg
 COPY examples/  /demo/examples/
-COPY ui-v2/src/ /demo/web-ui/
+COPY ui/src/ /demo/web-ui/
 COPY cmd/ /demo/engine/cmd/
 COPY internal /demo/engine/internal/
 # Indexing the 60 MB of vendored tree-sitter grammars would add noise, not

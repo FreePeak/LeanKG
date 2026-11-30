@@ -18,7 +18,7 @@ async function serversAvailable(): Promise<boolean> {
 
 test.beforeAll(async () => {
   if (!(await serversAvailable())) {
-    test.skip(true, 'leankg serve (:8080) or ui-v2 (:5173) not available — set E2E=1 to force');
+    test.skip(true, 'leankg serve (:8080) or ui (:5173) not available — set E2E=1 to force');
   }
 });
 

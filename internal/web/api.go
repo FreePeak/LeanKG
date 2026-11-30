@@ -1,9 +1,9 @@
 // Package web additionally serves the legacy dashboard API (the 11 JSON
-// endpoints ui-v2/src/services/backend-client.ts calls) over the Go engine.
+// endpoints ui/src/services/backend-client.ts calls) over the Go engine.
 // Ported from the deleted Rust web layer (src/web/handlers.rs,
 // src/web/query_graph_api.rs, src/web/file_resolve.rs) and
 // src/graph/{nl_query,clustering}.rs; the ApiEnvelope shape matches
-// ui-v2/src/lib/normalize.ts:
+// ui/src/lib/normalize.ts:
 //
 //	{"success": bool, "data": <T>|null, "error": string|null}
 package web
@@ -23,7 +23,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/memory"
 )
 
-// apiEnvelope is the JSON shape ui-v2 unwrapEnvelope expects. Code is the
+// apiEnvelope is the JSON shape ui unwrapEnvelope expects. Code is the
 // stable catalog token of a failed call, the same field REST carries.
 type apiEnvelope struct {
 	Success bool    `json:"success"`
@@ -48,7 +48,7 @@ func respondErr(w http.ResponseWriter, err error) {
 	respondEnvelope(w, httpx.StatusFor(err), apiEnvelope{Error: &msg, Code: httpx.CodeOf(err)})
 }
 
-// APIHandler serves the dashboard API the embedded ui-v2 build calls. It is
+// APIHandler serves the dashboard API the embedded ui build calls. It is
 // mounted alongside Handler() on the -ui address:
 //
 //	mux := http.NewServeMux()

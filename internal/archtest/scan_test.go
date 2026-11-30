@@ -18,7 +18,7 @@ import (
 // skipDirs are directory names that are never scanned, at any depth.
 var skipDirs = map[string]bool{
 	".worktrees": true, ".git": true, "node_modules": true, "testdata": true,
-	"vendor": true, "ui-v2": true, "ui-dashboard": true, ".idea": true,
+	"vendor": true, "ui": true, "ui-dashboard": true, ".idea": true,
 }
 
 // sourceFile is one non-test, non-generated Go file of the repository.

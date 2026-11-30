@@ -672,7 +672,7 @@ func checkIndexFreshness(ctx context.Context, p Probes, env Env) Finding {
 	// Deriving the indexed side from code_elements instead — as this check
 	// once did — flags those files as permanently "missing", an un-clearable
 	// WARN that trains users to ignore the report. (Found dogfooding on this
-	// repo: 24 recorded, zero-element files — ui-v2 configs, build-tag stubs,
+	// repo: 24 recorded, zero-element files — ui configs, build-tag stubs,
 	// calc.h — read as drift no matter how many times index ran. #406.)
 	indexed, err := p.RecordedFiles(ctx)
 	if err != nil {
