@@ -46,6 +46,12 @@ L3 semantic.
 The full action vocabulary is listed by `leankg help` and in the
 [MCP tool contract](mcp-tool-contract.md).
 
+`session_retain` is idempotent per session through a cursor:
+`args.retained_through_user_turn` is the cumulative count of user turns the
+batch covers, and a retain at or below the session's stored cursor writes
+nothing (the result carries `written: 0` and a `warning`). Pass a larger value
+to append new turns.
+
 ## Server
 
 ```bash

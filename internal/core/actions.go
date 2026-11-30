@@ -1350,7 +1350,11 @@ func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memo
 	if serr != nil {
 		return nil, serr
 	}
-	return map[string]any{"ok": true, "command": "session_retain", "bank": res.Bank, "written": res.Written, "skipped": res.Skipped, "retained_through_user_turn": res.RetainedThroughUserTurn}, nil
+	out := map[string]any{"ok": true, "command": "session_retain", "bank": res.Bank, "written": res.Written, "skipped": res.Skipped, "retained_through_user_turn": res.RetainedThroughUserTurn}
+	if res.Written == 0 && res.Skipped > 0 {
+		out["warning"] = fmt.Sprintf("nothing written: retained_through_user_turn is at or below the session's stored cursor (stored cursor %d, supplied %d); to append new turns pass a larger retained_through_user_turn (the cumulative count of user turns covered)", res.RetainedThroughUserTurn, a.RetainedThroughUserTurn)
+	}
+	return out, nil
 }
 
 // memCreate keeps the memory-tool contract (create or overwrite), but an
