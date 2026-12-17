@@ -13,11 +13,13 @@ import (
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
-// telemetryHome points HOME and LEANKG_HOME at scratch dirs so no test can
-// read or write the real ~/.leankg.
+// telemetryHome points HOME, CLAUDE_CONFIG_DIR and LEANKG_HOME at scratch dirs
+// so no test can read or write the real ~/.leankg or ~/.claude.
 func telemetryHome(t *testing.T) string {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(userHome, ".claude"))
 	home := filepath.Join(t.TempDir(), "lk")
 	t.Setenv("LEANKG_HOME", home)
 	t.Setenv("LEANKG_TELEMETRY", "")

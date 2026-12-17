@@ -121,6 +121,7 @@ func TestInstallProjectEscapeHatch(t *testing.T) {
 // TestInstallRegisterCWD chains the SessionStart hook write.
 func TestInstallRegisterCWD(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 	if err := Install(home, ClientClaudeCode, InstallOptions{RegisterCWD: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +182,7 @@ func TestInstallHTTPWithoutURL(t *testing.T) {
 // (MCP config AND hook settings).
 func TestInstallIdempotent(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 	run := func() (string, string) {
 		t.Helper()
 		if err := Install(home, ClientClaudeCode, InstallOptions{RegisterCWD: true}); err != nil {
