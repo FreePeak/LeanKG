@@ -196,7 +196,7 @@ Source: the public README of [context-mode](https://github.com/mksglu/context-mo
 # 1. Install the CLI and server
 go install github.com/FreePeak/LeanKG/cmd/leankg@latest
 
-# 2. Index the repository (creates .leankg/leankg.db)
+# 2. Index the repository (writes the shared ~/.leankg/leankg.db)
 cd your-project
 leankg index .
 

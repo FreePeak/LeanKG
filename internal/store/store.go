@@ -1,6 +1,12 @@
-// Package store is the SQLite storage layer of the Go engine: one store file
-// per project at <project>/.leankg/leankg.db (same location the Rust engine
-// used; SQLite users re-index because CozoDB owned the old file layout).
+// Package store is the SQLite storage layer of the Go engine. One shared store
+// file (DefaultDBPath, $LEANKG_HOME/leankg.db) holds every project, and each
+// row of project-owned data carries a project_id so one project's reads never
+// see another's. LEANKG_STORE_LAYOUT=project keeps the old one-file-per-repo
+// layout at <project>/.leankg/leankg.db.
+//
+// The PostgreSQL backend keeps its schema-per-project layout; project_id is
+// the SQLite equivalent of that schema name (both derive from the same digest
+// of the canonical project directory — see ProjectID).
 //
 // Design (docs/go-rewrite-analysis.md §6.6):
 //   - SQLite WAL mode gives real writer/reader separation: RW handles run with
@@ -33,21 +39,33 @@ const (
 	RO
 )
 
-// Store is a handle to one project's SQLite store.
+// Store is a handle to one project's slice of the SQLite store.
 type Store struct {
-	db   *sql.DB
-	mode Mode
-	path string
+	db      *sql.DB
+	mode    Mode
+	path    string
+	project string
 }
 
-// openSQLite opens (creating if needed in RW mode) the store at path.
+// Project returns the tenant key this handle reads and writes.
+func (s *Store) Project() string { return s.project }
+
+// openSQLite opens the store at path for the standalone tenant. It is the
+// direct-open entry tests and tools use when no project directory is involved.
 func openSQLite(ctx context.Context, path string, mode Mode) (*Store, error) {
+	return openSQLiteProject(ctx, path, mode, StandaloneProjectID)
+}
+
+// openSQLiteProject opens (creating if needed in RW mode) the store at path
+// for one project. project is the tenant key (ProjectID) every row of
+// project-owned data is scoped to.
+func openSQLiteProject(ctx context.Context, path string, mode Mode, project string) (*Store, error) {
 	if mode == RO {
 		if _, err := os.Stat(path); err != nil {
 			return nil, fmt.Errorf("store: read-only open of missing store %s: %w", path, err)
 		}
 	} else if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("store: create .leankg dir: %w", err)
+		return nil, fmt.Errorf("store: create store dir: %w", err)
 	}
 
 	dsn := "file:" + path + "?_pragma=busy_timeout(10000)"
@@ -91,7 +109,7 @@ func openSQLite(ctx context.Context, path string, mode Mode) (*Store, error) {
 			return nil, fmt.Errorf("store: enable WAL: %w", err)
 		}
 	}
-	s := &Store{db: db, mode: mode, path: path}
+	s := &Store{db: db, mode: mode, path: path, project: project}
 	return s, nil
 }
 
@@ -142,7 +160,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, m.ddl); err != nil {
+		if apply := migrationAppliers[m.version]; apply != nil {
+			err = apply(ctx, tx)
+		} else {
+			_, err = tx.ExecContext(ctx, m.ddl)
+		}
+		if err != nil {
 			_ = tx.Rollback()
 			return fmt.Errorf("store: migration %03d %s: %w", m.version, m.name, err)
 		}
@@ -154,7 +177,98 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("store: record migration %03d: %w", m.version, err)
 		}
 	}
+	if err := s.adoptLegacyRows(ctx); err != nil {
+		return err
+	}
+	var watermarks int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'write_watermark'`).Scan(&watermarks); err != nil {
+		return fmt.Errorf("store: probe watermark table: %w", err)
+	}
+	if watermarks > 0 {
+		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO write_watermark (project_id, seq, at) VALUES (?, 0, 0)`, s.project); err != nil {
+			return fmt.Errorf("store: seed watermark: %w", err)
+		}
+	}
 	return s.backfillFTSTerms(ctx)
+}
+
+// adoptLegacyRows claims rows written before the store became shared: a
+// per-project store from the one-file-per-repo layout has project_id ” on
+// every row. They belong to the project opening the file, so they are stamped
+// with its id — but only when the file holds no OTHER project's rows, so a
+// shared store can never absorb one project's legacy rows into another.
+//
+// The probe is indexed, so a store that was created after the migration pays
+// one cheap lookup per table.
+func (s *Store) adoptLegacyRows(ctx context.Context) error {
+	if s.mode == RO {
+		return nil
+	}
+	tables, err := s.legacyTables(ctx)
+	if err != nil {
+		return err
+	}
+	if len(tables) == 0 {
+		return nil
+	}
+	owned, err := s.hasOtherProjectRows(ctx, tables)
+	if err != nil {
+		return err
+	}
+	if owned {
+		return nil
+	}
+	for _, table := range tables {
+		if _, err := s.db.ExecContext(ctx, `UPDATE `+table+` SET project_id = ? WHERE project_id = ''`, s.project); err != nil {
+			return fmt.Errorf("store: adopt legacy rows in %s: %w", table, err)
+		}
+	}
+	return nil
+}
+
+// legacyScopedTables are the tables that carried project-owned rows before
+// project_id existed (migration 21 added it).
+var legacyScopedTables = []string{
+	"code_elements", "relationships", "code_files", "emb_stamp",
+	"embedding_state", "embedding_vectors", "embed_runs", "context_metrics",
+	"file_summaries", "knowledge_entries", "incidents", "service_metadata",
+	"env_snapshots", "kv", "write_watermark",
+}
+
+// legacyTables returns the scoped tables that hold at least one row with an
+// empty project_id. A table that does not exist in this store (a partial
+// synthetic schema) is skipped, never an error.
+func (s *Store) legacyTables(ctx context.Context) ([]string, error) {
+	var out []string
+	for _, table := range legacyScopedTables {
+		var n int
+		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id = '' LIMIT 1`).Scan(&n)
+		switch {
+		case err == nil:
+			out = append(out, table)
+		case err == sql.ErrNoRows, isNoSuchTable(err):
+			continue
+		default:
+			return nil, fmt.Errorf("store: probe legacy rows in %s: %w", table, err)
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) hasOtherProjectRows(ctx context.Context, tables []string) (bool, error) {
+	for _, table := range tables {
+		var n int
+		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id NOT IN ('', ?) LIMIT 1`, s.project).Scan(&n)
+		switch {
+		case err == nil:
+			return true, nil
+		case err == sql.ErrNoRows, isNoSuchTable(err):
+			continue
+		default:
+			return false, fmt.Errorf("store: probe foreign rows in %s: %w", table, err)
+		}
+	}
+	return false, nil
 }
 
 // ftsTermsVersion versions what ftsContent writes; bump it when that changes

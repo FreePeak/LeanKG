@@ -109,11 +109,18 @@ type apiH struct {
 	projectDir string
 }
 
-// deriveProjectDir recovers the project root from the engine wiring. The
-// SQLite store lives at <project>/.leankg/leankg.db and the memory root at
-// <project>/.leankg/memory. Empty when neither applies (e.g. PG backend);
-// disk-dependent endpoints then degrade gracefully.
+// deriveProjectDir recovers the project root from the engine wiring: the
+// engine's own project directory when it has one, else the memory root at
+// <project>/.leankg/memory. The store path itself no longer carries the
+// project (the shared store is $LEANKG_HOME/leankg.db), so the old suffix
+// probe is only a fallback for a legacy per-project store. Empty when none
+// applies; disk-dependent endpoints then degrade gracefully.
 func deriveProjectDir(engine *core.Engine, mem *memory.Memory) string {
+	if engine != nil {
+		if dir := engine.ProjectDir(); dir != "" {
+			return dir
+		}
+	}
 	if mem != nil {
 		if dir := projectDirFromSuffix(mem.Root(), "/.leankg/memory"); dir != "" {
 			return dir

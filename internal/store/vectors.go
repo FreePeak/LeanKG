@@ -121,7 +121,22 @@ func stampSelectFor(cols stampColumnSet) string {
 // update, so a pre-017 store stays writable and its stamp reads back the
 // documented default for the column it does not have.
 func stampUpsertFor(cols stampColumnSet, placeholder func(int) string) string {
+	return stampUpsert(cols, placeholder, false)
+}
+
+// stampUpsertForProject is stampUpsertFor for the shared SQLite store, where
+// emb_stamp is keyed by (project_id, model_id). A schema that predates the
+// shared store carries no project_id column; it is then the single-tenant
+// shape, so the statement keeps the old key.
+func stampUpsertForProject(cols stampColumnSet, placeholder func(int) string) string {
+	return stampUpsert(cols, placeholder, cols["project_id"])
+}
+
+func stampUpsert(cols stampColumnSet, placeholder func(int) string, project bool) string {
 	names := []string{"model_id", "revision", "dimensions", "distance", "provider"}
+	if project {
+		names = append([]string{"project_id"}, names...)
+	}
 	for _, c := range stampOptionalCols {
 		if cols[c.name] {
 			names = append(names, c.name)
@@ -132,17 +147,42 @@ func stampUpsertFor(cols stampColumnSet, placeholder func(int) string) string {
 		ph[i] = placeholder(i + 1)
 	}
 	sets := make([]string, 0, len(names)-1)
-	for _, n := range names[1:] {
+	for i, n := range names {
+		if project && i == 0 {
+			continue
+		}
 		sets = append(sets, n+"=excluded."+n)
 	}
+	conflict := "(model_id)"
+	if project {
+		conflict = "(project_id, model_id)"
+	}
 	return "INSERT INTO emb_stamp (" + strings.Join(names, ", ") + ") VALUES (" +
-		strings.Join(ph, ", ") + ") ON CONFLICT(model_id) DO UPDATE SET " + strings.Join(sets, ", ")
+		strings.Join(ph, ", ") + ") ON CONFLICT" + conflict + " DO UPDATE SET " + strings.Join(sets, ", ")
 }
 
 // stampValues returns the stamp values in the column order stampUpsertFor
 // writes: the identity columns, then the optional ones the store carries.
 func stampValues(st ModelStamp, cols stampColumnSet) []any {
-	vals := []any{st.ModelID, st.Revision, st.Dimensions, st.Distance, st.Provider}
+	return stampValueList(st, cols, "")
+}
+
+// stampValuesForProject returns the values for stampUpsertForProject: the
+// owning project first, then the stamp. A store without project_id binds no
+// project value.
+func stampValuesForProject(st ModelStamp, cols stampColumnSet, project string) []any {
+	if !cols["project_id"] {
+		return stampValueList(st, cols, "")
+	}
+	return stampValueList(st, cols, project)
+}
+
+func stampValueList(st ModelStamp, cols stampColumnSet, project string) []any {
+	var vals []any
+	if project != "" {
+		vals = append(vals, project)
+	}
+	vals = append(vals, st.ModelID, st.Revision, st.Dimensions, st.Distance, st.Provider)
 	for _, c := range stampOptionalCols {
 		if cols[c.name] {
 			vals = append(vals, c.val(st))
@@ -166,6 +206,10 @@ type stampShape struct {
 // absent reports that the store has no emb_stamp table at all (no columns).
 func (sh *stampShape) absent() bool { return len(sh.cols) == 0 }
 
+// scoped reports whether emb_stamp carries project_id (migration 21). A
+// pre-migration store is single-tenant and queries it without the filter.
+func (sh *stampShape) scoped() bool { return sh.cols["project_id"] }
+
 // WriteStamp upserts the stamp for a model (writer side, after validation).
 // The full identity — model, revision, dims, distance, provider, chunker
 // version and the query/document prefix pair — is what a reader compares, so
@@ -175,7 +219,7 @@ func (s *Store) WriteStamp(ctx context.Context, st ModelStamp) error {
 	if err != nil {
 		return fmt.Errorf("store: stamp shape: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, stampUpsertFor(shape.cols, func(int) string { return "?" }), stampValues(st, shape.cols)...); err != nil {
+	if _, err := s.db.ExecContext(ctx, stampUpsertForProject(shape.cols, func(int) string { return "?" }), stampValuesForProject(st, shape.cols, s.project)...); err != nil {
 		return fmt.Errorf("store: write stamp %s: %w", st.ModelID, err)
 	}
 	return s.BumpWatermark(context.WithoutCancel(ctx))
@@ -228,7 +272,13 @@ func (s *Store) Stamp(ctx context.Context, modelID string) (*ModelStamp, error) 
 	if shape.absent() {
 		return nil, nil
 	}
-	st, err := scanStamp(s.db.QueryRowContext(ctx, shape.selectSQL+` WHERE model_id = ?`, modelID))
+	var row *sql.Row
+	if shape.scoped() {
+		row = s.db.QueryRowContext(ctx, shape.selectSQL+` WHERE project_id IN (?, '') AND model_id = ?`, s.project, modelID)
+	} else {
+		row = s.db.QueryRowContext(ctx, shape.selectSQL+` WHERE model_id = ?`, modelID)
+	}
+	st, err := scanStamp(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -240,7 +290,7 @@ func (s *Store) Stamp(ctx context.Context, modelID string) (*ModelStamp, error) 
 
 // EmbeddingStateMap returns qualified_name -> content_hash for a model.
 func (s *Store) EmbeddingStateMap(ctx context.Context, modelID string) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT qualified_name, content_hash FROM embedding_state WHERE model_id = ?`, modelID)
+	rows, err := s.db.QueryContext(ctx, `SELECT qualified_name, content_hash FROM embedding_state WHERE project_id = ? AND model_id = ?`, s.project, modelID)
 	if err != nil {
 		return nil, err
 	}
@@ -264,10 +314,10 @@ func (s *Store) SetEmbeddingStates(ctx context.Context, modelID string, states m
 	}
 	defer func() { _ = tx.Rollback() }()
 	for qn, h := range states {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_state (model_id, qualified_name, content_hash, state, embedded_at)
-			VALUES (?,?,?,'embedded',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-			ON CONFLICT(model_id, qualified_name) DO UPDATE SET content_hash=excluded.content_hash,
-				state='embedded', embedded_at=excluded.embedded_at`, modelID, qn, h); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_state (project_id, model_id, qualified_name, content_hash, state, embedded_at)
+			VALUES (?,?,?,?,'embedded',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+			ON CONFLICT(project_id, model_id, qualified_name) DO UPDATE SET content_hash=excluded.content_hash,
+				state='embedded', embedded_at=excluded.embedded_at`, s.project, modelID, qn, h); err != nil {
 			return fmt.Errorf("store: set embedding state %s: %w", qn, err)
 		}
 	}
@@ -287,7 +337,13 @@ func (s *Store) Stamps(ctx context.Context) ([]ModelStamp, error) {
 	if shape.absent() {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, shape.selectSQL)
+	query := shape.selectSQL + ` WHERE project_id IN (?, '')`
+	args := []any{s.project}
+	if !shape.scoped() {
+		query = shape.selectSQL
+		args = nil
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -326,19 +382,19 @@ func (s *Store) ReplaceFileVectors(ctx context.Context, modelID string, rows []V
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, r := range rows {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_vectors WHERE model_id = ? AND qualified_name = ?`, modelID, r.QualifiedName); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_vectors WHERE project_id = ? AND model_id = ? AND qualified_name = ?`, s.project, modelID, r.QualifiedName); err != nil {
 			return fmt.Errorf("store: replace vector %s: %w", r.QualifiedName, err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_vectors (model_id, qualified_name, vec) VALUES (?,?,?)`,
-			modelID, r.QualifiedName, encodeVec(r.Vec)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_vectors (project_id, model_id, qualified_name, vec) VALUES (?,?,?,?)`,
+			s.project, modelID, r.QualifiedName, encodeVec(r.Vec)); err != nil {
 			return fmt.Errorf("store: replace vector %s: %w", r.QualifiedName, err)
 		}
 	}
 	for qn, h := range states {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_state (model_id, qualified_name, content_hash, state, embedded_at)
-			VALUES (?,?,?,'embedded',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-			ON CONFLICT(model_id, qualified_name) DO UPDATE SET content_hash=excluded.content_hash,
-				state='embedded', embedded_at=excluded.embedded_at`, modelID, qn, h); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_state (project_id, model_id, qualified_name, content_hash, state, embedded_at)
+			VALUES (?,?,?,?,'embedded',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+			ON CONFLICT(project_id, model_id, qualified_name) DO UPDATE SET content_hash=excluded.content_hash,
+				state='embedded', embedded_at=excluded.embedded_at`, s.project, modelID, qn, h); err != nil {
 			return fmt.Errorf("store: replace embedding state %s: %w", qn, err)
 		}
 	}
@@ -363,9 +419,9 @@ func (s *Store) UpsertVectors(ctx context.Context, modelID string, rows []Vector
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, r := range rows {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_vectors (model_id, qualified_name, vec) VALUES (?,?,?)
-			ON CONFLICT(model_id, qualified_name) DO UPDATE SET vec=excluded.vec`,
-			modelID, r.QualifiedName, encodeVec(r.Vec)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_vectors (project_id, model_id, qualified_name, vec) VALUES (?,?,?,?)
+			ON CONFLICT(project_id, model_id, qualified_name) DO UPDATE SET vec=excluded.vec`,
+			s.project, modelID, r.QualifiedName, encodeVec(r.Vec)); err != nil {
 			return fmt.Errorf("store: upsert vector %s: %w", r.QualifiedName, err)
 		}
 	}
@@ -378,10 +434,10 @@ func (s *Store) UpsertVectors(ctx context.Context, modelID string, rows []Vector
 // ClearVectors drops all vectors + state for a model (stamp-guard rebuild).
 func (s *Store) ClearVectors(ctx context.Context, modelID string) error {
 	for _, stmt := range []string{
-		`DELETE FROM embedding_vectors WHERE model_id = ?`,
-		`DELETE FROM embedding_state WHERE model_id = ?`,
+		`DELETE FROM embedding_vectors WHERE project_id = ? AND model_id = ?`,
+		`DELETE FROM embedding_state WHERE project_id = ? AND model_id = ?`,
 	} {
-		if _, err := s.db.ExecContext(ctx, stmt, modelID); err != nil {
+		if _, err := s.db.ExecContext(ctx, stmt, s.project, modelID); err != nil {
 			return err
 		}
 	}
@@ -401,7 +457,7 @@ func (s *Store) DeleteOrphanVectors(ctx context.Context) (int, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	vres, err := tx.ExecContext(ctx, `DELETE FROM embedding_vectors
-		WHERE qualified_name NOT IN (SELECT qualified_name FROM code_elements)`)
+		WHERE project_id = ? AND qualified_name NOT IN (SELECT qualified_name FROM code_elements WHERE project_id = ?)`, s.project, s.project)
 	if err != nil {
 		return 0, err
 	}
@@ -410,7 +466,7 @@ func (s *Store) DeleteOrphanVectors(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	sres, err := tx.ExecContext(ctx, `DELETE FROM embedding_state
-		WHERE qualified_name NOT IN (SELECT qualified_name FROM code_elements)`)
+		WHERE project_id = ? AND qualified_name NOT IN (SELECT qualified_name FROM code_elements WHERE project_id = ?)`, s.project, s.project)
 	if err != nil {
 		return 0, err
 	}
@@ -430,7 +486,7 @@ func (s *Store) DeleteOrphanVectors(ctx context.Context) (int, error) {
 // VectorCount returns the vector count for a model.
 func (s *Store) VectorCount(ctx context.Context, modelID string) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM embedding_vectors WHERE model_id = ?`, modelID).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM embedding_vectors WHERE project_id = ? AND model_id = ?`, s.project, modelID).Scan(&n)
 	return n, err
 }
 
@@ -453,10 +509,11 @@ func (s *Store) DeleteStaleStamps(ctx context.Context, keep []string) (StaleStam
 		return StaleStampSweep{}, nil
 	}
 	ph := make([]string, len(keep))
-	args := make([]any, len(keep))
+	args := make([]any, 0, len(keep)+1)
+	args = append(args, s.project)
 	for i, k := range keep {
 		ph[i] = "?"
-		args[i] = k
+		args = append(args, k)
 	}
 	in := strings.Join(ph, ",")
 
@@ -470,7 +527,7 @@ func (s *Store) DeleteStaleStamps(ctx context.Context, keep []string) (StaleStam
 	// degrades to L2, which is a truth about the store, not a licence to
 	// delete it.
 	var have int
-	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM embedding_vectors WHERE model_id IN (`+in+`) LIMIT 1`, args...).Scan(&have)
+	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM embedding_vectors WHERE project_id = ? AND model_id IN (`+in+`) LIMIT 1`, args...).Scan(&have)
 	if err != nil && err != sql.ErrNoRows {
 		return StaleStampSweep{}, err
 	}
@@ -484,7 +541,7 @@ func (s *Store) DeleteStaleStamps(ctx context.Context, keep []string) (StaleStam
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	vres, err := tx.ExecContext(ctx, `DELETE FROM embedding_vectors WHERE model_id NOT IN (`+in+`)`, args...)
+	vres, err := tx.ExecContext(ctx, `DELETE FROM embedding_vectors WHERE project_id = ? AND model_id NOT IN (`+in+`)`, args...)
 	if err != nil {
 		return StaleStampSweep{}, err
 	}
@@ -492,7 +549,7 @@ func (s *Store) DeleteStaleStamps(ctx context.Context, keep []string) (StaleStam
 	if err != nil {
 		return StaleStampSweep{}, err
 	}
-	sres, err := tx.ExecContext(ctx, `DELETE FROM embedding_state WHERE model_id NOT IN (`+in+`)`, args...)
+	sres, err := tx.ExecContext(ctx, `DELETE FROM embedding_state WHERE project_id = ? AND model_id NOT IN (`+in+`)`, args...)
 	if err != nil {
 		return StaleStampSweep{}, err
 	}
@@ -500,7 +557,7 @@ func (s *Store) DeleteStaleStamps(ctx context.Context, keep []string) (StaleStam
 	if err != nil {
 		return StaleStampSweep{}, err
 	}
-	mres, err := tx.ExecContext(ctx, `DELETE FROM emb_stamp WHERE model_id NOT IN (`+in+`)`, args...)
+	mres, err := tx.ExecContext(ctx, `DELETE FROM emb_stamp WHERE project_id = ? AND model_id NOT IN (`+in+`)`, args...)
 	if err != nil {
 		return StaleStampSweep{}, err
 	}
@@ -566,7 +623,8 @@ func (s *Store) SearchVectors(ctx context.Context, q VectorQuery) ([]VectorSearc
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+vectorSelectCols+`, embedding_vectors.vec
 		FROM embedding_vectors JOIN code_elements ce ON ce.qualified_name = embedding_vectors.qualified_name
-		WHERE embedding_vectors.model_id = ?`, q.ModelID)
+			AND ce.project_id = embedding_vectors.project_id
+		WHERE embedding_vectors.project_id = ? AND embedding_vectors.model_id = ?`, s.project, q.ModelID)
 	if err != nil {
 		return nil, err
 	}
@@ -651,10 +709,28 @@ func cosine(a, b []float32) float64 {
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }
 
+// watermarkScoped reports whether write_watermark has the shared-store
+// project_id key (migration 21); a pre-migration store is single-tenant.
+func (s *Store) watermarkScoped(ctx context.Context) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('write_watermark') WHERE name = 'project_id'`).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // Watermark returns the current freshness sequence number.
 func (s *Store) Watermark(ctx context.Context) (int64, int64, error) {
+	scoped, err := s.watermarkScoped(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
 	var seq, at int64
-	err := s.db.QueryRowContext(ctx, `SELECT seq, at FROM write_watermark WHERE id = 1`).Scan(&seq, &at)
+	if scoped {
+		err = s.db.QueryRowContext(ctx, `SELECT seq, at FROM write_watermark WHERE project_id = ?`, s.project).Scan(&seq, &at)
+	} else {
+		err = s.db.QueryRowContext(ctx, `SELECT seq, at FROM write_watermark WHERE id = 1`).Scan(&seq, &at)
+	}
 	return seq, at, err
 }
 
@@ -663,7 +739,16 @@ func (s *Store) BumpWatermark(ctx context.Context) error {
 	if s.mode == RO {
 		return nil // readers never bump
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE write_watermark SET seq = seq + 1, at = ? WHERE id = 1`, time.Now().Unix())
+	scoped, err := s.watermarkScoped(ctx)
+	if err != nil {
+		return err
+	}
+	if scoped {
+		_, err = s.db.ExecContext(ctx, `INSERT INTO write_watermark (project_id, seq, at) VALUES (?, 1, ?)
+			ON CONFLICT(project_id) DO UPDATE SET seq = seq + 1, at = excluded.at`, s.project, time.Now().Unix())
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE write_watermark SET seq = seq + 1, at = ? WHERE id = 1`, time.Now().Unix())
 	return err
 }
 
@@ -692,15 +777,15 @@ func (s *Store) SaveInventory(ctx context.Context, inv Inventory) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO kv (key, value) VALUES ('inventory', ?)
-		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, string(b))
+	_, err = s.db.ExecContext(ctx, `INSERT INTO kv (project_id, key, value) VALUES (?, 'inventory', ?)
+		ON CONFLICT(project_id, key) DO UPDATE SET value=excluded.value`, s.project, string(b))
 	return err
 }
 
 // LoadInventory returns the persisted inventory; nil when never computed.
 func (s *Store) LoadInventory(ctx context.Context) (*Inventory, error) {
 	var val string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM kv WHERE key = 'inventory'`).Scan(&val)
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM kv WHERE project_id = ? AND key = 'inventory'`, s.project).Scan(&val)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -732,7 +817,7 @@ type EmbedRun struct {
 
 // StartEmbedRun records a running pipeline run and returns its id.
 func (s *Store) StartEmbedRun(ctx context.Context, modelID, mode string, dirty int) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO embed_runs (model_id, mode, started_at, dirty, status) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,'running')`, modelID, mode, dirty)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO embed_runs (project_id, model_id, mode, started_at, dirty, status) VALUES (?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),?,'running')`, s.project, modelID, mode, dirty)
 	if err != nil {
 		return 0, err
 	}
@@ -742,8 +827,8 @@ func (s *Store) StartEmbedRun(ctx context.Context, modelID, mode string, dirty i
 // FinishEmbedRun closes a run record with the final counters.
 func (s *Store) FinishEmbedRun(ctx context.Context, id int64, status string, embedded, skipped, failed, truncations, orphans int) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE embed_runs SET finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-		embedded=?, skipped=?, failed=?, truncations=?, orphans=?, status=? WHERE id=?`,
-		embedded, skipped, failed, truncations, orphans, status, id)
+		embedded=?, skipped=?, failed=?, truncations=?, orphans=?, status=? WHERE project_id=? AND id=?`,
+		embedded, skipped, failed, truncations, orphans, status, s.project, id)
 	return err
 }
 
@@ -785,7 +870,7 @@ func (s *Store) PruneEmbedRuns(ctx context.Context, cutoff time.Time) (EmbedRunP
 	}
 	cut := embedRunCutoff(cutoff)
 	res, err := s.db.ExecContext(ctx, `UPDATE embed_runs SET status='failed', finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-		WHERE status='running' AND started_at < ?`, cut)
+		WHERE project_id = ? AND status='running' AND started_at < ?`, s.project, cut)
 	if err != nil {
 		return out, fmt.Errorf("store: close out stale embed runs: %w", err)
 	}
@@ -793,8 +878,8 @@ func (s *Store) PruneEmbedRuns(ctx context.Context, cutoff time.Time) (EmbedRunP
 		out.Closed = n
 	}
 	res, err = s.db.ExecContext(ctx, `DELETE FROM embed_runs
-		WHERE started_at < ? AND status <> 'running'
-		  AND id <> (SELECT COALESCE(MAX(id), 0) FROM embed_runs)`, cut)
+		WHERE project_id = ? AND started_at < ? AND status <> 'running'
+		  AND id <> (SELECT COALESCE(MAX(id), 0) FROM embed_runs WHERE project_id = ?)`, s.project, cut, s.project)
 	if err != nil {
 		return out, fmt.Errorf("store: prune embed runs: %w", err)
 	}
@@ -828,12 +913,12 @@ func CurrentModelID(ctx context.Context, st EmbedRuns) (string, error) {
 
 // LastEmbedRunAny returns the most recent embed run across all models.
 func (s *Store) LastEmbedRunAny(ctx context.Context) (*EmbedRun, error) {
-	return scanEmbedRun(s.db.QueryRowContext(ctx, `SELECT `+embedRunCols+` FROM embed_runs ORDER BY id DESC LIMIT 1`), sql.ErrNoRows)
+	return scanEmbedRun(s.db.QueryRowContext(ctx, `SELECT `+embedRunCols+` FROM embed_runs WHERE project_id = ? ORDER BY id DESC LIMIT 1`, s.project), sql.ErrNoRows)
 }
 
 // LastEmbedRun returns the most recent run for a model; nil when none.
 func (s *Store) LastEmbedRun(ctx context.Context, modelID string) (*EmbedRun, error) {
-	return scanEmbedRun(s.db.QueryRowContext(ctx, `SELECT `+embedRunCols+` FROM embed_runs WHERE model_id = ? ORDER BY id DESC LIMIT 1`, modelID), sql.ErrNoRows)
+	return scanEmbedRun(s.db.QueryRowContext(ctx, `SELECT `+embedRunCols+` FROM embed_runs WHERE project_id = ? AND model_id = ? ORDER BY id DESC LIMIT 1`, s.project, modelID), sql.ErrNoRows)
 }
 
 // RefreshInventory recomputes the inventory snapshot from the live counts and

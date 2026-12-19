@@ -3398,7 +3398,7 @@ Order: M1 → M2 → M3 → M4 → M5 → M6 → M7 → M8, with M8's T1 tier (e
    ```bash
    # one-time: brew install llama.cpp (the pinned GGUF self-downloads on first embed — no manual fetch)
    llama-server -m ~/.leankg/models/bge-small-en-v1.5-f16.gguf --embeddings --host 127.0.0.1 --port 8085 -c 8192   # or: leankg-embed spawns this itself when LEANKG_EMBED_SIDECAR_ARGS is unset
-   go build ./... && ./bin/leankg index . --auto     # this repo -> .leankg/leankg.db
+   go build ./... && ./bin/leankg index . --auto     # this repo -> ~/.leankg/leankg.db
    env LEANKG_EMBED_PROVIDER=local LEANKG_EMBED_BASE_URL=http://127.0.0.1:8085/v1 \
        LEANKG_EMBED_MODEL=bge-small-en-v1.5-384 bin/leankg-embed full .
    bin/leankg serve --http 127.0.0.1:9699 --rest 127.0.0.1:9700 --ui 127.0.0.1:9701 --memory --embed-provider local --hindsight-compat --project .
@@ -3479,7 +3479,8 @@ Everything below is *known*, with its consequence stated — none of it is a sil
 | Variable | Default | Meaning |
 |---|---|---|
 | `LEANKG_DB_ENGINE` | `sqlite` | storage engine (`sqlite` \| `postgres`) |
-| `LEANKG_DB_PATH` | — | SQLite store file path (default `<project>/.leankg/leankg.db`); set to make the project directory optional (FR-P2) |
+| `LEANKG_DB_PATH` | — | SQLite store file path override (default: the shared `$LEANKG_HOME/leankg.db`, else `~/.leankg/leankg.db`); set to make the project directory optional (FR-P2) |
+| `LEANKG_STORE_LAYOUT` | `shared` | `project` restores the per-repository `<project>/.leankg/leankg.db` layout |
 | `LEANKG_PG_URL` | — | PostgreSQL DSN (libpq params incl. `sslmode`/`sslrootcert` ride the URL) |
 | `LEANKG_PROJECT_DIRS` | — | comma-separated project dirs to serve (multi-project routing) |
 | `LEANKG_PROJECT` | cwd | project dir for `query`/`impact` when `--project` is absent |

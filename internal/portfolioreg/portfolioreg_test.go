@@ -20,7 +20,7 @@ import (
 // read-only handle finds it by exact match.
 func newProject(t *testing.T, dir, name string) {
 	t.Helper()
-	st, err := store.OpenBackend(context.Background(), store.OpenOptions{DBPath: filepath.Join(dir, ".leankg", "leankg.db"), Mode: store.RW})
+	st, err := store.OpenBackend(context.Background(), store.OpenOptions{ProjectDir: dir, DBPath: filepath.Join(dir, ".leankg", "leankg.db"), Mode: store.RW})
 	if err != nil {
 		t.Fatal(err)
 	}

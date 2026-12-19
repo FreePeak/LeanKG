@@ -434,7 +434,7 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 func serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	project := fs.String("project", "", "project directory (default cwd)")
-	dbFlag := fs.String("db", "", "standalone SQLite store file path (default empty = <project>/.leankg/leankg.db); sets the project directory optional (FR-P2)")
+	dbFlag := fs.String("db", "", "standalone SQLite store file path (default empty = the shared $LEANKG_HOME/leankg.db, else <project>/.leankg/leankg.db with LEANKG_STORE_LAYOUT=project); sets the project directory optional (FR-P2)")
 	stdio := fs.Bool("stdio", false, "serve MCP over stdio")
 	httpAddr := fs.String("http", "", "MCP streamable HTTP address (e.g. 127.0.0.1:9699; a non-loopback address needs an auth token)")
 	restAddr := fs.String("rest", "", "REST API address (e.g. 127.0.0.1:8080; a non-loopback address needs an auth token)")
@@ -875,7 +875,7 @@ const defaultHTTPAddr = "127.0.0.1:9699"
 // creating anything.
 func maintenanceStoreExists(ctx context.Context, dir, engine string) bool {
 	if engine == store.EngineSQLite {
-		_, err := os.Stat(filepath.Join(dir, ".leankg", "leankg.db"))
+		_, err := os.Stat(store.SQLitePath(dir))
 		return err == nil
 	}
 	probe, err := openStoreWith(ctx, dir, engine, "", store.RO)
@@ -1003,17 +1003,16 @@ func cmdDoctor(ctx context.Context, args []string) error {
 	// project_path anchor: doctor must inspect the store the server serves
 	// (Rust main.rs find_project_root + MCPServer::resolve_project_root).
 	dir = projectcfg.FindProjectRoot(dir)
-	// The CONFIGURED store wins: standalone mode (FR-P2) has no
-	// <project>/.leankg at all, and the doctor's job is to report on the
-	// store the engine actually uses. Reading the project-scoped path
-	// instead made the diagnosis say "not indexed" about a project that
-	// WAS indexed — into the store the env named.
-	dbPath := store.StandaloneDBPath(dir)
-	if dbPath == "" {
-		dbDir := projectcfg.ResolveProjectRoot(filepath.Join(dir, ".leankg"))
-		dbPath = filepath.Join(dbDir, "leankg.db")
+	// The store the engine actually opens: a standalone override wins; else
+	// apply the leankg.yaml project anchor and resolve the shared store (or
+	// the per-project file with LEANKG_STORE_LAYOUT=project) for that anchored
+	// project directory.
+	storeDir := dir
+	if projectcfg.StandaloneDBPath(dir) == "" {
+		storeDir = filepath.Dir(projectcfg.ResolveProjectRoot(filepath.Join(dir, ".leankg")))
 	}
-	st, err := openStore(ctx, dir, dbPath, store.RO)
+	dbPath := store.SQLitePath(storeDir)
+	st, err := openStore(ctx, storeDir, dbPath, store.RO)
 	if err != nil {
 		// A missing store is not a storage-layer event to the reader: it means
 		// the project has not been indexed. Naming the syscall ("read-only open

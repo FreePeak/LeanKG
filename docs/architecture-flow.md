@@ -39,20 +39,19 @@
                                        ▼                               │
                               ┌─────────────────┐                      │
                               │  SQLite (WAL)    │                      │
-                              │  .leankg/leankg.db│                     │
-                              │  211 MB          │                      │
+                              │ ~/.leankg/leankg.db│                     │
+                              │ shared, per-project│                     │
                               └─────────────────┘                      │
                                                                        │
   ┌─────────────────────────────────────────────────────────────────────┘
   │
   ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│ 42 Project Stores (lazy-opened on first query)                       │
+│ One shared SQLite store, 42 project partitions (lazy-opened)         │
 │                                                                       │
-│  ~/work/other-root/leankg/.leankg/leankg.db       ← default    │
-│  ~/work/other-root/agent-platform/.leankg/leankg.db            │
-│  ~/work/other-root/qa-agent/.leankg/leankg.db                  │
-│  ... (42 total)                                                     │
+│  ~/.leankg/leankg.db                                     ← default    │
+│  rows scoped by project_id (one key per canonical project dir)       │
+│  ... (42 projects, one file)                                        │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -221,7 +220,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                    .leankg/leankg.db (SQLite WAL)                │
+│              ~/.leankg/leankg.db (SQLite WAL, shared)            │
 ├─────────────────────────────────────────────────────────────────┤
 │                                                                  │
 │  ┌──────────────────────┐     ┌──────────────────────┐          │

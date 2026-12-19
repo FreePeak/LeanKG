@@ -44,7 +44,7 @@ Admin.
 | Fail-closed selection | On a multi-project server the `project` argument is required; the server refuses to guess |
 | Lazy stores | A project's store opens on first use, not at boot |
 | Shared database | PostgreSQL with pgvector, schema per project, per-model HNSW index |
-| Per-repository SQLite | `.leankg/leankg.db` with WAL; no server process |
+| Shared SQLite (default) | `$LEANKG_HOME/leankg.db` with WAL, partitioned by `project_id`; no server process. `LEANKG_STORE_LAYOUT=project` restores per-repository `.leankg/leankg.db` |
 
 ## Operations
 

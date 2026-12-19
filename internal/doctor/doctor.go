@@ -224,7 +224,7 @@ type dbProbes struct {
 }
 
 // openProbes opens the production probe handle for a project directory:
-// engine "" or "sqlite" opens the project's leankg.db read-only
+// engine "" or "sqlite" opens the resolved SQLite store read-only
 // (query_only ON; WAL readers never block a live writer); "postgres"
 // connects to LEANKG_PG_URL's schema-per-project schema.
 func openProbes(ctx context.Context, projectDir, engine, pgURL string) (Probes, error) {
@@ -239,13 +239,9 @@ func openProbes(ctx context.Context, projectDir, engine, pgURL string) (Probes, 
 }
 
 func sqliteProbes(projectDir string) (*dbProbes, error) {
-	// The configured store wins: standalone mode (FR-P2) has no
-	// <project>/.leankg at all, and the doctor's job is to report on the
-	// store the engine actually uses — not the one the default would build.
-	dbPath := store.StandaloneDBPath(projectDir)
-	if dbPath == "" {
-		dbPath = filepath.Join(projectDir, ".leankg", "leankg.db")
-	}
+	// The same resolver OpenBackend uses: a standalone override wins, else
+	// the shared store (or the per-project file with LEANKG_STORE_LAYOUT=project).
+	dbPath := store.SQLitePath(projectDir)
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil, fmt.Errorf("doctor: no store at %s (run `leankg index` first): %w", dbPath, err)
 	}
