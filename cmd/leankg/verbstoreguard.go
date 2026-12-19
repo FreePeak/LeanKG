@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
@@ -58,7 +57,8 @@ func storeHint(verb string) string {
 // fleet and the verbs can never disagree about a project.
 //
 // Two resolutions the shared guard does not model are answered here, because
-// they ask about a store that is NOT at <dir>/.leankg/leankg.db:
+// they ask about a store that is NOT named by the default <project>/.leankg/leankg.db
+// (which is the shared $LEANKG_HOME/leankg.db unless LEANKG_STORE_LAYOUT=project):
 //
 //   - A standalone store (FR-P2 — LEANKG_DB_PATH / leankg.yaml
 //     db.standalone_db_path) is the configured FILE, and the shared guard's
@@ -97,7 +97,7 @@ func verbStoreSubject(dir, engine string) string {
 		if p := projectcfg.StandaloneDBPath(dir); p != "" {
 			return p
 		}
-		return filepath.Join(dir, ".leankg", "leankg.db")
+		return store.SQLitePath(dir)
 	}
 	return fmt.Sprintf("%s (postgres schema)", dir)
 }

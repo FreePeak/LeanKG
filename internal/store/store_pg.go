@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -142,15 +141,11 @@ func pgvectorHasIterativeScan(version string) bool {
 // chars of sha256(canonical absolute projectDir) — the same keying scheme as
 // the Rust engine's schema-per-project layout.
 func pgSchemaForDir(projectDir string) (string, error) {
-	abs, err := filepath.Abs(projectDir)
+	id, err := projectIDForDir(projectDir)
 	if err != nil {
 		return "", fmt.Errorf("store: resolve project dir: %w", err)
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = resolved
-	}
-	h := sha256.Sum256([]byte(abs))
-	return "leankg_" + hex.EncodeToString(h[:])[:16], nil
+	return "leankg_" + id, nil
 }
 
 // Close closes the connection pool.

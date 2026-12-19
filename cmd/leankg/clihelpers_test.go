@@ -40,6 +40,19 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Setenv(portfolioreg.DBPathEnv, filepath.Join(regDir, "portfolio.db"))
+	// Hermeticity: the DEFAULT SQLite store is now shared under $LEANKG_HOME.
+	// Point the whole package at a temp home, and keep the legacy
+	// one-file-per-repository layout for the many tests that assert a
+	// project-side store — TestDefaultStoreIsShared exercises the shared
+	// default explicitly with its own child environment.
+	storeHome, serr := os.MkdirTemp("", "leankg-cli-store")
+	if serr != nil {
+		fmt.Fprintf(os.Stderr, "cli test store dir: %v\n", serr)
+		os.Exit(1)
+	}
+	os.Setenv("LEANKG_HOME", storeHome)
+	os.Setenv(store.StoreLayoutEnv, store.StoreLayoutProject)
+	os.Unsetenv(store.StandalonePathEnv)
 	// Hermeticity: the memory exclude list defaults to the developer's real
 	// ~/.config/leankg/memory-exclude. Point it at a path that does not exist
 	// (a missing file excludes nothing); CLI children inherit it too.
@@ -79,6 +92,7 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(buildDir)
 	}
 	_ = os.RemoveAll(regDir)
+	_ = os.RemoveAll(storeHome)
 	os.Exit(code)
 }
 

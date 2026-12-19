@@ -24,7 +24,7 @@ func fixture(t *testing.T, name string) string {
 func setupStore(t *testing.T) (string, store.Backend) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.OpenBackend(context.Background(), store.OpenOptions{DBPath: filepath.Join(dir, ".leankg", "leankg.db"), Mode: store.RW})
+	st, err := store.OpenBackend(context.Background(), store.OpenOptions{ProjectDir: dir, DBPath: filepath.Join(dir, ".leankg", "leankg.db"), Mode: store.RW})
 	if err != nil {
 		t.Fatal(err)
 	}

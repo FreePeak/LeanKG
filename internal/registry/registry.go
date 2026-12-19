@@ -195,10 +195,20 @@ func Status(ctx context.Context, name string) (RepoStatus, error) {
 		LastIndexed:  entry.LastIndexed,
 		ElementCount: entry.ElementCount,
 	}
-	// Rust gated the live read on the .leankg directory existing; a repo that
-	// exists but cannot be opened reports nothing beyond bookkeeping, exactly
-	// like the Rust `if let Ok(db) = init_db(...)`.
-	if info, statErr := os.Stat(filepath.Join(entry.Path, ".leankg")); statErr == nil && info.IsDir() {
+	// The live read is gated on the store being there. SQLite resolves the
+	// actual store path (the shared default no longer lives under .leankg);
+	// PostgreSQL keeps the .leankg directory gate, as before. A repo whose
+	// store exists but cannot be opened reports bookkeeping only, exactly like
+	// the Rust `if let Ok(db) = init_db(...)`.
+	present := false
+	if os.Getenv("LEANKG_DB_ENGINE") == store.EnginePostgres {
+		if info, statErr := os.Stat(filepath.Join(entry.Path, ".leankg")); statErr == nil && info.IsDir() {
+			present = true
+		}
+	} else if _, statErr := os.Stat(store.SQLitePath(entry.Path)); statErr == nil {
+		present = true
+	}
+	if present {
 		st.Indexed = true
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

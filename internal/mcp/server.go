@@ -510,10 +510,11 @@ func (s *Server) registerTools() {
 			"(action=memory, command=create|str_replace|insert|delete|rename|add|replace|remove; create overwrites an existing file). " +
 			"Legacy tool name 'set' is superseded by this tool. " +
 			"Use action=dir with path=\".\" to import the current directory as a scoped index target (FR-P2). " +
-			"The store is <project>/.leankg/leankg.db unless LEANKG_DB_PATH or leankg.yaml db.standalone_db_path " +
-			"names another file — in that case EVERY verb (import, query, status, doctor, leankg-embed) reads THAT " +
-			"store and no store appears under the project, so the path you import does not decide where the data lives; " +
-			"status reports it in the store field. " +
+			"The store is the shared $LEANKG_HOME/leankg.db (else ~/.leankg/leankg.db), holding every project's rows " +
+			"under its own project id, unless LEANKG_DB_PATH or leankg.yaml db.standalone_db_path names a file or " +
+			"LEANKG_STORE_LAYOUT=project keeps the old <project>/.leankg/leankg.db — in every case EVERY verb " +
+			"(import, query, status, doctor, leankg-embed) reads THAT store, so the path you import does not decide " +
+			"where the data lives; status reports it in the store field. " +
 			"Import only for first-time indexing or deliberate updates; indexing does not create vectors. " +
 			"action=memory command=delete_document removes one bank row by document_id (the REST mount had this delete; the MCP surface did not). " + toolGuidance,
 		InputSchema: s.schema(`{

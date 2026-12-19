@@ -161,16 +161,16 @@ func (s *Store) IncidentUpsert(ctx context.Context, inc Incident) error {
 	if env == "" {
 		env = "local"
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO incidents (`+incidentCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET
+	_, err := s.db.ExecContext(ctx, `INSERT INTO incidents (project_id, `+incidentCols+`)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(project_id, id) DO UPDATE SET
 			env=excluded.env, title=excluded.title, severity=excluded.severity,
 			occurred_at=excluded.occurred_at, resolved_at=excluded.resolved_at,
 			root_cause=excluded.root_cause, resolution=excluded.resolution,
 			affected_services=excluded.affected_services, trigger_pattern=excluded.trigger_pattern,
 			prevention=excluded.prevention, tags=excluded.tags, author=excluded.author,
 			linked_ticket=excluded.linked_ticket`,
-		inc.ID, env, inc.Title, inc.Severity, inc.OccurredAt, nullInt64(inc.ResolvedAt),
+		s.project, inc.ID, env, inc.Title, inc.Severity, inc.OccurredAt, nullInt64(inc.ResolvedAt),
 		inc.RootCause, inc.Resolution, encodeStringList(inc.AffectedServices),
 		nullString(inc.TriggerPattern), nullString(inc.Prevention), encodeStringList(inc.Tags),
 		inc.Author, nullString(inc.LinkedTicket))
@@ -182,7 +182,7 @@ func (s *Store) IncidentUpsert(ctx context.Context, inc Incident) error {
 
 // IncidentByID resolves one incident by id.
 func (s *Store) IncidentByID(ctx context.Context, id string) (Incident, bool, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+incidentCols+` FROM incidents WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+incidentCols+` FROM incidents WHERE project_id = ? AND id = ?`, s.project, id)
 	var r incidentScan
 	if err := row.Scan(r.dest()...); err != nil {
 		if isNoRows(err) {
@@ -196,7 +196,7 @@ func (s *Store) IncidentByID(ctx context.Context, id string) (Incident, bool, er
 // IncidentDelete removes an incident; an absent id is a no-op (Rust
 // delete_incident's :delete semantics).
 func (s *Store) IncidentDelete(ctx context.Context, id string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM incidents WHERE id = ?`, id); err != nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM incidents WHERE project_id = ? AND id = ?`, s.project, id); err != nil {
 		return fmt.Errorf("store: incident delete %s: %w", id, err)
 	}
 	return nil
@@ -208,7 +208,7 @@ func (s *Store) IncidentDelete(ctx context.Context, id string) error {
 // sorted by occurred_at descending. Sorting satisfies both callers.
 func (s *Store) IncidentsQuery(ctx context.Context, q IncidentQuery) ([]Incident, error) {
 	b := &whereBuilder{ph: func(int) string { return "?" }}
-	where := incidentWhere(q, b)
+	where := "project_id = " + b.bind(s.project) + " AND (" + incidentWhere(q, b) + ")"
 	sqlText := `SELECT ` + incidentCols + ` FROM incidents WHERE ` + where + ` ORDER BY occurred_at DESC, id ASC` + limitSQL(q.Limit, b)
 	rows, err := s.db.QueryContext(ctx, sqlText, b.args...)
 	if err != nil {
@@ -239,15 +239,15 @@ func (s *Store) KnowledgeEntryUpsert(ctx context.Context, e KnowledgeEntry) erro
 	if kt == "" {
 		kt = "general"
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO knowledge_entries (`+knowledgeCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET
+	_, err := s.db.ExecContext(ctx, `INSERT INTO knowledge_entries (project_id, `+knowledgeCols+`)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(project_id, id) DO UPDATE SET
 			knowledge_type=excluded.knowledge_type, title=excluded.title, content=excluded.content,
 			element_qualified=excluded.element_qualified, user_story_id=excluded.user_story_id,
 			feature_id=excluded.feature_id, tags=excluded.tags, environment=excluded.environment,
 			branch=excluded.branch, author=excluded.author, created_at=excluded.created_at,
 			updated_at=excluded.updated_at`,
-		e.ID, kt, e.Title, e.Content, nullString(e.ElementQualified), nullString(e.UserStoryID),
+		s.project, e.ID, kt, e.Title, e.Content, nullString(e.ElementQualified), nullString(e.UserStoryID),
 		nullString(e.FeatureID), e.Tags, env, nullString(e.Branch), e.Author, e.CreatedAt, e.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("store: knowledge entry upsert %s: %w", e.ID, err)
@@ -257,7 +257,7 @@ func (s *Store) KnowledgeEntryUpsert(ctx context.Context, e KnowledgeEntry) erro
 
 // KnowledgeEntryByID resolves one knowledge entry by id.
 func (s *Store) KnowledgeEntryByID(ctx context.Context, id string) (KnowledgeEntry, bool, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT `+knowledgeCols+` FROM knowledge_entries WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+knowledgeCols+` FROM knowledge_entries WHERE project_id = ? AND id = ?`, s.project, id)
 	var r knowledgeScan
 	if err := row.Scan(r.dest()...); err != nil {
 		if isNoRows(err) {
@@ -270,7 +270,7 @@ func (s *Store) KnowledgeEntryByID(ctx context.Context, id string) (KnowledgeEnt
 
 // KnowledgeEntryDelete removes a knowledge entry; an absent id is a no-op.
 func (s *Store) KnowledgeEntryDelete(ctx context.Context, id string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM knowledge_entries WHERE id = ?`, id); err != nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM knowledge_entries WHERE project_id = ? AND id = ?`, s.project, id); err != nil {
 		return fmt.Errorf("store: knowledge entry delete %s: %w", id, err)
 	}
 	return nil
@@ -279,19 +279,19 @@ func (s *Store) KnowledgeEntryDelete(ctx context.Context, id string) error {
 // KnowledgeEntriesByElement lists the entries anchored to one element.
 func (s *Store) KnowledgeEntriesByElement(ctx context.Context, qualifiedName string) ([]KnowledgeEntry, error) {
 	return s.knowledgeRows(ctx, `SELECT `+knowledgeCols+` FROM knowledge_entries
-		WHERE element_qualified = ? ORDER BY updated_at DESC, id ASC`, qualifiedName)
+		WHERE project_id = ? AND element_qualified = ? ORDER BY updated_at DESC, id ASC`, s.project, qualifiedName)
 }
 
 // KnowledgeEntriesByFeature lists the entries anchored to one feature.
 func (s *Store) KnowledgeEntriesByFeature(ctx context.Context, featureID string) ([]KnowledgeEntry, error) {
 	return s.knowledgeRows(ctx, `SELECT `+knowledgeCols+` FROM knowledge_entries
-		WHERE feature_id = ? ORDER BY updated_at DESC, id ASC`, featureID)
+		WHERE project_id = ? AND feature_id = ? ORDER BY updated_at DESC, id ASC`, s.project, featureID)
 }
 
 // KnowledgeEntriesByEnvironment lists the newest entries in one environment.
 func (s *Store) KnowledgeEntriesByEnvironment(ctx context.Context, environment string, limit int) ([]KnowledgeEntry, error) {
 	b := &whereBuilder{ph: func(int) string { return "?" }}
-	where := "environment = " + b.bind(environment)
+	where := "project_id = " + b.bind(s.project) + " AND environment = " + b.bind(environment)
 	return s.knowledgeRows(ctx, `SELECT `+knowledgeCols+` FROM knowledge_entries WHERE `+where+
 		` ORDER BY updated_at DESC, id ASC`+limitSQL(limit, b), b.args...)
 }
@@ -331,19 +331,18 @@ func (s *Store) knowledgeRanked(ctx context.Context, query, knowledgeType, envir
 		return nil, nil
 	}
 	b := &whereBuilder{ph: func(int) string { return "?" }}
-	conds := kindEnvConds(knowledgeType, environment, b)
-	where := "1 = 1"
-	if len(conds) > 0 {
-		where = strings.Join(conds, " AND ")
+	where := "project_id = " + b.bind(s.project)
+	if conds := kindEnvConds(knowledgeType, environment, b); len(conds) > 0 {
+		where += " AND " + strings.Join(conds, " AND ")
 	}
 	clause := limitSQL(limit, b)
 	// The FTS5 query binds first: it is the only placeholder in the CTE.
 	args := append([]any{strings.Join(terms, " ")}, b.args...)
 	return s.knowledgeRows(ctx, `WITH hits AS (
-		SELECT entry_id AS hid, bm25(knowledge_fts) AS score
+		SELECT rowid AS hrid, bm25(knowledge_fts) AS score
 		FROM knowledge_fts WHERE knowledge_fts MATCH ?)
 		SELECT `+knowledgeCols+` FROM knowledge_entries
-		JOIN hits ON hits.hid = knowledge_entries.id
+		JOIN hits ON hits.hrid = knowledge_entries.rowid
 		WHERE `+where+` ORDER BY hits.score, updated_at DESC, id ASC`+clause, args...)
 }
 
@@ -357,7 +356,7 @@ func (s *Store) knowledgeRanked(ctx context.Context, query, knowledgeType, envir
 // SQLite scalar-function hook for a Unicode fold, so this is documented, not fixed.
 func (s *Store) knowledgeSubstringSearch(ctx context.Context, query, knowledgeType, environment string, limit int) ([]KnowledgeEntry, error) {
 	b := &whereBuilder{ph: func(int) string { return "?" }}
-	where := searchWhere(query, knowledgeType, environment, b)
+	where := "project_id = " + b.bind(s.project) + " AND (" + searchWhere(query, knowledgeType, environment, b) + ")"
 	clause := limitSQL(limit, b)
 	return s.knowledgeRows(ctx, `SELECT `+knowledgeCols+` FROM knowledge_entries WHERE `+where+
 		` ORDER BY updated_at DESC, id ASC`+clause, b.args...)
@@ -391,15 +390,15 @@ func (s *Store) ServiceMetadataUpsert(ctx context.Context, m ServiceMetadata) er
 	if env == "" {
 		env = "local"
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO service_metadata (`+serviceMetaCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(service_name, env) DO UPDATE SET
+	_, err := s.db.ExecContext(ctx, `INSERT INTO service_metadata (project_id, `+serviceMetaCols+`)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(project_id, service_name, env) DO UPDATE SET
 			team=excluded.team, on_call=excluded.on_call, repo_url=excluded.repo_url,
 			language=excluded.language, health_endpoint=excluded.health_endpoint,
 			slo_p99_ms=excluded.slo_p99_ms, incident_count=excluded.incident_count,
 			last_incident=excluded.last_incident, tags=excluded.tags, version=excluded.version,
 			deploy_envs=excluded.deploy_envs, created_at=excluded.created_at, updated_at=excluded.updated_at`,
-		m.ServiceName, env, nullString(m.Team), nullString(m.OnCall), nullString(m.RepoURL),
+		s.project, m.ServiceName, env, nullString(m.Team), nullString(m.OnCall), nullString(m.RepoURL),
 		nullString(m.Language), nullString(m.HealthEndpoint), nullInt64(m.SLOP99Ms),
 		m.IncidentCount, nullInt64(m.LastIncident), m.Tags, nullString(m.Version), m.DeployEnvs,
 		m.CreatedAt, m.UpdatedAt)
@@ -412,7 +411,7 @@ func (s *Store) ServiceMetadataUpsert(ctx context.Context, m ServiceMetadata) er
 // ServiceMetadataGet resolves one (service, env) profile.
 func (s *Store) ServiceMetadataGet(ctx context.Context, service, env string) (ServiceMetadata, bool, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+serviceMetaCols+` FROM service_metadata
-		WHERE service_name = ? AND env = ?`, service, env)
+		WHERE project_id = ? AND service_name = ? AND env = ?`, s.project, service, env)
 	var r serviceMetaScan
 	if err := row.Scan(r.dest()...); err != nil {
 		if isNoRows(err) {
@@ -446,12 +445,12 @@ func (s *Store) EnvSnapshotsPut(ctx context.Context, snaps []EnvSnapshot) error 
 			}
 			meta = string(b)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO env_snapshots (`+envSnapshotCols+`)
-			VALUES (?,?,?,?,?,?,?)
-			ON CONFLICT(env, qualified_name) DO UPDATE SET
+		if _, err := tx.ExecContext(ctx, `INSERT INTO env_snapshots (project_id, `+envSnapshotCols+`)
+			VALUES (?,?,?,?,?,?,?,?)
+			ON CONFLICT(project_id, env, qualified_name) DO UPDATE SET
 				element_type=excluded.element_type, name=excluded.name, file_path=excluded.file_path,
 				metadata=excluded.metadata, captured_at=excluded.captured_at`,
-			snap.Env, snap.QualifiedName, snap.ElementType, snap.Name, snap.FilePath, meta,
+			s.project, snap.Env, snap.QualifiedName, snap.ElementType, snap.Name, snap.FilePath, meta,
 			snap.CapturedAt); err != nil {
 			return fmt.Errorf("store: env snapshot upsert %s/%s: %w", snap.Env, snap.QualifiedName, err)
 		}
@@ -462,7 +461,7 @@ func (s *Store) EnvSnapshotsPut(ctx context.Context, snaps []EnvSnapshot) error 
 // EnvSnapshotGet resolves one environment-scoped element snapshot.
 func (s *Store) EnvSnapshotGet(ctx context.Context, env, qualifiedName string) (EnvSnapshot, bool, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT `+envSnapshotCols+` FROM env_snapshots
-		WHERE env = ? AND qualified_name = ?`, env, qualifiedName)
+		WHERE project_id = ? AND env = ? AND qualified_name = ?`, s.project, env, qualifiedName)
 	var snap EnvSnapshot
 	var meta string
 	if err := row.Scan(&snap.Env, &snap.QualifiedName, &snap.ElementType, &snap.Name, &snap.FilePath,
@@ -481,7 +480,7 @@ func (s *Store) EnvSnapshotGet(ctx context.Context, env, qualifiedName string) (
 // regex_matches(lowercase(endpoint), ".*needle.*") report).
 func (s *Store) EnvSnapshotConflictsWith(ctx context.Context, needle string, limit int) ([]Relationship, error) {
 	b := &whereBuilder{ph: func(int) string { return "?" }}
-	where := "rel_type = 'conflicts_with' AND (LOWER(source_qualified) LIKE " + b.bind(likeContains(needle)) +
+	where := "project_id = " + b.bind(s.project) + " AND rel_type = 'conflicts_with' AND (LOWER(source_qualified) LIKE " + b.bind(likeContains(needle)) +
 		" ESCAPE '\\' OR LOWER(target_qualified) LIKE " + b.bind(likeContains(needle)) + " ESCAPE '\\')"
 	rows, err := s.db.QueryContext(ctx, `SELECT source_qualified, target_qualified, rel_type, confidence, metadata `+
 		`FROM relationships WHERE `+where+` ORDER BY source_qualified, target_qualified`+limitSQL(limit, b), b.args...)
@@ -497,7 +496,7 @@ func (s *Store) EnvSnapshotConflictsWith(ctx context.Context, needle string, lim
 // qualified name with the environments ascending. limit <= 0 returns all.
 func (s *Store) EnvSnapshotEnvVariants(ctx context.Context, needle string, limit int) ([]EnvVariant, error) {
 	b := &whereBuilder{ph: func(int) string { return "?" }}
-	where := "LOWER(qualified_name) LIKE " + b.bind(likeContains(needle)) + " ESCAPE '\\'"
+	where := "project_id = " + b.bind(s.project) + " AND LOWER(qualified_name) LIKE " + b.bind(likeContains(needle)) + " ESCAPE '\\'"
 	rows, err := s.db.QueryContext(ctx, `SELECT qualified_name, env FROM env_snapshots WHERE `+where+
 		` ORDER BY qualified_name ASC, env ASC`, b.args...)
 	if err != nil {
@@ -519,7 +518,7 @@ func (s *Store) EnvSnapshotEnvVariants(ctx context.Context, needle string, limit
 // order; ordering here is deterministic).
 func (s *Store) ServiceMetadataAll(ctx context.Context, env string) ([]ServiceMetadata, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+serviceMetaCols+` FROM service_metadata
-		WHERE env = ? ORDER BY service_name ASC`, env)
+		WHERE project_id = ? AND env = ? ORDER BY service_name ASC`, s.project, env)
 	if err != nil {
 		return nil, fmt.Errorf("store: service metadata list: %w", err)
 	}

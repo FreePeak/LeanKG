@@ -43,8 +43,13 @@ func cmdStatus(ctx context.Context, args []string) error {
 		// An uninitialized project is legitimately "cold" (exit 0); a store
 		// that EXISTS but cannot be opened is an operational failure and
 		// must exit nonzero (the silent-failure class that manufactured the
-		// old fake numbers).
-		if _, statErr := os.Lstat(dbDir); os.IsNotExist(statErr) {
+		// old fake numbers). The probe is the store the open resolved, not
+		// <dir>/.leankg: the default store is shared and lives elsewhere.
+		_, statErr := os.Stat(store.SQLitePath(storeDir))
+		if envOr("LEANKG_DB_ENGINE", store.EngineSQLite) != store.EngineSQLite {
+			_, statErr = os.Lstat(dbDir)
+		}
+		if os.IsNotExist(statErr) {
 			fmt.Printf("{\"elements\":0,\"freshness\":\"cold\",\"note\":\"%s\"}\n", err.Error())
 			return cliexit.Code(0)
 		}

@@ -7,7 +7,7 @@ embedding pipeline. Full usage text is available from `leankg help` or
 ## Core workflow
 
 ```bash
-leankg index .                          # index + incremental embed -> .leankg/leankg.db
+leankg index .                          # index + incremental embed -> ~/.leankg/leankg.db
 leankg index . --no-embed               # index only
 leankg index <dir> --hook               # session-start mode with a time budget
 leankg writer --project <dir>           # index once, then re-index on each new commit

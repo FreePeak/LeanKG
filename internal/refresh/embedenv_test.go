@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/embed/embedtest"
+	"github.com/FreePeak/LeanKG/internal/storetest"
 )
 
 // TestMain starts the package from an UNCONFIGURED embed environment: the
@@ -13,6 +14,7 @@ import (
 // tests assert. A test that needs a value states it (see isolateEnv).
 func TestMain(m *testing.M) {
 	embedtest.UnsetProcess()
+	storetest.PinProjectLayout()
 	os.Exit(m.Run())
 }
 

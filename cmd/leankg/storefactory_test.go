@@ -73,7 +73,20 @@ func TestStoreOpensGoThroughTheFactory(t *testing.T) {
 // engine is pinned to sqlite: a developer's LEANKG_DB_ENGINE must not turn a
 // file fixture into a PostgreSQL one.
 func openFixtureStore(dbPath string, mode store.Mode) (store.Backend, error) {
-	return openStoreWith(context.Background(), filepath.Dir(dbPath), store.EngineSQLite, dbPath, mode)
+	return openStoreWith(context.Background(), fixtureProjectDir(dbPath), store.EngineSQLite, dbPath, mode)
+}
+
+// fixtureProjectDir is the project directory a fixture store belongs to: the
+// directory above .leankg for the legacy layout, else the store file's own
+// directory. The same project key the CLI derives from its --project/cwd must
+// come out here, or a seeded row lands under a different tenant and reads back
+// empty.
+func fixtureProjectDir(dbPath string) string {
+	dir := filepath.Dir(dbPath)
+	if filepath.Base(dir) == ".leankg" {
+		return filepath.Dir(dir)
+	}
+	return dir
 }
 
 // resolvedPath compares store locations through symlinks: t.TempDir sits under

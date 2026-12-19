@@ -158,17 +158,17 @@ func noProvider(context.Context) (embed.Provider, func(), error) {
 // start resolves the provider and the release that stops it: embed.Start for a
 // manual run, embed.AttachHook for the SessionStart hook.
 //
-// The lock belongs NEXT TO THE STORE, not next to the project: a standalone
-// store (FR-P2) has no <project>/.leankg at all, and the lock must not create
-// one — that is what made the embed stage die with "open
-// .../.leankg/embed.lock: no such file or directory" the moment the store
-// moved out of the project.
+// The lock belongs NEXT TO THE STORE, not next to the project: the default
+// store is shared ($LEANKG_HOME/leankg.db) and a standalone store (FR-P2) has
+// no <project>/.leankg at all, so the lock must not create one there — that is
+// what made the embed stage die with "open .../.leankg/embed.lock: no such
+// file or directory" the moment the store moved out of the project.
 //
 // A run that cannot happen is a skip, not an error: an unavailable provider or a
 // lock another embed run holds comes back as a non-empty skip reason with a zero
 // report. The error is set only when embed.Run itself fails.
 func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func(context.Context) (embed.Provider, func(), error), mode string) (embed.Report, string, error) {
-	lockDir := filepath.Dir(store.StandaloneDBPath(storeDir))
+	lockDir := filepath.Dir(store.SQLitePath(storeDir))
 	if lockDir == "" || lockDir == "." {
 		lockDir = filepath.Join(storeDir, ".leankg")
 	}

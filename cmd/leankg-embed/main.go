@@ -169,12 +169,13 @@ func bindPositional(verb string, fs *flag.FlagSet, args []string, project *strin
 // cwd): concurrent invocations against one project serialize; abandoned
 // locks release with the process.
 //
-// The lock is keyed on the STORE, not on <project>/.leankg: a standalone store
-// (FR-P2) has no .leankg dir, and the lock must not create one — that is what
-// made `leankg-embed run` fail with "open .../.leankg/embed.lock: no such
-// file or directory" the moment the store moved out of the project.
+// The lock is keyed on the STORE, not on <project>/.leankg: the default store
+// is shared ($LEANKG_HOME/leankg.db) and a standalone store (FR-P2) has no
+// .leankg dir, so the lock must not create one there — that is what made
+// `leankg-embed run` fail with "open .../.leankg/embed.lock: no such file or
+// directory" the moment the store moved out of the project.
 func lock(dir string) (func(), error) {
-	lockDir := filepath.Dir(store.StandaloneDBPath(dir))
+	lockDir := filepath.Dir(store.SQLitePath(dir))
 	if lockDir == "" || lockDir == "." {
 		lockDir = filepath.Join(dir, ".leankg")
 	}
