@@ -91,6 +91,7 @@ leankg install --target <client>
 | `opencode` | OpenCode |
 | `omp` | Oh My Pi |
 | `xdev` | xdev (YAML config) |
+| `antigravity` | Antigravity |
 
 The writer merges one `leankg` server entry into the client's config file
 without disturbing sibling keys. The stdio entry is `serve --stdio --memory`,

@@ -29,7 +29,7 @@ var tokenEnvCases = []tokenEnvCase{
 
 // tokenEnvRefused lists the clients with no verified env-reference header
 // syntax; --token-env must be refused for them.
-var tokenEnvRefused = []string{ClientGemini, ClientOmp, ClientXdev}
+var tokenEnvRefused = []string{ClientGemini, ClientOmp, ClientXdev, ClientAntigravity}
 
 func tokenEnvConfig(url string) Config {
 	return Config{Mode: "http", URL: url, TokenEnv: "LEANKG_TOKEN"}
