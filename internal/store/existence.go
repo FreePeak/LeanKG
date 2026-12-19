@@ -5,19 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // SQLitePath resolves the SQLite store path for a project directory — the
 // SAME resolution OpenBackend uses (the standalone override first, then the
-// project's own .leankg/leankg.db). A caller that wants to talk about a
-// project's store asks here, so the path it names is the path that is
-// actually opened.
+// shared store or, with LEANKG_STORE_LAYOUT=project, the project's own
+// .leankg/leankg.db). A caller that wants to talk about a project's store
+// asks here, so the path it names is the path that is actually opened.
 func SQLitePath(projectDir string) string {
 	if p := StandaloneDBPath(projectDir); p != "" {
 		return p
 	}
-	return filepath.Join(projectDir, ".leankg", "leankg.db")
+	return DefaultStorePath(projectDir)
 }
 
 // Exists reports whether the project's store is ALREADY THERE.

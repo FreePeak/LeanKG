@@ -26,7 +26,7 @@ func newStoreWithRoot(t *testing.T, dir, root string) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenBackend(context.Background(), store.OpenOptions{DBPath: dbPath, Mode: store.RW})
+	st, err := store.OpenBackend(context.Background(), store.OpenOptions{ProjectDir: dir, DBPath: dbPath, Mode: store.RW})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestSweepRootCheckIgnoresHealthyStores(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenBackend(context.Background(), store.OpenOptions{DBPath: dbPath, Mode: store.RW})
+	st, err := store.OpenBackend(context.Background(), store.OpenOptions{ProjectDir: noRoot, DBPath: dbPath, Mode: store.RW})
 	if err != nil {
 		t.Fatal(err)
 	}

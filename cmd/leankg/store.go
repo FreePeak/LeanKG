@@ -11,8 +11,8 @@ import (
 // openStore opens the store for one project directory, resolving the
 // standalone path (FR-P2): an explicit dbPath wins, else the configured
 // standalone path (LEANKG_DB_PATH or leankg.yaml db.standalone_db_path), else
-// the project-scoped <project>/.leankg/leankg.db. The engine is
-// LEANKG_DB_ENGINE.
+// the shared store (or <project>/.leankg/leankg.db with
+// LEANKG_STORE_LAYOUT=project). The engine is LEANKG_DB_ENGINE.
 func openStore(ctx context.Context, dir, dbPath string, mode store.Mode) (store.Backend, error) {
 	return openStoreWith(ctx, dir, "", dbPath, mode)
 }

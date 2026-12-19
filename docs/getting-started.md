@@ -60,7 +60,7 @@ cd your-project
 leankg index .
 ```
 
-This creates `.leankg/leankg.db` (SQLite, WAL) and writes the code graph:
+This writes the shared `~/.leankg/leankg.db` (SQLite, WAL; `$LEANKG_HOME` overrides the directory) and writes the code graph for this project:
 files, symbols, imports, calls and references. In a git repository root with
 commits, the indexer reads the HEAD commit's objects, so uncommitted and
 ignored files are not indexed.

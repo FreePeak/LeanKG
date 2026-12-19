@@ -194,8 +194,9 @@ func Open(ctx context.Context, o Options, mode store.Mode) (Registry, error) {
 }
 
 // ChildOpenOptions are the store.OpenOptions that open one registered
-// project's store READ-ONLY: the sqlite child resolves to
-// <dir>/.leankg/leankg.db, the Postgres child to that project's own schema on
+// project's store READ-ONLY: the sqlite child resolves to the shared store (or
+// <dir>/.leankg/leankg.db with LEANKG_STORE_LAYOUT=project), the Postgres
+// child to that project's own schema on
 // the shared server, search_path pinned by store.OpenBackend exactly as it is
 // for the project's own readers — so a fleet query reads the same rows the
 // project reads, and no cross-schema UNION is built out of concatenated names.
@@ -416,7 +417,7 @@ func ManifestOf(o Options, projects []store.ProjectRecord, hot *HotSet) []Manife
 func storePresent(engine, dir string) bool {
 	target := filepath.Join(dir, ".leankg")
 	if engine != store.EnginePostgres {
-		target = filepath.Join(target, "leankg.db")
+		target = store.SQLitePath(dir)
 	}
 	return pathPresent(target)
 }

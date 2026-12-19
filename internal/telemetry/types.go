@@ -12,9 +12,10 @@ package telemetry
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
 
 // Level is how much a server records. The zero value is Off.
@@ -75,16 +76,7 @@ const (
 
 // Home is the per-user LeanKG directory: $LEANKG_HOME, else $HOME/.leankg.
 // The dashboard reads only the telemetry DB under its own Home (isolation).
-func Home() string {
-	if h := os.Getenv("LEANKG_HOME"); h != "" {
-		return h
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ".leankg"
-	}
-	return filepath.Join(home, ".leankg")
-}
+func Home() string { return leankghome.Dir() }
 
 // ConfigPath is the telemetry config file under home.
 func ConfigPath(home string) string { return filepath.Join(home, "telemetry.yaml") }

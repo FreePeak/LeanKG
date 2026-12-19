@@ -59,7 +59,7 @@ type AuditEntry struct {
 
 // Elements enumerates every indexed element (ordered by qualified_name).
 func (s *Store) Elements(ctx context.Context) ([]Element, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+` FROM code_elements ce ORDER BY ce.qualified_name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+` FROM code_elements ce WHERE ce.project_id = ? ORDER BY ce.qualified_name`, s.project)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func (s *Store) Elements(ctx context.Context) ([]Element, error) {
 // ElementsInFile returns the elements of one file, ordered by line_start.
 func (s *Store) ElementsInFile(ctx context.Context, path string) ([]Element, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+` FROM code_elements ce
-		WHERE ce.file_path = ? ORDER BY ce.line_start, ce.qualified_name`, path)
+		WHERE ce.project_id = ? AND ce.file_path = ? ORDER BY ce.line_start, ce.qualified_name`, s.project, path)
 	if err != nil {
 		return nil, err
 	}
@@ -88,8 +88,8 @@ func (s *Store) VectorCoverage(ctx context.Context, modelID string) (covered, or
 			COALESCE(SUM(CASE WHEN ce.qualified_name IS NOT NULL THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN ce.qualified_name IS NULL     THEN 1 ELSE 0 END), 0)
 		FROM embedding_vectors v
-		LEFT JOIN code_elements ce ON ce.qualified_name = v.qualified_name
-		WHERE v.model_id = ?`, modelID).Scan(&covered, &orphans)
+		LEFT JOIN code_elements ce ON ce.qualified_name = v.qualified_name AND ce.project_id = v.project_id
+		WHERE v.project_id = ? AND v.model_id = ?`, s.project, modelID).Scan(&covered, &orphans)
 	return covered, orphans, err
 }
 
@@ -99,9 +99,9 @@ func (s *Store) VectorCoverage(ctx context.Context, modelID string) (covered, or
 //   - PGURL is the PostgreSQL DSN; the postgres engine requires it.
 //   - DBPath is the caller's explicit SQLite store file (serve's --db flag).
 //     When it is empty the LEANKG_DB_PATH / leankg.yaml db.standalone_db_path
-//     override is resolved here, so the configured store is what every caller
-//     gets, and an empty path never lands on <project>/.leankg/leankg.db while
-//     `serve` reads the configured file.
+//     override is resolved here, and an empty path resolves to the shared
+//     store (or the per-project file under LEANKG_STORE_LAYOUT=project), so
+//     every caller opens the same store the configured paths name.
 //   - Mode RO never creates the store: a missing SQLite file or PostgreSQL
 //     schema is an error and nothing is written.
 type OpenOptions struct {
@@ -121,10 +121,10 @@ func OpenBackend(ctx context.Context, opts OpenOptions) (Backend, error) {
 		if dbPath == "" {
 			dbPath = StandaloneDBPath(opts.ProjectDir)
 		}
-		if dbPath != "" {
-			return openSQLite(ctx, dbPath, opts.Mode)
+		if dbPath == "" {
+			dbPath = DefaultStorePath(opts.ProjectDir)
 		}
-		return openSQLite(ctx, opts.ProjectDir+"/.leankg/leankg.db", opts.Mode)
+		return openSQLiteProject(ctx, dbPath, opts.Mode, ProjectID(opts.ProjectDir))
 	case EnginePostgres:
 		if opts.PGURL == "" {
 			return nil, fmt.Errorf("store: postgres engine requires LEANKG_PG_URL")

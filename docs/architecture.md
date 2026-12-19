@@ -62,9 +62,13 @@ Indexing modes:
 
 ## Storage
 
-SQLite is the default: one store per repository at `.leankg/leankg.db`, with
-WAL, FTS5 for the keyword rung, and float32-BLOB vectors. There is no database
-server to run.
+SQLite is the default: one shared store at `$LEANKG_HOME/leankg.db` (normally
+`~/.leankg/leankg.db`), with WAL, FTS5 for the keyword rung, and float32-BLOB
+vectors. Every project-owned row carries a `project_id`, so projects share the
+file without seeing each other's data. `LEANKG_STORE_LAYOUT=project` restores
+the old per-repository `.leankg/leankg.db`; `LEANKG_DB_PATH`, `--db` and
+`db.standalone_db_path` still name a specific file. There is no database server
+to run.
 
 PostgreSQL with pgvector is opt-in (`LEANKG_DB_ENGINE=postgres` +
 `LEANKG_PG_URL`) for shared, server-scale deployments. It uses a schema per

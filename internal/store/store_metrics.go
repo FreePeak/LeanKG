@@ -235,8 +235,9 @@ func (s *Store) RecordMetric(ctx context.Context, m Metric) error {
 	if s.mode == RO {
 		return nil
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO context_metrics (`+metricWriteCols+`) VALUES (`+
-		sqlPlaceholders(metricColumnCount, false)+`)`, metricValues(m)...); err != nil {
+	args := append([]any{s.project}, metricValues(m)...)
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO context_metrics (project_id, `+metricWriteCols+`) VALUES (?,`+
+		sqlPlaceholders(metricColumnCount, false)+`)`, args...); err != nil {
 		return fmt.Errorf("store: record metric %s: %w", m.ToolName, err)
 	}
 	return nil
@@ -246,8 +247,8 @@ func (s *Store) RecordMetric(ctx context.Context, m Metric) error {
 // applied when non-empty, soft-deleted rows always excluded, ascending by
 // (timestamp, tool_name) so every fold below is reproducible.
 func (s *Store) metricRows(ctx context.Context, tool string, sinceCutoff int64) ([]Metric, error) {
-	q := `SELECT ` + metricReadCols + ` FROM context_metrics WHERE is_deleted = 0 AND timestamp >= ?`
-	args := []any{sinceCutoff}
+	q := `SELECT ` + metricReadCols + ` FROM context_metrics WHERE project_id = ? AND is_deleted = 0 AND timestamp >= ?`
+	args := []any{s.project, sinceCutoff}
 	if tool != "" {
 		q += ` AND tool_name = ?`
 		args = append(args, tool)
@@ -288,13 +289,13 @@ func (s *Store) UsageAggregates(ctx context.Context, sinceCutoff int64) (UsageAg
 func (s *Store) CleanupMetrics(ctx context.Context, retentionDays int) (int64, error) {
 	cutoff := metricsCutoff(retentionDays)
 	var n int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM context_metrics WHERE timestamp < ?`, cutoff).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM context_metrics WHERE project_id = ? AND timestamp < ?`, s.project, cutoff).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count metrics before cleanup: %w", err)
 	}
 	if n == 0 {
 		return 0, nil
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM context_metrics WHERE timestamp < ?`, cutoff); err != nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM context_metrics WHERE project_id = ? AND timestamp < ?`, s.project, cutoff); err != nil {
 		return 0, fmt.Errorf("store: cleanup metrics: %w", err)
 	}
 	return n, nil
@@ -304,13 +305,13 @@ func (s *Store) CleanupMetrics(ctx context.Context, retentionDays int) (int64, e
 // (Rust db::reset_metrics).
 func (s *Store) ResetMetrics(ctx context.Context) (int64, error) {
 	var n int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM context_metrics`).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM context_metrics WHERE project_id = ?`, s.project).Scan(&n); err != nil {
 		return 0, fmt.Errorf("store: count metrics for reset: %w", err)
 	}
 	if n == 0 {
 		return 0, nil
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM context_metrics`); err != nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM context_metrics WHERE project_id = ?`, s.project); err != nil {
 		return 0, fmt.Errorf("store: reset metrics: %w", err)
 	}
 	return n, nil

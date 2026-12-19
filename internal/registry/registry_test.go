@@ -186,7 +186,7 @@ func TestStatusReadsLiveCountsForIndexedRepo(t *testing.T) {
 	isolateHome(t)
 	resetEngineEnv(t)
 	dir := t.TempDir()
-	st, err := store.OpenBackend(context.Background(), store.OpenOptions{DBPath: filepath.Join(dir, ".leankg", "leankg.db"), Mode: store.RW})
+	st, err := store.OpenBackend(context.Background(), store.OpenOptions{ProjectDir: dir, DBPath: filepath.Join(dir, ".leankg", "leankg.db"), Mode: store.RW})
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

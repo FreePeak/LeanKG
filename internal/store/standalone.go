@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"gopkg.in/yaml.v3"
 )
 
@@ -12,10 +13,33 @@ import (
 // owns the store.
 const StandalonePathEnv = "LEANKG_DB_PATH"
 
+// StoreLayoutEnv opts out of the shared store: LEANKG_STORE_LAYOUT=project
+// puts the database back at <project>/.leankg/leankg.db instead of the
+// shared $LEANKG_HOME/leankg.db.
+const StoreLayoutEnv = "LEANKG_STORE_LAYOUT"
+
+// StoreLayoutProject is the per-repository layout (LEANKG_STORE_LAYOUT=project).
+const StoreLayoutProject = "project"
+
+// DefaultDBPath is the shared SQLite store every project reads its slice of:
+// $LEANKG_HOME/leankg.db, else ~/.leankg/leankg.db.
+func DefaultDBPath() string { return leankghome.DBPath() }
+
+// DefaultStorePath resolves the SQLite store a project uses when neither
+// LEANKG_DB_PATH nor leankg.yaml db.standalone_db_path names a file:
+// LEANKG_STORE_LAYOUT=project keeps the old per-repository layout
+// (<project>/.leankg/leankg.db); anything else uses the shared DefaultDBPath.
+func DefaultStorePath(projectDir string) string {
+	if os.Getenv(StoreLayoutEnv) == StoreLayoutProject {
+		return filepath.Join(projectDir, ".leankg", "leankg.db")
+	}
+	return DefaultDBPath()
+}
+
 // StandaloneDBPath is the configured SQLite store path for one project
 // directory: LEANKG_DB_PATH > the nearest leankg.yaml
-// `db.standalone_db_path` > "" (the caller then uses its own default,
-// <project>/.leankg/leankg.db).
+// `db.standalone_db_path` > "" (the caller then uses DefaultStorePath: the
+// shared store, or <project>/.leankg/leankg.db with LEANKG_STORE_LAYOUT=project).
 //
 // It lives in store, not projectcfg, because OpenBackend is the ONE place every
 // verb opens a store and store cannot import projectcfg (projectcfg → lsp →
