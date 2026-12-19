@@ -18,6 +18,7 @@ import (
 	"github.com/FreePeak/LeanKG/cmd/internal/embedenv"
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/cliargs"
+	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/errs"
@@ -32,6 +33,17 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/summarize"
 )
+
+// uiOriginsFromEnv reads the cross-origin allowlist of the UI listeners from
+// LEANKG_UI_ORIGINS. A malformed entry is a usage error (exit 2) so it fails at
+// startup; unset means no origin is allowed, as before.
+func uiOriginsFromEnv() ([]string, error) {
+	origins, err := httpx.ParseOrigins(os.Getenv(httpx.UIOriginsEnv))
+	if err != nil {
+		return nil, cliexit.Usage(err)
+	}
+	return origins, nil
+}
 
 // httpMux wraps the MCP handler with a /health endpoint for supervision.
 func httpMux(mcp http.Handler) http.Handler {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/dashboard"
+	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/sessionlink/all"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
@@ -51,6 +52,9 @@ type dashboardFlags struct {
 	// mode is the parsed mode: the tables when --format was given, the web
 	// dashboard otherwise (DS-20).
 	mode dashboardMode
+	// origins are the browser origins allowed to call the dashboard from
+	// another site (LEANKG_UI_ORIGINS); empty allows none.
+	origins []string
 }
 
 // parseDashboardFlags parses the one `leankg dashboard` flag set. Flags may
@@ -86,6 +90,11 @@ func parseDashboardFlags(args []string) (*dashboardFlags, error) {
 
 // cmdDashboardWeb starts the loopback dashboard server and opens the browser.
 func cmdDashboardWeb(ctx context.Context, f *dashboardFlags) error {
+	origins, err := uiOriginsFromEnv()
+	if err != nil {
+		return err
+	}
+	f.origins = origins
 	if err := runDashboardWeb(ctx, f, os.Stdout, dashboard.OpenBrowser); err != nil {
 		fmt.Fprintln(os.Stderr, "dashboard:", err)
 		return cliexit.Code(1)
@@ -118,7 +127,7 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	if err != nil {
 		return err
 	}
-	ls, err := bindAll(endpoint{addr: f.addr, h: srv.Handler()})
+	ls, err := bindAll(endpoint{addr: f.addr, h: httpx.CORS(f.origins, srv.Handler())})
 	if err != nil {
 		return err
 	}

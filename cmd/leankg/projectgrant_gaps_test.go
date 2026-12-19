@@ -112,7 +112,7 @@ const dashboardSearch = "/api/search?q=GammaSym"
 // project; the static shell stays public with the gate on.
 func TestProjectGrantDashboardAPI(t *testing.T) {
 	r := newGrantRig(t)
-	dash := dashboardHandler(r.st, "127.0.0.1:8081", r.router, engineOver(t, r.gamma), nil)
+	dash := dashboardHandler(r.st, "127.0.0.1:8081", r.router, engineOver(t, r.gamma), nil, nil)
 
 	if code, body := get(t, dash, "", dashboardSearch); code != http.StatusOK || !strings.Contains(body, "GammaSym") {
 		t.Fatalf("gate off, no token: dashboard /api/ = %d, want 200 with the default project; got %s", code, body)
@@ -165,7 +165,7 @@ func switchProject(h http.Handler, bearer, from, path string) (int, string) {
 // refusal carries no project path or name beyond the path the caller sent.
 func TestProjectGrantDashboardSwitch(t *testing.T) {
 	r := newGrantRig(t)
-	dash := dashboardHandler(r.st, "127.0.0.1:8081", r.router, engineOver(t, r.gamma), nil)
+	dash := dashboardHandler(r.st, "127.0.0.1:8081", r.router, engineOver(t, r.gamma), nil, nil)
 	unregistered := t.TempDir()
 
 	if code, body := switchProject(dash, "", "", r.beta); code != http.StatusOK {
@@ -315,7 +315,7 @@ func (r grantRig) withOneProject(t *testing.T) grantRig {
 // caller still gets 404 for a missing directory.
 func TestProjectGrantSwitchNoExistenceOracle(t *testing.T) {
 	r := newGrantRig(t)
-	dash := dashboardHandler(r.st, "127.0.0.1:8081", r.router, engineOver(t, r.gamma), nil)
+	dash := dashboardHandler(r.st, "127.0.0.1:8081", r.router, engineOver(t, r.gamma), nil, nil)
 	missing := filepath.Join(t.TempDir(), "missing")
 	existing := t.TempDir()
 	r.mint("viewer") // a live token turns the gate on
