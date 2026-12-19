@@ -266,7 +266,7 @@ jobs:
     # a missing browser. 2026-10-11 measured 11/11 specs passing against the
     # EMBEDDED build that `go build` ships — see playwright.embedded.config.ts.
     # The job builds the real binary, serves it with --ui, and tests the SPA
-    # it actually ships, so a ui-v2 change that breaks the shipped UI fails CI
+    # it actually ships, so a ui change that breaks the shipped UI fails CI
     # instead of never being noticed.
     steps:
       - uses: actions/checkout@v4
@@ -301,13 +301,13 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: |
-            ui-v2/package-lock.json
+            ui/package-lock.json
             ui-dashboard/package-lock.json
       - name: Go build (the binary whose embed the suite tests)
         run: CGO_ENABLED=0 go build -o /tmp/leankg ./cmd/leankg
       - name: npm ci (playwright + vitest deps)
         run: npm ci
-        working-directory: ui-v2
+        working-directory: ui
       - name: Index the pinned fixture (the same one the TTFV gate uses)
         run: |
           cp -R examples/go-api-service /tmp/e2e-fixture
@@ -323,20 +323,20 @@ jobs:
           curl -sf http://127.0.0.1:9802/ >/dev/null
       - name: Unit tests (vitest)
         run: npm test
-        working-directory: ui-v2
+        working-directory: ui
       - name: E2E against the embedded build
         run: E2E=1 FRONTEND_URL=http://127.0.0.1:9802 BACKEND_URL=http://127.0.0.1:9802 npx playwright test --config playwright.embedded.config.ts
-        working-directory: ui-v2
-      # ui-v2's single-file build, rebuilt and diffed against what the binary
+        working-directory: ui
+      # ui's single-file build, rebuilt and diffed against what the binary
       # embeds. Measured 2026-10-11: a fresh build produced index-Cpk7crab.js /
       # index-DNKHeHYu.css while internal/web/embed still shipped
       # index-CwcVR9A7.js / index-BN6mYsjm.css — the SPA every user got was not
       # built from the source in the tree, and nothing noticed, because the e2e
       # suite above tests the embed AS SHIPPED (so a stale embed can only ever
       # pass). This step is what makes that suite mean something.
-      - name: ui-v2 embed drift gate
+      - name: ui embed drift gate
         run: |
-          npm --prefix ui-v2 ci
+          npm --prefix ui ci
           make go-ui-assets-check
       # The dashboard SPA is the other shipped frontend (what `leankg
       # dashboard` serves). Its 6 unit-test files / 45 tests ran in NO CI job

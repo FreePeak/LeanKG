@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 
-// Run the e2e suite against the EMBEDDED ui-v2 build — the one `go build`
+// Run the e2e suite against the EMBEDDED ui build — the one `go build`
 // ships and `leankg serve --ui` serves — instead of a vite dev server.
 //
 // The default playwright.config.ts starts `npm run dev` and assumes a backend

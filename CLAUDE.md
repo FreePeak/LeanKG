@@ -12,7 +12,7 @@ make go-build        # CGO_ENABLED=0 binaries into bin/ (leankg, leankg-embed)
 make go-test         # go test ./... -count=1
 make go-vet          # go vet ./...
 make go-build-tstree # the tree-sitter tier (-tags tstree, needs CGO)
-make go-ui-assets    # build ui-v2 and sync it into internal/web/embed
+make go-ui-assets    # build ui and sync it into internal/web/embed
 make dual-engine     # sqlite + live-PostgreSQL acceptance gate
 ```
 

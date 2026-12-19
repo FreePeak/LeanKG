@@ -33,7 +33,7 @@ The Go module lives under `go/`; CI runs the same gates:
 
 ### 3. Project Structure
 - `/go`: The engine — `cmd/leankg` (server + CLI), `cmd/leankg-embed` (embedding pipeline), `internal/*` (store, core, index, mcp, rest, rpc, graph, langs, embed, memory, session, web), `proto/` (ConnectRPC contract).
-- `/ui-v2`: Dashboard SPA (served embedded by the engine).
+- `/ui`: Dashboard SPA (served embedded by the engine).
 - `/examples`: Sample codebases used for benchmarking.
 - `/instructions`: Agent-specific instructions (`CLAUDE.md`, `AGENTS.md`).
 

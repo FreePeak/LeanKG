@@ -21,7 +21,7 @@ internal/tstree/perl/** -diff
 internal/tstree/** linguist-generated=true
 
 # Built dashboard assets checked in so the Go binary can `embed` them
-# (`make go-ui-assets` regenerates them from ui-v2).
+# (`make go-ui-assets` regenerates them from ui).
 internal/web/embed/** linguist-generated=true
 
 # Third-party minified bundle served by the dashboard.

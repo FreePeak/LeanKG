@@ -122,7 +122,7 @@ func TestNoDuplicateErrorWriters(t *testing.T) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", ".worktrees", ".claude", "node_modules", "testdata", "vendor", "ui-v2":
+			case ".git", ".worktrees", ".claude", "node_modules", "testdata", "vendor", "ui":
 				return fs.SkipDir
 			}
 			return nil

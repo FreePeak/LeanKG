@@ -269,7 +269,7 @@ concepts:
     env: local
     aliases:
       - graph explorer
-      - ui-v2
+      - ui
       - web ui
     description: Graph explorer single-page app (Vite and React), built into the Go binary through internal/web/embed.
     owned_by:
@@ -277,7 +277,7 @@ concepts:
     code_refs:
       - internal/web/web.go
       - internal/core/graphread.go
-      - ui-v2
+      - ui
 
   - id: tree_sitter_tier
     type: service

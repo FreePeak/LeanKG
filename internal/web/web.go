@@ -1,6 +1,6 @@
-// Package web serves the ui-v2 dashboard with go:embed — CGO-free, no build
+// Package web serves the ui dashboard with go:embed — CGO-free, no build
 // step needed at engine build time. The checked-in build under `embed/` is
-// re-synced from a ui-v2 production build by `make go-ui-assets` (see
+// re-synced from a ui production build by `make go-ui-assets` (see
 // embed/ui-build.json for which revision is in the tree).
 package web
 
