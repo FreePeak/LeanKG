@@ -200,6 +200,7 @@ func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fi
 	fe.fallbackErr = fallbackErr
 	if lang == "md" {
 		markdownContent(fe.elements, ms, ends, lines)
+		fe.docLinks = DocLinkSeeds(rel, lines, indexedSections(fe.elements))
 		return fe, nil
 	}
 	boundContent(fe.elements, lines)
@@ -223,6 +224,9 @@ type fileElements struct {
 	// fallbackErr is the Go parser's error when a Go file fell back to the regex
 	// tier; nil otherwise.
 	fallbackErr error
+	// docLinks are the markdown links of a .md file, resolved to documents edges
+	// by DocLinkEdges once the run knows which files are indexed.
+	docLinks []DocLinkSeed
 	// pkg is the Go package clause ("" for other languages and for a Go file the
 	// parser rejects). Same-directory name lookups are keyed by it (nameTableOf).
 	pkg string

@@ -120,6 +120,17 @@ func IndexDocsUnder(ctx context.Context, st store.IndexWriter, root, dir string)
 		return res, err
 	}
 
+	// Link targets: every indexed code file and every doc on disk.
+	known := make(map[string]bool, len(prev)+len(cands))
+	for _, f := range prev {
+		if _, inScope := prevByRel[f.Path]; !inScope {
+			known[f.Path] = true
+		}
+	}
+	for _, rel := range cands {
+		known[rel] = true
+	}
+
 	// Deleted files: previously indexed docs, absent on disk. A record the
 	// index wrote is the index's to delete.
 	for rel, rec := range prevByRel {
@@ -173,6 +184,12 @@ func IndexDocsUnder(ctx context.Context, st store.IndexWriter, root, dir string)
 			return res, err
 		}
 		els, rels := parseSections(rel, string(src))
+		secs := make([]index.DocSection, len(els))
+		for i, e := range els {
+			secs[i] = index.DocSection{QN: e.QualifiedName, Start: e.LineStart, End: e.LineEnd}
+		}
+		lines := strings.Split(strings.TrimSuffix(string(src), "\n"), "\n")
+		rels = append(rels, index.DocLinkEdges(index.DocLinkSeeds(rel, lines, secs), known)...)
 		if err := st.DeleteByFile(ctx, rel); err != nil {
 			return res, err
 		}
