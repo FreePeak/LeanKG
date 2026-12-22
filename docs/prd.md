@@ -107,12 +107,7 @@ carry a numeric suffix, mirroring the doc indexer's own slug disambiguation.
 ("duplicate qualified name \"doc.md::Notes\": the store would drop one of
 them"), PASS on this branch.
 
-**Residual, reported not fixed here:** the markdown indexer
-(`internal/index/extract.go`, key `<rel>::<heading>`) and the doc indexer
-(`internal/docindex/docindex.go`, key `<rel>#<slug>`) write the SAME
-`file_path` with DIFFERENT key schemes, so the source-scoped `DeleteByFile`
-wipes the other indexer's rows. This branch does not touch
-`internal/docindex`.
+**Resolved by CX-10 (#585):** the markdown indexer (`internal/index/extract.go`, key `<rel>::<heading>`) and the doc indexer (`internal/docindex/docindex.go`, key `<rel>#<slug>`) still use different key schemes for the same `file_path`, but each file now has exactly one producer. Docindex rows carry a `doc:` ContentHash prefix (`internal/index/candidates.go:174-185`), the index re-extracts docindex-owned files instead of adopting them (`internal/index/index.go:364`), and docindex skips index-owned records (`internal/docindex/docindex.go:153`). Pinned by `internal/docindex/markdown_ownership_test.go:83-261`.
 
 ### v4.17-scheduled-reclaim — the store cleans itself up, on a schedule, across every project the server fronts (2026-10-20)
 
