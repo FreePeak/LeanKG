@@ -853,7 +853,11 @@ func (e *Engine) queryMemory(ctx context.Context, req QueryRequest, a queryMemor
 }
 
 func (e *Engine) querySessionMemory(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
-	return e.SessionMemoryRead(ctx, a.Command, req.Query, req.Limit, a.Scope, a.Cwd, a.Bank)
+	query := req.Query
+	if a.Query != "" {
+		query = a.Query
+	}
+	return e.SessionMemoryRead(ctx, a.Command, query, req.Limit, a.Scope, a.Cwd, a.Bank)
 }
 
 // checkMemoryBank refuses a reserved (isolated) bank named in args.bank. The
