@@ -1,5 +1,5 @@
 // Package index implements the regex-based incremental indexer of the Go
-// engine (docs/go-rewrite-analysis.md; W1 scope).
+// engine (W1 scope of the Go rewrite).
 //
 // Documented ceilings (upgrade path: tree-sitter extraction in W2):
 //   - Extraction is regex-per-language; bodies end at the next element start

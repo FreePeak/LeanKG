@@ -8,7 +8,7 @@
 - The PR that lands an item flips its own row to `done` and fills the PR link column in the same diff.
 - Status values are exactly `todo`, `in progress`, `in PR`, `done`, `dropped`.
 - A PR that creates, moves or deletes a file also updates the ontology code_refs.
-- When the programme is done, the plan and this file move to `docs/archive/`.
+- When the programme is done, the plan and this file are removed.
 
 These IDs may be mirrored into `prd-task-tracker.md` when the owner adopts the plan.
 

@@ -3,7 +3,7 @@
 **Status:** IMPLEMENTED on the local integration branch `integration/cx`, pending review (2026-11-15): CX-13 is PR #584, the other rows are local and not pushed, CX-52 is dropped (D6) · **Tracks:** [plan-context-and-interfaces-refactor-tracker.md](plan-context-and-interfaces-refactor-tracker.md) (`CX-01..CX-52`) · **Base:** `6b4b741e`
 **Source:** a static review of the whole module on 2026-11-13. An AST scan of the 326 non-test, non-generated Go files produced the counts below; a per-package read of every slice (store; core/graph/mcp; rest/rpc/web/dashboard/auth; index/docindex/prdindex/langs/ontology/tstree; embed/memory; cmd/telemetry/sessionlink/update; the remaining packages) produced the findings. Findings marked **verified** were re-read line by line while writing this plan; the rest come from the per-package review and are re-confirmed by the failing test that opens each PR. Nothing here was reproduced against a running server.
 
-This is the working plan for one programme of waves. When a phase lands, its outcome moves into the PRD changelog; when the last phase lands, this file moves to `docs/archive/`.
+This is the working plan for one programme of waves. When a phase lands, its outcome moves into the PRD changelog; when the last phase lands, this file is removed.
 
 ---
 

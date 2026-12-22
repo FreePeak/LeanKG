@@ -14,7 +14,7 @@
 │       │                                                          │  │
 │       ├─── com.freepeak.leankg-serve ──────────────────────────┐ │  │
 │       │    leankg-serve-wrapper.sh                              │ │  │
-│       │      ├── scan ~/work/other-root → 42 repos        │ │  │
+│       │      ├── scan ~/work/freepeak → 42 repos               │ │  │
 │       │      ├── export LEANKG_PROJECT_DIRS=<42 paths>         │ │  │
 │       │      └── exec leankg serve --http 127.0.0.1:9699       │ │  │
 │       │          --rest 127.0.0.1:9700 --memory                │ │  │
@@ -206,8 +206,8 @@
    ┌─────────────┐  ┌─────────────┐  ┌─────────────┐
    │  selector="" │  │ selector=   │  │ selector=   │
    │  → default  │  │ "agent-     │  │ "/Users/    │
-   │    project  │  │  platform"  │  │  linh.doan/ │
-   │             │  │  → exact    │  │  work/other-repo/   │
+   │    project  │  │  platform"  │  │  me/work/   │
+   │             │  │  → exact    │  │  other-repo/│
    │             │  │    name     │  │  backend"   │
    │             │  │    match    │  │  → ancestor  │
    │             │  │             │  │    walk →    │
@@ -439,7 +439,7 @@
         │     ▼
         │    leankg-serve-wrapper.sh
         │     │
-        │     ├── scan ~/work/other-root → 42 git repos
+        │     ├── scan ~/work/freepeak → 42 git repos
         │     ├── export LEANKG_PROJECT_DIRS=<42 paths>
         │     │
         │     ▼
@@ -523,7 +523,7 @@
     ~/.local/bin/
     ├── leankg                              # main binary
     ├── leankg-embed                        # embed pipeline binary
-    ├── leankg-scan-repos                   # scan ~/work/other-root for repos
+    ├── leankg-scan-repos                   # scan ~/work/freepeak for repos
     └── leankg-serve-wrapper                # wrapper: scan (scoped) + serve
                                           # (installed from scripts/ in this repo)
 
@@ -532,7 +532,7 @@
     ├── cordis.patch.yml                    # MCP client config
     └── settings.yaml                       # DSH settings
 
-    ~/work/other-root/leankg/
+    ~/work/freepeak/leankg/
     └── .leankg/
         ├── leankg.db                       # SQLite (211 MB)
         ├── leankg.db-shm                   # WAL shared memory

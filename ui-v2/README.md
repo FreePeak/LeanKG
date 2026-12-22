@@ -55,24 +55,6 @@ leankg serve
 sqlite is the default storage engine — point the UI at any project
 checkout via `?path=` (same cwd `leankg serve` was started in).
 
-## Screenshots
-
-Fresh captures (Force / Tree / Circles / Query / Search / Mega-skip / Code panel):
-
-→ [`docs/reports/ui-v2-screenshots-2026-07-20.md`](../docs/reports/ui-v2-screenshots-2026-07-20.md)
-
-| Force | Tree | Circles |
-|-------|------|---------|
-| ![Force](../docs/reports/screenshots/01-force-src.png) | ![Tree](../docs/reports/screenshots/02-tree-src.png) | ![Circles](../docs/reports/screenshots/03-circles-src.png) |
-
-| Query | Search | Mega-skip | Code panel |
-|-------|--------|-----------|------------|
-| ![Query](../docs/reports/screenshots/04-query-panel.png) | ![Search](../docs/reports/screenshots/05-search.png) | ![Mega skip](../docs/reports/screenshots/06-mega-skip.png) | ![Code](../docs/reports/screenshots/07-code-panel.png) |
-
-Viewport / smoothness RCA:
-
-→ [`docs/reports/ui-v2-empty-panel-smoothness-rca-2026-07-20.md`](../docs/reports/ui-v2-empty-panel-smoothness-rca-2026-07-20.md)
-
 ## Navigation (US-UI2-10 / FR-UI2-12)
 
 | Action | Result |
@@ -80,8 +62,6 @@ Viewport / smoothness RCA:
 | Single-click File / Function / … | Code panel loads `/api/file` |
 | Single-click Service / Folder / Directory | Code panel shows metadata only (no `/api/file`) |
 | Double-click Service / Folder / Directory | `expand-service?all=true` **replaces** the canvas; breadcrumbs → Overview |
-
-RCA: [`docs/reports/root_cause_api_file_service_folder_400.md`](../docs/reports/root_cause_api_file_service_folder_400.md).
 
 ## Features (Phase 1)
 

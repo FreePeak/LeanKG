@@ -174,13 +174,14 @@ if __name__ == "__main__":
     results, total_calls = run()
     print(f"\nGenerating HTML report...")
     html = html_report(results, total_calls)
-    path = "/Users/me/work/leankg/typesafe_ab_report.html"
+    out_dir = os.environ.get("TYPESAFE_AB_OUT_DIR", os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")))
+    path = os.path.join(out_dir, "typesafe_ab_report.html")
     with open(path, "w") as f:
         f.write(html)
     print(f"Report written to {path}")
 
     # Also save JSON data
-    json_path = "/Users/me/work/leankg/typesafe_ab_data.json"
+    json_path = os.path.join(out_dir, "typesafe_ab_data.json")
     with open(json_path, "w") as f:
         json.dump(results, f, indent=2, default=str)
     print(f"Data saved to {json_path}")

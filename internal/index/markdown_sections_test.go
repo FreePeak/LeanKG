@@ -66,7 +66,7 @@ const mdNestedStoredBefore = 1627
 // every descendant stored its own copy of it, so the same paragraph lived in
 // the store once per ancestor: the 249 markdown files of the live leankg
 // store (3,407,965 B on disk) expanded to 14,545,212 B of `doc` content,
-// 4.27x, and docs/archive/workflow-opencode-agent.md (19,509 B on disk)
+// 4.27x, and the worst file, a workflow document (19,509 B on disk),
 // expanded to 290,340 B, 14.9x.
 func TestMarkdownSectionsDoNotStoreDescendantBodies(t *testing.T) {
 	els := extractAs(t, "guide.md", []byte(mdNestedFixture), "md").toStore()

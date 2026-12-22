@@ -220,9 +220,9 @@ func TestDiscoverGitReposFindsNestedAndSkipsJunkDirs(t *testing.T) {
 	got := DiscoverGitRepos(root, 3)
 	want := []string{
 		filepath.Join(root, "a", "b", "c"),
-		filepath.Join(root, "nested", "deep", "repo"),
 		filepath.Join(root, "group-p2", "svc-p38"),
 		filepath.Join(root, "group-p4", "svc-p20"),
+		filepath.Join(root, "nested", "deep", "repo"),
 	}
 	if len(got) != len(want) {
 		t.Fatalf("DiscoverGitRepos = %v, want %v", got, want)

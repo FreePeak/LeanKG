@@ -20,7 +20,7 @@ refuses — correctly — and the client has nothing to send.
 
 | Fact | Evidence |
 |---|---|
-| The self-host serves **42 projects** from one process | `LEANKG_PROJECT_DIRS` is built by `leankg-scan-repos` (maxdepth 4, every git repo under the scan root) and exported by `~/.local/bin/leankg-serve-wrapper`. The scan root is `$HOME/work/other-root` (`LEANKG_SCAN_ROOT` overrides it) |
+| The self-host serves **42 projects** from one process | `LEANKG_PROJECT_DIRS` is built by `leankg-scan-repos` (maxdepth 4, every git repo under the scan root) and exported by `~/.local/bin/leankg-serve-wrapper`. The scan root is `$HOME/work/freepeak` (`LEANKG_SCAN_ROOT` overrides it) |
 | The MCP surface refuses a project-less call when several projects are registered | `internal/mcp/server.go:116` (`engineFor`) |
 | The refusal is deliberate, and the reason is measured | `internal/mcp/server.go:126-131` (the measurement); the refusal is at `:139-141`, and the single-project answer at `:118` and `:137` — a term absent from the served project still returned 10 hits from it |
 | A `project` argument exists and works | tool schema property `project`; `internal/projects/projects.go:169` (`resolve`) accepts a directory path, a project name, or a path inside one. The `?project=` URL is the other input, routed in `cmd/leankg/multiproject.go:37-49` |
@@ -33,11 +33,11 @@ refuses — correctly — and the client has nothing to send.
 so 231 of the repos it found (287 measured on 2026-10-21) were `other-repo`
 company code that was never in scope: LeanKG runs only under
 `<workspace>/<org>/<group>`, and `other-repo` is served by other-kg. The scan root is
-now `$HOME/work/other-root` — 42 repos — and the counts in this document
+now `$HOME/work/freepeak` — 42 repos — and the counts in this document
 are kept as the measurement of the defect. The scope is now versioned in this
 repository: `scripts/leankg-serve-wrapper.sh` and
-`scripts/leankg-scan-repos.sh` (default `$HOME/work/other-root`,
-overridable with `LEANKG_SCAN_ROOT`), with the rule pinned by
+`scripts/leankg-scan-repos.sh` (root from `LEANKG_SCAN_ROOT`, no default),
+with the rule pinned by
 `scripts/test-scan-root.sh`.
 
 ---

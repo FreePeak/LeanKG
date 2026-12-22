@@ -3,7 +3,7 @@
 **Status:** IMPLEMENTED and MERGED. The wave landed as [PR #458](https://github.com/FreePeak/LeanKG/pull/458) (merged 2026-10-10), with follow-ups [PR #462](https://github.com/FreePeak/LeanKG/pull/462) (dashboard failure reason shown verbatim) and [PR #475](https://github.com/FreePeak/LeanKG/pull/475) (telemetry consent reloads on SIGHUP). §8 holds the outcome and deviations; DS-26 and DS-27 remain deferred. · **Tracks:** `DS-01..DS-27` (rows in [`prd-task-tracker.md`](prd-task-tracker.md))
 **Source:** an owner request (2026-10-10) plus four parallel code and source surveys of `e34e1ce` (v0.34.0): the CLI, MCP, web and storage internals; the existing measurement code; the agent memory server; and the on-disk session formats of seven coding agents. Every "today" claim below cites the line it was read from.
 
-This document is the working plan for one wave. When the wave lands, its outcome moves into the PRD changelog and this file is archived under `docs/archive/`.
+This document is the working plan for one wave. When the wave lands, its outcome moves into the PRD changelog and this file is removed.
 
 **The request, restated.**
 1. `leankg dashboard` starts a local Go HTTP server and opens a web dashboard built with [assistant-ui](https://github.com/assistant-ui/assistant-ui).
@@ -306,7 +306,7 @@ These come from linked windows only and are labelled *proxy* in the UI.
 - **Fallback-after-LeanKG:** within the next K = 5 tool calls the agent ran grep, glob or bash search, or read a file **not** in the hits, for the same task. This signals a miss or under-recall.
 - **Re-query:** another LeanKG call within 2 turns whose args share ≥ 50% of terms. This signals a poor first answer.
 - **Error recovery:** after an `error:*` or `zero_hit`, whether the agent followed the `guidance` (the next call matches the suggested action) or abandoned LeanKG for the rest of the turn.
-- **Rejected:** an LLM judge on every call. It costs money, adds latency, and would have to clear the graduation rule recorded in the archived judge notes ([`archive/judge/judge-use-cases.md`](archive/judge/judge-use-cases.md)): native rule first, judged only where a recorded experiment proves the native rule fails. It can run later as an opt-in batch over a sample.
+- **Rejected:** an LLM judge on every call. It costs money, adds latency, and would have to clear the graduation rule recorded when the judge package was built: native rule first, judged only where a recorded experiment proves the native rule fails. It can run later as an opt-in batch over a sample.
 
 #### DS-18 Turns and time saved
 There is no in-session counterfactual, so two clearly separated panels:

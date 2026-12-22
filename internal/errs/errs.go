@@ -108,7 +108,7 @@ var UnknownTool = ErrorCode{
 	Code:      "LEANKG_ERROR_UNKNOWN_TOOL",
 	Cause:     "the requested tool name is not in this server's registry",
 	Fix:       "LeanKG exposes exactly 4 tools — import, query, status, authenticate. Call query (the default ladder router) or re-read tools/list and retry with the corrected name",
-	DocAnchor: "docs/archive/mcp-tools.md",
+	DocAnchor: "docs/mcp-tool-contract.md",
 }
 
 // NoVectors: no embeddings exist, so the semantic rung cannot match.
@@ -132,7 +132,7 @@ var MethodNotFound = ErrorCode{
 	Code:      "LEANKG_ERROR_METHOD_NOT_FOUND",
 	Cause:     "the JSON-RPC method is not implemented by this server",
 	Fix:       "use initialize, tools/list, tools/call, resources/list, or ping; re-initialize the session after upgrading the server",
-	DocAnchor: "docs/archive/mcp-tools.md",
+	DocAnchor: "docs/mcp-tool-contract.md",
 }
 
 // ReadOnly: a mutating tool was called against a read-only server.
@@ -157,7 +157,7 @@ var UnknownAction = ErrorCode{
 	Code:      "LEANKG_ERROR_UNKNOWN_ACTION",
 	Cause:     "the tool was called with an action value it does not implement",
 	Fix:       "use one of the tool's documented action values (see the tool's inputSchema `action` enum in tools/list for the exact set)",
-	DocAnchor: "docs/archive/mcp-tools.md",
+	DocAnchor: "docs/mcp-tool-contract.md",
 }
 
 // MissingParam: a required tool parameter was omitted or null.
@@ -165,7 +165,7 @@ var MissingParam = ErrorCode{
 	Code:      "LEANKG_ERROR_MISSING_PARAM",
 	Cause:     "a required tool parameter was omitted or null",
 	Fix:       "re-read tools/list for the tool's inputSchema.required and supply the named parameter",
-	DocAnchor: "docs/archive/mcp-tools.md",
+	DocAnchor: "docs/mcp-tool-contract.md",
 }
 
 // PermissionDenied: the caller's role does not cover the requested tool.
@@ -173,7 +173,7 @@ var PermissionDenied = ErrorCode{
 	Code:      "LEANKG_ERROR_PERMISSION_DENIED",
 	Cause:     "the authenticated account's role is not allowed to call this tool",
 	Fix:       "retry with a token whose role covers this tool, or ask an admin to grant the role (roles: reader, contributor, admin)",
-	DocAnchor: "docs/archive/mcp-tools.md",
+	DocAnchor: "docs/mcp-tool-contract.md",
 }
 
 // PathOutsideProject: a file argument resolves outside the project roots.

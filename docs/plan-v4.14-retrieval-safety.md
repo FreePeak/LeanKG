@@ -3,7 +3,7 @@
 **Status:** IMPLEMENTED on branch `fix/v4.14-retrieval-safety` (2026-10-08) — see §7 for outcomes, measurements and deviations · **Tracks:** `RS-01..RS-26` in [`prd-task-tracker.md`](prd-task-tracker.md) · **PRD entry:** [`prd.md` v4.14.0](prd.md)
 **Source:** an isolated end-to-end validation of `14e165b` (v0.34.0) on 2026-10-08 — 241 scripted checks over MCP (HTTP + stdio), REST, ConnectRPC, dashboard and a read-only reader, plus fault injection (sidecar down/up, stamp drift, live index+embed, delete). Result: 210 pass, 19 notes, 12 fail, collapsing to the defects below. Every root cause here was traced to code and, where marked *reproduced*, re-run against a live server.
 
-This document is the working plan for one wave. When the wave lands, its outcome moves into the PRD changelog and this file is archived under `docs/archive/`.
+This document is the working plan for one wave. When the wave lands, its outcome moves into the PRD changelog and this file is removed.
 
 ---
 

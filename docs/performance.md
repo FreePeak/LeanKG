@@ -3,15 +3,15 @@
 ## Measured results
 
 The figures below come from the project's own A/B benchmark and are labelled
-with their source. They were measured on the archived Rust-era vector-engine
+with their source. They were measured on the retired Rust-era vector-engine
 gate and have not been re-run against the current Go engine for this
 document. Treat them as directional evidence, not a current guarantee.
 
 | Metric | Result | Source |
 | --- | --- | --- |
-| Input tokens | −65.0% | [`docs/archive/prd.md`](archive/prd.md) (100 tasks, A/B) |
-| Tool calls | −84.6% | [`docs/archive/prd.md`](archive/prd.md) (100 tasks, A/B) |
-| Speedup for agents | 2.50× | [`docs/archive/prd.md`](archive/prd.md) (100 tasks, A/B) |
+| Input tokens | −65.0% | PRD v3.8.x benchmark (100 tasks, A/B) |
+| Tool calls | −84.6% | PRD v3.8.x benchmark (100 tasks, A/B) |
+| Speedup for agents | 2.50× | PRD v3.8.x benchmark (100 tasks, A/B) |
 | Cold time-to-first-value (Go) | 17.8 s with a cold build cache on the project's macOS ARM64 runner; CI budget 300 s | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), [`docs/prd.md`](prd.md) (warm 4.9 s, fully cold 21.6 s) |
 
 The mechanism behind the first three rows is the same: an agent asks for a
@@ -35,12 +35,6 @@ budget.
 
 The cold time-to-first-value figure comes from the `ttfv` CI job, which
 measures index plus first query on a clean cache.
-
-## Archived analyses
-
-- [Competitive analysis](archive/competitive-analysis.md)
-- [ROI comparison](archive/reports/leankg-vs-graphify-company-roi-2026-07-21.md)
-- [Research matrix](archive/analysis/leankg-competitive-research-and-improvement-strategy-2026-08-02.md)
 
 ## Reading the numbers
 

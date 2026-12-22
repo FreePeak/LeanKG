@@ -6,23 +6,22 @@
 #   install -m 0755 scripts/leankg-scan-repos.sh  ~/.local/bin/leankg-scan-repos
 #
 # SCOPE: the fleet this wrapper builds is the whole point of the file. LeanKG
-# runs only under ~/work/other-root (the rule of 2026-10-13); ~/work/other-repo is
+# runs only under ~/work/freepeak (the rule of 2026-10-13); ~/work/other-repo is
 # served by svc-p10 and must not be here. The live wrapper defaulted to
 # $HOME/work and swept in every git repo under ~/work - 287 repos, 231 of them
 # ~/work/other-repo company code that was never in scope - which is why the served
-# fleet answered for projects that were never meant to be served. The default
-# below is the narrow root; LEANKG_SCAN_ROOT overrides it (the launchd plist
-# may set it explicitly; when it does not, the default is the safe one).
+# fleet answered for projects that were never meant to be served. No default root
+# exists: LEANKG_SCAN_ROOT names it (the launchd plist must set it).
 #
-# Environment (all optional):
-#   LEANKG_SCAN_ROOT       scan root         (default $HOME/work/other-root)
+# Environment (LEANKG_SCAN_ROOT required, the rest optional):
+#   LEANKG_SCAN_ROOT       scan root         (required, no default)
 #   LEANKG_BIN             leankg binary     (default $HOME/.local/bin/leankg)
 #   LEANKG_EMBED_BASE_URL  embedding server  (default http://127.0.0.1:9103/v1)
 #   LEANKG_EMBED_MODEL     embedding model   (default embeddinggemma-2)
 #   LEANKG_EMBED_DIMS      embedding dims    (default 512)
 set -euo pipefail
 
-SCAN_ROOT="${LEANKG_SCAN_ROOT:-$HOME/work/other-root}"
+SCAN_ROOT="${LEANKG_SCAN_ROOT:?set LEANKG_SCAN_ROOT to the directory whose git repos LeanKG should serve}"
 LEANKG_BIN="${LEANKG_BIN:-$HOME/.local/bin/leankg}"
 
 if [ ! -d "$SCAN_ROOT" ]; then

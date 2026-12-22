@@ -14,7 +14,7 @@
 
 set -e
 
-WORKTREE_DIR="/Users/me/work/other-root/.worktree/leankg-ab-benchmark"
+WORKTREE_DIR="${WORKTREE_DIR:?set WORKTREE_DIR to the leankg-ab-benchmark worktree}"
 PROMPTS_FILE="${WORKTREE_DIR}/ab_benchmark/prompts/queries.yaml"
 RESULTS_DIR="${WORKTREE_DIR}/ab_benchmark/results"
 KILO_CONFIG_DIR="$HOME/.config/kilo"

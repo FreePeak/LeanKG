@@ -36,9 +36,8 @@ MCP round trip. When a report needs an end-to-end figure, it must come from
 these numbers. Cells the harness cannot measure stay "not measured
 (harness scope: primitive costs)" rather than extrapolated.
 
-The Rust comparison columns died with the Rust tree (b83206a1); the
-superseded cross-tool recipe and its table template live on in
-`docs/archive/`.
+The Rust comparison columns died with the Rust tree (b83206a1), and the
+superseded cross-tool recipe and its table template went with them.
 
 ## Makefile
 

@@ -92,7 +92,7 @@ func TestPushSendsRustPayload(t *testing.T) {
 	// Trailing slashes prove the Rust trim_end_matches('/') normalization.
 	srv := fakeRemote(t, http.StatusOK, `{"success":true,"data":{"received":4}}`, rec)
 
-	t.Setenv("USER", "linh.doan")
+	t.Setenv("USER", "me")
 	res, err := Push(context.Background(), st, Options{
 		Remote:     srv.URL + "///",
 		Token:      "lkg_team_token",
@@ -114,7 +114,7 @@ func TestPushSendsRustPayload(t *testing.T) {
 	for header, want := range map[string]string{
 		HeaderToken:     "lkg_team_token",
 		HeaderEnv:       "local",
-		HeaderEngineer:  "linh.doan",
+		HeaderEngineer:  "me",
 		"Authorization": "Bearer lkg_team_token",
 		"Content-Type":  "application/json",
 	} {
@@ -685,9 +685,9 @@ func TestEngineerHeader(t *testing.T) {
 	if got := engineer("ops"); got != "ops" {
 		t.Errorf("override = %q, want ops", got)
 	}
-	t.Setenv("USER", "linh")
-	if got := engineer(""); got != "linh" {
-		t.Errorf("USER = %q, want linh", got)
+	t.Setenv("USER", "me")
+	if got := engineer(""); got != "me" {
+		t.Errorf("USER = %q, want me", got)
 	}
 	t.Setenv("USER", "")
 	if got := engineer(""); got != "" {

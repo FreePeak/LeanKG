@@ -3,8 +3,8 @@
 #     text "registration failed" and does not echo the email (any case). A
 #     short-password refusal answers the same status and keeps its own text.
 #  2. Docs hygiene: no git conflict marker at line start under docs/ (repo check),
-#     and the same check fires on the origin default-branch copy of the p0 analysis
-#     doc, which carries real markers (control: proves the detector works).
+#     and the same check fires on a conflicted sample written by the scenario
+#     (control: proves the detector works).
 #  3. archtest guards (#592) run as a [unit-gate]. Static analysis has no runtime path.
 #  4. Telemetry consent on a running serve: grant, withdraw, re-grant with SIGHUP,
 #     then SIGTERM. The server exits 0 and logs no panic. The #592 Off-construction
@@ -15,7 +15,7 @@
 scenario_main() {
   local dir="$WORK/s15/reg" rest_port rest body upper_body echoed rc
   local tel_dir="$WORK/s15/telemetry" tel_home="$WORK/s15/telemetry-home"
-  local p0="docs/archive/analysis/p0-embed-and-agent-misuse-2026-07-31.md" origin_ref ctrl
+  local ctrl
 
   # --- Part 1: registration over HTTP on a store with no accounts or tokens.
   write_fixture "$dir"
@@ -56,18 +56,16 @@ scenario_main() {
     '.error' "password must be at least 8 characters" "$HTTP_BODY"
   stop_server
 
-  # --- Part 2: docs hygiene. The check runs on the checkout; the same check on the
-  # origin default-branch copy of the p0 doc must find the markers it is meant to catch.
+  # Part 2: docs hygiene. The check runs on the checkout; the same check on a
+  # conflicted sample must find the markers it is meant to catch.
   run_cmd docs-markers grep -rnE '^(<<<<<<<|>>>>>>>|=======$)' "$REPO_ROOT/docs"
   assert_eq "[guard] no conflict markers at line start under docs/" 1 "$RC"
 
-  origin_ref=$(git -C "$REPO_ROOT" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)
-  ctrl="$WORK/s15/origin-p0.md"
+  ctrl="$WORK/s15/conflicted.md"
   mkdir -p "$WORK/s15"
-  git -C "$REPO_ROOT" show "$origin_ref:$p0" >"$ctrl" 2>/dev/null
-  run_cmd origin-p0-markers grep -cE '^(<<<<<<<|>>>>>>>|=======$)' "$ctrl"
-  assert_eq "[guard] control: origin/default copy of the p0 doc carries markers the check catches" \
-    yes "$([ "${OUT:-0}" -gt 0 ] && echo yes || echo no)"
+  printf '%s\n' '<<<<<<< ours' 'old' '=======' 'new' '>>>>>>> theirs' >"$ctrl"
+  run_cmd control-markers grep -cE '^(<<<<<<<|>>>>>>>|=======$)' "$ctrl"
+  assert_eq "[guard] control: a conflicted doc carries markers the check catches" 3 "$OUT"
 
   # --- Part 3: archtest guards. [unit-gate]: static analysis, no runtime path.
   cd "$REPO_ROOT" || return 0

@@ -440,7 +440,7 @@ func matchMarkdown(lines []string) []match {
 // `##` of a document reach past all of its following siblings: on the live
 // leankg store the 249 markdown files (3,407,965 B on disk) expanded to
 // 14,545,212 B of `doc` content, 4.27x, and the worst file
-// (docs/archive/workflow-opencode-agent.md, 19,509 B on disk) expanded to
+// (a workflow document, 19,509 B on disk) expanded to
 // 290,340 B, 14.9x.
 func mdSectionEnds(ms []match, nlines int) []int {
 	ends := make([]int, len(ms))

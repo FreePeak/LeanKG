@@ -6,7 +6,7 @@
 **Tracks:** `CAM-00..CAM-20` (rows in `docs/prd-task-tracker.md`, added by CAM-01; the prefix does not occur under `docs/` before this wave)
 **Evidence pin:** every `file:line` below was read first-hand from the checkout of `origin/main` reported as commit `15221142` (the commit id itself is UNVERIFIED by this document; re-pin if `main` has moved).
 
-This is the working plan for one wave. When the wave lands, its outcome moves into the PRD changelog and this file is archived under `docs/archive/` (same convention as `docs/plan-dashboard.md:6`).
+This is the working plan for one wave. When the wave lands, its outcome moves into the PRD changelog and this file is removed (same convention as `docs/plan-dashboard.md:6`).
 
 ---
 

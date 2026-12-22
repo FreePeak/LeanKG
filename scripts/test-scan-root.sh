@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/test-scan-root.sh - the served-fleet scope rule, proven.
 #
-# The self-host must serve ONLY ~/work/other-root (the rule of
+# The self-host must serve ONLY ~/work/freepeak (the rule of
 # 2026-10-13); ~/work/other-repo is served by svc-p10. The live wrapper scanned
 # $HOME/work, so 231 of its 287 registered projects were ~/work/other-repo company
 # code that was never in scope.
@@ -11,7 +11,7 @@
 # that records its argv and the exported fleet, so no server is started and
 # nothing outside the temp directory is touched.
 #
-# It FAILS if the default scan root is widened back to $HOME/work.
+# It FAILS if the scan root is widened back to $HOME/work, or if a default root returns.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -56,8 +56,8 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 HOME_DIR="$TMP/home"
-INSIDE="$HOME_DIR/work/other-root/inside-repo"
-INSIDE2="$HOME_DIR/work/other-root/second-inside-repo"
+INSIDE="$HOME_DIR/work/freepeak/inside-repo"
+INSIDE2="$HOME_DIR/work/freepeak/second-inside-repo"
 OUTSIDE="$HOME_DIR/work/other-repo/outside-repo"
 mkdir -p "$INSIDE/.git" "$INSIDE2/.git" "$OUTSIDE/.git" "$TMP/bin"
 
@@ -71,13 +71,14 @@ chmod +x "$TMP/bin/leankg"
 
 run_wrapper() {
   HOME="$HOME_DIR" \
+    LEANKG_SCAN_ROOT="$HOME_DIR/work/freepeak" \
     LEANKG_BIN="$TMP/bin/leankg" \
     LEANKG_STUB_ARGS="$TMP/args" \
     LEANKG_STUB_FLEET="$TMP/fleet" \
     "$WRAPPER" > "$TMP/wrapper.log"
 }
 
-echo "== the default scope excludes ~/work/other-repo =="
+echo "== the configured scope excludes ~/work/other-repo =="
 run_wrapper
 FLEET="$(cat "$TMP/fleet")"
 ARGS="$(cat "$TMP/args")"
@@ -96,11 +97,16 @@ assert_not_contains "/work/other-repo/" "$FLEET" "no ~/work/other-repo repo may 
 # comma-separated fields - not the number of lines. Counting lines would
 # report 1 for every fleet and the assertion below would be vacuous.
 [ "$(printf '%s' "$FLEET" | awk -F, 'NF {n+=NF} END {print n+0}')" = "2" ] \
-  || fail "the default fleet must hold the two in-scope repos and nothing else (got: $FLEET)"
-grep -q 'work/other-root' "$WRAPPER" \
-  || fail "the wrapper's default scan root must be \$HOME/work/other-root"
-grep -q 'work/other-root' "$SCAN" \
-  || fail "the scan script's default scan root must be \$HOME/work/other-root"
+  || fail "the configured fleet must hold the two in-scope repos and nothing else (got: $FLEET)"
+echo "== no default scan root: both scripts refuse to run without LEANKG_SCAN_ROOT =="
+if env -u LEANKG_SCAN_ROOT HOME="$HOME_DIR" "$WRAPPER" >/dev/null 2>"$TMP/nowrap.err"; then
+  fail "the wrapper must not run without LEANKG_SCAN_ROOT"
+fi
+assert_contains "LEANKG_SCAN_ROOT" "$(cat "$TMP/nowrap.err")" "the wrapper must name LEANKG_SCAN_ROOT when it is unset"
+if env -u LEANKG_SCAN_ROOT HOME="$HOME_DIR" "$SCAN" >/dev/null 2>"$TMP/noscan.err"; then
+  fail "the scan script must not run without LEANKG_SCAN_ROOT or argv[1]"
+fi
+assert_contains "LEANKG_SCAN_ROOT" "$(cat "$TMP/noscan.err")" "the scan script must name LEANKG_SCAN_ROOT when it is unset"
 
 echo "== the serve invocation binds loopback =="
 assert_contains "--http" "$ARGS" "the MCP listener must be started"
@@ -113,7 +119,7 @@ assert_no_wildcard_arg 9699 MCP "$ARGS"
 assert_no_wildcard_arg 9700 REST "$ARGS"
 
 echo "== the standalone scan script agrees =="
-SCAN_OUT="$(HOME="$HOME_DIR" "$SCAN")"
+SCAN_OUT="$(HOME="$HOME_DIR" LEANKG_SCAN_ROOT="$HOME_DIR/work/freepeak" "$SCAN")"
 [ "$SCAN_OUT" = "$FLEET" ] || fail "leankg-scan-repos.sh and leankg-serve-wrapper.sh disagree ($SCAN_OUT vs $FLEET)"
 assert_contains "$INSIDE" "$SCAN_OUT" "the in-scope repo must be listed"
 assert_not_contains "$OUTSIDE" "$SCAN_OUT" "a repo outside the scope must NOT be listed"

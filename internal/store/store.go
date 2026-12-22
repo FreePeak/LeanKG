@@ -8,7 +8,7 @@
 // the SQLite equivalent of that schema name (both derive from the same digest
 // of the canonical project directory — see ProjectID).
 //
-// Design (docs/go-rewrite-analysis.md §6.6):
+// Design:
 //   - SQLite WAL mode gives real writer/reader separation: RW handles run with
 //     WAL + busy_timeout; readers open mode=ro and never block the writer.
 //   - Freshness is DB-resident: every write commit bumps write_watermark.seq.
