@@ -38,3 +38,8 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
+
+// Published from an earlier repository history. Use v0.43.0 or later.
+// The interval covers every version below v0.43.0, prereleases and
+// pseudo-versions included.
+retract [v0.0.0-0, v0.43.0-0]
