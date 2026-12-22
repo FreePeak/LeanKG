@@ -46,6 +46,12 @@ concurrency:
 # project in the runner account's real ~/.leankg/portfolio.db on every run.
 env:
   LEANKG_PORTFOLIO_DB: ${{ github.workspace }}/../ci-portfolio.db
+  # Do not inherit module settings from the runner machine.
+  GOPRIVATE: none.invalid
+  GONOPROXY: none.invalid
+  GONOSUMDB: none.invalid
+  GOINSECURE: none.invalid
+  GOPROXY: https://proxy.golang.org,direct
 
 jobs:
   dual-engine:
