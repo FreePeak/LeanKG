@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.43.0](https://github.com/FreePeak/LeanKG/compare/v0.42.0...v0.43.0) (2026-12-22)
+
+
+### Features
+
+* **scripts:** add instruction-file lint for CLAUDE.md and AGENTS.md ([#648](https://github.com/FreePeak/LeanKG/issues/648)) ([72f0563](https://github.com/FreePeak/LeanKG/commit/72f0563339a207e0b5011599db002cf25229531d))
+* **store:** default to one shared SQLite store per user ([#656](https://github.com/FreePeak/LeanKG/issues/656)) ([e5a2c96](https://github.com/FreePeak/LeanKG/commit/e5a2c96dbe1e113ed01cdc6ef458ab8bab8225df))
+
+
+### Bug Fixes
+
+* **memory:** make agent memory save and recall usable from Claude Code ([#650](https://github.com/FreePeak/LeanKG/issues/650)) ([1ed0d52](https://github.com/FreePeak/LeanKG/commit/1ed0d52d929253fb037c69cc484e6b0a5cdd3fa1))
+* retract module versions published before v0.43.0 ([#662](https://github.com/FreePeak/LeanKG/issues/662)) ([2768258](https://github.com/FreePeak/LeanKG/commit/2768258bf62bc483240d45b1e514587e74f9e3ec))
+
 ## [0.42.0](https://github.com/FreePeak/LeanKG/compare/v0.41.0...v0.42.0) (2026-11-29)
 
 
