@@ -10,6 +10,14 @@
 
 ## Changelog
 
+### shared-store-first-open: a new project costs its own rows, and an unindexed one reads cold (2026-12-25)
+
+**Trigger:** on a shared store holding about 453,000 elements, indexing a repository of about 200 elements took 43 to 70 s, and `status` on a registered project nobody had indexed failed with `sql: no rows in result set`. Both date from the shared-store default (#656).
+
+- **FTS backfill** (`internal/store/store.go`, `backfillFTSTerms`). The `fts/terms_version` marker is per project but the rebuild read every project's elements, so the first open of each new project rewrote the full-text rows of the whole store. The rebuild now reads the opening project's rows only.
+- **Watermark** (`internal/store/vectors.go`, `Watermark`). A project with no `write_watermark` row was never written: it reads as sequence 0, the value `Migrate` seeds, so `status` answers `freshness: cold` with zero elements. The project is still served, not refused, because `import` opens it through the same router.
+- **Doctor** (`cmd/leankg/main.go`, `cmdDoctor`). It relied on that error to fail. It now answers `FAIL not indexed` (exit 2) for a project with no elements and no recorded index root; an indexed project with nothing to index stays `ok`.
+
 ### graph-accuracy: callers and callees answer per call site; the Go extractor reads the AST (2026-11-20)
 
 **Trigger:** callers returned a name list with no call lines, a bare name shared by several functions answered for one of them only, and the Go regex tier missed package-level constants, variables and interface methods.

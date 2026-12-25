@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -719,7 +720,9 @@ func (s *Store) watermarkScoped(ctx context.Context) (bool, error) {
 	return n > 0, nil
 }
 
-// Watermark returns the current freshness sequence number.
+// Watermark returns the current freshness sequence number. A project with no
+// row in a shared store was never written: it reads as 0, the value Migrate
+// seeds.
 func (s *Store) Watermark(ctx context.Context) (int64, int64, error) {
 	scoped, err := s.watermarkScoped(ctx)
 	if err != nil {
@@ -728,6 +731,9 @@ func (s *Store) Watermark(ctx context.Context) (int64, int64, error) {
 	var seq, at int64
 	if scoped {
 		err = s.db.QueryRowContext(ctx, `SELECT seq, at FROM write_watermark WHERE project_id = ?`, s.project).Scan(&seq, &at)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, nil
+		}
 	} else {
 		err = s.db.QueryRowContext(ctx, `SELECT seq, at FROM write_watermark WHERE id = 1`).Scan(&seq, &at)
 	}
