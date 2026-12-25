@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // TestDoctorOnAnUnindexedProjectSaysWhatToRun pins the user-facing half of a
@@ -43,5 +45,27 @@ func TestDoctorOnAnUnindexedProjectSaysWhatToRun(t *testing.T) {
 		if strings.Contains(body, leak) {
 			t.Errorf("the diagnosis leaks the storage layer (%q), which buries the action:\n%s", leak, body)
 		}
+	}
+}
+
+// TestDoctorOnAnUnindexedProjectInASharedStore pins the same diagnosis when the
+// store file exists because ANOTHER project was indexed into it: the project
+// has no rows, which is "not indexed", never "ok". An indexed project with
+// nothing to index stays ok.
+func TestDoctorOnAnUnindexedProjectInASharedStore(t *testing.T) {
+	t.Setenv("LEANKG_HOME", t.TempDir())
+	t.Setenv(store.StoreLayoutEnv, "")
+	t.Setenv(store.StandalonePathEnv, "")
+	empty, unindexed := t.TempDir(), t.TempDir()
+	if stdout, stderr, code := runCLIIn(t, empty, "index", "--no-embed", "."); code != 0 {
+		t.Fatalf("index: exit %d\n%s%s", code, stdout, stderr)
+	}
+
+	if stdout, stderr, code := runCLIIn(t, empty, "doctor"); code != 0 || !strings.HasPrefix(stdout, "ok ") {
+		t.Fatalf("doctor on an indexed empty project: exit %d\n%s%s; want ok, 0", code, stdout, stderr)
+	}
+	stdout, stderr, code := runCLIIn(t, unindexed, "doctor")
+	if code != 2 || !strings.Contains(stdout, "FAIL not indexed") || !strings.Contains(stdout, "leankg index .") {
+		t.Fatalf("doctor on an unindexed project: exit %d\n%s%s; want \"not indexed\" with the command, 2", code, stdout, stderr)
 	}
 }

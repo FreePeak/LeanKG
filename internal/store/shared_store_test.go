@@ -210,3 +210,19 @@ func TestFTSBackfillStaysInsideTheProject(t *testing.T) {
 		t.Fatalf("a's own backfill: %d hits, %v; want 1", len(hits), err)
 	}
 }
+
+// TestWatermarkOfAnUnwrittenProjectIsZero pins that a project with no row in
+// the shared store reads as sequence 0, the value Migrate seeds, and that the
+// read writes nothing.
+func TestWatermarkOfAnUnwrittenProjectIsZero(t *testing.T) {
+	ctx := context.Background()
+	_, b := openSharedPair(t)
+	seq, at, err := b.Watermark(ctx)
+	if err != nil || seq != 0 || at != 0 {
+		t.Fatalf("Watermark = %d, %d, %v; want 0, 0, nil", seq, at, err)
+	}
+	var n int
+	if err := b.db.QueryRow(`SELECT COUNT(*) FROM write_watermark WHERE project_id = 'project-b'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the read left %d watermark rows, %v; want 0", n, err)
+	}
+}

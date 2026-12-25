@@ -1019,9 +1019,7 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		// of missing store", a raw stat error) buries the one action that fixes
 		// it, so the diagnosis states the state and the command.
 		if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no such file or directory") {
-			fmt.Printf("FAIL not indexed: no store at %s\n", dbPath)
-			fmt.Println("     run `leankg index .` in this project, then `leankg doctor` again")
-			return cliexit.Code(2)
+			return doctorNotIndexed("no store at " + dbPath)
 		}
 		fmt.Printf("FAIL store: %v\n", err)
 		return cliexit.Code(2)
@@ -1034,8 +1032,28 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		fmt.Println("FAIL store queries:", err1, err2, err3)
 		return cliexit.Code(2)
 	}
+	if els == 0 {
+		// The shared store exists as soon as ANY project is indexed, so an
+		// empty answer is only "ok" when this project recorded an index root.
+		_, indexed, err := store.RecordedRoot(ctx, st)
+		if err != nil {
+			fmt.Println("FAIL store queries:", err)
+			return cliexit.Code(2)
+		}
+		if !indexed {
+			return doctorNotIndexed("no index of this project in " + dbPath)
+		}
+	}
 	fmt.Printf("ok store=%s elements=%d files=%d watermark(seq=%d at=%d)\n", st.Path(), els, files, seq, at)
 	return nil
+}
+
+// doctorNotIndexed prints the not-indexed diagnosis, with the command that
+// fixes it, and returns doctor's failure exit code.
+func doctorNotIndexed(reason string) error {
+	fmt.Printf("FAIL not indexed: %s\n", reason)
+	fmt.Println("     run `leankg index .` in this project, then `leankg doctor` again")
+	return cliexit.Code(2)
 }
 
 // doctorDeep runs the H9 self-diagnosis suite (internal/doctor) and
