@@ -152,3 +152,61 @@ func TestSharedStoreIsolatesProjects(t *testing.T) {
 		t.Fatalf("b watermark = %d, %v; want %d unchanged", seqB, err, seqBBefore)
 	}
 }
+
+// openSharedPair opens two projects on one shared store file. Only the first
+// is migrated: the second is registered but has never been written.
+func openSharedPair(t *testing.T) (a, b *Store) {
+	t.Helper()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "leankg.db")
+	a, err := openSQLiteProject(ctx, path, RW, "project-a")
+	if err != nil {
+		t.Fatalf("open a: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	if err := a.Migrate(ctx); err != nil {
+		t.Fatalf("migrate a: %v", err)
+	}
+	b, err = openSQLiteProject(ctx, path, RW, "project-b")
+	if err != nil {
+		t.Fatalf("open b: %v", err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+	return a, b
+}
+
+// TestFTSBackfillStaysInsideTheProject pins the scope of the FTS backfill: its
+// done-marker is per project, so its work must be too. Rebuilding every
+// project's rows made the first open of each new project cost as much as the
+// whole shared store.
+func TestFTSBackfillStaysInsideTheProject(t *testing.T) {
+	ctx := context.Background()
+	a, b := openSharedPair(t)
+	if err := a.UpsertElements(ctx, []Element{{QualifiedName: "a.go::RotateStagingCredentials", ElementType: "function",
+		Name: "RotateStagingCredentials", FilePath: "a.go", Language: "go", Content: "func RotateStagingCredentials() {}"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Take a's FTS row back to the old terms, so a rebuild is observable.
+	if _, err := a.db.Exec(`DELETE FROM elements_fts`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.Exec(`INSERT INTO elements_fts (rowid, name, qualified_name, content) SELECT id, name, qualified_name, content FROM code_elements`); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.KVSet(ctx, "fts", "terms_version", "0"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := b.Migrate(ctx); err != nil {
+		t.Fatalf("migrate b: %v", err)
+	}
+	if hits, _, err := a.FindFuzzy(ctx, "staging", 5); err != nil || len(hits) != 0 {
+		t.Fatalf("first open of b rebuilt a's FTS rows: %d hits, %v", len(hits), err)
+	}
+	if err := a.Migrate(ctx); err != nil {
+		t.Fatalf("migrate a: %v", err)
+	}
+	if hits, _, err := a.FindFuzzy(ctx, "staging", 5); err != nil || len(hits) != 1 {
+		t.Fatalf("a's own backfill: %d hits, %v; want 1", len(hits), err)
+	}
+}

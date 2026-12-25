@@ -276,11 +276,12 @@ func (s *Store) hasOtherProjectRows(ctx context.Context, tables []string) (bool,
 // the identifier split is Go code, not SQL).
 const ftsTermsVersion = "1"
 
-// backfillFTSTerms rebuilds every elements_fts row with the current
+// backfillFTSTerms rebuilds this project's elements_fts rows with the current
 // ftsContent once per ftsTermsVersion (RS-13: identifier-split names). Rows
 // written after this point already carry the terms; an unchanged file is
 // never re-extracted, so without this pass an existing store would keep the
-// old rows until each file changed.
+// old rows until each file changed. The marker is per project, so the rebuild
+// is too: in a shared store each project rebuilds its own rows.
 func (s *Store) backfillFTSTerms(ctx context.Context) error {
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name IN ('kv','elements_fts','code_elements')`).Scan(&n); err != nil {
@@ -299,7 +300,7 @@ func (s *Store) backfillFTSTerms(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `SELECT id, name, qualified_name, COALESCE(content,'') FROM code_elements`)
+	rows, err := tx.QueryContext(ctx, `SELECT id, name, qualified_name, COALESCE(content,'') FROM code_elements WHERE project_id = ?`, s.project)
 	if err != nil {
 		return fmt.Errorf("store: fts backfill read: %w", err)
 	}
