@@ -227,6 +227,9 @@ func TestWriteClientStdioShapes(t *testing.T) {
 				"type": "stdio", "command": testExe, "args": []any{"serve", "--stdio", "--memory"}, "enabled": true,
 			}},
 		}},
+		{ClientAntigravity, filepath.Join(".gemini", "config", "mcp_config.json"), map[string]any{
+			"mcpServers": map[string]any{"leankg": stdio},
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.client, func(t *testing.T) {
@@ -264,6 +267,9 @@ func TestWriteClientHTTPShapes(t *testing.T) {
 		}},
 		{ClientOmp, filepath.Join(".omp", "agent", "mcp.json"), map[string]any{
 			"mcpServers": map[string]any{"leankg": map[string]any{"type": "http", "url": testURL, "enabled": true}},
+		}},
+		{ClientAntigravity, filepath.Join(".gemini", "config", "mcp_config.json"), map[string]any{
+			"mcpServers": map[string]any{"leankg": map[string]any{"serverUrl": testURL}},
 		}},
 	}
 	for _, tc := range cases {
@@ -439,6 +445,32 @@ func TestWriteClientPreservesSiblings(t *testing.T) {
 		},
 		"theme":  "dark",
 		"nested": map[string]any{"nums": []any{1.0, 2.0}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %#v\nwant %#v", got, want)
+	}
+}
+
+// TestWriteClientAntigravityPreservesSiblings: the Antigravity file is the
+// user's global MCP config, so the merge keeps other servers and unknown keys.
+func TestWriteClientAntigravityPreservesSiblings(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+	writeSeedJSON(t, path, map[string]any{
+		"mcpServers": map[string]any{"other": map[string]any{"serverUrl": "https://example.invalid/mcp"}},
+		"theme":      "dark",
+	})
+
+	if err := WriteClient(home, ClientAntigravity, Config{Mode: "stdio", Exe: testExe}); err != nil {
+		t.Fatal(err)
+	}
+	got := readJSON(t, path)
+	want := map[string]any{
+		"mcpServers": map[string]any{
+			"other":  map[string]any{"serverUrl": "https://example.invalid/mcp"},
+			"leankg": map[string]any{"command": testExe, "args": []any{"serve", "--stdio", "--memory"}},
+		},
+		"theme": "dark",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %#v\nwant %#v", got, want)
@@ -704,7 +736,7 @@ func hookEntryForTest(exe string) map[string]any {
 
 // TestRegisterCWDUnsupportedClient: only claude-code has a hook mechanism.
 func TestRegisterCWDUnsupportedClient(t *testing.T) {
-	for _, c := range []string{ClientCursor, ClientCodex, ClientGemini, ClientOpencode, ClientOmp} {
+	for _, c := range []string{ClientCursor, ClientCodex, ClientGemini, ClientOpencode, ClientOmp, ClientAntigravity} {
 		if err := RegisterCWD(t.TempDir(), c, ""); !errors.Is(err, ErrUnsupportedClient) {
 			t.Fatalf("%s: err = %v, want ErrUnsupportedClient", c, err)
 		}
@@ -713,7 +745,7 @@ func TestRegisterCWDUnsupportedClient(t *testing.T) {
 
 // TestClients pins the supported set and order.
 func TestClients(t *testing.T) {
-	want := []string{"claude-code", "cursor", "codex", "gemini", "opencode", "omp", "xdev"}
+	want := []string{"claude-code", "cursor", "codex", "gemini", "opencode", "omp", "xdev", "antigravity"}
 	if got := Clients(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Clients() = %v, want %v", got, want)
 	}

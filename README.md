@@ -187,7 +187,7 @@ Source: the public README of [context-mode](https://github.com/mksglu/context-mo
 | Access roles | 3: Viewer, Contributor, Admin — [security model](docs/deployment.md#security-and-access-control) |
 | Storage | SQLite (default), PostgreSQL + pgvector (opt-in) — [architecture](docs/architecture.md#storage) |
 | Transports | MCP (stdio, HTTP), REST, ConnectRPC, CLI, web UI |
-| Client targets | `claude-code`, `cursor`, `codex`, `gemini`, `opencode`, `omp`, `xdev` |
+| Client targets | `claude-code`, `cursor`, `codex`, `gemini`, `opencode`, `omp`, `xdev`, `antigravity` |
 | Footprint | One CGO-free binary; no database server required |
 
 ## Get started
