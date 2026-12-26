@@ -333,8 +333,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // before it hold a span that runs into the next declaration's comment, and a
 // false calls edge from that comment); v5 is already taken above by the
 // doc-comment boundaries, so the merged bump is 20.
+// v21: markdown links become documents edges from a section to the indexed
+// file it links to (doclinks.go); a v20 store has no such edges.
 // A store recorded under another version re-extracts every file once.
-const extractorVersion = "20"
+const extractorVersion = "21"
 
 const extractorKVKey = "extractor_version"
 
@@ -461,7 +463,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		candidate
 		hash string
 	}
-	var rekeys []store.FileRecord // walk-written records that match a blob
+	var rekeys []store.FileRecord              // walk-written records that match a blob
+	known := make(map[string]bool, len(cands)) // every candidate of the run: link targets
+	for _, c := range cands {
+		known[c.rel] = true
+	}
 	byDir := map[string][]changedFile{}
 	dirCands := map[string][]candidate{} // every candidate of a directory, changed or not
 	var dirOrder []string
@@ -681,7 +687,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				if err := st.UpsertElements(wctx, p.fe.toStore()); err != nil {
 					return err
 				}
-				rels := fileRelationships(p.fe, names.forFile(cx, p.fe))
+				rels := append(fileRelationships(p.fe, names.forFile(cx, p.fe)), DocLinkEdges(p.fe.docLinks, known)...)
 				if err := st.UpsertRelationships(wctx, rels); err != nil {
 					return err
 				}

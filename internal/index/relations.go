@@ -20,7 +20,7 @@ var callEdgeTypes = []string{"calls", "references"}
 // and packages.go). The per-run orphan sweep is limited to them: the specialist
 // extractors (Hilt, Gradle, Android) write edges to synthetic targets that are
 // neither elements nor files, and those edges must outlive the run.
-var graphEdgeTypes = []string{"calls", "references", "contains", importsRelType}
+var graphEdgeTypes = []string{"calls", "references", "contains", importsRelType, documentsRelType}
 
 // callEdges keeps the edges of callEdgeTypes from a relationships() batch.
 func callEdges(rels []store.Relationship) []store.Relationship {
