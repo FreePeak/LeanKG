@@ -610,18 +610,55 @@ const vectorSelectCols = `embedding_vectors.qualified_name,
 	COALESCE(ce.metadata,'{}')`
 
 // SearchVectors performs the single ANN-equivalent shape: in-process cosine
-// over the model's vectors, hydrated against code_elements, restricted to the
-// elements q.Filter admits.
+// over the model's vectors, restricted to the elements q.Filter admits.
+//
+// It runs in two phases. Phase 1 scans every vector once, reading only the
+// qualified name, the file path the filter reads and the vector; each vector is
+// decoded into one reused buffer and the K best are kept in a bounded, sorted
+// list. Phase 2 hydrates those K winners (content and metadata included) with
+// one IN-list query, so the heavy columns are read for K rows, not for the whole
+// population. Ties keep scan order: a row enters the list only when it is
+// strictly better than the current K-th. A winner whose element vanishes
+// between the phases is dropped. A vector whose cosine is NaN (non-finite components) is skipped.
 //
 // ponytail: O(n) scan per query, fine to ~100k vectors at 384 dims (~0.15s on
 // M2 Pro); upgrade path is sqlite-vec when scale demands it. The filter runs
-// inside the scan this arm already does, so every excluded row is dropped
-// before the top-K selection and K admitted rows are returned when they exist.
+// inside phase 1, so every excluded row is dropped before the top-K selection
+// and K admitted rows are returned when they exist.
 func (s *Store) SearchVectors(ctx context.Context, q VectorQuery) ([]VectorSearchHit, error) {
 	if len(q.Vec) == 0 {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+vectorSelectCols+`, embedding_vectors.vec
+	k := max(q.K, 0) // a negative K would panic the slice below; PG clamps the same way
+	top, err := s.topVectorCandidates(ctx, q, k)
+	if err != nil {
+		return nil, err
+	}
+	els, err := s.hydrateVectorWinners(ctx, q.ModelID, top)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]VectorSearchHit, 0, len(top))
+	for _, c := range top {
+		el, ok := els[c.qn]
+		if !ok {
+			continue // the element was removed between the two phases
+		}
+		out = append(out, VectorSearchHit{Element: el, Similarity: c.sim})
+	}
+	return out, nil
+}
+
+// vectorCandidate is one phase-1 winner: its qualified name and cosine.
+type vectorCandidate struct {
+	qn  string
+	sim float64
+}
+
+// topVectorCandidates is phase 1: one scan over the admitted vectors, with the
+// same FROM/JOIN/WHERE as hydration, returning at most k candidates best first.
+func (s *Store) topVectorCandidates(ctx context.Context, q VectorQuery, k int) ([]vectorCandidate, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT embedding_vectors.qualified_name, COALESCE(ce.file_path,''), embedding_vectors.vec
 		FROM embedding_vectors JOIN code_elements ce ON ce.qualified_name = embedding_vectors.qualified_name
 			AND ce.project_id = embedding_vectors.project_id
 		WHERE embedding_vectors.project_id = ? AND embedding_vectors.model_id = ?`, s.project, q.ModelID)
@@ -629,52 +666,97 @@ func (s *Store) SearchVectors(ctx context.Context, q VectorQuery) ([]VectorSearc
 		return nil, err
 	}
 	defer rows.Close()
-	type scored struct {
-		el  Element
-		val float64
-	}
-	var hits []scored
-	var buf []byte
+	var top []vectorCandidate
+	var vec []float32
+	var raw sql.RawBytes // valid only until the next Next, so it is decoded within the iteration
 	for rows.Next() {
-		var el Element
-		var meta string
-		buf = buf[:0]
-		if err := rows.Scan(&el.QualifiedName, &el.ElementType, &el.Name, &el.FilePath, &el.LineStart, &el.LineEnd,
-			&el.Language, &el.ParentQualified, &el.Content, &meta, &buf); err != nil {
+		var qn, filePath string
+		if err := rows.Scan(&qn, &filePath, &raw); err != nil {
 			return nil, err
 		}
-		el.Metadata = decodeJSONObject(meta)
-		v := decodeVec(buf)
-		if len(v) != len(q.Vec) {
+		vec = decodeVecInto(vec, raw)
+		if len(vec) != len(q.Vec) {
 			continue // stamped collection mismatch should never reach here; skip defensively
 		}
-		if !q.Filter.Admits(el) {
+		if !q.Filter.Admits(Element{QualifiedName: qn, FilePath: filePath}) {
 			continue // outside the caller's population: never ranked at all
 		}
-		hits = append(hits, scored{el: el, val: cosine(q.Vec, v)})
+		sim := cosine(q.Vec, vec)
+		if math.IsNaN(sim) {
+			continue // a non-finite stored vector: NaN would never be displaced from top
+		}
+		top = insertTopK(top, vectorCandidate{qn: qn, sim: sim}, k)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	k := max(q.K, 0) // a negative K would panic the slice below; PG clamps the same way
-	// partial sort top-k (k is small; n scan already done)
-	for i := 0; i < len(hits) && i < k; i++ {
-		best := i
-		for j := i + 1; j < len(hits); j++ {
-			if hits[j].val > hits[best].val {
-				best = j
-			}
+	return top, nil
+}
+
+// insertTopK adds c to the best-first list top, which holds at most k entries.
+// A candidate that ties the current k-th comes later in scan order, so it loses.
+func insertTopK(top []vectorCandidate, c vectorCandidate, k int) []vectorCandidate {
+	if k == 0 {
+		return top
+	}
+	if len(top) < k {
+		top = append(top, c)
+	} else if c.sim > top[k-1].sim {
+		top[k-1] = c
+	} else {
+		return top
+	}
+	for i := len(top) - 1; i > 0 && top[i].sim > top[i-1].sim; i-- {
+		top[i], top[i-1] = top[i-1], top[i]
+	}
+	return top
+}
+
+// vectorHydrateChunk caps the IN list well below SQLite's bound-parameter
+// limit, so a large K cannot make the hydration query fail.
+const vectorHydrateChunk = 500
+
+// hydrateVectorWinners is phase 2: the full vectorSelectCols row for each
+// winner, keyed by qualified name.
+func (s *Store) hydrateVectorWinners(ctx context.Context, modelID string, winners []vectorCandidate) (map[string]Element, error) {
+	els := make(map[string]Element, len(winners))
+	for start := 0; start < len(winners); start += vectorHydrateChunk {
+		end := min(start+vectorHydrateChunk, len(winners))
+		if err := s.hydrateVectorChunk(ctx, modelID, winners[start:end], els); err != nil {
+			return nil, err
 		}
-		hits[i], hits[best] = hits[best], hits[i]
 	}
-	if len(hits) > k {
-		hits = hits[:k]
+	return els, nil
+}
+
+func (s *Store) hydrateVectorChunk(ctx context.Context, modelID string, chunk []vectorCandidate, els map[string]Element) error {
+	args := make([]any, 0, len(chunk)+2)
+	args = append(args, s.project, modelID)
+	marks := make([]string, len(chunk))
+	for i, c := range chunk {
+		marks[i] = "?"
+		args = append(args, c.qn)
 	}
-	out := make([]VectorSearchHit, len(hits))
-	for i, h := range hits {
-		out[i] = VectorSearchHit{Element: h.el, Similarity: h.val}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+vectorSelectCols+`
+		FROM embedding_vectors JOIN code_elements ce ON ce.qualified_name = embedding_vectors.qualified_name
+			AND ce.project_id = embedding_vectors.project_id
+		WHERE embedding_vectors.project_id = ? AND embedding_vectors.model_id = ?
+			AND embedding_vectors.qualified_name IN (`+strings.Join(marks, ",")+`)`, args...)
+	if err != nil {
+		return err
 	}
-	return out, nil
+	defer rows.Close()
+	for rows.Next() {
+		var el Element
+		var meta string
+		if err := rows.Scan(&el.QualifiedName, &el.ElementType, &el.Name, &el.FilePath, &el.LineStart, &el.LineEnd,
+			&el.Language, &el.ParentQualified, &el.Content, &meta); err != nil {
+			return err
+		}
+		el.Metadata = decodeJSONObject(meta)
+		els[el.QualifiedName] = el
+	}
+	return rows.Err()
 }
 
 func encodeVec(v []float32) []byte {
@@ -685,15 +767,22 @@ func encodeVec(v []float32) []byte {
 	return b
 }
 
-func decodeVec(b []byte) []float32 {
+// decodeVecInto decodes a little-endian float32 blob into dst, reusing its
+// storage. A malformed blob yields an empty slice, which never matches a query.
+func decodeVecInto(dst []float32, b []byte) []float32 {
 	if len(b)%4 != 0 {
-		return nil
+		return dst[:0]
 	}
-	v := make([]float32, len(b)/4)
-	for i := range v {
-		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
+	n := len(b) / 4
+	if cap(dst) < n {
+		dst = make([]float32, n)
+	} else {
+		dst = dst[:n]
 	}
-	return v
+	for i := range dst {
+		dst[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
+	}
+	return dst
 }
 
 func cosine(a, b []float32) float64 {
