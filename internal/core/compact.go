@@ -6,6 +6,7 @@ package core
 // API.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -59,6 +60,11 @@ func (s CompactStyle) limit(n int) string {
 		return "--limit " + strconv.Itoa(n)
 	}
 	return "limit=" + strconv.Itoa(n)
+}
+
+// tokenBudget spells the budget that holds bytes of answer.
+func (s CompactStyle) tokenBudget(bytes int) string {
+	return "token_budget=" + strconv.Itoa((bytes+budget.TokenCharsPerToken-1)/budget.TokenCharsPerToken)
 }
 
 func (s CompactStyle) reindex() string {
@@ -169,16 +175,61 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	return text, raw, nil
 }
 
-// fitRelations renders res, dropping rows from the end until the text is within
-// the style's budget.
+// fitRelations renders res within the style's budget: rows are dropped from the
+// end, the symbols of one name share the budget, and a cut names the budget that
+// holds the whole answer.
 func fitRelations(verb, symbol string, style CompactStyle, res Relations) string {
 	text := renderRelations(verb, symbol, style, res)
-	for style.maxBytes > 0 && len(text) > style.maxBytes && len(res.Rows) > 0 {
+	if style.maxBytes <= 0 || len(text) <= style.maxBytes {
+		return text
+	}
+	full := len(text)
+	if len(res.Groups) == 0 {
+		return renderRelations(verb, symbol, style, cutRows(verb, symbol, style, res, full))
+	}
+	res.Groups = slices.Clone(res.Groups)
+	sizes, header := make([]int, len(res.Groups)), full
+	for i, g := range res.Groups {
+		sizes[i] = len(renderRelations(verb, g.Seed, style, g))
+		header -= sizes[i]
+	}
+	for i, share := range shares(sizes, style.maxBytes-header) {
+		part := style
+		part.maxBytes = share
+		res.Groups[i] = cutRows(verb, res.Groups[i].Seed, part, res.Groups[i], full)
+	}
+	return renderRelations(verb, symbol, style, res)
+}
+
+// cutRows drops rows from the end of res until it renders within the budget;
+// full is what the answer takes uncut.
+func cutRows(verb, symbol string, style CompactStyle, res Relations, full int) Relations {
+	listed, limited := len(res.Rows), res.Cut
+	for {
+		text := renderRelations(verb, symbol, style, res)
+		if len(text) <= style.maxBytes || len(res.Rows) == 0 {
+			return res
+		}
+		res.fullBytes, res.listed, res.limited = full, listed, limited
 		keep := len(res.Rows) * style.maxBytes / len(text)
 		res.Rows, res.Cut = res.Rows[:min(keep, len(res.Rows)-1)], true
-		text = renderRelations(verb, symbol, style, res)
 	}
-	return text
+}
+
+// shares splits room between parts of the sizes given: a part that fits an equal
+// share gets its size, and the larger ones share what is left equally.
+func shares(sizes []int, room int) []int {
+	order := make([]int, len(sizes))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(sizes[a], sizes[b]) })
+	out := make([]int, len(sizes))
+	for n, i := range order {
+		out[i] = min(sizes[i], max(room, 0)/(len(order)-n))
+		room -= out[i]
+	}
+	return out
 }
 
 // SearchElements is the whole elements behind a search's hits, and the line
@@ -197,7 +248,7 @@ func searchNotice(req QueryRequest, resp map[string]any) string {
 	if len(hitsOf(resp)) == 0 {
 		return notFound(req.Query, Strings(resp["did_you_mean"]), answerIndex(resp), req.Style) + emptyIndexNote(resp, req.Style)
 	}
-	return searchState(resp, req.Style)
+	return searchState(resp, req.Style, "")
 }
 
 // hitLines is one line per element, in the order given:
@@ -233,15 +284,25 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 		return notFound(req.Query, Strings(resp["did_you_mean"]), answerIndex(resp), req.Style) + emptyIndexNote(resp, req.Style), resp, nil
 	}
 	var tail string
+	if low, _ := resp["retrieval"].(map[string]any); low["confidence"] == "low" {
+		tail = "-- low confidence: may not be about this codebase\n"
+	}
 	// The budget is taken from the hits first, then said.
-	kept, dropped := fitLines(lines, len(tail)+stateRoom, req.Style.maxBytes)
+	reserved := len(tail) + stateRoom
+	kept, dropped := fitLines(lines, reserved, req.Style.maxBytes)
+	var advice string
 	if dropped {
+		full, of := reserved, "all"
+		for _, l := range lines {
+			full += len(l)
+		}
+		if resp["truncated"] == true { // the limit cut too
+			of = strconv.Itoa(len(lines))
+		}
+		advice = " (" + req.Style.tokenBudget(full) + " for " + of + ")"
 		resp["truncated"] = true
 	}
-	if low, _ := resp["retrieval"].(map[string]any); low["confidence"] == "low" {
-		tail += "-- low confidence: may not be about this codebase\n"
-	}
-	return strings.Join(kept, "") + tail + searchNotice(req, resp), resp, nil
+	return strings.Join(kept, "") + tail + searchState(resp, req.Style, advice), resp, nil
 }
 
 // stateRoom is what a state line needs of the budget.
@@ -458,11 +519,11 @@ func (e *Engine) missIndex(ctx context.Context) string {
 }
 
 // searchState is the state line of a search, "" for a whole answer from a
-// fresh index: the hits alone say that.
-func searchState(resp map[string]any, style CompactStyle) string {
+// fresh index: the hits alone say that. advice says how to get what was cut.
+func searchState(resp map[string]any, style CompactStyle, advice string) string {
 	var words []string
 	if resp["truncated"] == true {
-		words = append(words, "cut")
+		words = append(words, "cut"+advice)
 	}
 	index := answerIndex(resp)
 	if len(words) == 0 && index == indexFresh {
@@ -573,7 +634,14 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	var words []string
 	switch {
 	case len(res.Rows) < res.Total || res.Cut:
-		words = append(words, fmt.Sprintf("cut to %d (%s for all)", len(res.Rows), style.limit(res.LineTotal)))
+		next := style.limit(res.LineTotal) + " for all"
+		switch {
+		case res.fullBytes > 0 && res.limited:
+			next = fmt.Sprintf("%s for %d, %s", style.tokenBudget(res.fullBytes), res.listed, next)
+		case res.fullBytes > 0:
+			next = style.tokenBudget(res.fullBytes) + " for all"
+		}
+		words = append(words, fmt.Sprintf("cut to %d (%s)", len(res.Rows), next))
 	case res.Partial:
 		words = append(words, "cut (traversal budget)")
 	case res.SeedsCut:

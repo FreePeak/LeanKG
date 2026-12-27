@@ -51,7 +51,7 @@ func TestSearchStateLine(t *testing.T) {
 		"dirty":  {map[string]any{"freshness": "possibly_stale", "worktree": map[string]any{"dirty": true}}, "-- not verified; index dirty\n"},
 		"old":    {map[string]any{"freshness": "possibly_stale", "truncated": true}, "-- cut; index behind, run import action=repo\n"},
 	} {
-		if got := searchState(tc.resp, CompactStyle{}); got != tc.want {
+		if got := searchState(tc.resp, CompactStyle{}, ""); got != tc.want {
 			t.Errorf("%s: got %q want %q", name, got, tc.want)
 		}
 	}

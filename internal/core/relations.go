@@ -52,6 +52,12 @@ type Relations struct {
 	// SelfCalls is where the seed calls itself, as "file:line": no row and no
 	// total holds it, and a change of its signature has to change it too.
 	SelfCalls []string
+
+	// Set by the compact renderer when its budget, not the limit, drops rows:
+	// what the whole answer takes, the rows listed before that and whether the
+	// limit had cut already.
+	fullBytes, listed int
+	limited           bool
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
