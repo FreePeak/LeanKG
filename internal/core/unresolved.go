@@ -96,22 +96,16 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string) (unresol
 			return out, err
 		}
 	}
-	all, err := e.st.Elements(ctx)
+	files, err := e.st.ElementFiles(ctx)
 	if err != nil {
 		return out, err
 	}
-	var files []string
-	for _, el := range all {
-		if path.Ext(el.FilePath) == ".go" {
-			files = append(files, el.FilePath)
-		}
-	}
-	slices.Sort(files)
+	files = slices.DeleteFunc(files, func(f string) bool { return path.Ext(f) != ".go" })
 	names := make([]string, 0, len(wanted))
 	for name := range wanted {
 		names = append(names, name)
 	}
-	return e.scanUses(ctx, slices.Compact(files), names, func(file string, u index.GoUse) bool {
+	return e.scanUses(ctx, files, names, func(file string, u index.GoUse) bool {
 		w := wanted[u.Name]
 		if w == nil || !u.Call || attributed[useKey{file, u.Line, u.Name}] {
 			return false
@@ -151,20 +145,22 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	}); err != nil {
 		return out, err
 	}
-	all, err := e.st.Elements(ctx)
-	if err != nil {
-		return out, err
-	}
+	// Only the names called inside qn are looked up, each once.
 	methods := map[string]bool{}
-	for _, el := range all {
-		if el.ElementType == "method" {
-			methods[el.Name] = true
+	var lookupErr error
+	isMethod := func(name string) bool {
+		found, seen := methods[name]
+		if !seen && lookupErr == nil {
+			found, lookupErr = e.st.HasMethod(ctx, name)
+			methods[name] = found
 		}
+		return found
 	}
-	return e.scanUses(ctx, []string{seed.FilePath}, nil, func(file string, u index.GoUse) bool {
-		return u.Method && u.Call && methods[u.Name] && u.Line >= seed.LineStart && u.Line <= seed.LineEnd &&
-			!attributed[useKey{file, u.Line, u.Name}]
+	out, err = e.scanUses(ctx, []string{seed.FilePath}, nil, func(file string, u index.GoUse) bool {
+		return u.Method && u.Call && u.Line >= seed.LineStart && u.Line <= seed.LineEnd &&
+			!attributed[useKey{file, u.Line, u.Name}] && isMethod(u.Name)
 	})
+	return out, cmp.Or(err, lookupErr)
 }
 
 // eachSite visits the call and reference sites of qns.

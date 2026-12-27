@@ -193,7 +193,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	}
 	out.Rows = rows[:min(len(rows), limit)]
 	if out.Head = store.HeadSync(ctx, e.st); out.Head == store.HeadSyncUnknown {
-		els, err := e.st.ElementCount(ctx)
+		els, err := e.st.ElementPresence(ctx)
 		if err != nil {
 			return out, err
 		}

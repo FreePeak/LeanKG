@@ -560,6 +560,56 @@ func (s *PGStore) FileCount(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// ElementPresence is 1 when an element is indexed, else 0.
+func (s *PGStore) ElementPresence(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM code_elements)::int`).Scan(&n)
+	return n, err
+}
+
+// ElementFiles is the sorted paths of the files that hold an element.
+func (s *PGStore) ElementFiles(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT file_path FROM code_elements ORDER BY file_path`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// HasMethod reports whether a method is named exactly name.
+func (s *PGStore) HasMethod(ctx context.Context, name string) (bool, error) {
+	var found bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM code_elements WHERE name = $1 AND element_type = 'method')`, name).Scan(&found)
+	return found, err
+}
+
+// ElementNames is every element with only Name and QualifiedName set.
+func (s *PGStore) ElementNames(ctx context.Context) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name, qualified_name FROM code_elements`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Element
+	for rows.Next() {
+		var e Element
+		if err := rows.Scan(&e.Name, &e.QualifiedName); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // Elements enumerates every indexed element (ordered by qualified_name).
 func (s *PGStore) Elements(ctx context.Context) ([]Element, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+` FROM code_elements ce ORDER BY ce.qualified_name`)

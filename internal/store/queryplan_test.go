@@ -43,12 +43,14 @@ func Run() int {
 var wholeTable = regexp.MustCompile(`^SCAN (ce|code_elements|relationships|r)( |$)|(idx_code_elements|idx_relationships|autoindex_code_elements|autoindex_relationships)\w* \(project_id=\?\)$`)
 
 // readsMany are the statements that have to look at every row: a substring
-// match on names and the element count. The full element read is still to be
-// replaced.
+// match on names, the near-miss search of an unknown symbol, the element count
+// that weighs the words of a ranked query, and the seeks that stop at one row.
 var readsMany = []string{
 	" LIKE ?",
+	"SELECT name, qualified_name FROM code_elements WHERE project_id = ?",
 	"SELECT COUNT(*) FROM code_elements WHERE project_id = ?",
-	"FROM code_elements ce WHERE ce.project_id = ? ORDER BY ce.qualified_name",
+	"SELECT EXISTS(SELECT 1 FROM code_elements WHERE project_id = ? LIMIT 1)",
+	"WITH RECURSIVE f(path)",
 }
 
 // No statement of a query may read every element or edge: a store holds

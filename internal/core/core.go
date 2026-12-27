@@ -277,7 +277,7 @@ func (e *Engine) stampProvenance(ctx context.Context, resp map[string]any, rung,
 		resp["retrieval"] = map[string]any{"rung": rung, "reason": reason}
 	}
 	if _, ok := resp["freshness"]; !ok {
-		els, err := e.st.ElementCount(ctx)
+		els, err := e.st.ElementPresence(ctx)
 		if err != nil {
 			resp["freshness"] = store.FreshnessPossiblyStale
 			return resp, nil
@@ -1433,7 +1433,7 @@ func (e *Engine) didYouMean(ctx context.Context, seed string) ([]string, error) 
 	if name == "" {
 		return out, nil
 	}
-	els, err := e.st.Elements(ctx)
+	els, err := e.st.ElementNames(ctx)
 	if err != nil {
 		return nil, err
 	}
