@@ -30,6 +30,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/federation"
 	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/harnessdocs"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/lsp"
@@ -1996,7 +1997,8 @@ func sessionMemoryOwnsScope(req QueryRequest) bool {
 // spansRepositories reports whether an answer is built from more than this
 // engine's project: a portfolio fan-out, or agent_recall over the central memory.
 func spansRepositories(req QueryRequest) bool {
-	return req.Action == PortfolioAction || memoryOwnsScope(req)
+	return req.Action == PortfolioAction || memoryOwnsScope(req) ||
+		req.Action == "memory" && req.Args["command"] == harnessdocs.SearchCommand
 }
 
 func scopePredicate(scope string) (store.ElementFilter, string, error) {

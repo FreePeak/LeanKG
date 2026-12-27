@@ -52,8 +52,12 @@ type Plan struct {
 // DeletesWithheld, unless rebuild is requested. Rebuild deletes every actual key
 // and upserts every desired key regardless of hash.
 func BuildPlan(desired, actual map[Key]string, rebuild bool) Plan {
-	actual = centralOnly(actual)
+	return DiffPlan(desired, centralOnly(actual), rebuild)
+}
 
+// DiffPlan is BuildPlan over any banks: the caller passes only the actual rows
+// it owns. The harness index plans its own banks with it.
+func DiffPlan(desired, actual map[Key]string, rebuild bool) Plan {
 	if rebuild {
 		return Plan{Upserts: sortedKeys(desired), Deletes: sortedKeys(actual)}
 	}

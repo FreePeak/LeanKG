@@ -102,6 +102,12 @@ func Open(ctx context.Context, projectDir string, global bool) (*Memory, error) 
 		}
 		root = filepath.Join(projectDir, ".leankg", "memory")
 	}
+	return OpenRoot(ctx, root)
+}
+
+// OpenRoot is Open over the memory tree at root itself, for a caller that
+// resolves the root elsewhere (the harness index honours LEANKG_HOME).
+func OpenRoot(ctx context.Context, root string) (*Memory, error) {
 	if err := os.MkdirAll(filepath.Join(root, "topics"), 0o755); err != nil {
 		return nil, fmt.Errorf("memory: create root: %w", err)
 	}

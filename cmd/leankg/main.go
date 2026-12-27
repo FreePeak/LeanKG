@@ -125,6 +125,7 @@ var verbs = map[string]verbFunc{
 	"register-project":   cmdRegisterProject,
 	"projects":           cmdProjects,
 	"memory":             cmdMemory,
+	"harness":            cmdHarness,
 	"help":               showUsage,
 	"-h":                 showUsage,
 	"--help":             showUsage,
@@ -247,7 +248,7 @@ token is configured (leankg auth token create, or LEANKG_TOKEN_ADMIN);
 --ui is the one deliberately public listener.
 LEANKG_PROJECT_DIRS (comma-separated) registers extra projects; REST/MCP
 requests select one with ?project= (dir path or name).
-`, memoryUsageText("  "))
+`, memoryUsageText("  ")+"\n  "+strings.Join(harnessSynopsis, "\n  "))
 }
 
 // newScopedMCPServer builds the MCP server for a surface that already serves

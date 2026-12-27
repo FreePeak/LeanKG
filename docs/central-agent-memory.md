@@ -188,6 +188,10 @@ Each memory has `id`, `name`, `kind`, `project`, `description`, `content`,
 `internal/mcp/server.go:192-202`). A token limited to some projects gets a
 permission error, because the central banks span every repository.
 
+`command: "harness_search"` is its sibling for rules, skills, agents and
+commands of every harness, and returns `agent_recall` rows beside them; see the
+[harness index](harness-index.md).
+
 ## How memory types map to scope
 
 | Memory `type` | Bank | Who sees it |

@@ -28,6 +28,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/docindex"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/harnessdocs"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/ontology"
@@ -187,7 +188,9 @@ var queryMemoryCommands = map[string]queryMemoryHandler{
 	// The key stays a literal: the registry guards read keys from source. It is
 	// pinned to ccmemory.RecallCommand by TestAgentRecallCommandIsRegistered.
 	"agent_recall": (*Engine).queryAgentRecall,
-	"":             (*Engine).queryMemorySearch,
+	// harnessdocs.SearchCommand, a literal for the same reason.
+	"harness_search": (*Engine).queryHarnessSearch,
+	"":               (*Engine).queryMemorySearch,
 }
 
 // memoryReadCommands serves the read-only memory commands MemoryRead answers.
@@ -826,8 +829,13 @@ type memoryBaseArgs struct {
 // args.types; for every other sub-command the args decode against memoryBaseArgs,
 // so types is an unknown key and is refused with the same error any unknown key gets.
 func queryMemoryAction(e *Engine, ctx context.Context, req QueryRequest) (map[string]any, error) {
-	if cmd, _ := req.Args["command"].(string); cmd == ccmemory.RecallCommand {
+	switch cmd, _ := req.Args["command"].(string); cmd {
+	case ccmemory.RecallCommand:
 		return queryAction((*Engine).queryMemory)(e, ctx, req)
+	case harnessdocs.SearchCommand:
+		// The handler decodes its own args (kinds, harness).
+		cwd, _ := req.Args["cwd"].(string)
+		return e.queryMemory(ctx, req, queryMemoryArgs{memoryBaseArgs: memoryBaseArgs{Command: cmd, Cwd: cwd}})
 	}
 	base, err := decodeArgs[memoryBaseArgs](req.Args)
 	if err != nil {
@@ -839,7 +847,7 @@ func queryMemoryAction(e *Engine, ctx context.Context, req QueryRequest) (map[st
 func (e *Engine) queryMemory(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
 	h, ok := queryMemoryCommands[a.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search, agent_recall)", a.Command)
+		return nil, fmt.Errorf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search, agent_recall, harness_search)", a.Command)
 	}
 	out, err := h(e, ctx, req, a)
 	if err != nil {
@@ -926,7 +934,7 @@ func CheckAgentIdentity(field, value string) error {
 		return nil
 	}
 	return errs.NewError(errs.InvalidParam,
-		field+" must be an absolute directory path for agent_recall",
+		field+" must be an absolute directory path for agent_recall and harness_search",
 		"pass the repository's absolute path, or omit it to use this server's project")
 }
 

@@ -574,6 +574,12 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 |----|-------|--------|----------|
 | FR-EMBED-GATE | `config.json` `embed` gates index, hook, refresh, setup pipeline and auto-config; an empty backlog spawns no sidecar | **DONE** (branch `fix/embed-config-gate`, unmerged) | `internal/setupcfg/setupcfg.go` (`EmbedOffBy`), `internal/refresh/refresh.go` (`EmbedStage`), `internal/embed/idle.go`. Tests `cmd/leankg/index_embedoff_test.go`. |
 
+## harness-index — which rule, skill, agent or command covers X, across harnesses (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-HARNESS-01 | `leankg harness sync\|list\|search` and `query action=memory command=harness_search` index the allow-listed harness files of Claude Code, opencode, Antigravity and `~/.agents`, one row per file or per identical copy | **DONE** (branch `feat/lightweight-agent-hub`, unmerged; plugin files not indexed) | `internal/harnessdocs/` (`sources.go` is the allow-list), `internal/core/harness_search.go`, `cmd/leankg/harnessverbs.go`. Tests `internal/harnessdocs/*_test.go`, `internal/core/harness_search_test.go`, `internal/mcp/harness_search_test.go`, `cmd/leankg/harnessverbs_test.go`. Guide `docs/harness-index.md` |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |

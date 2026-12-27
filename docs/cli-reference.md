@@ -382,6 +382,10 @@ SessionStart does this:
    each (at most 30 lines and about 1,500 tokens), and one hint line that names
    `args.cwd`.
 
+SessionStart also refreshes an existing [harness index](harness-index.md) after
+the block is printed (2 s budget, within the deadline below). It injects nothing
+from it.
+
 Nothing is printed when there is nothing to inject. The process always exits 0.
 A failure writes at most a couple of lines on stderr. The run has a 3 s deadline
 inside the process; `settings.json` allows 10 s.
@@ -446,6 +450,19 @@ entry yourself or already registered leankg at user scope. It needs
   line fails the load with its line number. The hook then skips sync and injects
   from the stored rows; `memory sync` and `migrate` exit 1. `serve` logs the
   failure once and starts without the list (see [Server](#server)).
+
+## Harness index
+
+`leankg harness` indexes the instruction, rule, skill, agent and command files
+of Claude Code, opencode, Antigravity and `~/.agents`, and answers which one
+covers a subject. The guide, with every indexed path, is
+[Harness index](harness-index.md).
+
+```bash
+leankg harness sync [--project DIR] [--dry-run] [--json]
+leankg harness list [--harness H] [--kind K]
+leankg harness search <query...> [--kind K] [--harness H] [--limit N]
+```
 
 ## Environment variables
 

@@ -30,6 +30,12 @@
 - **Store hygiene.** Same-named elements of one file get distinct qualified names (the first repeat is `name (2)`; each later repeat takes the lowest free number). The index sweeps orphan edges next to the orphan vectors, and its summary prints the stored totals, which equal `leankg status`.
 - **extractorVersion 4 to 20.** Stores recorded under another version re-extract every file once. The version history is the comment at `internal/index/index.go:283`.
 
+### harness-index - which rule, skill, agent or command covers X (FR-HARNESS-01) (2026-12-27)
+
+**Requirement.** An agent in any harness can ask which rule, skill, agent, command or memory covers a subject and get the path to read, across Claude Code, opencode, Antigravity and `~/.agents`. Only allow-listed paths are opened; settings, auth, token, database and history files never are.
+
+**Acceptance.** `leankg harness sync` then `harness search <query>` (CLI) and `query action=memory command=harness_search` (MCP) return name, kind, harnesses, scope, path, description and an excerpt of at most 300 characters. Symlinked and identical copies are one row. Project rows are visible only from their project; excluded projects are not indexed. A project-limited token is refused and hosted mode serves nothing. `memory sync`, `migrate` and `restore` leave the `cci-h-` banks alone. Claude Code plugin files are not indexed, because enablement is recorded only in `settings.json`. Details: [harness index](harness-index.md).
+
 ### central-agent-memory - memories shared across repositories, derived from Claude Code's files (CAM-00..CAM-20) (2026-11-27)
 
 **Requirement (CAM-00..CAM-20).** A `user` or `feedback` memory written in one repository is recallable from, and injected into, a session in any other repository. `project` and `reference` memories stay repository-scoped unless a caller asks for all memories. Claude Code's memory files stay canonical: LeanKG keeps a derived, one-way, idempotent copy in `cc-` banks, synced at `SessionStart`. The hook fails open, a deny-list masks secrets and user-listed patterns before any store write, and the MCP surface stays at four tools. Plan, decisions and task breakdown: `docs/plan-central-agent-memory.md`.

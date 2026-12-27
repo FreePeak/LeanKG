@@ -210,6 +210,16 @@ func seedAgentRecall(f *actionFixture) {
 	})
 }
 
+// seedUnindexedHarness serves a central memory that was never synced, so the
+// harness_search golden holds no file time or score.
+func seedUnindexedHarness(f *actionFixture) {
+	home := filepath.Join(f.root, "home")
+	f.t.Setenv("HOME", home)
+	f.t.Setenv("LEANKG_HOME", "")
+	f.t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(f.root, "config"))
+	f.e = New(f.st, Options{Memory: f.mem, ProjectDir: f.project, AgentMemory: ccmemory.NewHandle(home, nil)})
+}
+
 // writeMemoryFile places a file at the memory root, where the MEMORY.md
 // reads and the file-edit commands resolve it.
 func (f *actionFixture) writeMemoryFile(rel, content string) {
@@ -377,6 +387,10 @@ var actionCases = []actionCase{
 		run: qry(QueryRequest{Action: "memory", Args: map[string]any{"command": "bogus"}})},
 	{name: "query_memory_agent_recall", action: "query/memory", sub: "agent_recall", setup: seedAgentRecall,
 		run: qry(QueryRequest{Action: "memory", Query: "tabs", Args: map[string]any{"command": "agent_recall", "cwd": "/work/repo-beta"}})},
+	// Nothing is indexed here, so the file group is the note; the memory group
+	// is covered by query_memory_agent_recall and harness_search_test.go.
+	{name: "query_memory_harness_search", action: "query/memory", sub: "harness_search", setup: seedUnindexedHarness,
+		run: qry(QueryRequest{Action: "memory", Query: "tabs", Args: map[string]any{"command": "harness_search", "kinds": []any{"skill", "memory"}, "cwd": "/work/repo-beta"}})},
 
 	// --- query: ontology (args.cmd) -----------------------------------------
 	{name: "query_ontology_matches", action: "query/ontology", sub: "matches", setup: chain(seedActionCorpus, seedCatalog),
