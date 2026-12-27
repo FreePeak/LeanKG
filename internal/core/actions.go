@@ -148,6 +148,7 @@ func init() {
 		"cochange":        queryAction((*Engine).gitHistoryQuery),
 		"churn":           queryAction((*Engine).gitHistoryQuery),
 		"findings":        queryAction((*Engine).queryFindings),
+		"entrypoints":     queryAction((*Engine).queryEntrypoints),
 		"portfolio":       queryAction((*Engine).portfolioQuery),
 	}
 }

@@ -33,7 +33,7 @@ const (
 
 // Compactable reports whether action has a compact form.
 func Compactable(action string) bool {
-	return isSearchAction(action) || IsRelationVerb(action) || action == "context"
+	return isSearchAction(action) || IsRelationVerb(action) || action == "context" || action == actionEntrypoints
 }
 
 // isSearchAction reports whether action answers with a hit list.
@@ -129,6 +129,9 @@ func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, ra
 	case IsRelationVerb(req.Action):
 		text, raw, err = e.compactRelations(ctx, req)
 		return text, raw, e.scrubPaths(err)
+	}
+	if req.Action == actionEntrypoints {
+		return e.compactEntrypoints(ctx, req)
 	}
 	if req.Action == "context" {
 		return e.compactContext(ctx, req)

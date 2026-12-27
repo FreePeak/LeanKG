@@ -1,0 +1,331 @@
+package core_test
+
+// Entry points: what a framework is told to call, proven through imports.
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// entryLines is the compact answer of action entrypoints: its rows without the
+// state line, and the state line.
+func entryLines(t *testing.T, e *core.Engine, query string, args map[string]any) (rows []string, state string) {
+	t.Helper()
+	// As every command that indexes does.
+	if err := e.RefreshInventory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	text, _, err := e.Compact(context.Background(), core.QueryRequest{Action: "entrypoints", Query: query, Limit: 200, Args: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		if strings.HasPrefix(line, "-- ") {
+			state = line
+		} else {
+			rows = append(rows, line)
+		}
+	}
+	return rows, state
+}
+
+func wantRows(t *testing.T, got, want []string) {
+	t.Helper()
+	want = slices.Sorted(slices.Values(want))
+	got = slices.Sorted(slices.Values(got))
+	if !slices.Equal(got, want) {
+		t.Errorf("rows:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestEntryPointsNest(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- names.ts --
+export * from './values'
+-- values.ts --
+export enum Queues { MAIL = 'mail' }
+export const PREFIX = 'admin'
+-- users.controller.ts --
+import { Controller, Get, Post, Version } from '@nestjs/common'
+import { PREFIX } from './names'
+@Controller({ path: '/users', version: '2' })
+export class Users {
+  @Get(':id')
+  one() {}
+  @Post()
+  @Version('3')
+  make() {}
+}
+@Controller(PREFIX)
+export class Admin {
+  @Get(['a', 'b'])
+  two() {}
+}
+@Controller(missing.path)
+export class Lost {
+  @Get()
+  none() {}
+}
+-- jobs.ts --
+import { Cron, CronExpression, Interval } from '@nestjs/schedule'
+import { OnEvent } from '@nestjs/event-emitter'
+import { MessagePattern, EventPattern } from '@nestjs/microservices'
+import { SubscribeMessage, WebSocketGateway } from '@nestjs/websockets'
+import { Processor, WorkerHost, OnWorkerEvent } from '@nestjs/bullmq'
+import { Queues } from './names'
+export class Jobs {
+  @Cron(CronExpression.EVERY_HOUR)
+  hourly() {}
+  @Interval(5000)
+  tick() {}
+  @OnEvent('user.made')
+  made() {}
+  @MessagePattern({ cmd: 'sum' })
+  sum() {}
+  @EventPattern('paid')
+  paid() {}
+}
+@WebSocketGateway()
+export class Gate {
+  @SubscribeMessage('join')
+  join() {}
+}
+@Processor(Queues.MAIL)
+export class Mail extends WorkerHost {
+  async process() {}
+  @OnWorkerEvent('failed')
+  failed() {}
+  helper() {}
+}
+-- own.ts --
+// The same names from another module register nothing.
+import { Get, Cron, Controller } from './decorators'
+@Controller('x')
+export class Own {
+  @Get('y') a() {}
+  @Cron('* * * * *') b() {}
+}
+`).files)
+	rows, state := entryLines(t, e, "", nil)
+	wantRows(t, rows, []string{
+		"http GET /v2/users/:id users.controller.ts:5 Users.one",
+		"http POST /v3/users users.controller.ts:7 Users.make",
+		"http GET /admin/a users.controller.ts:13 Admin.two",
+		"http GET /admin/b users.controller.ts:13 Admin.two",
+		"http GET /{missing.path} users.controller.ts:18 Lost.none (unresolved)",
+		"schedule cron {CronExpression.EVERY_HOUR} jobs.ts:8 Jobs.hourly (unresolved)",
+		"schedule interval 5000ms jobs.ts:10 Jobs.tick",
+		"event user.made jobs.ts:12 Jobs.made",
+		"message {cmd: sum} jobs.ts:14 Jobs.sum",
+		"event paid jobs.ts:16 Jobs.paid",
+		"websocket join jobs.ts:21 Gate.join",
+		"queue mail jobs.ts:26 Mail.process",
+		"event queue mail failed jobs.ts:27 Mail.failed",
+	})
+	if want := "-- complete for known forms, unresolved=2; index fresh"; state != want {
+		t.Errorf("state %q, want %q", state, want)
+	}
+	only, _ := entryLines(t, e, "users/", map[string]any{"kind": "http"})
+	wantRows(t, only, []string{"http GET /v2/users/:id users.controller.ts:5 Users.one"})
+}
+
+func TestEntryPointsByCall(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- app.ts --
+import express, { Router } from 'express'
+import { list } from './handlers'
+import { ROUTES } from './names'
+export const app = express()
+const router = Router()
+router.get('/items', list)
+router.route('/items/:id').get(list).delete((req, res) => {})
+app.use('/api', router)
+app.get('view engine')
+app.post(ROUTES.pay, wrap(list))
+export function setup() { app.put('/in', async () => {}) }
+-- names.ts --
+export const ROUTES = { pay: '/pay' }
+-- handlers.ts --
+export function list() {}
+-- other.ts --
+import { app } from './app'
+import { list } from './handlers'
+app.patch('/far', list)
+-- client.ts --
+import axios from 'axios'
+const api = axios.create()
+api.get('/nope', { a: 1 })
+const cache = new Map()
+cache.get('/nope', 2)
+-- hono.ts --
+import { Hono } from 'hono'
+export default new Hono().basePath('/h').get('/a', (c) => c.text('a')).on('PUT', '/b', (c) => c)
+-- fast.ts --
+import Fastify, { FastifyInstance } from 'fastify'
+const server = Fastify()
+server.route({ method: ['GET', 'HEAD'], url: '/f', handler: serve })
+function serve() {}
+export async function plugin(f: FastifyInstance) { f.post('/g', { schema: {} }, serve) }
+-- work.ts --
+import { Worker } from 'bullmq'
+import { list } from './handlers'
+new Worker('mails', list)
+export function make(topic: string) { return new Worker(topic, async () => {}) }
+-- cli.ts --
+import { Command } from 'commander'
+import * as vscode from 'vscode'
+import { list } from './handlers'
+const program = new Command()
+program.command('show <id>').description('x').action(list)
+export function activate() { vscode.commands.registerCommand('ext.run', list) }
+-- args.js --
+const yargs = require('yargs')
+yargs(process.argv).command('serve [port]', 'run it', () => {}, function () {}).argv
+-- app.spec.ts --
+import express from 'express'
+const t = express()
+t.get('/test-only', () => {})
+`).files)
+	rows, state := entryLines(t, e, "", nil)
+	wantRows(t, rows, []string{
+		"http GET /api/items app.ts:6 handlers.ts::list",
+		"http GET /api/items/:id app.ts:7 handlers.ts::list",
+		"http DELETE /api/items/:id app.ts:7 inline",
+		"http POST /pay app.ts:10 unresolved: wrap(list)",
+		"http PUT /in app.ts:11 inline in setup",
+		"http PATCH /far other.ts:3 handlers.ts::list",
+		"http GET /h/a hono.ts:2 inline",
+		"http PUT /h/b hono.ts:2 inline",
+		"http GET /f fast.ts:3 serve",
+		"http HEAD /f fast.ts:3 serve",
+		"http POST /g fast.ts:5 serve",
+		"queue mails work.ts:3 handlers.ts::list",
+		"queue {topic} work.ts:4 inline in make (unresolved)",
+		"command show cli.ts:5 handlers.ts::list",
+		"command ext.run cli.ts:6 handlers.ts::list",
+		"command serve args.js:2 inline",
+	})
+	if want := "-- complete for known forms, unresolved=2, 1 in tests left out; index fresh"; state != want {
+		t.Errorf("state %q, want %q", state, want)
+	}
+}
+
+func TestEntryPointsEffect(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- protocol.ts --
+import { HttpApiEndpoint, HttpApiGroup } from 'effect/http-api'
+export const Shell = HttpApiGroup.make('server.shell')
+  .add(
+    HttpApiEndpoint.get('shell.list', '/api/shell', {}),
+  )
+  .add(HttpApiEndpoint.post('shell.create', '/shell', {}).annotate({}))
+  .add(HttpApiEndpoint.delete('shell.remove', '/api/shell/:id'))
+  .prefix('/v9')
+-- server.ts --
+import { HttpApiBuilder } from 'effect/http-api'
+import { Effect } from 'effect'
+import { Api } from './api'
+import { create } from './impl'
+export const H = HttpApiBuilder.group(Api, 'server.shell', (handlers) =>
+  handlers
+    .handle('shell.list', Effect.fnUntraced(function* () {}))
+    .handleRaw('shell.create', create),
+)
+-- impl.ts --
+export function create() {}
+-- spec.ts --
+import { Command } from 'effect/cli'
+export function make(name: string, params: any) { return Command.make(name, params) }
+export * as Spec from './spec'
+-- commands.ts --
+import { Command } from 'effect/cli'
+import { Spec } from './spec'
+export const Run = Spec.make('run', {})
+export const Root = Command.make('root', {}, () => {})
+`).files)
+	rows, state := entryLines(t, e, "", nil)
+	wantRows(t, rows, []string{
+		"http GET /v9/api/shell protocol.ts:4 server.ts:7 inline",
+		"http POST /v9/shell protocol.ts:6 impl.ts::create",
+		"http DELETE /v9/api/shell/:id protocol.ts:7 unresolved: no handler found",
+		"command run commands.ts:3 unresolved: no handler found",
+		"command root commands.ts:4 inline",
+	})
+	if !strings.HasPrefix(state, "-- complete for known forms") {
+		t.Errorf("state %q", state)
+	}
+}
+
+// The state line says what was not read.
+func TestEntryPointsNotRead(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- a.ts --
+import Koa from 'koa'
+import { createConnection } from 'vscode-languageserver/node'
+import express from 'express'
+const app = express()
+app.get('/a', () => {})
+const own = makeApp()
+own.get('/b', () => {})
+-- broken.ts --
+export function x( {
+-- main.go --
+package main
+func main() {}
+`).files)
+	_, state := entryLines(t, e, "", nil)
+	want := "-- not verified: koa and vscode-languageserver not read, 1 route-like call on an unproven receiver, 1 file not parsed whole, only TypeScript and JavaScript are read; index fresh"
+	if state != want {
+		t.Errorf("state %q\nwant  %q", state, want)
+	}
+}
+
+// An updated index answers as a fresh one, also after a constant of another
+// file changed and after a file left.
+func TestEntryPointsUpdated(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	write := func(name, src string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.OpenBackend(ctx, store.OpenOptions{DBPath: filepath.Join(t.TempDir(), "s.db"), Mode: store.RW})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run := func() []string {
+		t.Helper()
+		if _, err := index.IndexDir(ctx, st, dir); err != nil {
+			t.Fatal(err)
+		}
+		e := core.New(st, core.Options{ProjectDir: dir})
+		defer e.Close()
+		rows, _ := entryLines(t, e, "", nil)
+		return rows
+	}
+	write("path.ts", "export const P = '/old'\n")
+	write("a.ts", "import express from 'express'\nimport { P } from './path'\nimport { app } from './app'\nconst a = express()\na.get(P, () => {})\napp.get('/late', () => {})\n")
+	write("b.ts", "import express from 'express'\nconst a = express()\na.get('/b', () => {})\n")
+	write("app.ts", "export const app = new Map()\n")
+	wantRows(t, run(), []string{"http GET /old a.ts:5 inline", "http GET /b b.ts:3 inline"})
+	write("path.ts", "export const P = '/new/path'\n")
+	write("app.ts", "import express from 'express'\nexport const app = express()\n")
+	if err := os.Remove(filepath.Join(dir, "b.ts")); err != nil {
+		t.Fatal(err)
+	}
+	wantRows(t, run(), []string{"http GET /new/path a.ts:5 inline", "http GET /late a.ts:6 inline"})
+}
