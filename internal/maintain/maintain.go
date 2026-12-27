@@ -30,8 +30,11 @@ package maintain
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/metrics"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -455,6 +458,10 @@ type Target struct {
 	Mem *memory.Memory
 	// Label names the target in the log lines.
 	Label string
+	// Dir is the project directory of Store. When set, the pass holds the
+	// project's index lock: the reconcile and the sweep delete rows, and an
+	// index run in flight looks like garbage to both.
+	Dir string
 	// Close releases the handle after the pass. A fleet target is opened
 	// for the pass and closed again (the serving process does not want 285
 	// project stores resident); the default project's handle is owned by
@@ -504,6 +511,16 @@ func RunFleet(ctx context.Context, targets func() []Target, opts Options, interv
 			if t.Store == nil {
 				continue
 			}
+			unlock, err := LockDir(ctx, t.Dir, 0)
+			if err != nil {
+				if opts.Logf != nil {
+					opts.Logf("maintain: skipped %s until the next pass: %v", t.Dir, err)
+				}
+				if t.Close != nil {
+					t.Close()
+				}
+				continue
+			}
 			// The HEAD reconcile: make the store match the tree it mirrors.
 			// It runs BEFORE the reclaim pass, so the space the deleted
 			// rows leave behind is returned to the filesystem in the same
@@ -540,6 +557,7 @@ func RunFleet(ctx context.Context, targets func() []Target, opts Options, interv
 					compacted++
 				}
 			}
+			unlock()
 			CompactMemory(ctx, t.Mem, opts)
 			if t.Close != nil {
 				t.Close()
@@ -585,6 +603,20 @@ func RunFleet(ctx context.Context, targets func() []Target, opts Options, interv
 		}
 	}()
 	return done
+}
+
+// LockDir takes the index lock of dir for a sweep, waiting at most wait (0:
+// not at all); its error names the lock file. A directory with no .leankg has
+// never been indexed: it is not locked, so that a sweep creates nothing in it.
+func LockDir(ctx context.Context, dir string, wait time.Duration) (func(), error) {
+	if dir != "" {
+		if _, err := os.Stat(filepath.Dir(index.LockPath(dir))); err == nil {
+			ctx, cancel := context.WithTimeout(ctx, wait)
+			defer cancel()
+			return index.Lock(ctx, dir)
+		}
+	}
+	return func() {}, nil
 }
 
 // IntervalFromEnv reads the loop's period from LEANKG_VACUUM_INTERVAL_HOURS,

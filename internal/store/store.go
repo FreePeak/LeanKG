@@ -81,6 +81,11 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 			dsn += "&_pragma=journal_mode(WAL)"
 		}
 		dsn += "&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)"
+		// A transaction takes the write lock when it begins, where
+		// busy_timeout applies. A deferred one that reads before it writes
+		// fails with SQLITE_BUSY at once when another process committed in
+		// between, which two projects indexing into the shared store do.
+		dsn += "&_txlock=immediate"
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {

@@ -394,6 +394,21 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	}
 	spent, _ := ctx.Value(budgetKey{}).(<-chan struct{})
 
+	// The store is marked before the first graph write and cleared at the end,
+	// so a run that stops in between is not taken for a finished one.
+	resumed, err := store.IndexIncomplete(ctx, st)
+	if err != nil {
+		return res, err
+	}
+	marked := resumed
+	mark := func() error {
+		if marked {
+			return nil
+		}
+		marked = true
+		return store.SetIndexIncomplete(ctx, st, true)
+	}
+
 	// A repository root with commits is indexed from HEAD (committed content
 	// only, never the working tree). Any other directory walks the disk.
 	//
@@ -432,6 +447,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			continue
 		}
 		missing = append(missing, rel)
+	}
+	if len(missing) > 0 {
+		if err := mark(); err != nil {
+			return res, err
+		}
 	}
 	deleted, err := DeleteFiles(ctx, st, missing)
 	if err != nil {
@@ -519,6 +539,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	}
 	if len(rekeys) > 0 {
 		if err := st.UpsertFiles(ctx, rekeys); err != nil {
+			return res, err
+		}
+	}
+	if len(dirOrder) > 0 {
+		if err := mark(); err != nil {
 			return res, err
 		}
 	}
@@ -721,7 +746,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	//     deleted file or removed symbol left a vector behind (RS-05). A
 	//     per-file cascade would also discard the vectors of a changed file's
 	//     UNCHANGED symbols and force them to re-embed.
-	if res.DeletedFiles > 0 || res.Files > 0 {
+	if resumed || res.DeletedFiles > 0 || res.Files > 0 {
 		if _, err := st.DeleteOrphanRelationships(ctx, graphEdgeTypes...); err != nil {
 			return res, fmt.Errorf("index: reclaim orphan relationships: %w", err)
 		}
@@ -747,6 +772,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	// git tree, and claiming one would be a lie the reconcile would act on.
 	if err := store.SetHead(ctx, st, headCommit); err != nil {
 		return res, err
+	}
+	if marked {
+		if err := store.SetIndexIncomplete(ctx, st, false); err != nil {
+			return res, err
+		}
 	}
 	return res, nil
 }

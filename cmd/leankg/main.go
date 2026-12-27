@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -931,7 +932,7 @@ func sweepRegistry(ctx context.Context, eng, dir string) {
 // index.db sat at 4 KB plus a 124.8 KB WAL, untouched for a week, with the
 // duplicate rows still in the bank file.
 func fleetTargets(ctx context.Context, defaultDir string, st store.Backend, mem *memory.Memory, routed []string, eng string, keepModelIDs []string) []maintain.Target {
-	out := []maintain.Target{{Store: st, Mem: mem, Label: filepath.Base(defaultDir)}}
+	out := []maintain.Target{{Store: st, Dir: defaultDir, Mem: mem, Label: filepath.Base(defaultDir)}}
 	for _, d := range routed {
 		// A shutdown stops the fleet build: no target for the projects left.
 		if ctx.Err() != nil {
@@ -1142,23 +1143,21 @@ func cmdIndex(ctx context.Context, args []string) error {
 	// One index per store at a time. Hook mode gives up on a held lock so a
 	// session start never queues behind a running index; a manual run waits.
 	storeDir := indexStoreDir(*project, target)
-	lockPath := filepath.Join(storeDir, ".leankg", "index.lock")
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
-		return fmt.Errorf("index: create .leankg: %v", err)
-	}
 	var unlock func()
 	if *hook {
-		unlock, err = flock.TryLock(lockPath)
+		unlock, err = index.TryLock(storeDir)
 		if errors.Is(err, flock.ErrHeld) {
 			fmt.Printf("leankg index --hook: skipped %s: another index of this store is running\n", storeDir)
 			return nil
 		}
 	} else {
-		unlock, err = flock.Lock(lockPath)
+		unlock, err = index.Lock(ctx, storeDir)
 	}
 	if err != nil {
-		return fmt.Errorf("index: lock %s: %v", lockPath, err)
+		return fmt.Errorf("index: lock %s: %w", index.LockPath(storeDir), err)
 	}
+	// Released before the embed stage, which has its own lock and can run long.
+	unlock = sync.OnceFunc(unlock)
 	defer unlock()
 
 	// FR-ZCP-13 first-run contract: exactly one auto/manual question per user,
@@ -1200,7 +1199,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 	// command the user typed.
 	_ = mode
 
-	if err := runIndex(indexCtx, *project, target, *source, *refName, sourceAuth(*authFlag), *rebase); err != nil {
+	if err := runIndex(indexCtx, os.Stdout, *project, target, *source, *refName, sourceAuth(*authFlag), *rebase); err != nil {
 		switch {
 		case *hook && errors.Is(err, index.ErrBudget):
 			fmt.Printf("leankg index --hook: paused %s after its %s time budget: every directory it started is finished and kept, none was rolled back, and the next session start indexes the remaining directories\n", storeDir, budget)
@@ -1210,6 +1209,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 		}
 		return fmt.Errorf("index: %w", err)
 	}
+	unlock()
 	if !*noEmbed {
 		indexEmbed(hardCtx, storeDir, *hook)
 	}

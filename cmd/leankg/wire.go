@@ -44,7 +44,12 @@ func cmdWriter(ctx context.Context, args []string) error {
 	if _, aerr := langReg.Activate(ctx, dir); aerr != nil {
 		return fmt.Errorf("language detection: %v", aerr)
 	}
+	unlock, err := index.Lock(ctx, dir)
+	if err != nil {
+		return fmt.Errorf("initial index: %w", err)
+	}
 	res, err := index.IndexDirWith(ctx, st, dir, langReg)
+	unlock()
 	if err != nil {
 		return fmt.Errorf("initial index: %v", err)
 	}
@@ -78,7 +83,9 @@ func cmdWriter(ctx context.Context, args []string) error {
 	if interval > 0 {
 		log.Printf("writer: maintenance every %s (0 disables)", interval)
 	}
-	fleet := maintain.Run(ctx, st, nil, maintain.Options{
+	fleet := maintain.RunFleet(ctx, func() []maintain.Target {
+		return []maintain.Target{{Store: st, Dir: dir}}
+	}, maintain.Options{
 		Logf: log.Printf,
 		KeepModelIDsFunc: func(ctx context.Context, b maintain.Store) []string {
 			id, err := store.CurrentModelID(ctx, b)

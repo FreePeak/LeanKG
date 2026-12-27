@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -348,7 +349,9 @@ func indexStoreDir(project, target string) string {
 // honoured between files: a done ctx stops the run with its error. A ctx that
 // carries a spent index.WithBudget stops it between directories with
 // index.ErrBudget. Either way the directories already written stay committed.
-func runIndex(ctx context.Context, project, target, source, refName, auth string, rebaseRoot ...bool) error {
+// The summary goes to out: a --stdio server's stdout is the MCP stream, so only
+// the CLI verbs pass os.Stdout. The caller holds the store's index lock.
+func runIndex(ctx context.Context, out io.Writer, project, target, source, refName, auth string, rebaseRoot ...bool) error {
 	dir := indexStoreDir(project, target)
 	indexTarget := target
 	if source != "" {
@@ -421,14 +424,14 @@ func runIndex(ctx context.Context, project, target, source, refName, auth string
 	relationships, rerr := st.RelationshipCount(ctx)
 	if cerr := errors.Join(eerr, rerr); cerr != nil {
 		fmt.Fprintf(os.Stderr, "index: warning: stored totals unavailable: %v\n", cerr)
-		fmt.Printf("indexed %s: files=%d skipped=%d\n", indexTarget, res.Files, res.Skipped)
+		fmt.Fprintf(out, "indexed %s: files=%d skipped=%d\n", indexTarget, res.Files, res.Skipped)
 	} else {
-		fmt.Printf("indexed %s: files=%d elements=%d relationships=%d skipped=%d\n",
+		fmt.Fprintf(out, "indexed %s: files=%d elements=%d relationships=%d skipped=%d\n",
 			indexTarget, res.Files, elements, relationships, res.Skipped)
 	}
 	// The count line ends the command with no obvious next step, and the one
 	// that matters (wire an agent) lives in a different verb.
-	fmt.Println("next: leankg install --target <client>  (claude-code | cursor | codex | gemini | opencode | omp | xdev)")
+	fmt.Fprintln(out, "next: leankg install --target <client>  (claude-code | cursor | codex | gemini | opencode | omp | xdev)")
 
 	// Issue #376: stamp the project in the fleet registry. Best-effort by
 	// contract — a fleet-bookkeeping failure must never turn a successful index
@@ -448,7 +451,7 @@ func runIndex(ctx context.Context, project, target, source, refName, auth string
 		if serr != nil {
 			fmt.Fprintf(os.Stderr, "index: post-index summarize skipped: %v\n", serr)
 		} else {
-			fmt.Println(sr.Summary())
+			fmt.Fprintln(out, sr.Summary())
 		}
 	}
 	// Freshness bookkeeping: status/doctor compare the watermark against this

@@ -580,6 +580,15 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 |----|-------|--------|----------|
 | FR-HARNESS-01 | `leankg harness sync\|list\|search` and `query action=memory command=harness_search` index the allow-listed harness files of Claude Code, opencode, Antigravity and `~/.agents`, one row per file or per identical copy | **DONE** (branch `feat/lightweight-agent-hub`, unmerged; plugin files not indexed) | `internal/harnessdocs/` (`sources.go` is the allow-list), `internal/core/harness_search.go`, `cmd/leankg/harnessverbs.go`. Tests `internal/harnessdocs/*_test.go`, `internal/core/harness_search_test.go`, `internal/mcp/harness_search_test.go`, `cmd/leankg/harnessverbs_test.go`. Guide `docs/harness-index.md` |
 
+## auto-index-lock - one index run per store (2026-12-27, branch fix/auto-index-lock)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-LOCK-01 | Every writer of a project's graph takes one lock; start-up auto-index skips without waiting and re-checks freshness under it | **DONE** (branch `fix/auto-index-lock`, unmerged) | `internal/index/lock.go`, `cmd/leankg/setup_serve.go`. Tests `TestAutoIndexSkipsWhileIndexLockHeld`, `TestConcurrentAutoIndexMatchesSingleRun`, `TestAutoIndexSkipsAStoreThatMirrorsHead`, `TestDecideHeadSync`, and one `indexlock_test.go` each in core, maintain, watch and refresh. `gc` and `vacuum` wait for it before sweeping (`TestSweepVerbsRefuseWhileTheIndexLockIsHeld`). |
+| FR-LOCK-02 | Nothing but MCP frames on stdout under `--stdio` | **DONE** | `runIndex` takes its summary writer (`cmd/leankg/helpers.go`). Test `TestStdioStartOnStaleStoreWritesOnlyJSONRPCToStdout`. |
+| FR-LOCK-04 | An unfinished index run, a first one included, is not fresh and is resumed | **DONE** | Mark set and cleared in `internal/index/index.go`, read by `store.Freshness` and the auto-index gate. Tests `TestAutoIndexResumesAnInterruptedFirstIndex`, `TestCompletedNonGitIndexIsFresh`, `TestDecideIncomplete`. |
+| FR-LOCK-03 | Two projects write the shared store at once without `SQLITE_BUSY` | **DONE** | `_txlock=immediate` in `internal/store/store.go`. Test `TestTwoProjectsWriteTheSharedStoreConcurrently`. |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |

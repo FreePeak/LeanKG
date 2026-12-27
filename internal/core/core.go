@@ -192,8 +192,23 @@ func (e *Engine) FederationReceiver() http.Handler {
 	return federation.Receiver(e.st, e.projectDir)
 }
 
+// lockDir is the project whose index lock guards a write to this engine's
+// store: the engine's own, else the directory being indexed.
+func (e *Engine) lockDir(target string) string {
+	if e.projectDir != "" {
+		return e.projectDir
+	}
+	return target
+}
+
 // IndexDir indexes dir into this engine's store with the given language registry.
+// It does not wait: flock.ErrHeld means another writer is indexing the store.
 func (e *Engine) IndexDir(ctx context.Context, dir string, reg *langs.Registry) (index.Result, error) {
+	unlock, err := index.TryLock(e.lockDir(dir))
+	if err != nil {
+		return index.Result{}, err
+	}
+	defer unlock()
 	return index.IndexDirWith(ctx, e.st, dir, reg)
 }
 

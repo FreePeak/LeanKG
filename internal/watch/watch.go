@@ -345,6 +345,12 @@ func Start(ctx context.Context, st watchStore, root string, opts Options) (*Watc
 // transient. Refresh errors are not surfaced — a snapshot hiccup must not
 // drop an index pass, and doctor reports the lag honestly meanwhile.
 func flushIndex(ctx context.Context, st watchStore, abs string, opts Options) error {
+	// Waits for another writer: dropping the flush would lose its commit.
+	unlock, err := index.Lock(ctx, abs)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if _, err := index.IndexDirWith(ctx, st, abs, opts.Registry); err != nil {
 		return err
 	}

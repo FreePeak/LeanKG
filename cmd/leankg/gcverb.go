@@ -7,8 +7,23 @@ import (
 	"os"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/maintain"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
+
+// sweepLockWait is how long gc and vacuum wait for an index run before they
+// give up. Tests set it to zero.
+var sweepLockWait = index.LockWait
+
+// lockForSweep takes the index lock of the project whose rows verb deletes.
+func lockForSweep(ctx context.Context, verb, project string) (func(), error) {
+	unlock, err := maintain.LockDir(ctx, project, sweepLockWait)
+	if err != nil {
+		return nil, verbFatal(fmt.Errorf("%s: another index or maintenance pass of this project is still running, retry when it finishes: %w", verb, err))
+	}
+	return unlock, nil
+}
 
 // cmdGC purges orphaned relationship edges — the repair `doctor --deep`
 // names for the documented reconcile ceiling: Store.DeleteByFile removes
@@ -42,6 +57,11 @@ func cmdGC(ctx context.Context, args []string) error {
 	if err := st.Migrate(ctx); err != nil {
 		return verbFatal(fmt.Errorf("gc: migrate: %w", err))
 	}
+	unlock, err := lockForSweep(ctx, "gc", *project)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	n, err := st.DeleteOrphanRelationships(ctx)
 	if err != nil {
 		return verbFatal(fmt.Errorf("gc: %w", err))

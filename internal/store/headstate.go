@@ -28,6 +28,9 @@ const (
 	// HeadKVKey is the kv key holding the git commit id the store was
 	// indexed from.
 	HeadKVKey = "head"
+	// IncompleteKVKey is set while an index run has graph work it has not
+	// finished. A store written before it existed has no value: complete.
+	IncompleteKVKey = "incomplete"
 )
 
 // The head_sync values: what the status payload says about the tree the
@@ -74,6 +77,23 @@ func Head(ctx context.Context, st KV) (string, bool, error) {
 		return "", false, err
 	}
 	return v, ok, nil
+}
+
+// SetIndexIncomplete records that an index run started (true) or finished
+// (false) changing the graph.
+func SetIndexIncomplete(ctx context.Context, st KV, on bool) error {
+	v := ""
+	if on {
+		v = "1"
+	}
+	return st.KVSet(ctx, IndexKVNamespace, IncompleteKVKey, v)
+}
+
+// IndexIncomplete reports whether the last index run that changed the graph did
+// not finish: it was interrupted, paused by its time budget, or it failed.
+func IndexIncomplete(ctx context.Context, st KV) (bool, error) {
+	v, _, err := st.KVGet(ctx, IndexKVNamespace, IncompleteKVKey)
+	return v != "", err
 }
 
 // RecordedRoot reads the canonical root the store was indexed from. ok is
