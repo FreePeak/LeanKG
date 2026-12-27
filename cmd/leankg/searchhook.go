@@ -219,9 +219,9 @@ func searchFacts(ctx context.Context, st store.Backend, root, name string, cut b
 	if tree := <-changes; tree.err != nil || touched(root, name, involved, tree.changes) {
 		return ""
 	}
-	open := fmt.Sprintf("%d unresolved", unresolved)
+	open := fmt.Sprintf("possible=%d", unresolved)
 	if res.Unverified {
-		open = "unresolved not checked"
+		open = "not verified"
 	}
 	return fmt.Sprintf("leankg: %s %s at %s:%d; %s in %s, %s. Transitive impact: leankg query %s --action impact --compress",
 		def.ElementType, strings.TrimPrefix(def.QualifiedName, def.FilePath+"::"), def.FilePath, def.LineStart,

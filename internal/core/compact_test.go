@@ -8,7 +8,7 @@ import (
 // Sites listed as possible do not make an unverified answer a whole one.
 func TestCompactFooterKeepsNotVerifiedBesidePossibleSites(t *testing.T) {
 	res := Relations{Possible: []string{"a.java:1 | go();"}, PossibleTotal: 1, Unverified: true}
-	if out := renderRelations("callers", "a.java::go", CompactStyle{}, res); !strings.Contains(out, "1 possible, receiver not resolved, not verified;") {
+	if out := renderRelations("callers", "a.java::go", CompactStyle{}, res); !strings.Contains(out, "possible=1, not verified;") {
 		t.Fatalf("output = %q", out)
 	}
 }

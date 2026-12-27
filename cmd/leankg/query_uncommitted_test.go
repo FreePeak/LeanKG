@@ -41,7 +41,7 @@ func TestCallersReadTheUncommittedFilesForTheName(t *testing.T) {
 	}
 	for _, action := range []string{"callers", "impact"} {
 		out := queryOK(t, dir, "a/a.go::Target", "--action", action, "--compress")
-		for _, want := range []string{"uncommitted: a/e.go:4 | Target()\n", "(1 dropped:", "1 uncommitted lines not resolved", "; uncommitted changes"} {
+		for _, want := range []string{"uncommitted: a/e.go:4 | Target()\n", "(1 dropped:", "not verified", "; index dirty"} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("%s = %q, want %q", action, out, want)
 			}

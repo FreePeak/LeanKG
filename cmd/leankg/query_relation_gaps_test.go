@@ -29,7 +29,7 @@ func TestCompactCallersNeverCompleteWithUnresolvedSites(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	if strings.Contains(out, "complete") || !strings.Contains(out, "a/a.go:11") || !strings.Contains(out, "receiver not resolved") {
+	if strings.Contains(out, "complete") || !strings.Contains(out, "a/a.go:11") || !strings.Contains(out, "possible=1") {
 		t.Fatalf("output = %q", out)
 	}
 	out, stderr, code = runCLI(t, "query", "a/a.go", "--kind", "impact", "--project", dir)

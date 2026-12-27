@@ -192,12 +192,19 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 		guidance, _ := resp["guidance"].(string)
 		tail = strings.TrimSpace("-- no hits. "+guidance) + "\n"
 	}
-	if resp["head_sync"] == store.HeadSyncStale {
-		tail += "-- index behind HEAD, " + req.Style.reindex() + "\n"
+	// The budget is taken from the hits first, then said.
+	kept, dropped := fitLines(lines, len(tail)+stateRoom, req.Style.maxBytes)
+	if dropped {
+		resp["truncated"] = true
 	}
-	kept, _ := fitLines(lines, len(tail), req.Style.maxBytes)
-	return strings.Join(kept, "") + tail, resp, nil
+	if low, _ := resp["retrieval"].(map[string]any); low["confidence"] == "low" {
+		tail += "-- low confidence: may not be about this codebase\n"
+	}
+	return strings.Join(kept, "") + tail + searchState(resp, req.Style), resp, nil
 }
+
+// stateRoom is what a state line needs of the budget.
+const stateRoom = 100
 
 // fitLines is the leading lines that fit maxBytes beside reserved bytes, and
 // whether any were dropped. maxBytes 0 keeps every line.
@@ -292,16 +299,12 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	if guidance, _ := resp["guidance"].(string); guidance != "" {
 		lines = append(lines, "note: "+guidance+"\n")
 	}
-	state := "complete"
-	kept, dropped := fitLines(lines, 80+len(el.QualifiedName), req.Style.maxBytes)
+	kept, dropped := fitLines(lines, stateRoom+len(el.QualifiedName), req.Style.maxBytes)
+	var words []string
 	if cut || dropped {
-		state = "cut"
+		words = append(words, "cut")
 	}
-	index := "fresh"
-	if resp["head_sync"] == store.HeadSyncStale {
-		index = "behind, " + req.Style.reindex()
-	}
-	return strings.Join(kept, "") + fmt.Sprintf("-- context of %s: %s; index %s\n", el.QualifiedName, state, index), resp, nil
+	return strings.Join(kept, "") + fmt.Sprintf("-- context of %s: %s\n", el.QualifiedName, state(words, "", answerIndex(resp), req.Style)), resp, nil
 }
 
 // Strings reads a string list from a []string or a []any.
@@ -330,6 +333,60 @@ func compactBudget(action string, override int) int {
 		override = budget.TokenBudget{}.MaxTokensForTool(action)
 	}
 	return override * budget.TokenCharsPerToken
+}
+
+// The words of the state line.
+const (
+	stateComplete   = "complete"
+	stateUnverified = "not verified"
+	indexFresh      = "fresh"
+	indexBehind     = "behind"
+	indexDirty      = "dirty"
+)
+
+// state ends the state line: what the answer lists (complete, cut, possible=N,
+// not verified), detail, and the index (fresh, behind, dirty). complete is said
+// only of a whole answer from a fresh index.
+func state(words []string, detail, index string, style CompactStyle) string {
+	switch {
+	case len(words) > 0:
+	case index == indexFresh:
+		words = []string{stateComplete}
+	default:
+		words = []string{stateUnverified}
+	}
+	if index == indexBehind {
+		index += ", " + style.reindex()
+	}
+	return strings.Join(words, ", ") + detail + "; index " + index
+}
+
+// answerIndex is the state of the index behind a structured answer.
+func answerIndex(resp map[string]any) string {
+	if resp["head_sync"] == store.HeadSyncStale {
+		return indexBehind
+	}
+	if resp["freshness"] != store.FreshnessPossiblyStale {
+		return indexFresh
+	}
+	if resp["worktree"] != nil {
+		return indexDirty
+	}
+	return indexBehind
+}
+
+// searchState is the state line of a search, "" for a whole answer from a
+// fresh index: the hits alone say that.
+func searchState(resp map[string]any, style CompactStyle) string {
+	var words []string
+	if resp["truncated"] == true {
+		words = append(words, "cut")
+	}
+	index := answerIndex(resp)
+	if len(words) == 0 && index == indexFresh {
+		return ""
+	}
+	return "-- " + state(words, "", index, style) + "\n"
 }
 
 // compactCandidates caps the candidates an ambiguous symbol lists.
@@ -422,49 +479,41 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	if len(walked) > 0 {
 		seed += " (" + strings.Join(walked, ", ") + ")"
 	}
-	atLeast := func(lower bool) string {
+	atLeast := func(lower bool, word string) string {
 		if lower {
-			return "at least "
+			return word
 		}
 		return ""
 	}
-	fmt.Fprintf(&b, "-- %s of %s: %s%d%s, ", verb, seed, atLeast(res.Partial), res.Total, InTests(res.InTests))
+	fmt.Fprintf(&b, "-- %s of %s: %s%d%s, ", verb, seed, atLeast(res.Partial, "at least "), res.Total, InTests(res.InTests))
+	var words []string
 	switch {
 	case len(res.Rows) < res.Total || res.Cut:
-		fmt.Fprintf(&b, "cut to %d (%s for all)", len(res.Rows), style.limit(res.LineTotal))
+		words = append(words, fmt.Sprintf("cut to %d (%s for all)", len(res.Rows), style.limit(res.LineTotal)))
 	case res.Partial:
-		b.WriteString("partial (traversal budget)")
-	case res.PossibleTotal > 0:
-		fmt.Fprintf(&b, "%s%d possible%s, receiver not resolved", atLeast(res.PossibleAtLeast), res.PossibleTotal, InTests(res.PossibleTests))
-		// The possible sites may not be all of them either.
-		if res.Unverified {
-			b.WriteString(", not verified")
-		}
-	case res.UncommittedTotal > 0:
-		fmt.Fprintf(&b, "%d uncommitted lines not resolved", res.UncommittedTotal)
-	case res.Unverified:
-		b.WriteString("not verified for unresolved call sites")
-	default:
-		b.WriteString("complete")
+		words = append(words, "cut (traversal budget)")
+	case res.SeedsCut:
+		words = append(words, "cut (name lookup)")
 	}
-	if res.PossibleTotal > 0 && (len(res.Rows) < res.Total || res.Cut || res.Partial) {
-		fmt.Fprintf(&b, "; %s%d possible%s, receiver not resolved", atLeast(res.PossibleAtLeast), res.PossibleTotal, InTests(res.PossibleTests))
+	if res.PossibleTotal > 0 {
+		words = append(words, fmt.Sprintf("possible%s=%d%s", atLeast(res.PossibleAtLeast, ">"), res.PossibleTotal, InTests(res.PossibleTests)))
 	}
-	if res.Uncertain > 0 {
-		fmt.Fprintf(&b, "; %d uncertain (?)", res.Uncertain)
+	// The possible sites may not be all of them either.
+	if res.Unverified {
+		words = append(words, stateUnverified)
 	}
+	index := indexFresh
 	switch {
-	case res.Head == store.HeadSyncStale:
-		b.WriteString("; index behind HEAD, " + style.reindex())
-	case res.UncommittedTotal > 0 || res.Stale > 0:
-		b.WriteString("; uncommitted changes")
-	case res.Dirty > 0:
-		fmt.Fprintf(&b, "; index lacks %d uncommitted files", res.Dirty)
-	case res.Head == store.FreshnessPossiblyStale:
-		b.WriteString("; index possibly stale")
-	default:
-		b.WriteString("; index fresh")
+	case res.Head == store.HeadSyncStale || res.Head == store.FreshnessPossiblyStale:
+		index = indexBehind
+	case res.UncommittedTotal > 0 || res.Stale > 0 || res.Dirty > 0 || res.Added:
+		index = indexDirty
 	}
+	uncertain := ""
+	if res.Uncertain > 0 {
+		uncertain = fmt.Sprintf("; %d uncertain (?)", res.Uncertain)
+	}
+	b.WriteString(state(words, uncertain, index, style))
 	b.WriteByte('\n')
 	return b.String()
 }

@@ -25,6 +25,7 @@ type Relations struct {
 	Total      int         // rows before the limit cut
 	LineTotal  int         // lines of those rows: the unit the limit counts
 	Cut        bool        // rows or lines were left out
+	SeedsCut   bool        // the name matched more elements than one lookup reads
 	InTests    int         // rows of Total in test files
 	Partial    bool        // a traversal budget stopped the walk
 	Uncertain  int         // rows of Total with a Doubt
@@ -212,10 +213,11 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			return out, err
 		}
 	} else {
-		seeds, err := e.relationSeeds(ctx, symbol)
+		seeds, cut, err := e.relationSeeds(ctx, symbol)
 		if err != nil {
 			return out, err
 		}
+		out.SeedsCut = cut
 		if len(seeds) > answeredCandidates {
 			out.Candidates = seeds
 			return out, nil
@@ -226,6 +228,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 				if err != nil {
 					return out, err
 				}
+				one.SeedsCut = one.SeedsCut || cut
 				out.Groups = append(out.Groups, one)
 			}
 			return out, nil
@@ -513,15 +516,15 @@ func boolCompare(a, b bool) int {
 
 // relationSeeds is the elements symbol names: one, or the candidates to pick
 // from. A bare name shared by types as well as callables is ambiguous too.
-func (e *Engine) relationSeeds(ctx context.Context, symbol string) ([]string, error) {
+func (e *Engine) relationSeeds(ctx context.Context, symbol string) (seeds []string, truncated bool, err error) {
 	symbol = strings.TrimSpace(symbol)
 	if !strings.ContainsAny(symbol, "./:") {
 		els, err := e.st.FindExact(ctx, symbol)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if _, ok := graph.ExactQN(els, symbol); ok {
-			return []string{symbol}, nil
+			return []string{symbol}, false, nil
 		}
 		var named []string
 		for _, el := range els {
@@ -533,11 +536,11 @@ func (e *Engine) relationSeeds(ctx context.Context, symbol string) ([]string, er
 			slices.SortFunc(named, func(a, b string) int {
 				return cmp.Or(boolCompare(isTestPath(fileOfQN(a)), isTestPath(fileOfQN(b))), cmp.Compare(a, b))
 			})
-			return named, nil
+			return named, len(els) >= graph.StoreFindExactLimit, nil
 		}
 	}
-	seeds, _, _, err := e.resolveGraphSeeds(ctx, symbol)
-	return seeds, err
+	seeds, _, truncated, err = e.resolveGraphSeeds(ctx, symbol)
+	return seeds, truncated, err
 }
 
 func fileOfQN(qn string) string {
@@ -746,7 +749,7 @@ func (e *Engine) Knows(ctx context.Context, symbol string) (bool, error) {
 	if file, _, err := e.fileSeeds(ctx, symbol); err != nil || file != "" {
 		return file != "", err
 	}
-	seeds, err := e.relationSeeds(ctx, symbol)
+	seeds, _, err := e.relationSeeds(ctx, symbol)
 	if err != nil || len(seeds) == 0 {
 		return false, err
 	}
