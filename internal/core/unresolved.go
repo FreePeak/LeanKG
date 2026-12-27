@@ -13,12 +13,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/index"
-	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // possibleShown caps the unresolved sites an answer lists; the total counts all.
@@ -99,11 +101,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 		out.Unverified = true
 		return out, nil
 	}
-	all, err := e.st.Elements(ctx)
-	if err != nil {
-		return out, err
-	}
-	attributed, err := e.accounted(ctx, reads, targets, wanted, all)
+	attributed, err := e.accounted(ctx, reads, targets, wanted)
 	if err != nil {
 		return out, err
 	}
@@ -149,14 +147,18 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 // an interface does not by itself: no implementer may have been linked. Nor can
 // it rule out a target whose type is embedded, as the index links no promoted
 // method to an interface.
-func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string, wanted map[string]*wantedName, all []store.Element) (map[useKey]bool, error) {
+func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string, wanted map[string]*wantedName) (map[useKey]bool, error) {
 	isTarget := map[string]bool{}
 	for _, qn := range targets {
 		isTarget[qn] = true
 	}
-	var embedders map[string][]string
+	var embedders func(string) []string
 	if slices.ContainsFunc(slices.Collect(maps.Values(wanted)), func(w *wantedName) bool { return w.method }) {
-		embedders = typeEmbedders(all)
+		types, err := e.st.GoTypes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		embedders = typeEmbedders(types)
 	}
 	out, concrete, spec := map[useKey]bool{}, map[useKey]bool{}, map[useKey]bool{}
 	embedded := map[string]bool{}
@@ -170,7 +172,7 @@ func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string,
 				continue
 			}
 			isSpec := graph.IsInterfaceSpec(el)
-			if dir, owner, ok := receiverOf(el.QualifiedName); ok && isTarget[el.QualifiedName] && !isSpec && len(embedders[dir+" "+owner]) > 0 {
+			if dir, owner, ok := receiverOf(el.QualifiedName); ok && isTarget[el.QualifiedName] && !isSpec && embedders != nil && len(embedders(dir+" "+owner)) > 0 {
 				embedded[name] = true
 			}
 			if err := eachSite(ctx, reads, []string{el.QualifiedName}, true, func(s graph.Site) {
@@ -216,20 +218,22 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	}); err != nil {
 		return out, err
 	}
-	all, err := e.st.Elements(ctx)
-	if err != nil {
-		return out, err
-	}
+	// Only the names called inside qn are looked up, each once.
 	methods := map[string]bool{}
-	for _, el := range all {
-		if el.ElementType == "method" {
-			methods[el.Name] = true
+	var lookupErr error
+	isMethod := func(name string) bool {
+		found, seen := methods[name]
+		if !seen && lookupErr == nil {
+			found, lookupErr = e.st.HasMethod(ctx, name)
+			methods[name] = found
 		}
+		return found
 	}
-	return e.scanUses(ctx, []string{seed.FilePath}, nil, func(file string, u index.GoUse) bool {
-		return u.Method && u.Call && methods[u.Name] && u.Line >= seed.LineStart && u.Line <= seed.LineEnd &&
-			!attributed[useKey{file, u.Line, u.Name}]
+	out, err = e.scanUses(ctx, []string{seed.FilePath}, nil, func(file string, u index.GoUse) bool {
+		return u.Method && u.Call && u.Line >= seed.LineStart && u.Line <= seed.LineEnd &&
+			!attributed[useKey{file, u.Line, u.Name}] && isMethod(u.Name)
 	})
+	return out, cmp.Or(err, lookupErr)
 }
 
 // eachSite visits the call and reference sites of qns.
@@ -249,39 +253,62 @@ func eachSite(ctx context.Context, reads qnReads, qns []string, incoming bool, v
 }
 
 // scanUses parses the files that spell one of names (all files when names is
-// nil) and collects the uses match accepts.
+// nil) and collects the uses match accepts. Files are read and parsed side by
+// side, most of the time being file opens; match runs one call at a time.
 func (e *Engine) scanUses(ctx context.Context, files, names []string, match func(string, index.GoUse) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	found := map[string]string{}
 	read := 0
-	for _, file := range files {
-		if err := ctx.Err(); err != nil {
-			return out, err
-		}
+	var mu sync.Mutex // guards out, found, read and match
+	unverified := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		out.Unverified = true
+	}
+	scan := func(file string) {
 		if e.projectDir == "" || !filepath.IsLocal(filepath.FromSlash(file)) {
-			out.Unverified = true
-			continue
+			unverified()
+			return
 		}
 		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file)))
 		if err != nil {
-			out.Unverified = out.Unverified || !errors.Is(err, fs.ErrNotExist)
-			continue
+			if !errors.Is(err, fs.ErrNotExist) {
+				unverified()
+			}
+			return
 		}
+		mu.Lock()
 		read++
+		mu.Unlock()
 		if names != nil && !slices.ContainsFunc(names, func(n string) bool { return bytes.Contains(src, []byte(n)) }) {
-			continue
+			return
 		}
 		uses, err := index.GoUses(src)
 		if err != nil {
-			out.Unverified = true
-			continue
+			unverified()
+			return
 		}
 		lines := strings.Split(string(src), "\n")
+		mu.Lock()
+		defer mu.Unlock()
 		for _, u := range uses {
 			if match(file, u) && u.Line >= 1 && u.Line <= len(lines) {
 				found[fmt.Sprintf("%s:%d", file, u.Line)] = cutSource(lines[u.Line-1])
 			}
 		}
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(len(files), runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(files) && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
+				scan(files[i])
+			}
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return out, err
 	}
 	out.Unverified = out.Unverified || read == 0
 	for site := range found {

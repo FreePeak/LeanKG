@@ -229,7 +229,7 @@ func (e *Engine) searchPrelude(ctx context.Context, req QueryRequest, env envelo
 		limit = 10
 	}
 	resp := map[string]any{"query": req.Query, "limit": limit}
-	els, err := e.st.ElementCount(ctx)
+	els, err := e.st.ElementPresence(ctx)
 	if err != nil {
 		// A store that cannot count is an error, not an empty index: the
 		// ladder would otherwise answer "no elements indexed" (CX-45).
