@@ -402,8 +402,8 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 			return out, err
 		}
 		var notes []string
-		if aliased && len(seeds) >= 2 {
-			notes = append(notes, fmt.Sprintf("The seed %q matched %d elements (%s); retry with one qualified name to narrow it.", req.Query, len(seeds), strings.Join(seeds, ", ")))
+		if len(seeds) >= 2 {
+			notes = append(notes, fmt.Sprintf("%d different symbols are named %q and their answers are merged here (%s); pass one qualified name for one of them.", len(seeds), req.Query, strings.Join(seeds[:min(len(seeds), graphSeedLead)], ", ")))
 		}
 		if truncated {
 			out["seeds_truncated"] = true
@@ -583,20 +583,36 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	if err != nil {
 		return nil, err
 	}
-	walk := seeds
-	var expandTruncated bool
-	if incoming {
-		walk, expandTruncated, err = graph.ExpandSpecSeeds(ctx, e.st, seeds)
+	walk, bySeed, expandTruncated, err := e.walkSites(ctx, seeds, incoming, a.RelType)
+	if err != nil {
+		return nil, err
+	}
+	if expandTruncated {
+		resp["seeds_truncated"] = true
+	}
+	// An interface seed lists its implementers; a call through it is certain.
+	var specSites []graph.Site
+	if len(seeds) == 1 {
+		el, ok, err := elementByQN(ctx, e.st, seeds[0])
 		if err != nil {
 			return nil, err
 		}
-		if expandTruncated {
-			resp["seeds_truncated"] = true
+		if ok && graph.IsInterfaceSpec(el) {
+			specSites = bySeed[seeds[0]]
 		}
-	}
-	bySeed, err := graph.SitesBySeed(ctx, e.st, walk, incoming, a.RelType)
-	if err != nil {
-		return nil, err
+		if ok && incoming {
+			impls, _, err := e.implementers(ctx, el)
+			if err != nil {
+				return nil, err
+			}
+			if len(impls) > 0 {
+				names := make([]string, len(impls))
+				for i, m := range impls {
+					names[i] = m.QualifiedName
+				}
+				resp["implementers"] = names
+			}
+		}
 	}
 	all := graph.UnionSites(walk, bySeed)
 	bySeed = keepSiteFiles(bySeed, keep)
@@ -629,6 +645,15 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	resp["total_sites"] = len(lined)
 	resp["site_limit"] = limit
 	resp["rel_types"] = graph.SiteRelTypes(sites)
+	uncertain := 0
+	for _, s := range lined {
+		if siteDoubt(s.File, s.Confidence, !incoming || slices.Contains(specSites, s)) != "" {
+			uncertain++
+		}
+	}
+	if uncertain > 0 {
+		resp["uncertain_sites"] = uncertain
+	}
 	if len(shown) < len(lined) {
 		resp["truncated"] = true
 	}
@@ -642,6 +667,22 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		resp["guidance"] = strings.TrimSpace("Some implementers of this interface spec were not expanded (seeds_truncated is true), so the answer covers the expanded seeds only. " + g)
 	}
 	return graphDone(resp, req)
+}
+
+// walkSites reads the call sites of seeds, per seed. A caller walk of an
+// interface spec also walks the implementers and the sharing specs it
+// dispatches through (graph.ExpandSpecSeeds); truncated reports that the
+// expansion was capped.
+func (e *Engine) walkSites(ctx context.Context, seeds []string, incoming bool, relType string) (walk []string, bySeed map[string][]graph.Site, truncated bool, err error) {
+	walk = seeds
+	if incoming {
+		walk, truncated, err = graph.ExpandSpecSeeds(ctx, e.st, seeds)
+		if err != nil {
+			return nil, nil, false, err
+		}
+	}
+	bySeed, err = graph.SitesBySeed(ctx, e.st, walk, incoming, relType)
+	return walk, bySeed, truncated, err
 }
 
 // graphUnknownSeed answers a seed that names no indexed element and no edge.

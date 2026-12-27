@@ -1361,7 +1361,8 @@ var aliasElementTypes = map[string]bool{
 }
 
 // seedAliases resolves a seed written without its exact qualified name to the
-// elements it names, sorted by qualified name. Two forms are accepted:
+// elements it names, sorted by qualified name. Three forms are accepted:
+//   - Type.Method: the element's qualified name ends in ::Type.Method;
 //   - pkg.Name or pkg.Type.Method: the element's file directory is named pkg
 //     (its last path element), and it is named Name, or its qualified name ends
 //     in Type.Method;
@@ -1392,8 +1393,10 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, tr
 		case pathSuffix:
 			ok = el.QualifiedName == seed || strings.HasSuffix(el.QualifiedName, "/"+seed)
 		case dotted:
-			ok = filepath.Base(filepath.Dir(el.FilePath)) == pkg &&
-				(el.Name == tail || strings.HasSuffix(el.QualifiedName, "::"+tail))
+			// Type.Method names the receiver, pkg.Name the directory.
+			ok = strings.HasSuffix(el.QualifiedName, "::"+seed) ||
+				filepath.Base(filepath.Dir(el.FilePath)) == pkg &&
+					(el.Name == tail || strings.HasSuffix(el.QualifiedName, "::"+tail))
 		}
 		if ok {
 			out = append(out, el.QualifiedName)
