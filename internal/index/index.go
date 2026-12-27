@@ -364,7 +364,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 25: an incremental run re-links the directories a change can answer
 // differently, from the records each now keeps.
 // 26: the uses of each Go file are stored by name (go_uses).
-// 27: the files a grammar refuses are recorded as not parsed; Java, Kotlin and
+// 27: the files a grammar refuses are recorded as not parsed, and the files an
+// edge cap cut are listed; Java, Kotlin and
 // Swift overloads, Swift initializers and protocol functions are elements.
 // The build's tier is part of the version: the two builds extract differently.
 const extractorVersion = "27" + extractorTier
@@ -506,11 +507,18 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		return res, err
 	}
 	res.DeletedFiles += deleted
-	unparsed, err := loadUnparsed(ctx, st)
+	unparsed, err := loadFileList(ctx, st, unparsedKVKey)
 	if err != nil {
 		return res, err
 	}
 	if err := unparsed.drop(ctx, st, missing); err != nil {
+		return res, err
+	}
+	cut, err := loadFileList(ctx, st, cutKVKey)
+	if err != nil {
+		return res, err
+	}
+	if err := cut.drop(ctx, st, missing); err != nil {
 		return res, err
 	}
 
@@ -746,13 +754,22 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return res, err
 		}
 		cx.startUses()
+		// A cut file is listed before its links are written, and a whole one is
+		// unlisted after the directory, so a stopped run lists too much.
+		var whole []string
 		// Sibling edges go first: a cancel or crash after this point leaves the
 		// changed files' records stale, so the rerun redoes the whole directory.
 		for _, fe := range siblings {
 			if err := ctx.Err(); err != nil {
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
-			rels := callEdges(fileRelationships(fe, names.forFile(cx, fe)))
+			rels, isCut := fileRelationships(fe, names.forFile(cx, fe))
+			if !isCut {
+				whole = append(whole, fe.rel)
+			} else if err := cut.add(wctx, st, []string{fe.rel}); err != nil {
+				return dirStart, rollbackDir(wctx, st, touched, err)
+			}
+			rels = callEdges(rels)
 			if err := st.ReplaceFileRelationships(wctx, fe.rel, callEdgeTypes, rels); err != nil {
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
@@ -801,7 +818,12 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				if err := st.UpsertElements(wctx, p.fe.toStore()); err != nil {
 					return err
 				}
-				rels := fileRelationships(p.fe, names.forFile(cx, p.fe))
+				rels, isCut := fileRelationships(p.fe, names.forFile(cx, p.fe))
+				if !isCut {
+					whole = append(whole, f.rel)
+				} else if err := cut.add(wctx, st, []string{f.rel}); err != nil {
+					return err
+				}
 				if err := st.UpsertRelationships(wctx, rels); err != nil {
 					return err
 				}
@@ -839,6 +861,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
 		if err := unparsed.drop(wctx, st, read); err != nil {
+			return res, err
+		}
+		if err := cut.drop(wctx, st, whole); err != nil {
 			return res, err
 		}
 		if err := cx.saveUses(wctx, st, d); err != nil {

@@ -243,30 +243,53 @@ func (e *Engine) unsearched(names []string, keep func(string) bool) (string, err
 	return e.holding("not searched, too large to index: ", large, names, keep)
 }
 
-// notSearched is unsearched and the files no parser read that hold one of names,
-// one line each.
+// unreliable are the stored lists of indexed files whose links an answer cannot
+// rely on.
+var unreliable = []struct {
+	label string
+	files func(context.Context, store.KV) ([]string, error)
+}{
+	{"not searched, not parsed: ", index.Unparsed},
+	{"not searched, links cut at the edge cap: ", index.Cut},
+}
+
+// notSearched is unsearched and the listed unreliable files that hold one of
+// names, one line each.
 func (e *Engine) notSearched(ctx context.Context, names []string, keep func(string) bool) (string, error) {
 	large, err := e.unsearched(names, keep)
 	if err != nil || e.projectDir == "" {
 		return large, err
 	}
-	files, err := index.Unparsed(ctx, e.st)
-	if err != nil {
-		return "", err
+	lines := []string{large}
+	for _, u := range unreliable {
+		files, err := u.files(ctx, e.st)
+		if err != nil {
+			return "", err
+		}
+		line, err := e.holding(u.label, files, names, keep)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, line)
 	}
-	refused, err := e.holding(notParsedLabel, files, names, keep)
-	return strings.Trim(large+"\n"+refused, "\n"), err
+	return joinLines(lines), nil
 }
 
-const notParsedLabel = "not searched, not parsed: "
-
-// notParsed names the files no parser read that keep accepts, "" for none.
-func (e *Engine) notParsed(ctx context.Context, keep func(string) bool) (string, error) {
-	files, err := index.Unparsed(ctx, e.st)
-	if err != nil {
-		return "", err
+// listedUnreliable names the unreliable files that keep accepts, "" for none.
+func (e *Engine) listedUnreliable(ctx context.Context, keep func(string) bool) (string, error) {
+	var lines []string
+	for _, u := range unreliable {
+		files, err := u.files(ctx, e.st)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, someFiles(u.label, slices.DeleteFunc(files, func(f string) bool { return !keep(f) })))
 	}
-	return someFiles(notParsedLabel, slices.DeleteFunc(files, func(f string) bool { return !keep(f) })), nil
+	return joinLines(lines), nil
+}
+
+func joinLines(lines []string) string {
+	return strings.Join(slices.DeleteFunc(lines, func(l string) bool { return l == "" }), "\n")
 }
 
 // holding names, after label, the files keep accepts that hold one of names.

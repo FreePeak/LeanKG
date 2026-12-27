@@ -237,7 +237,7 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	if !ok || path.Ext(seed.FilePath) != ".go" {
 		out.Unverified = true
 		if ok {
-			out.Unsearched, err = e.notParsed(ctx, func(f string) bool { return f == seed.FilePath })
+			out.Unsearched, err = e.listedUnreliable(ctx, func(f string) bool { return f == seed.FilePath })
 		}
 		return out, err
 	}
