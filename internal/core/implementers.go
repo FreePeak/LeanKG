@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -73,11 +74,10 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 	if graph.IsInterfaceSpec(el) {
 		name = el.Name
 	}
-	types, err := e.st.GoTypes(ctx)
+	embedders, err := e.embedders(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	embedders := typeEmbedders(types)
 	// receivers holds, per receiver ("dir owner"), the method named name it
 	// declares or gets by embedding. A spec counts for a struct that embeds its
 	// interface.
@@ -98,7 +98,11 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 			}
 		}
 		for i := 0; i < len(queue); i++ {
-			for _, t := range embedders(queue[i]) {
+			embedding, err := embedders(queue[i])
+			if err != nil {
+				return nil, err
+			}
+			for _, t := range embedding {
 				if _, own := got[t]; !own {
 					got[t] = got[queue[i]]
 					queue = append(queue, t)
@@ -155,7 +159,7 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 // that embeds it, read from the Go type declarations in types. A qualified
 // embedded type matches every directory named like its qualifier. A
 // declaration is parsed only when it spells a name that is asked for.
-func typeEmbedders(types []store.Element) func(key string) []string {
+func typeEmbedders(types []store.Element) embedders {
 	dirsNamed := map[string][]string{}
 	seen := map[string]bool{}
 	for _, el := range types {
@@ -166,9 +170,9 @@ func typeEmbedders(types []store.Element) func(key string) []string {
 	}
 	parsed := map[int][]string{}
 	answers := map[string][]string{}
-	return func(key string) []string {
+	return func(key string) ([]string, error) {
 		if out, ok := answers[key]; ok {
-			return out
+			return out, nil
 		}
 		wantDir, want, _ := strings.Cut(key, " ")
 		var out []string
@@ -178,7 +182,7 @@ func typeEmbedders(types []store.Element) func(key string) []string {
 			}
 			embedded, ok := parsed[i]
 			if !ok {
-				embedded = embeddedTypes(el.Content)
+				embedded = index.EmbeddedTypes(el.Content)
 				parsed[i] = embedded
 			}
 			dir := path.Dir(el.FilePath)
@@ -193,52 +197,8 @@ func typeEmbedders(types []store.Element) func(key string) []string {
 			}
 		}
 		answers[key] = out
-		return out
+		return out, nil
 	}
-}
-
-// embeddedTypes is the types a struct declaration embeds, as "T" or "pkg.T".
-// src is one type declaration, with or without its "type" keyword.
-func embeddedTypes(src string) []string {
-	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+src, parser.SkipObjectResolution)
-	if err != nil {
-		if f, err = parser.ParseFile(token.NewFileSet(), "", "package p\ntype "+src, parser.SkipObjectResolution); err != nil {
-			return nil
-		}
-	}
-	var out []string
-	ast.Inspect(f, func(n ast.Node) bool {
-		ts, ok := n.(*ast.TypeSpec)
-		if !ok {
-			return true
-		}
-		st, ok := ts.Type.(*ast.StructType)
-		if !ok {
-			return false
-		}
-		for _, field := range st.Fields.List {
-			if len(field.Names) > 0 {
-				continue
-			}
-			t := field.Type
-			if star, ok := t.(*ast.StarExpr); ok {
-				t = star.X
-			}
-			if ix, ok := t.(*ast.IndexExpr); ok {
-				t = ix.X
-			}
-			switch x := t.(type) {
-			case *ast.Ident:
-				out = append(out, x.Name)
-			case *ast.SelectorExpr:
-				if base, ok := x.X.(*ast.Ident); ok {
-					out = append(out, base.Name+"."+x.Sel.Name)
-				}
-			}
-		}
-		return false
-	})
-	return out
 }
 
 // typeNamed is the type element called name declared in directory dir.

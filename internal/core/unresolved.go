@@ -21,6 +21,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // possibleShown caps the unresolved sites an answer lists; the total counts all.
@@ -113,18 +114,19 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	if err != nil {
 		return out, err
 	}
-	var files []string
-	for _, f := range records {
-		if path.Ext(f.Path) == ".go" && keep(f.Path) {
-			files = append(files, f.Path)
-		}
-	}
-	slices.Sort(files)
+	records = slices.DeleteFunc(records, func(f store.FileRecord) bool { return path.Ext(f.Path) != ".go" || !keep(f.Path) })
 	names := make([]string, 0, len(wanted))
 	for name := range wanted {
 		names = append(names, name)
 	}
-	out, err = e.scanUses(ctx, files, names, func(file string, u index.GoUse) bool {
+	// A function that shadows a predeclared name is called by an unqualified
+	// use, which the index does not store.
+	shadows := func(name string) bool { return len(wanted[name].dirs) > 0 && !store.StoresBareUses(name) }
+	stored, files, err := e.storedUses(ctx, records, names, slices.ContainsFunc(names, shadows))
+	if err != nil {
+		return out, err
+	}
+	out, err = e.scanUses(ctx, files, names, stored, func(file string, u index.GoUse) bool {
 		w := wanted[u.Name]
 		if w == nil || attributed[useKey{file, u.Line, u.Name}] {
 			return false
@@ -161,13 +163,12 @@ func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string,
 	for _, qn := range targets {
 		isTarget[qn] = true
 	}
-	var embedders func(string) []string
+	var embedding embedders
 	if slices.ContainsFunc(slices.Collect(maps.Values(wanted)), func(w *wantedName) bool { return w.method }) {
-		types, err := e.st.GoTypes(ctx)
-		if err != nil {
+		var err error
+		if embedding, err = e.embedders(ctx); err != nil {
 			return nil, err
 		}
-		embedders = typeEmbedders(types)
 	}
 	out, concrete, spec := map[useKey]bool{}, map[useKey]bool{}, map[useKey]bool{}
 	embedded := map[string]bool{}
@@ -181,8 +182,14 @@ func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string,
 				continue
 			}
 			isSpec := graph.IsInterfaceSpec(el)
-			if dir, owner, ok := receiverOf(el.QualifiedName); ok && isTarget[el.QualifiedName] && !isSpec && embedders != nil && len(embedders(dir+" "+owner)) > 0 {
-				embedded[name] = true
+			if dir, owner, ok := receiverOf(el.QualifiedName); ok && isTarget[el.QualifiedName] && !isSpec && embedding != nil {
+				by, err := embedding(dir + " " + owner)
+				if err != nil {
+					return nil, err
+				}
+				if len(by) > 0 {
+					embedded[name] = true
+				}
 			}
 			if err := eachSite(ctx, reads, []string{el.QualifiedName}, true, func(s graph.Site) {
 				k := useKey{s.File, s.Line, name}
@@ -231,7 +238,7 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	if err != nil {
 		return out, err
 	}
-	out, err = e.scanUses(ctx, []string{seed.FilePath}, nil, calls.classify)
+	out, err = e.scanUses(ctx, []string{seed.FilePath}, nil, storedFiles{}, calls.classify)
 	out.Note = calls.note()
 	return out, cmp.Or(err, calls.lookupErr)
 }
@@ -253,9 +260,10 @@ func eachSite(ctx context.Context, reads qnReads, qns []string, incoming bool, v
 }
 
 // scanUses parses the files that spell one of names (all files when names is
-// nil) and collects the uses match accepts. Files are read and parsed side by
-// side, most of the time being file opens; match runs one call at a time.
-func (e *Engine) scanUses(ctx context.Context, files, names []string, match func(string, index.GoUse) bool) (unresolvedSites, error) {
+// nil), takes the uses of the stored files from the index, and collects those
+// match accepts. Files are read and parsed side by side, most of the time being
+// file opens; match runs one call at a time.
+func (e *Engine) scanUses(ctx context.Context, files, names []string, stored storedFiles, match func(string, index.GoUse) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	found := map[string]string{}
 	read := 0
@@ -307,10 +315,18 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, match func
 		})
 	}
 	wg.Wait()
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err != nil {
 		return out, err
 	}
-	out.Unverified = out.Unverified || read == 0
+	for file, uses := range stored.uses {
+		for _, u := range uses {
+			if site := fmt.Sprintf("%s:%d", file, u.Line); match(file, u) {
+				found[site] = "" // its text is read only if the site is listed
+			}
+		}
+	}
+	out.Unverified = out.Unverified || read+stored.files == 0
 	for site := range found {
 		out.Sites = append(out.Sites, site)
 	}
@@ -326,7 +342,13 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, match func
 		}
 	}
 	out.Sites = out.Sites[:min(out.Total, possibleShown)]
+	text := e.sourceLines()
 	for _, site := range out.Sites {
+		if file, line := splitSite(site); found[site] == "" {
+			if found[site], err = text(file, line); err != nil {
+				out.Unverified = true
+			}
+		}
 		out.Text = append(out.Text, found[site])
 	}
 	return out, nil
