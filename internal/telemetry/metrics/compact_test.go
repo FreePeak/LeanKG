@@ -260,3 +260,12 @@ func comparePlace(a, b Place) int {
 	}
 	return a.Line - b.Line
 }
+
+// A path may hold a space; the source line under a row is no row of its own.
+func TestReadCompactPathWithASpace(t *testing.T) {
+	got := readCompact(answer{}, "callers", "my dir/a.go:3,9 Use calls d1 | f()\n  :9 | f()\n-- callers of my dir/b.go::f: 1, complete; index fresh\n")
+	want := []Place{{Path: "my dir/a.go", Line: 3}, {Path: "my dir/a.go", Line: 9}}
+	if !slices.Equal(got.sites, want) || !slices.Equal(got.files, []string{"my dir/a.go"}) {
+		t.Errorf("sites %v files %v, want %v", got.sites, got.files, want)
+	}
+}

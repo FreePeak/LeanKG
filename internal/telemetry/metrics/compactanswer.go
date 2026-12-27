@@ -16,7 +16,7 @@ import (
 var (
 	// "<file>:<line>[,<line>] ...": a hit, a relation row or a possible site. An
 	// impact row of the file of the row before it has no "<file>".
-	compactRow = regexp.MustCompile(`^([^ ]*?):(\d+(?:,\d+)*)(?: (.*))?$`)
+	compactRow = regexp.MustCompile(`^((?:[^ :][^:]*)?):(\d+(?:,\d+)*)(?: (.*))?$`)
 	// A relation row of a symbol whose lines are unknown: "<file> <symbol>",
 	// then the relation and the depth, each left out of an impact row when it is
 	// calls and 1.
