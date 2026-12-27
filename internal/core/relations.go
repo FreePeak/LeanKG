@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -400,8 +401,8 @@ func (e *Engine) furtherCallers(ctx context.Context, reads qnReads, seeds []stri
 				r.Depth, r.Doubt = d, cmp.Or(r.Doubt, via.Doubt)
 				if i, ok := at[r.Symbol]; ok {
 					next[i].Lines = slices.Compact(slices.Sorted(slices.Values(append(next[i].Lines, r.Lines...))))
-					if r.Doubt == "" {
-						next[i].Doubt = ""
+					if byStrength(r, next[i]) < 0 {
+						next[i].Rel, next[i].Doubt = r.Rel, r.Doubt
 					}
 				} else if !seen[r.Symbol] {
 					seen[r.Symbol], at[r.Symbol] = true, len(next)
@@ -412,6 +413,16 @@ func (e *Engine) furtherCallers(ctx context.Context, reads qnReads, seeds []stri
 		more, frontier = append(more, next...), next
 	}
 	return more, expanded, truncated, nil
+}
+
+// byStrength orders two ways one symbol is related: the certain one first, then
+// the more direct relationship. Which one a row reports must not depend on the
+// order they were read in.
+func byStrength(a, b Relation) int {
+	rank := func(rel string) int {
+		return slices.Index([]string{"calls", "references", "calls-impl"}, rel)
+	}
+	return cmp.Or(boolCompare(a.Doubt != "", b.Doubt != ""), cmp.Compare(rank(a.Rel), rank(b.Rel)), cmp.Compare(a.Doubt, b.Doubt))
 }
 
 func boolCompare(a, b bool) int {
@@ -494,7 +505,7 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 				k.line = 0 // a callee is listed once, whatever it is called from
 			}
 			old, seen := rel[k]
-			if seen && (old.Doubt == "" && (r.Doubt != "" || old.Rel != "calls-impl")) {
+			if seen && byStrength(old, r) <= 0 {
 				continue
 			}
 			best[k], rel[k] = site, r
@@ -502,7 +513,11 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 	}
 	type group struct{ qn, rel, doubt string }
 	rows := map[group]*Relation{}
-	for k, r := range rel {
+	// In order, so that the row a use starts does not change between runs.
+	for _, k := range slices.SortedFunc(maps.Keys(rel), func(a, b use) int {
+		return cmp.Or(cmp.Compare(a.qn, b.qn), cmp.Compare(a.line, b.line))
+	}) {
+		r := rel[k]
 		g := group{k.qn, r.Rel, r.Doubt}
 		row := rows[g]
 		if row == nil {
@@ -534,6 +549,10 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 		r.Lines = slices.Compact(r.Lines)
 		out = append(out, *r)
 	}
+	// The strongest row of a symbol comes first: a deeper walk goes through it.
+	slices.SortFunc(out, func(a, b Relation) int {
+		return cmp.Or(cmp.Compare(a.Symbol, b.Symbol), byStrength(a, b))
+	})
 	if incoming {
 		impls, loose, err := e.implementers(ctx, seed)
 		if err != nil {
