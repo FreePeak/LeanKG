@@ -377,8 +377,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 29: the files a grammar refuses are listed as not parsed, and the files an
 // edge cap cut; Java, Kotlin and Swift overloads, Swift initializers and
 // protocol functions are elements. (A tree-sitter build also called this 28.)
+// 30: Java, Kotlin, Swift, Objective-C and Dart calls come from the parse tree,
+// each with its line; a name that is only written makes no call of a function.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "29" + extractorTier
+const extractorVersion = "30" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

@@ -36,8 +36,9 @@ type indexedElem struct {
 	docLen  int // bytes of content that are the prepended leading doc block (RS-10)
 	parent  int // index into the same slice, -1 = none
 	qn      string
-	recv    string   // Go method receiver type
-	calls   []string // grammar-derived call targets (objc message sends)
+	recv    string     // Go method receiver type
+	calls   []elemCall // the names the grammar tier read as called inside it
+	parsed  bool       // the grammar tier read the file, calls and all
 	// seeds are the Go AST's name uses (goast.go). seeded marks an element the
 	// AST tier produced: relationships() then resolves seeds and never scans
 	// the element's text with the word heuristic.
@@ -45,6 +46,19 @@ type indexedElem struct {
 	seeded bool
 	spec   bool   // a Go interface method spec (indexDef.Spec)
 	pkg    string // Go package clause of the element's file ("" outside Go)
+}
+
+// elemCall is one name an element calls, as spelled, and the lines it does.
+type elemCall struct {
+	name  string
+	lines []int32
+}
+
+// parsedCall is a call the grammar tier found in a file. caller is the name of
+// the definition around it where the grammar gives one, "" otherwise.
+type parsedCall struct {
+	caller, callee string
+	line           int
 }
 
 // Package-level compiled regexes (documented ceiling: regex extraction,
@@ -142,14 +156,18 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 		// Tree-sitter tier (tstree build only): richer symbol extraction for
 		// the bundled grammars, with real end lines. No grammar for the
 		// language ⇒ nil ⇒ regex fallback below.
-		defs, err := tsExtract(ctx, src, lang)
+		defs, calls, err := tsExtract(ctx, src, lang)
 		if cerr := ctx.Err(); cerr != nil {
 			return fileElements{}, cerr
 		}
 		if err != nil {
 			fallbackErr = fmt.Errorf("not parsed, regex tier used: %w", err)
 		} else if len(defs) > 0 {
-			return finishDefinitions(ctx, rel, src, lines, lang, defs, nil, nil)
+			fe, err := finishDefinitions(ctx, rel, src, lines, lang, defs, nil, nil)
+			if NameFamily(rel) != "" {
+				attributeCalls(fe.elements, calls)
+			}
+			return fe, err
 		}
 	}
 
@@ -335,10 +353,6 @@ func finishDefinitions(ctx context.Context, rel string, src []byte, lines []stri
 		fe.qualified = qualifiedOf(fe.elements)
 	}
 	boundContent(fe.elements, lines)
-	// Grammar-derived call sites seed "calls" edges in relationships().
-	if err := tsAttributeCalls(ctx, src, lang, fe.elements); err != nil {
-		return fileElements{}, err
-	}
 	return fe, nil
 }
 
