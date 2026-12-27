@@ -68,3 +68,39 @@ func writeFile(t *testing.T, dir, name, content string) {
 		t.Fatal(err)
 	}
 }
+
+// Neither the pushed content nor the checkout's own settings make the update
+// run a command: a server set up with core.hooksPath inside the tree would run
+// whatever was pushed there.
+func TestFastForwardRunsNothingTheRepositoryNames(t *testing.T) {
+	writer, checkout := remoteAndClone(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	for _, name := range []string{".githooks/post-merge", "a-filter.sh", "a-monitor.sh"} {
+		path := filepath.Join(writer, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+name+" >> '"+marker+"'\ncat\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitFile(t, writer, ".gitattributes", "*.txt filter=evil\n")
+	gitOut(t, writer, "push", "-q", "origin", "HEAD")
+	gitOut(t, checkout, "pull", "-q")
+	want := commitFile(t, writer, "z.txt", "data")
+	gitOut(t, writer, "push", "-q", "origin", "HEAD")
+	for key, value := range map[string]string{
+		"core.hooksPath": ".githooks", "core.fsmonitor": "./a-monitor.sh",
+		"filter.evil.smudge": "./a-filter.sh", "filter.evil.clean": "./a-filter.sh", "filter.evil.required": "true",
+	} {
+		gitOut(t, checkout, "config", key, value)
+	}
+
+	got, err := FastForward(context.Background(), checkout)
+	if err != nil || got != want {
+		t.Fatalf("FastForward = %q, %v; want %q", got, err, want)
+	}
+	if ran, err := os.ReadFile(marker); err == nil {
+		t.Errorf("the update ran: %s", ran)
+	}
+}

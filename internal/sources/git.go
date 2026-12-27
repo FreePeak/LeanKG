@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -336,6 +337,14 @@ func extractTar(r io.Reader, dest string) error {
 	}
 }
 
+// noRepositoryCommands keeps git from running what a checkout's content can
+// choose: hooks (core.hooksPath may point into the tree), an fsmonitor program
+// and submodules.
+var noRepositoryCommands = []string{
+	"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+	"-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
+}
+
 // runGit runs one git command with argv (never a shell) under the git
 // deadline and returns stdout/stderr as text.
 func runGit(ctx context.Context, dir string, args ...string) (stdout, stderr string, err error) {
@@ -347,7 +356,7 @@ func runGit(ctx context.Context, dir string, args ...string) (stdout, stderr str
 func runGitEnv(ctx context.Context, dir string, env []string, args ...string) (stdout, stderr string, err error) {
 	ctx, cancel := gitContext(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(noRepositoryCommands), args...)...)
 	// A cancelled git may leave a helper (ssh) holding the pipes.
 	cmd.WaitDelay = 5 * time.Second
 	if dir != "" {

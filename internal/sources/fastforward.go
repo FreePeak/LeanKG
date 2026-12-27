@@ -5,8 +5,11 @@ package sources
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -18,10 +21,14 @@ import (
 // never prompts.
 func FastForward(ctx context.Context, dir string) (string, error) {
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	noFilters, err := withoutOwnFilters(ctx, dir, env)
+	if err != nil {
+		return "", err
+	}
 	git := func(args ...string) (string, error) {
-		out, stderr, err := runGitEnv(ctx, dir, env, args...)
+		out, stderr, err := runGitEnv(ctx, dir, env, append(slices.Clone(noFilters), args...)...)
 		if err != nil {
-			return "", gitError("git "+args[0], stderr, err, "")
+			return "", gitError("git "+args[len(noFilters)], stderr, err, "")
 		}
 		return strings.TrimSpace(out), nil
 	}
@@ -40,8 +47,33 @@ func FastForward(ctx context.Context, dir string) (string, error) {
 	if _, err := git("fetch", "--quiet"); err != nil {
 		return head, err
 	}
-	if _, err := git("merge", "--ff-only", "--quiet", "@{upstream}"); err != nil {
+	if _, err := git("merge", "--ff-only", "--quiet", "--no-stat", "@{upstream}"); err != nil {
 		return head, err
 	}
 	return git("rev-parse", "HEAD")
+}
+
+// withoutOwnFilters returns the options that turn off the filter drivers the
+// checkout's own configuration (included files too) defines: the pushed
+// .gitattributes picks the files they run on, and a driver may be a script in
+// the tree. The server's global drivers and its ssh command stay: they are the
+// operator's, and the latter is how a deploy key is configured.
+func withoutOwnFilters(ctx context.Context, dir string, env []string) ([]string, error) {
+	out, stderr, err := runGitEnv(ctx, dir, env, "config", "--show-scope", "--name-only", "--get-regexp",
+		`^filter\..*\.(clean|smudge|process)$`)
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil, nil // no filter is configured
+	}
+	if err != nil {
+		return nil, gitError("git config", stderr, err, "")
+	}
+	var opts []string
+	for line := range strings.Lines(out) {
+		scope, key, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if scope == "local" || scope == "worktree" {
+			driver := key[:strings.LastIndex(key, ".")]
+			opts = append(opts, "-c", key+"=", "-c", driver+".required=false")
+		}
+	}
+	return opts, nil
 }
