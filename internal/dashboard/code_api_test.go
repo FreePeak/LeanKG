@@ -127,3 +127,20 @@ func TestGraphMap(t *testing.T) {
 	envelopeData(t, h, route+"NoSuchSymbol", http.StatusNotFound)
 	envelopeData(t, h, route+focus+"&depth=4", http.StatusBadRequest)
 }
+
+// The file view asks what depends on a file: the callers of its functions.
+func TestGraphFile(t *testing.T) {
+	_, h, _ := shopProject(t)
+	_, data := envelopeData(t, h, "/api/graph/file?path=orders/parse.go", http.StatusOK)
+	got := map[string]int{}
+	for _, it := range data.(map[string]any)["impact"].([]any) {
+		m := it.(map[string]any)
+		got[m["qualified_name"].(string)] = int(m["depth"].(float64))
+	}
+	want := map[string]int{"orders/handler.go::Create": 1, "cmd/shop/main.go::main": 2}
+	if fmt.Sprint(got) != fmt.Sprint(want) || num(data, "tests_hidden") != 1 {
+		t.Errorf("impact %v (tests hidden %v), want %v", got, data.(map[string]any)["tests_hidden"], want)
+	}
+	envelopeData(t, h, "/api/graph/file?path=orders/nope.go", http.StatusNotFound)
+	envelopeData(t, h, "/api/graph/file", http.StatusBadRequest)
+}

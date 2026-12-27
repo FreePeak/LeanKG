@@ -12,7 +12,7 @@ export async function serve(page: Page, override: Override = {}) {
     const name = /^sessions\/[^/]+\/transcript$/.test(path) ? 'transcript' : path.startsWith('sessions/') ? 'session' : path.startsWith('calls/') ? 'compare' : path === 'graph/map' ? 'graph_map' : path;
     if (name in override) return route.fulfill({ json: override[name] as object });
     if (name === 'file') return route.fulfill({ json: ok({ content: Array.from({ length: 40 }, (_, i) => `// line ${i + 1} of the example file`).join('\n') }) });
-    if (name === 'query') return route.fulfill({ json: ok({ result: { impact: [{ qualified_name: 'orders/handler.go::Create', depth: 1 }, { qualified_name: 'cmd/shop/main.go::main', depth: 2 }] } }) });
+    if (name === 'graph/file') return route.fulfill({ json: ok({ impact: [{ qualified_name: 'orders/handler.go::Create', depth: 1 }, { qualified_name: 'cmd/shop/main.go::main', depth: 2 }] }) });
     if (name === 'index/status') return url.searchParams.get('project') === 'demo-lib' ? route.fulfill({ status: 503, json: { success: false, data: null, error: 'the index of this project cannot be read' } }) : route.fulfill({ json: ok({}) });
     return route.fulfill({ json: contract(name) });
   });

@@ -69,5 +69,3 @@ export const apiGet = <T>(path: string, params?: Params, signal?: AbortSignal) =
 export const apiPost = <T>(path: string, body: unknown, csrf: string) =>
   request<T>(`/api/dashboard/v1/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body) });
 export const codeGet = <T>(path: string, params?: Params, signal?: AbortSignal) => envelope<T>(url(`/api/${path}`, params), { signal });
-export const codePost = <T>(path: string, params: Params, body: unknown, signal?: AbortSignal) =>
-  envelope<T>(url(`/api/${path}`, params), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });

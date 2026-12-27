@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { codeGet, codePost } from '@/api/client';
+import { codeGet } from '@/api/client';
 import type { FileImpact, GraphMap, SearchHit } from '@/api/types';
 import { useLoad } from '@/api/use-load';
 import { LevelList, TrackMap } from '@/components/track';
@@ -35,7 +35,7 @@ function IndexNote({ view }: { view: View }) {
 
 function FileView({ view, file }: { view: View; file: string }) {
   const state = useLoad(`impact ${file}`, scopeOf(view), (signal) =>
-    codePost<{ result: FileImpact }>('query', { project: view.url.project }, { query: file, params: { action: 'impact' } }, signal).then((d) => d.result));
+    codeGet<FileImpact>('graph/file', { path: file, project: view.url.project }, signal));
   return (
     <Loading state={state} what={`the impact of ${file}`}>
       {(r) => {

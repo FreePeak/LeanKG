@@ -96,10 +96,11 @@ func (m *mapWalk) ask(ctx context.Context, action, symbol string) (map[string]an
 	return a, nil
 }
 
-// side walks depth steps from focus; sign -1 follows callers, 1 callees.
-func (m *mapWalk) side(ctx context.Context, focus, action string, sign, depth int) error {
+// side walks depth steps from the start symbols; sign -1 follows callers, 1
+// callees.
+func (m *mapWalk) side(ctx context.Context, start []string, action string, sign, depth int) error {
 	walked := 0
-	frontier := []string{focus}
+	frontier := start
 	for d := 1; d <= depth && len(frontier) > 0; d++ {
 		var next []string
 		for _, qn := range frontier {
@@ -239,8 +240,7 @@ func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
 		respondErr(w, err)
 		return
 	}
-	m := &mapWalk{engine: h.engine, snap: snap, tests: q.Get("tests") == "1", nodes: map[string]*mapNode{},
-		edges: map[mapEdge]bool{}, hidden: map[string]bool{}, answers: map[[2]string]map[string]any{}}
+	m := h.newWalk(snap, q.Get("tests") == "1")
 	first, err := m.ask(ctx, "callers", symbol)
 	if err != nil {
 		respondErr(w, err)
@@ -273,7 +273,7 @@ func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
 		action string
 		sign   int
 	}{{"callers", -1}, {"callees", 1}} {
-		if err := m.side(ctx, focus, side.action, side.sign, depth); err != nil {
+		if err := m.side(ctx, []string{focus}, side.action, side.sign, depth); err != nil {
 			respondErr(w, err)
 			return
 		}
@@ -289,5 +289,72 @@ func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Unresolved, _ = a["uncertain_sites"].(int)
+	respondEnvelope(w, http.StatusOK, okEnvelope(out))
+}
+
+func (h *apiH) newWalk(snap *snapshot, tests bool) *mapWalk {
+	return &mapWalk{engine: h.engine, snap: snap, tests: tests, nodes: map[string]*mapNode{},
+		edges: map[mapEdge]bool{}, hidden: map[string]bool{}, answers: map[[2]string]map[string]any{}}
+}
+
+type fileHit struct {
+	QualifiedName string `json:"qualified_name"`
+	Depth         int    `json:"depth"`
+}
+
+type fileImpact struct {
+	Impact      []fileHit `json:"impact"`
+	TestsHidden int       `json:"tests_hidden"`
+	Truncated   bool      `json:"truncated"`
+}
+
+// fileImpactDepth matches the impact verb's default.
+const fileImpactDepth = 2
+
+// graphFile is GET /api/graph/file: what depends on a file, as the callers of
+// its functions. The impact verb takes a symbol, so it cannot answer for one.
+func (h *apiH) graphFile(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	path := r.URL.Query().Get("path")
+	if path == "" {
+		respondEnvelope(w, http.StatusBadRequest, failEnvelope("path is required"))
+		return
+	}
+	snap, err := loadSnapshot(ctx, h.engine)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	m := h.newWalk(snap, false)
+	var start []string
+	found := false
+	for _, el := range snap.elements {
+		if el.FilePath != path {
+			continue
+		}
+		found = true
+		if el.ElementType == "function" || el.ElementType == "method" {
+			start = append(start, el.QualifiedName)
+			m.nodes[el.QualifiedName] = &mapNode{ID: el.QualifiedName}
+		}
+	}
+	if !found {
+		respondEnvelope(w, http.StatusNotFound, failEnvelope("no indexed file is at "+strconv.Quote(path)))
+		return
+	}
+	if err := m.side(ctx, start, "callers", -1, fileImpactDepth); err != nil {
+		respondErr(w, err)
+		return
+	}
+	out := fileImpact{Impact: []fileHit{}, TestsHidden: len(m.hidden), Truncated: m.cut}
+	for id, n := range m.nodes {
+		if n.Level != 0 {
+			out.Impact = append(out.Impact, fileHit{QualifiedName: id, Depth: -n.Level})
+		}
+	}
+	sort.Slice(out.Impact, func(i, j int) bool {
+		a, b := out.Impact[i], out.Impact[j]
+		return a.Depth < b.Depth || a.Depth == b.Depth && a.QualifiedName < b.QualifiedName
+	})
 	respondEnvelope(w, http.StatusOK, okEnvelope(out))
 }

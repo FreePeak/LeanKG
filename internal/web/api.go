@@ -88,6 +88,7 @@ func APIHandler(engine *core.Engine, mem *memory.Memory, opts ...APIOption) http
 	mux.HandleFunc("GET /api/search", h.search)
 	mux.HandleFunc("GET /api/file", h.getFile)
 	mux.HandleFunc("GET /api/graph/map", h.graphMap)
+	mux.HandleFunc("GET /api/graph/file", h.graphFile)
 	mux.HandleFunc("GET /api/graph/clusters", h.graphClusters)
 	mux.HandleFunc("GET /api/graph/report", h.graphReport)
 	mux.HandleFunc("GET /api/graph/children", h.graphChildren)
