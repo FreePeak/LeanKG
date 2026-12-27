@@ -29,11 +29,13 @@ func (f *File) own() {
 		str(&r.Name)
 		str(&r.Via)
 		str(&r.Class)
-		str(&r.Prop)
 		r.Recv, r.Bind = binding(r.Recv), binding(r.Bind)
 	}
 	for i := range f.Stored {
 		str(&f.Stored[i].Name)
+	}
+	for i := range f.Handed {
+		str(&f.Handed[i].Prop)
 	}
 	for i := range f.Stars {
 		str(&f.Stars[i])

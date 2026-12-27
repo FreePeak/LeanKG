@@ -38,10 +38,8 @@ type parser struct {
 	loaded map[int]*Binding
 	// under holds, by the token of a use, the property name it is stored under.
 	under map[int]string
-	// passed holds, by the token of a name, where its value is handed to, and
-	// calls the use made of the callee at a token.
+	// passed holds, by the token of a name, where its value is handed to.
 	passed map[int]handed
-	calls  map[int]int
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	budget
@@ -87,7 +85,7 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 	p.brackets()
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
-	p.passed, p.calls = map[int]handed{}, map[int]int{}
+	p.passed = map[int]handed{}
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
@@ -1509,14 +1507,8 @@ func (p *parser) ref(r Ref, at int, recvName string) {
 		p.f.Stored = append(p.f.Stored, Stored{Name: name, Ref: len(p.f.Refs)})
 	}
 	if h, ok := p.passed[at]; ok && !r.Call {
-		if h.into < 0 {
-			r.Into = -1
-		} else if callee, ok := p.calls[h.into]; ok {
-			r.Into, r.Prop = callee+1, h.prop
-		}
-	}
-	if r.Call {
-		p.calls[at] = len(p.f.Refs)
+		// Into is the callee's token until every use is read.
+		p.f.Handed = append(p.f.Handed, Handed{Ref: len(p.f.Refs), Into: h.into, Prop: h.prop})
 	}
 	p.pend = append(p.pend, pending{at: at, ref: len(p.f.Refs), name: r.Name, recvName: recvName})
 	p.f.Refs = append(p.f.Refs, r)
@@ -1817,4 +1809,32 @@ func (p *parser) bind() {
 			p.f.Extends[q.recvName] = b
 		}
 	}
+	p.handedOn()
+}
+
+// handedOn turns the callee tokens of f.Handed into uses, and drops the values
+// that are no definition: a parameter, a local, a global.
+func (p *parser) handedOn() {
+	kept := p.f.Handed[:0]
+	for _, h := range p.f.Handed {
+		if r := &p.f.Refs[h.Ref]; r.RecvKind == Bare && r.Bind.Kind != Defined && r.Bind.Kind != Imported {
+			continue
+		}
+		if h.Into >= 0 {
+			// pend is in token order.
+			i, _ := slices.BinarySearchFunc(p.pend, h.Into, func(q pending, at int) int { return q.at - at })
+			callee := -1
+			for ; i < len(p.pend) && p.pend[i].at == h.Into; i++ {
+				if q := p.pend[i]; q.ref >= 0 && p.f.Refs[q.ref].Call {
+					callee = q.ref
+				}
+			}
+			if callee < 0 {
+				continue
+			}
+			h.Into = callee
+		}
+		kept = append(kept, h)
+	}
+	p.f.Handed = slices.Clip(kept)
 }

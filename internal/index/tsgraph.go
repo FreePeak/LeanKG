@@ -249,7 +249,7 @@ func (p *tsProject) keep(s ParsedScript) *tsModule {
 		return nil
 	}
 	if !p.keepUses {
-		s.fe.script.Refs, s.fe.script.Stored = nil, nil
+		s.fe.script.Refs, s.fe.script.Stored, s.fe.script.Handed = nil, nil, nil
 	}
 	return p.add(s.rel, s.fe)
 }
@@ -520,7 +520,7 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 		set.add(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf, Metadata: map[string]any{"line": r.Line}})
 	}
-	m.file.Refs, m.file.Stored = nil, nil
+	m.file.Refs, m.file.Stored, m.file.Handed = nil, nil, nil
 	fe.rels = set.rels()
 }
 
@@ -606,15 +606,20 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 			under[st.Ref] = st.Name
 		}
 	}
+	handed := map[int]jsts.Handed{}
+	for _, h := range m.file.Handed {
+		handed[h.Ref] = h
+	}
 	for i, r := range m.file.Refs {
 		v, _ := s.p.ref(m, r)
 		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open}
 		u.Source, _ = m.source(r)
 		u.On, u.Under = s.p.receiver(m, r), under[i]
-		u.Positional = r.Into < 0
-		if r.Into > 0 && v.isDef() {
-			if to, _ := s.p.ref(m, m.file.Refs[r.Into-1]); to.isDef() {
-				u.Into, u.Prop = to.qn(), r.Prop
+		if h, ok := handed[i]; ok && v.isDef() {
+			if h.Into < 0 {
+				u.Positional = true
+			} else if to, _ := s.p.ref(m, m.file.Refs[h.Into]); to.isDef() {
+				u.Into, u.Prop = to.qn(), h.Prop
 			}
 		}
 		if r.RecvKind == jsts.Bare {

@@ -76,10 +76,13 @@ type Ref struct {
 	Class    string  // This: the enclosing class or object
 	Super    bool
 	Bind     Binding // Bare: what Name is
-	// Into is 1 + the index in File.Refs of the call or element this value is
-	// handed to, -1 in a returned array, else 0. Prop is the element's attribute.
-	Into int
-	Prop string
+}
+
+// Handed is a use whose value is given on: to the call or element Refs[Into] as
+// an argument, or as the attribute Prop; Into -1: in a returned array.
+type Handed struct {
+	Ref, Into int
+	Prop      string
 }
 
 // File is what one source file declares and uses.
@@ -87,6 +90,7 @@ type File struct {
 	Defs    []Def
 	Refs    []Ref
 	Stored  []Stored
+	Handed  []Handed           // only of uses that may be of a definition
 	Exports map[string]Binding // exported name -> what it is
 	Stars   []string           // "export * from" specifiers
 	Extends map[string]Binding // class -> its base class
