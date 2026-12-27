@@ -113,6 +113,7 @@ type edgeSet struct {
 	out   []store.Relationship
 	at    map[[3]string]int // edge key -> index in out
 	sites [][]int           // use lines of out[i]
+	cut   bool              // an edge cap dropped a link
 }
 
 func newEdgeSet() *edgeSet { return &edgeSet{at: map[[3]string]int{}} }
@@ -139,6 +140,12 @@ func (s *edgeSet) add(r store.Relationship) bool {
 		s.sites[i] = append(s.sites[i], line)
 	}
 	return !seen
+}
+
+// has reports an edge already in the batch.
+func (s *edgeSet) has(src, dst, typ string) bool {
+	_, ok := s.at[[3]string{src, dst, typ}]
+	return ok
 }
 
 // rels returns the batch. An edge with use lines gets line = its smallest line
@@ -185,12 +192,16 @@ func addQualifiedEdges(set *edgeSet, quals []qualifiedSeed, names nameTable) {
 
 // fileRelationships is the whole relationship batch of one Go or other file:
 // the edges of its elements plus the cross-package edges of its qualified seeds.
-// names must come from forFile for a Go file.
-func fileRelationships(fe fileElements, names nameTable) []store.Relationship {
+// names must come from forFile for a Go file. cut says an edge cap dropped a
+// link of the file.
+func fileRelationships(fe fileElements, names nameTable) (rels []store.Relationship, cut bool) {
+	if fe.script != nil {
+		return fe.rels, false // made by tsProject.link, which has no edge cap
+	}
 	set := newEdgeSet()
 	addRelationships(set, fe.elements, names)
 	addQualifiedEdges(set, fe.qualified, names)
-	return set.rels()
+	return set.rels(), set.cut
 }
 
 // relationships computes the relationship batch for one file's elements:
@@ -259,7 +270,11 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 		}
 		// The per-file ceiling guards the word heuristic only.
 		exact = e.seeded
-		if e.etype == "doc" || (!e.seeded && fileCalls >= maxEdgesPerFile) {
+		if e.etype == "doc" {
+			continue
+		}
+		if !e.seeded && fileCalls >= maxEdgesPerFile {
+			set.cut = true
 			continue
 		}
 		// A type or class names what it holds (an interface's method specs,
@@ -330,6 +345,7 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 			for _, w := range wordRe.FindAllString(body, -1) {
 				inBody[w] = true
 			}
+		words:
 			for _, w := range wordRe.FindAllString(sig+"\n"+body, -1) {
 				if len(w) < minCallNameLen {
 					continue // short identifiers are noise, not call sites
@@ -339,18 +355,16 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 					rel = "references"
 				}
 				for _, target := range names.all[w] {
-					if outgoing >= maxEdgesPerElement {
-						break
+					if linked[target] || target == e.qn || set.has(e.qn, target, rel) {
+						continue // linked already, exactly or by an earlier word
 					}
-					if linked[target] {
-						continue // the grammar already linked this pair exactly
+					if outgoing >= maxEdgesPerElement {
+						set.cut = true
+						break words
 					}
 					if add(e.qn, target, rel, 0.5, nil) {
 						outgoing++
 					}
-				}
-				if outgoing >= maxEdgesPerElement {
-					break
 				}
 			}
 		}

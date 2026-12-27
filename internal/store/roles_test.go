@@ -21,6 +21,7 @@ var roleTypes = []reflect.Type{
 	reflect.TypeOf((*Inventories)(nil)).Elem(),
 	reflect.TypeOf((*Maintainer)(nil)).Elem(),
 	reflect.TypeOf((*KV)(nil)).Elem(),
+	reflect.TypeOf((*KVLister)(nil)).Elem(),
 	reflect.TypeOf((*Audit)(nil)).Elem(),
 	reflect.TypeOf((*Tokens)(nil)).Elem(),
 	reflect.TypeOf((*Identity)(nil)).Elem(),

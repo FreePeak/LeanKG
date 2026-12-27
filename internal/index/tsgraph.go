@@ -1,0 +1,982 @@
+package index
+
+import (
+	"encoding/json"
+	"errors"
+	"maps"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/gitobj"
+	"github.com/FreePeak/LeanKG/internal/jsts"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// TypeScript and JavaScript resolution. A use (internal/jsts) resolves through
+// its file's own declarations, its imports and the exports of the module they
+// name: relative paths, tsconfig "paths", workspace package names, "index" files,
+// re-exports and CommonJS. A member use resolves when its receiver is this, a
+// namespace import, a class, an object of functions, or a value whose class an
+// annotation or "new" names. Nothing else is guessed: such a use makes no edge
+// and stays open, and the query layer lists it (TSScan).
+//
+// Ceilings: no type inference (a receiver typed by an interface or returned by a
+// call is open), no computed member names, and a value passed on and called
+// under the parameter's name is only reported where it was passed.
+
+const (
+	tsModuleKind  = "module" // the element that owns a file's top-level uses
+	tsModuleName  = "(module)"
+	tsConf        = 0.9  // bound by scope or import
+	tsTypedConf   = 0.85 // bound by a receiver's declared class
+	tsMaxFollows  = 12   // re-export and base class chain
+	tsMaxFileSize = maxIndexFileBytes
+)
+
+// IsScriptPath reports whether path is a TypeScript or JavaScript source.
+func IsScriptPath(p string) bool {
+	switch path.Ext(p) {
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts":
+		return true
+	}
+	return false
+}
+
+func isScriptLang(lang string) bool {
+	return lang == "ts" || lang == "tsx" || lang == "js" || lang == "jsx"
+}
+
+// scriptElements is the TypeScript and JavaScript definitions tier, the same in
+// every build. Without lines, a read for resolution only, no element has its
+// text.
+func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
+	file := jsts.Parse(src, lang != "ts", lang == "ts" || lang == "tsx")
+	defs := make([]indexDef, len(file.Defs))
+	for i, d := range file.Defs {
+		defs[i] = indexDef{Kind: d.Kind, Name: d.Name, StartLine: d.Start, EndLine: d.End, Owner: d.Owner}
+	}
+	top := 0
+	for _, r := range file.Refs {
+		if r.Def < 0 && (r.RecvKind == jsts.Bare && (r.Bind.Kind == jsts.Imported || r.Bind.Kind == jsts.Defined) ||
+			r.RecvKind == jsts.Named && r.Recv.Kind != jsts.Unbound) {
+			top = r.Line
+			break
+		}
+	}
+	if top > 0 {
+		defs = append(defs, indexDef{Kind: tsModuleKind, Name: tsModuleName, StartLine: 1, EndLine: len(lines)})
+	}
+	fe := indexDefsToElements(rel, lang, defs)
+	if lines != nil {
+		boundContent(fe.elements, lines)
+	}
+	if top > 0 {
+		// The file's text is its definitions'; the module element repeats none.
+		m := &fe.elements[len(fe.elements)-1]
+		m.content, m.docLen, m.parent = "", 0, -1
+		for i := range fe.elements {
+			if fe.elements[i].parent == len(fe.elements)-1 {
+				fe.elements[i].parent = -1
+			}
+		}
+	}
+	fe.script = file
+	if file.Incomplete {
+		fe.fallbackErr = errors.New("not parsed to its end, so no answer about a name in it is complete")
+	}
+	return fe
+}
+
+// tsModule is one file as the resolver sees it.
+type tsModule struct {
+	rel  string
+	file *jsts.File
+	qns  []string // qualified name of file.Defs[i]
+	top  string   // qualified name of the module element, "" without one
+	// members is the definitions that have an owner, named the definitions by
+	// name in order of their first line.
+	members map[tsMember]int
+	named   map[string][]int
+}
+
+// A member is told apart by its owner's definition, at: two objects of one
+// name each have their own. at is -1 where no definition holds it.
+type tsMember struct {
+	owner string
+	at    int
+	name  string
+}
+
+// holder is the innermost definition named owner around the line, or -1.
+func (m *tsModule) holder(owner string, line int) int {
+	list := m.named[owner]
+	i := sort.Search(len(list), func(i int) bool { return m.file.Defs[list[i]].Start > line })
+	for i--; i >= 0; i-- {
+		if m.file.Defs[list[i]].End >= line {
+			return list[i]
+		}
+	}
+	return -1
+}
+
+// own is the definition that declares owner.name of the definition at in m.
+func (m *tsModule) own(owner string, at int, name string) (int, bool) {
+	i, ok := m.members[tsMember{owner, at, name}]
+	return i, ok
+}
+
+type tsProject struct {
+	read  func(rel string) ([]byte, bool)
+	files map[string]string // script file -> language
+	mods  map[string]*tsModule
+	confs map[string][]tsConfig      // directory -> its tsconfig and jsconfig files
+	pkgs  map[string]tsPackage       // package.json name -> package
+	deps  map[string]map[string]bool // directory -> what its package.json depends on
+	// found holds finished export lookups, asked the ones of the lookup now
+	// running: re-export cycles are walked once, not once per path.
+	found, asked map[tsKey]tsValue
+	probed       map[string]string // configuration file -> hash of what was read
+	// keepUses keeps each parsed file's uses for TSScan. A run drops them once
+	// linked, so its memory holds definitions and exports only.
+	keepUses bool
+}
+
+func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
+	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, confs: map[string][]tsConfig{}, found: map[tsKey]tsValue{}, probed: map[string]string{}}
+}
+
+// repoReader reads any repo file the way the run reads its candidates.
+func repoReader(root string, blobs []gitobj.Blob, rd *gitobj.Reader) func(string) ([]byte, bool) {
+	oids := make(map[string]string, len(blobs))
+	for _, b := range blobs {
+		oids[b.Path] = b.OID
+	}
+	return func(rel string) ([]byte, bool) {
+		if !filepath.IsLocal(filepath.FromSlash(rel)) {
+			return nil, false
+		}
+		src, found, err := readGoModFile(root, rel, oids, rd) // reads any repo file
+		return src, found && err == nil && len(src) <= tsMaxFileSize
+	}
+}
+
+// scriptFiles is the script candidates of a run.
+func scriptFiles(dirCands map[string][]candidate) map[string]string {
+	out := map[string]string{}
+	for _, cands := range dirCands {
+		for _, c := range cands {
+			if isScriptLang(c.lang) {
+				out[c.rel] = c.lang
+			}
+		}
+	}
+	return out
+}
+
+func (p *tsProject) add(rel string, fe fileElements) *tsModule {
+	m := &tsModule{rel: rel, file: fe.script}
+	for i := range fe.elements {
+		if fe.elements[i].etype == tsModuleKind {
+			m.top = fe.elements[i].qn
+			continue
+		}
+		m.qns = append(m.qns, fe.elements[i].qn)
+	}
+	m.members, m.named = map[tsMember]int{}, map[string][]int{}
+	for i, d := range m.file.Defs {
+		if d.Kind != "method" && i < len(m.qns) {
+			m.named[d.Name] = append(m.named[d.Name], i)
+		}
+	}
+	for _, list := range m.named {
+		slices.SortStableFunc(list, func(a, b int) int { return m.file.Defs[a].Start - m.file.Defs[b].Start })
+	}
+	for i, d := range m.file.Defs {
+		if d.Owner == "" || i >= len(m.qns) {
+			continue
+		}
+		at := m.holder(d.Owner, d.Start)
+		if _, ok := m.own(d.Owner, at, d.Name); !ok {
+			m.members[tsMember{d.Owner, at, d.Name}] = i
+		}
+	}
+	p.mods[rel] = m
+	return m
+}
+
+// module parses rel once; nil when it is no readable script of the run.
+func (p *tsProject) module(rel string) *tsModule {
+	if m, ok := p.mods[rel]; ok {
+		return m
+	}
+	if _, ok := p.files[rel]; !ok {
+		return nil
+	}
+	src, ok := p.read(rel)
+	if !ok {
+		src = nil
+	}
+	return p.keep(p.parse(rel, src))
+}
+
+// ParsedScript is one script file read and parsed, not yet part of a scan.
+type ParsedScript struct {
+	rel string
+	fe  fileElements
+	ok  bool
+}
+
+// parse parses the source of rel, nil when it could not be read. It changes
+// nothing in p, so calls may run side by side.
+func (p *tsProject) parse(rel string, src []byte) ParsedScript {
+	out := ParsedScript{rel: rel}
+	lang := p.files[rel]
+	if lang == "" || src == nil || len(src) > tsMaxFileSize {
+		return out
+	}
+	out.ok = recoverExtract(func() { out.fe = scriptElements(rel, lang, src, nil) }) == nil
+	return out
+}
+
+// keep adds a parsed file to p and returns its module.
+func (p *tsProject) keep(s ParsedScript) *tsModule {
+	if !s.ok {
+		p.mods[s.rel] = nil
+		return nil
+	}
+	if !p.keepUses {
+		s.fe.script.Refs, s.fe.script.Stored = nil, nil
+	}
+	return p.add(s.rel, s.fe)
+}
+
+// tsValue is what a name resolves to: a definition, a whole module, a value the
+// resolver cannot see into (open), or nothing of this project.
+type tsValue struct {
+	mod  *tsModule
+	def  int  // definition of mod; -1 means mod itself
+	open bool // unknown: it may be anything, including a target
+}
+
+var (
+	tsNothing = tsValue{def: -1}
+	tsOpen    = tsValue{def: -1, open: true}
+)
+
+func (v tsValue) isDef() bool    { return v.mod != nil && v.def >= 0 }
+func (v tsValue) isModule() bool { return v.mod != nil && v.def < 0 }
+func (v tsValue) qn() string     { return v.mod.qns[v.def] }
+
+func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
+	if depth > tsMaxFollows {
+		return tsOpen
+	}
+	switch b.Kind {
+	case jsts.Defined:
+		if b.Def < len(m.qns) {
+			return tsValue{mod: m, def: b.Def}
+		}
+	case jsts.Imported:
+		target, internal := p.resolve(m.rel, b.Spec)
+		if target == nil {
+			return tsValue{def: -1, open: internal}
+		}
+		if b.Name == "*" {
+			if eq, ok := target.file.Exports["="]; ok {
+				return p.value(target, eq, depth+1)
+			}
+			return tsValue{mod: target, def: -1}
+		}
+		return p.export(target, b.Name, depth+1)
+	case jsts.Loose:
+		return tsOpen
+	}
+	return tsNothing
+}
+
+type tsKey struct {
+	mod  *tsModule
+	name string
+}
+
+// export is what module m exports as name.
+func (p *tsProject) export(m *tsModule, name string, depth int) tsValue {
+	k := tsKey{m, name}
+	if v, ok := p.found[k]; ok {
+		return v
+	}
+	if v, ok := p.asked[k]; ok {
+		return v // an outer step of this lookup is at it, or has been
+	}
+	if p.asked != nil {
+		p.asked[k] = tsNothing
+		return p.exportOf(m, name, depth)
+	}
+	p.asked = map[tsKey]tsValue{k: tsNothing}
+	v := p.exportOf(m, name, depth)
+	p.asked, p.found[k] = nil, v
+	return v
+}
+
+func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
+	if depth > tsMaxFollows {
+		return tsOpen
+	}
+	if b, ok := m.file.Exports[name]; ok {
+		return p.value(m, b, depth)
+	}
+	if eq, ok := m.file.Exports["="]; ok {
+		v := p.value(m, eq, depth+1)
+		if name == "default" {
+			return v
+		}
+		return p.member(v, name, depth+1)
+	}
+	// A module that was not read to its end may export anything.
+	out := tsValue{def: -1, open: m.file.Incomplete}
+	if name != "default" {
+		for _, spec := range m.file.Stars {
+			target, internal := p.resolve(m.rel, spec)
+			if target == nil {
+				out.open = out.open || internal
+				continue
+			}
+			v := p.export(target, name, depth+1)
+			if v.mod != nil {
+				return v
+			}
+			out.open = out.open || v.open
+		}
+	}
+	return out
+}
+
+// member is v.name.
+func (p *tsProject) member(v tsValue, name string, depth int) tsValue {
+	switch {
+	case v.open || depth > tsMaxFollows:
+		return tsOpen
+	case v.isModule():
+		return p.export(v.mod, name, depth+1)
+	case !v.isDef():
+		return tsNothing
+	}
+	d := v.mod.file.Defs[v.def]
+	if i, ok := v.mod.own(d.Name, v.def, name); ok {
+		return tsValue{mod: v.mod, def: i}
+	}
+	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
+		return p.member(p.value(v.mod, base, depth+1), name, depth+1)
+	}
+	// Put there by a spread, a shorthand, a mixin or an assignment.
+	return tsOpen
+}
+
+// wellKnown are the globals whose members are never the project's.
+var wellKnown = map[string]bool{"console": true, "Math": true, "JSON": true, "Object": true, "Array": true, "String": true, "Number": true, "Promise": true, "window": true, "document": true, "localStorage": true, "sessionStorage": true, "Date": true, "Symbol": true, "Reflect": true, "Intl": true, "navigator": true, "location": true, "performance": true, "crypto": true, "process": true, "Boolean": true, "RegExp": true, "Error": true, "vi": true, "expect": true}
+
+// ref resolves one use of module m.
+func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
+	switch r.RecvKind {
+	case jsts.Bare:
+		return p.value(m, r.Bind, 0), tsConf
+	case jsts.This:
+		if i, ok := m.own(r.Class, m.holder(r.Class, r.Line), r.Name); ok && !r.Super {
+			return tsValue{mod: m, def: i}, tsConf
+		}
+		if base, ok := m.file.Extends[r.Class]; ok {
+			return p.member(p.value(m, base, 0), r.Name, 0), tsConf
+		}
+		return tsOpen, 0
+	case jsts.Named, jsts.Field, jsts.Typed:
+		conf := tsConf
+		if r.Recv.Type != "" {
+			conf = tsTypedConf
+		}
+		switch r.Recv.Kind {
+		case jsts.Unbound:
+			if wellKnown[r.Recv.Name] {
+				return tsNothing, 0
+			}
+			return tsOpen, 0
+		case jsts.Local:
+			return tsOpen, 0
+		}
+		v := p.value(m, r.Recv, 0)
+		if r.Via != "" && (v.isDef() || v.isModule()) {
+			if v = p.member(v, r.Via, 0); !v.isDef() && !v.isModule() {
+				return tsOpen, 0
+			}
+		}
+		if v.isDef() || v.isModule() {
+			return p.member(v, r.Name, 0), conf
+		}
+		// An imported name that is no definition: an external package is not the
+		// project's; anything else of the project (a type, a created value) is open.
+		if r.Recv.Kind == jsts.Imported {
+			if target, internal := p.resolve(m.rel, r.Recv.Spec); target == nil && !internal {
+				return tsNothing, 0
+			}
+		}
+		return tsOpen, 0
+	}
+	return tsOpen, 0
+}
+
+// classDef is the class of m named name.
+func (m *tsModule) classDef(name string) (tsValue, bool) {
+	for i, d := range m.file.Defs {
+		if d.Kind == "class" && d.Name == name && i < len(m.qns) {
+			return tsValue{mod: m, def: i}, true
+		}
+	}
+	return tsNothing, false
+}
+
+func (v tsValue) isClass() bool { return v.isDef() && v.mod.file.Defs[v.def].Kind == "class" }
+
+// receiver is the class a member use is made on, "" when that is not known.
+func (p *tsProject) receiver(m *tsModule, r jsts.Ref) string {
+	v := tsNothing
+	switch r.RecvKind {
+	case jsts.This:
+		v, _ = m.classDef(r.Class)
+	case jsts.Named, jsts.Field, jsts.Typed:
+		if r.Recv.Kind == jsts.Imported || r.Recv.Kind == jsts.Defined {
+			v = p.value(m, r.Recv, 0)
+			if r.Via != "" && (v.isDef() || v.isModule()) {
+				v = p.member(v, r.Via, 0)
+			}
+		}
+	}
+	if !v.isClass() {
+		return ""
+	}
+	return v.qn()
+}
+
+// lineage adds to classes the classes that the class v extends or implements,
+// and reports whether it extends something the resolver cannot name.
+func (p *tsProject) lineage(v tsValue, classes map[string]bool) (unknown bool) {
+	m, name := v.mod, v.mod.file.Defs[v.def].Name
+	follow := func(b jsts.Binding, extends bool) {
+		to := p.value(m, b, 0)
+		switch {
+		case to.isClass():
+			if !classes[to.qn()] {
+				classes[to.qn()] = true
+				unknown = p.lineage(to, classes) || unknown
+			}
+		case !extends || b.Kind == jsts.Unbound:
+			// An interface, or a global.
+		case b.Kind == jsts.Imported && p.external(m.rel, b.Spec) != "":
+		default: // a mixin, a parameter, a namespace member
+			unknown = true
+		}
+	}
+	if b, ok := m.file.Extends[name]; ok {
+		follow(b, true)
+	}
+	for _, b := range m.file.Implements[name] {
+		follow(b, false)
+	}
+	return unknown
+}
+
+// source is the element that owns a use.
+func (m *tsModule) source(r jsts.Ref) (qn, kind string) {
+	if r.Def >= 0 && r.Def < len(m.qns) {
+		return m.qns[r.Def], m.file.Defs[r.Def].Kind
+	}
+	return m.top, tsModuleKind
+}
+
+// link computes the edges of a script file as soon as it is read, so that a
+// run holds the uses of one file at a time and not of a whole directory.
+func (p *tsProject) link(fe *fileElements) {
+	if fe.script == nil {
+		return
+	}
+	m := p.add(fe.rel, *fe)
+	set := newEdgeSet()
+	for _, e := range fe.elements {
+		if e.parent >= 0 {
+			set.add(store.Relationship{Source: fe.elements[e.parent].qn, Target: e.qn, RelType: "contains", Confidence: 1})
+		}
+	}
+	for _, r := range m.file.Refs {
+		v, conf := p.ref(m, r)
+		src, kind := m.source(r)
+		if !v.isDef() || src == "" {
+			continue
+		}
+		rel := "references"
+		if r.Call && kind != "class" {
+			rel = "calls"
+		}
+		set.add(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf, Metadata: map[string]any{"line": r.Line}})
+	}
+	m.file.Refs, m.file.Stored = nil, nil
+	fe.rels = set.rels()
+}
+
+// TSUse is one use in a script file, as the indexer resolves it.
+type TSUse struct {
+	Line   int
+	Source string // the element holding the use, "" at a top level without one
+	Target string // the element the use resolves to, "" when it does not
+	Name   string // the name as used, or the property it was destructured from
+	Open   bool   // the resolver cannot tell what it is
+	Call   bool
+	Member bool // a property access
+	Write  bool // the property is assigned to, not read
+	// Calls that cannot reach the project: External is the npm or runtime
+	// module called into, Builtin a global's member, Value a local value.
+	External       string
+	Builtin, Value bool
+	On             string // the class a member use is made on, "" when not known
+	Under          string // the property name the used value is stored under
+}
+
+// TSScan resolves the uses of a project's script files from disk.
+type TSScan struct{ p *tsProject }
+
+// NewTSScan scans the indexed script files under root.
+func NewTSScan(root string, files []string) *TSScan {
+	scripts := map[string]string{}
+	for _, f := range files {
+		if IsScriptPath(f) {
+			scripts[f] = strings.TrimPrefix(path.Ext(f), ".")
+		}
+	}
+	p := newTSProject(repoReader(root, nil, nil), scripts)
+	p.keepUses = true
+	return &TSScan{p}
+}
+
+// Parse parses the source of rel for Add; calls may run side by side.
+func (s *TSScan) Parse(rel string, src []byte) ParsedScript { return s.p.parse(rel, src) }
+
+// Add puts a parsed file into the scan, so that Uses does not parse it again.
+func (s *TSScan) Add(f ParsedScript) { s.p.keep(f) }
+
+// Partial reports that rel was not parsed to its end: Uses may lack some.
+func (s *TSScan) Partial(rel string) bool {
+	m := s.p.module(rel)
+	return m != nil && m.file.Incomplete
+}
+
+// Ancestors is the classes that the class of the method qn of rel extends or
+// implements: a call of its name on one of them may run it. unknown reports
+// that one of them cannot be named, so a call on any class may.
+func (s *TSScan) Ancestors(rel, qn string) (classes map[string]bool, unknown bool) {
+	classes = map[string]bool{}
+	m := s.p.module(rel)
+	if m == nil {
+		return classes, false
+	}
+	for i, d := range m.file.Defs {
+		if i < len(m.qns) && m.qns[i] == qn && d.Owner != "" {
+			if v, ok := m.classDef(d.Owner); ok {
+				unknown = s.p.lineage(v, classes)
+			}
+		}
+	}
+	return classes, unknown
+}
+
+// Uses is the uses of rel; ok is false when the file cannot be read.
+func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
+	m := s.p.module(rel)
+	if m == nil {
+		return nil, false
+	}
+	under := map[int]string{}
+	for _, st := range m.file.Stored {
+		if st.Ref >= 0 {
+			under[st.Ref] = st.Name
+		}
+	}
+	for i, r := range m.file.Refs {
+		v, _ := s.p.ref(m, r)
+		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open}
+		u.Source, _ = m.source(r)
+		u.On, u.Under = s.p.receiver(m, r), under[i]
+		if r.RecvKind == jsts.Bare {
+			switch r.Bind.Kind {
+			case jsts.Loose:
+				u.Name, u.Member = r.Bind.Name, true
+			case jsts.Unbound:
+				u.Open = true
+			case jsts.Imported:
+				if r.Bind.Name != "default" && r.Bind.Name != "*" {
+					u.Name = r.Bind.Name
+				}
+			}
+		}
+		if v.isDef() {
+			u.Target = v.qn()
+		}
+		if r.Call && u.Target == "" && !u.Open {
+			switch {
+			case r.RecvKind == jsts.Bare && r.Bind.Kind == jsts.Imported:
+				u.External = s.p.external(m.rel, r.Bind.Spec)
+			case r.RecvKind == jsts.Named && r.Recv.Kind == jsts.Imported:
+				u.External = s.p.external(m.rel, r.Recv.Spec)
+			case r.RecvKind == jsts.Named && r.Recv.Kind == jsts.Unbound:
+				u.Builtin = wellKnown[r.Recv.Name]
+			case r.RecvKind == jsts.Bare:
+				u.Value = r.Bind.Kind == jsts.Local
+			}
+		}
+		if u.Target != "" || u.Open || u.On != "" || u.External != "" || u.Builtin || u.Value {
+			uses = append(uses, u)
+		}
+	}
+	return uses, true
+}
+
+// Exported is what the objects that rel exports hold: property name and the
+// definition it is.
+func (s *TSScan) Exported(rel string) map[string]string {
+	out := map[string]string{}
+	m := s.p.module(rel)
+	if m == nil {
+		return out
+	}
+	for _, st := range m.file.Stored {
+		if st.Ref >= 0 {
+			continue
+		}
+		if v := s.p.value(m, m.file.Exports[st.Name], 0); v.isDef() {
+			out[st.Name] = v.qn()
+		}
+	}
+	return out
+}
+
+// external is spec when it names no module of the project, else "".
+func (p *tsProject) external(from, spec string) string {
+	if target, internal := p.resolve(from, spec); target != nil || internal {
+		return ""
+	}
+	return spec
+}
+
+// Module resolution.
+
+// An implementation comes before the declarations written beside it.
+var tsExtensions = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".d.ts"}
+
+// file is the script a repo-relative module path names, or "".
+func (p *tsProject) file(to string) string {
+	to = path.Clean(to)
+	if _, ok := p.files[to]; ok {
+		return to
+	}
+	bases := []string{to}
+	switch ext := path.Ext(to); ext {
+	case ".js", ".jsx", ".mjs", ".cjs": // TypeScript sources are imported by their output name
+		bases = append(bases, strings.TrimSuffix(to, ext))
+	}
+	for _, b := range bases {
+		for _, ext := range tsExtensions {
+			if _, ok := p.files[b+ext]; ok {
+				return b + ext
+			}
+		}
+	}
+	for _, ext := range tsExtensions {
+		if f := path.Join(to, "index"+ext); p.files[f] != "" {
+			return f
+		}
+	}
+	return ""
+}
+
+// resolve is the module spec names from the file from. internal reports a spec
+// that points into the project even when no module was found.
+func (p *tsProject) resolve(from, spec string) (m *tsModule, internal bool) {
+	if strings.HasPrefix(spec, ".") {
+		to := path.Join(path.Dir(from), spec)
+		// "." , ".." and a trailing slash name a directory, never a file beside it.
+		if last := path.Base(spec); last == "." || last == ".." || strings.HasSuffix(spec, "/") {
+			to = path.Join(to, "index")
+		}
+		if f := p.file(to); f != "" {
+			return p.module(f), true
+		}
+		// A stylesheet or an image is no module of the project.
+		ext := path.Ext(spec)
+		return nil, ext == "" || IsScriptPath(spec)
+	}
+	f, aliased := p.alias(from, spec)
+	if f == "" {
+		var named bool
+		f, named = p.packageFile(spec)
+		// A name that nothing declares may be an alias this resolver does not
+		// know: of a bundler, or of a configuration that comes from a package.
+		internal = aliased || named || !p.declared(from, spec)
+	}
+	if f == "" {
+		return nil, internal
+	}
+	return p.module(f), true
+}
+
+type tsConfig struct {
+	base  string // directory "paths" are relative to
+	hasB  bool   // baseUrl is set, so a bare spec may name a file under it
+	paths map[string][]string
+}
+
+var trailingComma = regexp.MustCompile(`,(\s*[}\]])`)
+
+// readJSON decodes a JSON file that may hold comments and trailing commas.
+func (p *tsProject) readJSON(rel string, into any) bool {
+	src, ok := p.probe(rel)
+	if !ok {
+		return false
+	}
+	clean := trailingComma.ReplaceAllString(stripComments(string(src), "js"), "$1")
+	return json.Unmarshal([]byte(clean), into) == nil
+}
+
+func (p *tsProject) config(rel string, depth int) []tsConfig {
+	var c struct {
+		Extends         any
+		References      []struct{ Path string }
+		CompilerOptions struct {
+			BaseURL *string
+			Paths   map[string][]string
+		}
+	}
+	if depth > tsMaxFollows || !p.readJSON(rel, &c) {
+		return nil
+	}
+	dir := path.Dir(rel)
+	var out []tsConfig
+	own := tsConfig{base: dir, paths: c.CompilerOptions.Paths}
+	if u := c.CompilerOptions.BaseURL; u != nil {
+		own.base, own.hasB = path.Join(dir, *u), true
+	}
+	if own.hasB || own.paths != nil {
+		out = append(out, own)
+	}
+	var next []string
+	switch e := c.Extends.(type) {
+	case string:
+		next = append(next, e)
+	case []any:
+		for _, x := range e {
+			if s, ok := x.(string); ok {
+				next = append(next, s)
+			}
+		}
+	}
+	for _, r := range c.References {
+		next = append(next, r.Path)
+	}
+	for _, n := range next {
+		if !strings.HasPrefix(n, ".") {
+			continue
+		}
+		f := path.Join(dir, n)
+		if path.Ext(f) != ".json" {
+			if _, ok := p.probe(f + ".json"); ok {
+				f += ".json"
+			} else {
+				f = path.Join(f, "tsconfig.json")
+			}
+		}
+		out = append(out, p.config(f, depth+1)...)
+	}
+	return out
+}
+
+// alias resolves spec through the tsconfig "paths" and "baseUrl" nearest to
+// from. matched reports that a path pattern took the spec.
+func (p *tsProject) alias(from, spec string) (file string, matched bool) {
+	for dir := path.Dir(from); ; dir = path.Dir(dir) {
+		confs, ok := p.confs[dir]
+		if !ok {
+			for _, name := range []string{"tsconfig.json", "jsconfig.json", "tsconfig.app.json"} {
+				confs = append(confs, p.config(path.Join(dir, name), 0)...)
+			}
+			p.confs[dir] = confs
+		}
+		for _, c := range confs {
+			// The longest matching prefix wins.
+			best, star := "", ""
+			for pattern := range c.paths {
+				pre, post, wild := strings.Cut(pattern, "*")
+				switch {
+				case !wild && pattern == spec:
+					best, star = pattern, ""
+				case wild && len(spec) >= len(pre)+len(post) && strings.HasPrefix(spec, pre) && strings.HasSuffix(spec, post) && len(pattern) > len(best):
+					best, star = pattern, spec[len(pre):len(spec)-len(post)]
+				}
+			}
+			if best != "" {
+				matched = matched || best != "*"
+				for _, to := range c.paths[best] {
+					if f := p.file(path.Join(c.base, strings.Replace(to, "*", star, 1))); f != "" {
+						return f, true
+					}
+				}
+			}
+			if c.hasB {
+				if f := p.file(path.Join(c.base, spec)); f != "" {
+					return f, true
+				}
+			}
+		}
+		if dir == "." || dir == "/" {
+			return "", matched
+		}
+	}
+}
+
+type tsPackage struct {
+	dir     string
+	exports any
+	entries []string
+}
+
+// packages reads the package.json files at and above the script directories.
+func (p *tsProject) packages() map[string]tsPackage {
+	if p.pkgs != nil {
+		return p.pkgs
+	}
+	p.pkgs, p.deps = map[string]tsPackage{}, map[string]map[string]bool{}
+	dirs := map[string]bool{}
+	for f := range p.files {
+		for d := path.Dir(f); !dirs[d]; d = path.Dir(d) {
+			dirs[d] = true
+		}
+	}
+	for _, d := range slices.Sorted(maps.Keys(dirs)) {
+		var j struct {
+			Name, Source, Module, Main, Types string
+			Exports                           any
+
+			Dependencies, DevDependencies, PeerDependencies, OptionalDependencies map[string]any
+		}
+		if !p.readJSON(path.Join(d, "package.json"), &j) {
+			continue
+		}
+		for _, deps := range []map[string]any{j.Dependencies, j.DevDependencies, j.PeerDependencies, j.OptionalDependencies} {
+			if p.deps[d] == nil {
+				p.deps[d] = map[string]bool{}
+			}
+			for name := range deps {
+				p.deps[d][name] = true
+			}
+		}
+		if j.Name != "" {
+			p.pkgs[j.Name] = tsPackage{dir: d, exports: j.Exports, entries: []string{j.Source, j.Types, j.Module, j.Main}}
+		}
+	}
+	return p.pkgs
+}
+
+// packageName is the package part of a bare spec.
+func packageName(spec string) string {
+	parts := strings.SplitN(spec, "/", 3)
+	n := 1
+	if strings.HasPrefix(spec, "@") {
+		n = 2
+	}
+	return strings.Join(parts[:min(n, len(parts))], "/")
+}
+
+// nodeModules are the modules of the runtime that are imported by bare name.
+var nodeModules = map[string]bool{"assert": true, "async_hooks": true, "buffer": true, "bun": true, "child_process": true, "cluster": true, "console": true, "constants": true, "crypto": true, "dgram": true, "diagnostics_channel": true, "dns": true, "domain": true, "events": true, "fs": true, "http": true, "http2": true, "https": true, "inspector": true, "module": true, "net": true, "os": true, "path": true, "perf_hooks": true, "process": true, "punycode": true, "querystring": true, "readline": true, "repl": true, "stream": true, "string_decoder": true, "timers": true, "tls": true, "tty": true, "url": true, "util": true, "v8": true, "vm": true, "wasi": true, "worker_threads": true, "zlib": true}
+
+// declared reports a spec that is certainly outside the project: a module of
+// the runtime ("node:fs", "virtual:x"), or a dependency that a package.json at
+// or above from names.
+func (p *tsProject) declared(from, spec string) bool {
+	name := packageName(spec)
+	if strings.Contains(spec, ":") || nodeModules[name] {
+		return true
+	}
+	p.packages()
+	for dir := path.Dir(from); ; dir = path.Dir(dir) {
+		if p.deps[dir][name] {
+			return true
+		}
+		if dir == "." || dir == "/" {
+			return false
+		}
+	}
+}
+
+// packageFile resolves a spec that names a package of the project. named reports
+// that the package is one.
+func (p *tsProject) packageFile(spec string) (file string, named bool) {
+	name := packageName(spec)
+	pkg, ok := p.packages()[name]
+	if !ok {
+		return "", false
+	}
+	sub := strings.TrimPrefix(strings.TrimPrefix(spec, name), "/")
+	var tries []string
+	key, star := ".", ""
+	if sub != "" {
+		key = "./" + sub
+	}
+	if m, ok := pkg.exports.(map[string]any); ok {
+		entry, found := m[key]
+		if !found {
+			for k, v := range m {
+				pre, post, wild := strings.Cut(k, "*")
+				if wild && len(key) >= len(pre)+len(post) && strings.HasPrefix(key, pre) && strings.HasSuffix(key, post) {
+					entry, star = v, key[len(pre):len(key)-len(post)]
+				}
+			}
+		}
+		if entry == nil && sub == "" {
+			entry = pkg.exports // a bare condition map
+		}
+		tries = exportTargets(entry, tries)
+	} else if s, ok := pkg.exports.(string); ok && sub == "" {
+		tries = append(tries, s)
+	}
+	if sub == "" {
+		tries = append(append(tries, pkg.entries...), "src/index", "index")
+	} else {
+		tries = append(tries, "src/"+sub, sub)
+	}
+	for _, t := range tries {
+		if t == "" {
+			continue
+		}
+		if f := p.file(path.Join(pkg.dir, strings.Replace(t, "*", star, 1))); f != "" {
+			return f, true
+		}
+	}
+	return "", true
+}
+
+// exportTargets collects the paths of one package.json "exports" entry; the ones
+// that are not in the index (build outputs) resolve to nothing.
+func exportTargets(v any, out []string) []string {
+	switch x := v.(type) {
+	case string:
+		out = append(out, x)
+	case []any:
+		for _, e := range x {
+			out = exportTargets(e, out)
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			out = exportTargets(x[k], out)
+		}
+	}
+	return out
+}

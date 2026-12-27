@@ -53,8 +53,10 @@ type Result struct {
 	Elements      int
 	Relationships int
 	Skipped       int
-	// ParseFallbacks counts changed Go files the parser rejected; they are read
-	// in part (goPartial), and each was logged. Zero is omitted from JSON.
+	// ParseFallbacks counts changed files their parser rejected or did not
+	// read to their end, and each was logged: a Go or script file is read in
+	// part (goPartial, jsts), another by the regex tier. Zero is omitted from
+	// JSON.
 	ParseFallbacks int `json:"parse_fallbacks,omitempty"`
 	// Failed counts changed files that could not be read or extracted. Each was
 	// logged and left out of the store, so the next run tries it again.
@@ -106,6 +108,10 @@ var extLang = map[string]string{
 	".v": "verilog", ".vh": "verilog",
 	".zig": "zig",
 }
+
+// readInPart reports a language whose rejected file keeps what its parser read
+// and is listed as partial; a rejected file of another is listed as not parsed.
+func readInPart(lang string) bool { return lang == "go" || isScriptLang(lang) }
 
 // maxIndexFileBytes bounds the walker: larger files are counted and skipped
 // (minified/vendored bundles are ~1 MB and semantically flat; regex
@@ -366,7 +372,13 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 26: the uses of each Go file are stored by name (go_uses).
 // 27: newer Go syntax is parsed, a rejected Go file keeps its partial tree, and
 // both are listed.
-const extractorVersion = "27"
+// 28: TypeScript and JavaScript definitions and edges from a scope and import
+// resolver (tsgraph.go).
+// 29: the files a grammar refuses are listed as not parsed, and the files an
+// edge cap cut; Java, Kotlin and Swift overloads, Swift initializers and
+// protocol functions are elements. (A tree-sitter build also called this 28.)
+// The build's tier is part of the version: the two builds extract differently.
+const extractorVersion = "29" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
@@ -505,6 +517,20 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		return res, err
 	}
 	res.DeletedFiles += deleted
+	unparsed, err := loadFileList(ctx, st, unparsedNamespace)
+	if err != nil {
+		return res, err
+	}
+	if err := unparsed.drop(ctx, st, missing); err != nil {
+		return res, err
+	}
+	cut, err := loadFileList(ctx, st, cutNamespace)
+	if err != nil {
+		return res, err
+	}
+	if err := cut.drop(ctx, st, missing); err != nil {
+		return res, err
+	}
 
 	// Changed/new files. A git candidate is keyed by its blob ID: a stored record
 	// with the same key is skipped without reading anything. A walk candidate
@@ -620,6 +646,33 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		}
 	}
 
+	cx.ts = newTSProject(repoReader(dir, blobs, rd), scriptFiles(dirCands))
+	// Whether the script files this run does not change need linking again
+	// (tsrelink.go). A first index links them all anyway.
+	relinkAll := false
+	if len(prev) > 0 {
+		relinkAll = resumed || slices.ContainsFunc(missing, IsScriptPath)
+		if !relinkAll {
+			var changed []string
+			for _, d := range dirOrder {
+				for _, f := range byDir[d] {
+					if isScriptLang(f.lang) {
+						changed = append(changed, f.rel)
+					}
+				}
+			}
+			if relinkAll, err = scriptsStale(ctx, st, cx.ts, changed); err != nil {
+				return res, err
+			}
+		}
+		if relinkAll {
+			if err := mark(); err != nil {
+				return res, err
+			}
+		}
+	}
+	linked := map[string]bool{} // files whose edges this run wrote
+
 	// pendingFile pairs each extracted file with its own record: a specialist
 	// file that writes itself is dropped here, so later files must not shift.
 	type pendingFile struct {
@@ -703,7 +756,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			}
 			if fe.fallbackErr != nil {
 				res.ParseFallbacks++
-				log.Printf("index: %s: Go parser rejected the file, read in part: %v", f.rel, fe.fallbackErr)
+				log.Printf("index: %s: %v", f.rel, fe.fallbackErr)
+			}
+			cx.ts.link(&fe)
+			if f.lang != "kotlin" {
+				src = nil // only the Kotlin extras read it again
 			}
 			pending = append(pending, pendingFile{changedFile: f, fe: fe, src: src})
 		}
@@ -718,7 +775,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			for _, f := range files {
 				changed[f.rel] = true
 			}
-			sib, err := extractSiblings(ctx, dirCands[d], changed, rd)
+			sib, err := extractSiblings(ctx, dirCands[d], changed, rd, cx.ts)
 			if err != nil {
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
@@ -742,16 +799,26 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return res, err
 		}
 		cx.startUses()
+		// A cut file is listed before its links are written, and a whole one is
+		// unlisted after the directory, so a stopped run lists too much.
+		var whole []string
 		// Sibling edges go first: a cancel or crash after this point leaves the
 		// changed files' records stale, so the rerun redoes the whole directory.
 		for _, fe := range siblings {
 			if err := ctx.Err(); err != nil {
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
-			rels := callEdges(fileRelationships(fe, names.forFile(cx, fe)))
+			rels, isCut := fileRelationships(fe, names.forFile(cx, fe))
+			if !isCut {
+				whole = append(whole, fe.rel)
+			} else if err := cut.add(wctx, st, []string{fe.rel}); err != nil {
+				return dirStart, rollbackDir(wctx, st, touched, err)
+			}
+			rels = callEdges(rels)
 			if err := st.ReplaceFileRelationships(wctx, fe.rel, callEdgeTypes, rels); err != nil {
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
+			linked[fe.rel] = true
 		}
 		// The package of a Go directory is written before its files, like the
 		// sibling edges: a cut run leaves the files' records stale, so the rerun
@@ -771,8 +838,21 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		if err := putChanged(wctx, st, usesKVNamespace, d, usesAll); err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
+		// Listed before the files are written and unlisted after, so a cut run
+		// lists too much, never too little.
+		var refused, read []string
+		for _, p := range pending {
+			if !readInPart(p.lang) && p.fe.fallbackErr != nil {
+				refused = append(refused, p.rel)
+			} else {
+				read = append(read, p.rel)
+			}
+		}
+		if err := unparsed.add(wctx, st, refused); err != nil {
+			return dirStart, rollbackDir(wctx, st, touched, err)
+		}
 		partialChanged := false
-		var read []store.GoFileUses // the uses no file write has kept
+		var unkept []store.GoFileUses // the uses no file write has kept
 		err := func() error {
 			for _, p := range pending {
 				if err := ctx.Err(); err != nil {
@@ -780,7 +860,12 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				}
 				f := p.changedFile
 				touched = append(touched, f.rel)
-				rels := fileRelationships(p.fe, names.forFile(cx, p.fe))
+				rels, isCut := fileRelationships(p.fe, names.forFile(cx, p.fe))
+				if !isCut {
+					whole = append(whole, f.rel)
+				} else if err := cut.add(wctx, st, []string{f.rel}); err != nil {
+					return err
+				}
 				write := store.FileWrite{
 					Record:   store.FileRecord{Path: f.rel, Size: f.size, MtimeNS: f.mtimeNS, ContentHash: f.hash},
 					Elements: p.fe.toStore(), Relationships: rels,
@@ -796,9 +881,10 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 					return err
 				}
 				if !done && write.Uses != nil {
-					read = append(read, *write.Uses)
+					unkept = append(unkept, *write.Uses)
 				}
-				if rejected := p.fe.fallbackErr != nil; rejected != partial[f.rel] {
+				linked[f.rel] = true
+				if rejected := readInPart(f.lang) && p.fe.fallbackErr != nil; rejected != partial[f.rel] {
 					partialChanged = true
 					if rejected {
 						partial[f.rel] = true
@@ -819,10 +905,16 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				return nil
 			}
 			// After the file records, so a cut run leaves no mark that agrees.
-			return uses.ReplaceGoUses(wctx, read)
+			return uses.ReplaceGoUses(wctx, unkept)
 		}()
 		if err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
+		}
+		if err := unparsed.drop(wctx, st, read); err != nil {
+			return res, err
+		}
+		if err := cut.drop(wctx, st, whole); err != nil {
+			return res, err
 		}
 		if err := cx.saveUses(wctx, st, d); err != nil {
 			return res, err
@@ -837,6 +929,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			if err := st.KVSet(wctx, rootKVNamespace, reextractKVKey, extractorVersion+"\n"+d); err != nil {
 				return res, err
 			}
+		}
+	}
+	if relinkAll {
+		if err := relinkScripts(ctx, st, cx.ts, cands, linked, rd, spent); err != nil {
+			return res, err
 		}
 	}
 	// Two sweeps, once per run that changed anything, instead of cascading
@@ -900,6 +997,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return res, err
 		}
 	}
+	if err := saveScriptState(ctx, st, cx.ts, missing, relinkAll); err != nil {
+		return res, err
+	}
 	if marked {
 		if err := store.SetIndexIncomplete(ctx, st, false); err != nil {
 			return res, err
@@ -919,8 +1019,9 @@ func skipFile(ctx context.Context, st store.IndexWriter, rel string, reason erro
 
 // extractSiblings extracts the candidates of one directory that this run does
 // not change, so their elements take part in name resolution. Specialist-claimed
-// files are indexed by their own extractor and are left out.
-func extractSiblings(ctx context.Context, cands []candidate, changed map[string]bool, rd *gitobj.Reader) ([]fileElements, error) {
+// files are indexed by their own extractor and are left out. A script file is
+// linked as it is read.
+func extractSiblings(ctx context.Context, cands []candidate, changed map[string]bool, rd *gitobj.Reader, ts *tsProject) ([]fileElements, error) {
 	var out []fileElements
 	for _, c := range cands {
 		if err := ctx.Err(); err != nil {
@@ -943,6 +1044,7 @@ func extractSiblings(ctx context.Context, cands []candidate, changed map[string]
 		if fe.failErr != nil {
 			continue
 		}
+		ts.link(&fe)
 		out = append(out, fe)
 	}
 	return out, nil

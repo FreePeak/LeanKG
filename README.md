@@ -119,7 +119,8 @@ flowchart LR
 Indexing extracts elements (files, functions, types, modules) and their
 relationships (`contains`, `calls`, `imports`, `references`). In a git
 repository the HEAD commit is the source of truth, so uncommitted and ignored
-files do not leak into the graph. Embeddings are incremental, and every vector
+files do not leak into the graph. Embeddings are off unless asked for
+(`--embed`, or a provider in `LEANKG_EMBED_*`); they are incremental, and every vector
 writer is model-stamp guarded: changing the model fails loudly instead of
 mixing vector spaces.
 

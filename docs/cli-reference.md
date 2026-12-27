@@ -7,8 +7,8 @@ embedding pipeline. Full usage text is available from `leankg help` or
 ## Core workflow
 
 ```bash
-leankg index .                          # index + incremental embed -> ~/.leankg/leankg.db
-leankg index . --no-embed               # index only
+leankg index .                          # index only -> ~/.leankg/leankg.db
+leankg index . --embed                  # index + incremental embed
 leankg index <dir> --hook               # session-start mode with a time budget
 leankg writer --project <dir>           # index once, then re-index on each new commit
 leankg query "parseConfig"              # name lookup (exact, then fuzzy), JSON output
@@ -40,12 +40,34 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - `?iface`, `?name`: the call may reach something else. `implements` rows are
   implementers (by method name); `calls-impl` calls one directly.
 - "complete": nothing cut, no open use. Check each `path:line possible` line.
-  Non-Go code says "not verified for unresolved call sites".
+  Go, TypeScript and JavaScript are checked; other code says "not verified for
+  unresolved call sites".
+- TypeScript and JavaScript: no Node or type checker. Uses resolve through
+  scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
+  CommonJS), `this`, objects of functions and receivers whose class is written.
+  A member of any other receiver is listed as possible, as is a call on a class
+  that the target's class extends or implements. A property a function is stored
+  under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another
+  name of it, so common names list many possible sites. A bare import that no
+  `package.json` above it declares is not taken as external. Not seen:
+  recursion, computed names, a class that matches another by shape alone. An
+  answer is not "complete" when a file holding the name is not indexed (`.mjs`,
+  `.cjs`, `.vue`, `.svelte`, `.astro`, `.mdx`, HTML with scripts or bindings)
+  or not fully parsed (broken syntax, an unknown wrapper around a default
+  export, a file past the parser's bounds, such as 5,000 definitions).
 
 `leankg index --hook` exits 0 without indexing when HEAD has more than
 `LEANKG_HOOK_MAX_FILES` (default 10000) indexable files, or when another index
 of the store is running. It runs under a time budget (`--hook-budget`, else
 `LEANKG_HOOK_BUDGET`, default 10s) and resumes on the next run.
+
+### Turning embedding on
+
+Embeddings are off by default. `index`, `refresh`, `serve` and the
+`LEANKG_SETUP=1` pipeline embed only with `LEANKG_EMBED_PROVIDER` or
+`LEANKG_EMBED_BASE_URL` set, or when asked by flag (`index --embed`,
+`refresh --embed`, `setup --embed`, `serve --embed-provider`). See
+[Embeddings](embedding.md#when-leankg-embeds).
 
 ### Turning embedding off
 
@@ -53,8 +75,8 @@ of the store is running. It runs under a time budget (`--hook-budget`, else
 `$LEANKG_HOME/config.json` stops every automatic embed: `index` (also
 `--hook`), `refresh`, the `serve` setup pipeline and auto-config. Nothing is
 spawned or contacted, and one `embed skipped: turned off by <file>` line names
-the file. Precedence: `--no-embed` or `setup --embed`, then the project file,
-then the home file, then on. `leankg-embed run|full` always embeds.
+the file. Precedence: `--no-embed`, then `--embed` (`index`, `refresh`, `setup`),
+then the project file, then the home file, then the opt-in above. `leankg-embed run|full` always embeds.
 
 The key covers queries too: `serve` (also with `--embed-provider` or
 `LEANKG_EMBED_PROVIDER`) and the one-shot query verbs then start, contact and
@@ -166,10 +188,9 @@ Start-up auto-index is switched off by `mcp.auto_index_on_start: false` in
 (true by default; the `.leankg/leankg.yaml` that `setup` writes sets it to
 false), by `LEANKG_SKIP_FRESHNESS_CHECK=1` and by `--read-only`. The stored
 auto/manual setup choice does not switch it off. It builds the graph only and
-embeds nothing. `index`, `refresh`, `setup` and the `LEANKG_SETUP=1` pipeline do
-embed unless `"embed": false` is set (see
-[Turning embedding off](#turning-embedding-off)), and with the default local
-provider that may start a model server and download a model.
+embeds nothing. `index`, `refresh`, `setup` and the `LEANKG_SETUP=1` pipeline
+embed only when asked (see [Turning embedding on](#turning-embedding-on)); with
+the local provider that may start a model server and download a model.
 
 At startup `serve` loads the deny-list `<central root>/scrub.txt` (see
 [Memory](#memory)) once and applies it to every memory write it accepts. A
