@@ -162,7 +162,8 @@ export function SessionsPage({ view }: { view: View }) {
       {bench ? (
         <section style={{ marginTop: 30 }}>
           <h2>The same questions, with and without LeanKG</h2>
-          <div className="muted">Benchmark{bench.date ? ` of ${fmtDay(bench.date)}` : ''}, {bench.runs} runs. It shows cost only.</div>
+          <div className="muted">Benchmark{bench.date ? ` of ${fmtDay(bench.date)}` : ''}, {plural(bench.questions, 'question')}, {plural(bench.runs, 'run')}. It shows cost only.</div>
+          {bench.enough_runs ? null : <p className="warn">Too few runs to conclude anything.</p>}
           <BenchPairs bench={bench} />
         </section>
       ) : null}

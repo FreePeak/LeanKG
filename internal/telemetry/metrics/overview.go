@@ -116,7 +116,7 @@ func figures(all []judgedSession, mem []telemetry.MemoryEvent, recorded bool) []
 	count("answers", "full", "Answered in full", "sessions?verdict=full", verdicts[report.VerdictFull])
 	count("answers", "partial", "Needed a second search", "sessions?verdict=partial", verdicts[report.VerdictPartial])
 	count("answers", "none", "Failed", "failures", verdicts[report.VerdictNone])
-	count("answers", "unknown", "Unknown", "sessions?verdict=unknown", verdicts[report.VerdictUnknown])
+	count("answers", "unknown", "Not checked", "sessions?verdict=unknown", verdicts[report.VerdictUnknown])
 	count("answers", "searched_again", "Searched again", "sessions?searched_again=1", again)
 	add("answers", "fell_back", "Fell back to plain search", "count", "sessions", linked > 0, float64(fellBack), linked)
 	percent("answers", "results_used", "Results used of results returned", "sessions", used, returned)

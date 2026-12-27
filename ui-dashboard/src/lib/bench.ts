@@ -11,3 +11,9 @@ export function benchValue(metric: string, v: number): string {
   if (metric === 'score' || metric === 'judge_score') return String(Math.round(v * 100) / 100);
   return Math.round(v).toLocaleString('en');
 }
+
+type Arms = { metric: string; with: { n: number }; without: { n: number } };
+/** The figures both arms have. */
+export const measured = <T extends Arms>(metrics: T[]) => metrics.filter((m) => m.with.n > 0 && m.without.n > 0);
+/** The figures where less is better: a score is not one. */
+export const costs = <T extends Arms>(metrics: T[]) => measured(metrics).filter((m) => m.metric !== 'score' && m.metric !== 'judge_score');

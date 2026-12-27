@@ -181,7 +181,7 @@
     {
       "group": "answers",
       "key": "unknown",
-      "label": "Unknown",
+      "label": "Not checked",
       "value": 2,
       "unit": "count",
       "previous": 2,

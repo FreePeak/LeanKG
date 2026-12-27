@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@/api/client';
-import { benchValue, metricName } from './bench';
+import { benchValue, costs, measured, metricName } from './bench';
 import { noCompare } from './compare';
 import { clientName } from './format';
 import { indexRows, projectName } from './projects';
@@ -37,5 +37,14 @@ describe('real shaped data', () => {
     expect(projectName(all, 'asked', false)).toBe('asked');
     expect(projectName(all, 'asked', true)).toBe('Project 2');
     expect(projectName(all, 'elsewhere', true)).toBe('Another project');
+  });
+});
+
+describe('benchmark figures that were not measured', () => {
+  it('are left out, and a score is never drawn as a cost', () => {
+    const q = (n: number) => ({ n, median: n, p25: n, p75: n });
+    const metrics = [['tokens', 2], ['judge_score', 0], ['score', 2]].map(([metric, n]) => ({ metric: String(metric), unit: '', with: q(Number(n)), without: q(Number(n)) }));
+    expect(measured(metrics).map((m) => m.metric)).toEqual(['tokens', 'score']);
+    expect(costs(metrics).map((m) => m.metric)).toEqual(['tokens']);
   });
 });
