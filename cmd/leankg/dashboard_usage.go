@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -89,20 +88,18 @@ func openCodeReadOnly(ctx context.Context, dir string) (readCode, error) {
 // guardHomeLedger keeps the protection of the usage ledger independent of the
 // folder a listener was started in. The ledger is one per home and holds rows
 // of many projects, so while st, the store this listener authenticates
-// against, has accounts off, accounts on in any other store of the home close
-// the usage API. A caller of a listener with accounts on has already passed
-// the server admin check.
-//
-// A store that cannot be read closes it too: whether that store has accounts is
-// not known, and loopback is open to every user of the machine.
+// against, has accounts off, a store the ledger remembers with accounts on
+// closes the usage API (closedBy). A caller of a listener with accounts on has
+// already passed the server admin check.
 func guardHomeLedger(st auth.Store, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !servingGate(r.Context(), st)() {
-			path, err := gatedStore(r.Context())
+			path, err := closedBy(r.Context())
 			if err != nil {
-				log.Printf("dashboard: usage data refused: cannot read %s, so its accounts are not known: %v", path, err)
-				httpx.WriteMessage(w, http.StatusForbidden, "a LeanKG store of this home cannot be read, so it is not known "+
-					"whether it has accounts: the dashboard's log names the file; repair it or move it away")
+				log.Printf("dashboard: usage data refused: cannot read %s: %v (see `leankg telemetry accounts`)", path, err)
+				httpx.WriteMessage(w, http.StatusForbidden, "a LeanKG store of this home that had accounts is missing or cannot "+
+					"be read, or the usage ledger cannot: the dashboard's log names the file. Restore it, or see "+
+					"`leankg telemetry accounts` to forget a store that is gone")
 				return
 			}
 			if path != "" {
@@ -114,59 +111,4 @@ func guardHomeLedger(st auth.Store, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// gatedStore names a store of this home that has accounts on, or "". The stores
-// are the shared one and those of the projects the usage ledger holds rows
-// about, in either layout. Accounts found on win over a store that cannot be
-// read, which is named with the error.
-func gatedStore(ctx context.Context) (string, error) {
-	dirs, err := telemetry.Projects(ctx, telemetry.Home())
-	if err != nil {
-		return telemetry.DBPath(telemetry.Home()), err
-	}
-	var unread string
-	var unreadErr error
-	seen := map[string]bool{}
-	gated := func(dir, path string) bool {
-		if seen[path] {
-			return false
-		}
-		seen[path] = true
-		on, err := storeAccounts(ctx, dir, path)
-		if err != nil && unreadErr == nil {
-			unread, unreadErr = path, err
-		}
-		return on
-	}
-	// The shared store is read as the current directory's: tokens are not
-	// kept per project.
-	if path := store.DefaultDBPath(); gated(".", path) {
-		return path, nil
-	}
-	for _, dir := range dirs {
-		for _, path := range []string{store.SQLitePath(dir), filepath.Join(dir, ".leankg", "leankg.db")} {
-			if gated(dir, path) {
-				return path, nil
-			}
-		}
-	}
-	return unread, unreadErr
-}
-
-// storeAccounts reports whether the store file at path has accounts on. No
-// file means no accounts.
-func storeAccounts(ctx context.Context, dir, path string) (bool, error) {
-	if _, err := os.Stat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	st, err := openStoreWith(ctx, dir, store.EngineSQLite, path, store.RO)
-	if err != nil {
-		return false, err
-	}
-	defer st.Close()
-	return auth.GateEnabled(ctx, st)
 }

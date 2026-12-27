@@ -95,6 +95,15 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 	if res.Note != "" {
 		b.WriteString(res.Note + "\n")
 	}
+	for _, line := range res.Uncommitted {
+		b.WriteString("uncommitted: " + line + "\n")
+	}
+	if n := res.UncommittedTotal - len(res.Uncommitted); n > 0 {
+		fmt.Fprintf(&b, "(%d more uncommitted lines)\n", n)
+	}
+	if res.Stale > 0 {
+		fmt.Fprintf(&b, "(%d dropped: the uncommitted file no longer holds the name there)\n", res.Stale)
+	}
 	seed := res.Seed
 	if res.SeedsUsed > 0 {
 		seed += fmt.Sprintf(" (%d seeds)", res.SeedsUsed)
@@ -105,6 +114,9 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 	}
 	if res.ProdOnly {
 		walked = append(walked, "tests left out")
+	}
+	if res.Added {
+		walked = append(walked, "only in uncommitted files")
 	}
 	if len(walked) > 0 {
 		seed += " (" + strings.Join(walked, ", ") + ")"
@@ -117,6 +129,8 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 		b.WriteString("partial (traversal budget)")
 	case res.PossibleTotal > 0:
 		fmt.Fprintf(&b, "%d possible%s, receiver not resolved", res.PossibleTotal, core.InTests(res.PossibleTests))
+	case res.UncommittedTotal > 0:
+		fmt.Fprintf(&b, "%d uncommitted lines not resolved", res.UncommittedTotal)
 	case res.Unverified:
 		b.WriteString("not verified for unresolved call sites")
 	default:
@@ -131,6 +145,8 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 	switch {
 	case res.Head == store.HeadSyncStale:
 		b.WriteString("; index behind HEAD, run: leankg index .")
+	case res.UncommittedTotal > 0 || res.Stale > 0:
+		b.WriteString("; uncommitted changes")
 	case res.Dirty > 0:
 		fmt.Fprintf(&b, "; index lacks %d uncommitted files", res.Dirty)
 	case res.Head == store.FreshnessPossiblyStale:

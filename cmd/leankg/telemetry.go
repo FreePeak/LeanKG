@@ -31,7 +31,7 @@ type telemetryEnableOpts struct {
 	yes      bool
 }
 
-// cmdTelemetry implements `leankg telemetry status|enable|disable|purge|link|import-ab`.
+// cmdTelemetry implements `leankg telemetry status|enable|disable|purge|link|import-ab|accounts`.
 func cmdTelemetry(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return telemetryUsage()
@@ -92,6 +92,16 @@ func cmdTelemetry(ctx context.Context, args []string) error {
 		if err := telemetryPurge(ctx, home, cutoff, os.Stdout); err != nil {
 			return fatalJSON(err)
 		}
+	case "accounts":
+		fs := flag.NewFlagSet("telemetry accounts", flag.ContinueOnError)
+		forget := fs.String("forget", "", "stop remembering the store at this path")
+		jsonOut := fs.Bool("json", false, "print the remembered stores as JSON")
+		if _, err := parseInterspersed("telemetry accounts", fs, args[1:], 0); err != nil {
+			return err
+		}
+		if err := telemetryAccounts(ctx, *forget, *jsonOut, os.Stdout); err != nil {
+			return fatalJSON(err)
+		}
 	case "link":
 		return cmdTelemetryLink(ctx, args[1:])
 	case "import-ab":
@@ -103,7 +113,7 @@ func cmdTelemetry(ctx context.Context, args []string) error {
 }
 
 func telemetryUsage() error {
-	fmt.Fprintln(os.Stderr, "usage: leankg telemetry status [--json] | enable [--bodies] [--sessions <list|all>] [--yes] | disable | purge (--before <30d|date> | --all) | link | import-ab <dir>")
+	fmt.Fprintln(os.Stderr, "usage: leankg telemetry status [--json] | enable [--bodies] [--sessions <list|all>] [--yes] | disable | purge (--before <30d|date> | --all) | link | import-ab <dir> | accounts [--forget <store path>] [--json]")
 	return cliexit.Code(2)
 }
 
@@ -240,7 +250,8 @@ func telemetryPurge(ctx context.Context, home string, before time.Time, out io.W
 		fmt.Fprintf(out, "no telemetry ledger at %s; nothing to purge\n", telemetry.DBPath(home))
 		return nil
 	}
-	st, err := telemetry.OpenStore(ctx, home, false)
+	// The projects of an older ledger are checked before their rows go.
+	st, err := openGatedLedger(ctx, home, false)
 	if err != nil {
 		return err
 	}
@@ -450,9 +461,9 @@ var telemetryOnce sync.Once
 
 // telemetryRecorder returns the process-wide capture Recorder. It records only
 // what $LEANKG_HOME/telemetry.yaml grants at the moment of each call.
-func telemetryRecorder(ctx context.Context) telemetry.Recorder {
+func telemetryRecorder(ctx context.Context, opened ...func(context.Context)) telemetry.Recorder {
 	telemetryOnce.Do(func() {
-		rec, err := telemetry.Open(ctx, telemetry.Home())
+		rec, err := telemetry.Open(ctx, telemetry.Home(), opened...)
 		if err != nil {
 			// The recorder still follows the file, so a repair takes effect.
 			fmt.Fprintf(os.Stderr, "telemetry: capture disabled: %v\n", err)

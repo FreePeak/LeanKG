@@ -369,4 +369,13 @@ func applyTypeIndex(ctx context.Context, tx migrationConn) error {
 func init() {
 	migrations = append(migrations, migration{version: 21, name: "shared-store-tenant", ddl: ""})
 	migrations = append(migrations, migration{version: 22, name: "element-type-index", ddl: ""})
+	migrations = append(migrations, migration{version: 23, name: "go-uses", ddl: goUsesDDL})
+	// 24: idx_relationships_source and idx_code_elements_project are prefixes of
+	// the unique indexes. idx_relationships_type drew the planner away from the
+	// source key, so replacing one file's call edges read every call edge.
+	migrations = append(migrations, migration{version: 24, name: "drop-needless-indexes", ddl: `
+DROP INDEX IF EXISTS idx_relationships_source;
+DROP INDEX IF EXISTS idx_relationships_type;
+DROP INDEX IF EXISTS idx_code_elements_project;
+`})
 }

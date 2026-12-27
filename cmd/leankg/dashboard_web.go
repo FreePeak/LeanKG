@@ -121,6 +121,7 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 		return err
 	}
 	defer code.close()
+	rememberGated(ctx, code.st, false)
 	srv, err := newUsageServer(code.router, dashboard.Options{
 		Since:       start,
 		Project:     filter,

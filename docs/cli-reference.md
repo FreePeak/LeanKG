@@ -335,7 +335,7 @@ leankg annotate | link | search-annotations
 leankg audit export | verify            # read and check the audit ledger
 leankg metrics --session                # agent session metrics from the telemetry ledger
 leankg dashboard                        # dashboard on 127.0.0.1:9701
-leankg telemetry status | enable | disable | purge | link
+leankg telemetry status | enable | disable | purge | link | accounts
 leankg gc [DIR]                          # remove abandoned embedding collections
 leankg vacuum [DIR]                      # reclaim store space
 leankg migrate [--engine sqlite|postgres]
@@ -695,11 +695,23 @@ server admin token, and the value of `--token` is not accepted on its own; with
 the gate off, every request must carry the `--token` value.
 
 The usage ledger is one per home, so its protection does not depend on the
-folder. Where the store of the folder has no accounts but the shared store, or
-the store of a project the ledger holds calls of, has them, the usage API answers
-403: start the dashboard from the project that has the accounts. A store
-that cannot be read closes the usage API as well, because its accounts are not
-known: the log names the file; repair it or move it away.
+folder. The ledger remembers each SQLite store it saw with accounts on (a live
+token or a site admin; env tokens do not count): when `auth admin init`,
+`auth token create` or a listener switches accounts on, when a process of such a
+store serves or records into the ledger, and once, when an older ledger is
+migrated, for the stores of the projects it holds. Where the store of the folder
+has no accounts, only the remembered stores are asked:
+
+- accounts on: the usage API answers 403; start the dashboard from that project;
+- missing, moved or unreadable: 403; restore it, or forget it;
+- readable with accounts off again: it is forgotten;
+- a store never seen with accounts on closes nothing, readable or not.
+
+`leankg telemetry accounts` lists the remembered stores, and
+`leankg telemetry accounts --forget <store path>` forgets one; it refuses while
+that store is readable and has accounts on. `telemetry purge` and a purge from
+the dashboard keep the list. A request's project selector goes into the ledger
+only when it resolved to an indexed project.
 
 ### Benchmark pass rule results
 

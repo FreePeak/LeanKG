@@ -1,8 +1,8 @@
 package index
 
 import (
+	"github.com/FreePeak/LeanKG/internal/store"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"maps"
 	"reflect"
@@ -73,6 +73,7 @@ type goDecls struct {
 	ifaces  map[string]goIface   // interface type name -> its methods and embedded interfaces
 	ctors   map[string][]typeRef // function name -> the type of each result (zero when not a type name)
 	methods map[string][]string  // type name -> the method names declared on it (all its files)
+	embeds  []store.GoEmbed      // what each top-level struct embeds, as written
 }
 
 // goIface is one interface type as dispatch sees it: the method names it declares
@@ -118,9 +119,8 @@ func (d *goDecls) merge(o goDecls) {
 // (Spec), and an embedded interface is not an element; struct members are not
 // separate elements.
 func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
-	if err != nil {
+	fset, f, err := parseGo(src)
+	if f == nil {
 		return nil, nil, nil, bareImports{}, goDecls{}, "", err
 	}
 	imports = importPaths(f)
@@ -173,6 +173,11 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 					}
 					w.tparams = tparamsOf(ts)
 					w.typeDecl(&decls, ts)
+					if st, ok := ts.Type.(*ast.StructType); ok && ts.Name.Name != "_" {
+						for _, e := range structEmbeds(st) {
+							decls.embeds = append(decls.embeds, store.GoEmbed{Struct: ts.Name.Name, Embedded: e})
+						}
+					}
 				}
 			case token.CONST, token.VAR:
 				kind := "variable"
@@ -191,7 +196,7 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 	}
 	maps.Copy(decls.ifaces, w.lits)
 	bare.dynamic = w.dynamic
-	return defs, seeds, imports, bare, decls, f.Name.Name, nil
+	return defs, seeds, imports, bare, decls, f.Name.Name, err
 }
 
 // ifaceLiteralPrefix starts the synthetic name of an inline interface literal.

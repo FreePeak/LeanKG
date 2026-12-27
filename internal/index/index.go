@@ -54,8 +54,8 @@ type Result struct {
 	Relationships int
 	Skipped       int
 	// ParseFallbacks counts changed script files not parsed to their end, and
-	// changed Go files the parser rejected; the regex tier
-	// indexed them, and each was logged. Zero is omitted from JSON.
+	// changed Go files the parser rejected, which are read in part (goPartial).
+	// Each was logged. Zero is omitted from JSON.
 	ParseFallbacks int `json:"parse_fallbacks,omitempty"`
 	// Failed counts changed files that could not be read or extracted. Each was
 	// logged and left out of the store, so the next run tries it again.
@@ -364,9 +364,12 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // dispatch through another package's interface; Go files up to 8 MiB.
 // 25: an incremental run re-links the directories a change can answer
 // differently, from the records each now keeps.
-// 26: TypeScript and JavaScript definitions and edges from a scope and import
+// 26: the uses of each Go file are stored by name (go_uses).
+// 27: newer Go syntax is parsed, a rejected Go file keeps its partial tree, and
+// both are listed.
+// 28: TypeScript and JavaScript definitions and edges from a scope and import
 // resolver (tsgraph.go).
-const extractorVersion = "26"
+const extractorVersion = "28"
 
 const extractorKVKey = "extractor_version"
 
@@ -436,6 +439,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	named, _ := st.(goElementsNamer) // before st is wrapped below
 	// A finished store that takes changes is swept for those alone. A new,
 	// interrupted or upgraded one is swept whole.
+	uses, _ := st.(store.GoUseStore) // nil on a store that keeps none
 	var scope *sweepScope
 	if sw, ok := st.(scopedSweeper); ok && len(prev) > 0 && !resumed && !reextract {
 		scope = &sweepScope{Store: st, sweeper: sw, names: map[string]bool{}}
@@ -669,6 +673,10 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	// back. An upgrade (reextract) records a cursor after each finished
 	// directory, so the next run re-extracts only the directories after it.
 	wctx := context.WithoutCancel(ctx)
+	partial, err := PartialSet(ctx, st)
+	if err != nil {
+		return res, err
+	}
 	for i, d := range dirOrder {
 		if i > 0 {
 			select {
@@ -798,6 +806,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		if err := putChanged(wctx, st, usesKVNamespace, d, usesAll); err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
+		partialChanged := false
 		err := func() error {
 			for _, p := range pending {
 				if err := ctx.Err(); err != nil {
@@ -822,6 +831,14 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 					return err
 				}
 				linked[f.rel] = true
+				if rejected := p.fe.fallbackErr != nil; rejected != partial[f.rel] {
+					partialChanged = true
+					if rejected {
+						partial[f.rel] = true
+					} else {
+						delete(partial, f.rel)
+					}
+				}
 				res.Files++
 				res.Elements += len(p.fe.elements)
 				res.Relationships += len(rels)
@@ -831,13 +848,31 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 					}
 				}
 			}
-			return nil
+			if uses == nil {
+				return nil
+			}
+			// After the file records, so a cut run leaves no mark that agrees.
+			var read []store.GoFileUses
+			for _, p := range pending {
+				if p.lang == "go" {
+					read = append(read, store.GoFileUses{
+						Path: p.rel, Hash: UsesMark(p.hash, p.fe.fallbackErr == nil),
+						Uses: p.fe.uses, Embeds: p.fe.decls.embeds,
+					})
+				}
+			}
+			return uses.ReplaceGoUses(wctx, read)
 		}()
 		if err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
 		if err := cx.saveUses(wctx, st, d); err != nil {
 			return res, err
+		}
+		if partialChanged {
+			if err := savePartial(wctx, st, partial); err != nil {
+				return res, err
+			}
 		}
 		if reextract && d > cursor {
 			cursor = d

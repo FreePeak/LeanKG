@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -489,6 +490,12 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 	failed := ""
 	if res.Failed > 0 {
 		failed = fmt.Sprintf(" failed=%d", res.Failed)
+	}
+	// Go files read only in part, with up to three of their names.
+	if part, perr := index.PartialFiles(ctx, st); perr != nil {
+		fmt.Fprintf(os.Stderr, "index: warning: partly read files unavailable: %v\n", perr)
+	} else if len(part) > 0 {
+		failed += fmt.Sprintf(" partial=%d (%s)", len(part), strings.Join(part[:min(len(part), 3)], ", "))
 	}
 	elements, eerr := st.ElementCount(ctx)
 	relationships, rerr := st.RelationshipCount(ctx)

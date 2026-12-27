@@ -64,7 +64,7 @@ The `go-engine` CI job runs only the in-process suite (both tag sets) with a
 |`leankg doctor --project <dir>`|Store diagnostics|
 |`leankg status [--project <dir>]`|Health, inventory, freshness, embed state and uncommitted changes (`worktree`) (JSON)|
 |`leankg dashboard [--addr 127.0.0.1:9701] [--no-open]`|Web dashboard (embedded `ui-dashboard`): per-session efficiency metrics, failures, memory, replay; `--format text\|json` keeps the usage tables|
-|`leankg telemetry status\|enable\|disable\|purge\|link\|import-ab`|Consent-gated capture (off by default) and transcript linking; see `docs/telemetry.md`|
+|`leankg telemetry status\|enable\|disable\|purge\|link\|import-ab\|accounts`|Consent-gated capture (off by default) and transcript linking; see `docs/telemetry.md`|
 |`leankg metrics --session [--session-id ID]`|Latest (or named) agent session from the telemetry ledger|
 
 ### Embedding text cap (write path)

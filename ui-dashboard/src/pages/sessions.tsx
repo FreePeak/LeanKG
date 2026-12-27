@@ -14,15 +14,15 @@ const PAGE = 50;
 const NEXT: Record<string, string> = { searched_again: 'Searched again', searched_elsewhere: 'Searched elsewhere', used_result: 'Used the result', moved_on: 'Moved on' };
 
 /** The comparison of one look-up. The server is not asked for one it has said it cannot make. */
-export function Comparison({ view, lookup }: { view: View; lookup: Pick<Lookup, 'id' | 'no_compare'> }) {
-  return lookup.no_compare ? <NothingToCompare view={view} why={nothingToCompare(lookup.no_compare)} /> : <CompareBlock view={view} id={lookup.id} />;
+export function Comparison({ view, lookup }: { view: View; lookup: Pick<Lookup, 'id' | 'no_compare' | 'verdict'> }) {
+  return lookup.no_compare ? <NothingToCompare view={view} why={nothingToCompare(lookup.no_compare)} /> : <CompareBlock view={view} id={lookup.id} verdict={lookup.verdict} />;
 }
 
 function NothingToCompare({ view, why }: { view: View; why: string }) {
   return <p className="muted">{why} <a href={view.href({ page: 'overview', section: 'recording' })}>Recording</a></p>;
 }
 
-function CompareBlock({ view, id }: { view: View; id: string }) {
+function CompareBlock({ view, id, verdict }: { view: View; id: string; verdict: string }) {
   const [filter, setFilter] = useState<RowFilter>('all');
   const [all, setAll] = useState(false);
   const state = useLoad(`compare ${id}`, scopeOf(view), (signal) => apiGet<Compare>(`calls/${encodeURIComponent(id)}/compare`, { project: view.url.project }, signal));
@@ -31,7 +31,7 @@ function CompareBlock({ view, id }: { view: View; id: string }) {
   return (
     <Loading state={state} what="the comparison with a plain search">
       {(c) => {
-        const t = compareView(c, filter);
+        const t = compareView(c, filter, verdict);
         const shown = all ? t.rows : t.rows.slice(0, 8);
         const found = (yes: boolean) => <span className="state"><Icon kind={yes ? 'ok' : 'miss'} />{yes ? 'Found' : 'Missed'}</span>;
         return (
@@ -52,7 +52,7 @@ function CompareBlock({ view, id }: { view: View; id: string }) {
                   ))}</tbody>
                 </table>
               </div>
-            ) : <p>LeanKG missed nothing here.</p>}
+            ) : <p>Plain search found no further places here.</p>}
             <p className="muted">Showing {shown.length} of {t.rows.length}. {c.truncated ? 'The plain search stopped at its limit. ' : ''}{t.rows.length > shown.length ? <button type="button" className="quiet" onClick={() => setAll(true)}>Show all</button> : null}</p>
           </>
         );

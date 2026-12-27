@@ -122,9 +122,9 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 				sites = append(sites, u.Line)
 			}
 		}
-		e.addSites(found, file, sites)
+		addSites(found, file, sites)
 	}
-	out = listSites(out, found)
+	out = e.listSites(out, found)
 	out.Unsearched = unreadNote(unread)
 	if out.Total > 0 {
 		return out, nil
@@ -156,19 +156,10 @@ func unreadNote(files map[string]bool) string {
 	return s
 }
 
-// addSites records the lines of file with their source.
-func (e *Engine) addSites(found map[string]string, file string, lines []int) {
-	if len(lines) == 0 {
-		return
-	}
-	src, _ := e.readProjectFile(file)
-	text := strings.Split(src, "\n")
+// addSites records the lines of file; listSites reads the text of those shown.
+func addSites(found map[string]string, file string, lines []int) {
 	for _, n := range lines {
-		line := ""
-		if n >= 1 && n <= len(text) {
-			line = cutSource(text[n-1])
-		}
-		found[fmt.Sprintf("%s:%d", file, n)] = line
+		found[fmt.Sprintf("%s:%d", file, n)] = ""
 	}
 }
 
@@ -240,22 +231,25 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 	if !ok {
 		return out, nil
 	}
-	callable := nameCheck(func(name string) (bool, error) {
-		els, err := e.st.FindExact(ctx, name)
-		n := 0
-		for _, el := range els {
-			if el.Name != name {
-				continue
+	// Whether the project defines name in a script file, as one of types.
+	defines := func(types ...string) *nameAnswers {
+		return nameCheck(func(name string) (bool, error) {
+			els, err := e.st.FindExact(ctx, name)
+			n := 0
+			for _, el := range els {
+				if el.Name != name {
+					continue
+				}
+				n++
+				if index.IsScriptPath(el.FilePath) && slices.Contains(types, el.ElementType) {
+					return true, nil
+				}
 			}
-			n++
-			if index.IsScriptPath(el.FilePath) && (el.ElementType == "function" || el.ElementType == "method" || el.ElementType == "class") {
-				return true, nil
-			}
-		}
-		// The lookup is capped, so a name that fills it may hide a function.
-		return n >= findExactCap, err
-	})
-	isMethod := nameCheck(func(name string) (bool, error) { return e.st.HasMethod(ctx, name) })
+			// The lookup is capped, so a name that fills it may hide one.
+			return n >= findExactCap, err
+		})
+	}
+	callable, isMethod := defines("function", "method", "class"), defines("method")
 	var sites []int
 	calls := &outbound{stdlib: map[string]bool{}, value: map[string]bool{}} // the calls that stay outside
 	for _, u := range uses {
@@ -275,8 +269,8 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 		}
 	}
 	found := map[string]string{}
-	e.addSites(found, seed.FilePath, sites)
-	out = listSites(out, found)
+	addSites(found, seed.FilePath, sites)
+	out = e.listSites(out, found)
 	out.Note = calls.note()
 	return out, cmp.Or(callable.err, isMethod.err)
 }

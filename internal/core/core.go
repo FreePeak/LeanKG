@@ -614,6 +614,11 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 		"tools":      []string{ToolImport, ToolQuery, ToolStatus, ToolAuthenticate},
 		"embeddings": emb,
 	}
+	if partial, err := index.PartialFiles(ctx, e.st); err != nil {
+		return nil, err
+	} else if len(partial) > 0 {
+		out["partial_files"] = map[string]any{"count": len(partial), "files": partial[:min(len(partial), 3)]}
+	}
 	// status speaks for the whole index, so any uncommitted change counts.
 	if stampWorktree(out, e.changedFiles(ctx)) {
 		demoteFreshness(out)
@@ -851,7 +856,13 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	// Only an index-backed answer carries freshness, and so the tree signal.
 	if _, ok := out["freshness"]; ok && err == nil {
-		if files := changed(); stampWorktree(out, files) && namesAny(out, files) {
+		// A callers or impact answer says itself what the changed files hold of
+		// the asked name, and nothing when they hold nothing.
+		if req.Action == "callers" || req.Action == "impact" && out["file"] == nil {
+			if out["uncommitted"] != nil || out["stale_dropped"] != nil {
+				demoteFreshness(out)
+			}
+		} else if files := changed(); stampWorktree(out, files) && namesAny(out, files) {
 			demoteFreshness(out)
 		}
 	}

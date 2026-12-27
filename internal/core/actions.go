@@ -474,6 +474,9 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", errFileNotIndexed, req.Query)
 		return graphDone(resp, req)
 	}
+	if errors.Is(err, graph.ErrUnknownNode) && e.answeredFromChanges(ctx, resp, seed, "impact") {
+		return graphDone(resp, req)
+	}
 	if errors.Is(err, graph.ErrUnknownNode) {
 		candidates, derr := e.didYouMean(ctx, seed)
 		if derr != nil {
@@ -497,6 +500,20 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 		if missed.Note, err = e.outsideNote(ctx, e.graphReads(), seed); err != nil {
 			return nil, err
 		}
+		p := e.pendingFor(ctx, e.changedFiles(ctx), seed)
+		stale := len(hits)
+		hits = slices.DeleteFunc(hits, func(h graph.Hit) bool { return h.Depth == 1 && p.stale(fileOfQN(h.QN)) })
+		stale -= len(hits)
+		have := map[string]bool{}
+		for _, site := range missed.Sites {
+			have[site] = true
+		}
+		if len(p.lines) > 0 {
+			if err := e.callLines(ctx, p, seed, have); err != nil {
+				return nil, err
+			}
+		}
+		uncommittedAnswer(resp, p, have, keep, stale)
 	}
 	addPossible(resp, "possible_callers", missed)
 	if file != "" {
@@ -635,6 +652,9 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	if err != nil {
 		return nil, err
 	}
+	if !resolved && incoming && e.answeredFromChanges(ctx, resp, seeds[0], key) {
+		return graphDone(resp, req)
+	}
 	if !resolved {
 		return e.graphUnknownSeed(ctx, req, seeds, key, resp)
 	}
@@ -648,6 +668,14 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	}
 	if expandTruncated {
 		resp["seeds_truncated"] = true
+	}
+	var p pending
+	stale, moved := 0, map[string]string{} // moved: "file:line" now -> its source
+	if incoming {
+		p = e.pendingFor(ctx, e.changedFiles(ctx), seeds[0])
+		if stale, err = movedSites(ctx, e.graphReads(), p, bySeed, moved); err != nil {
+			return nil, err
+		}
 	}
 	// An interface seed lists its implementers; a call through it is certain.
 	var specSites []graph.Site
@@ -739,9 +767,11 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	resp[key] = callers
 	rendered, reads := siteLines(shown, siteSeeds(walk, bySeed), len(walk) > 1), e.graphReads()
 	for i, s := range shown {
-		src, err := reads.lineAt(ctx, s.File, s.Line)
-		if err != nil {
-			return nil, err
+		src, ok := moved[s.File+":"+strconv.Itoa(s.Line)]
+		if !ok {
+			if src, err = reads.lineAt(ctx, s.File, s.Line); err != nil {
+				return nil, err
+			}
 		}
 		if src != "" {
 			rendered[i] += " | " + src
@@ -785,6 +815,16 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		if missed.Note, err = e.outsideNote(ctx, e.graphReads(), seeds[0]); err != nil {
 			return nil, err
 		}
+	}
+	if incoming {
+		have := map[string]bool{}
+		for _, s := range lined {
+			have[s.File+":"+strconv.Itoa(s.Line)] = true
+		}
+		for _, site := range missed.Sites {
+			have[site] = true
+		}
+		uncommittedAnswer(resp, p, have, keep, stale)
 	}
 	addPossible(resp, "possible_"+key, missed)
 	return graphDone(resp, req)

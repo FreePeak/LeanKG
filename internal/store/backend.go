@@ -99,15 +99,6 @@ func (s *Store) GoTypes(ctx context.Context) ([]Element, error) {
 	return out, rows.Err()
 }
 
-// HasMethod reports whether a method is named exactly name.
-func (s *Store) HasMethod(ctx context.Context, name string) (bool, error) {
-	var found bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM code_elements
-		WHERE name = ? COLLATE NOCASE AND name = ? AND element_type = 'method' AND +project_id = ?)`,
-		name, name, s.project).Scan(&found)
-	return found, err
-}
-
 // ElementNames returns every element with only Name and QualifiedName set, in
 // no particular order.
 func (s *Store) ElementNames(ctx context.Context) ([]Element, error) {
