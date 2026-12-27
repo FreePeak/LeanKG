@@ -155,3 +155,62 @@ func TestListeningServeStartsOnAnOrdinarySetup(t *testing.T) {
 		})
 	}
 }
+
+// A listening server does not move to a root the repository names outside
+// itself: it would serve whatever is there.
+func TestListeningServeRefusesARootOutsideTheRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		env          map[string]string
+		refused      bool
+	}{
+		{name: "project_path", config: "project:\n  project_path: OUTSIDE\n", refused: true},
+		{name: "root", config: "project:\n  root: ../outside\n", refused: true},
+		{name: "the environment names the store, so nothing moves", config: "project:\n  project_path: OUTSIDE\n",
+			env: map[string]string{store.StandalonePathEnv: "operator.db"}},
+		{name: "the operator trusts the repository", config: "project:\n  project_path: OUTSIDE\n",
+			env: map[string]string{setupcfg.TrustRepoEnv: "1"}},
+		{name: "trust is ignored with a webhook secret", config: "project:\n  project_path: OUTSIDE\n",
+			env: map[string]string{setupcfg.TrustRepoEnv: "1", setupcfg.WebhookSecretEnv: "s3cret"}, refused: true},
+		{name: "a folder of the repository", config: "project:\n  root: src\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serveEnv(t)
+			t.Setenv(store.StoreLayoutEnv, store.StoreLayoutProject)
+			base := t.TempDir()
+			dir, outside := filepath.Join(base, "repo"), filepath.Join(base, "outside")
+			gittest.WriteFile(t, outside, ".leankg/keep", "")
+			gittest.WriteFile(t, dir, "src/.leankg/keep", "")
+			gittest.WriteFile(t, dir, ".leankg/leankg.yaml", strings.ReplaceAll(tc.config, "OUTSIDE", outside))
+			for k, v := range tc.env {
+				if k == store.StandalonePathEnv {
+					v = filepath.Join(t.TempDir(), v)
+				}
+				t.Setenv(k, v)
+			}
+			err := startServe(t, dir)
+			if !tc.refused {
+				if err != nil {
+					t.Errorf("serve refused: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, err, filepath.Join(dir, ".leankg", "leankg.yaml"), "project.project_path or project.root", "--project", "LEANKG_DB_PATH")
+		})
+	}
+}
+
+// Serving a folder of a checkout may anchor at the checkout: that is inside
+// the repository.
+func TestListeningServeFollowsAnAnchorInsideTheRepository(t *testing.T) {
+	gittest.SkipWithoutGit(t)
+	serveEnv(t)
+	t.Setenv(store.StoreLayoutEnv, store.StoreLayoutProject)
+	dir := t.TempDir()
+	gittest.Git(t, dir, "init", "-q")
+	gittest.WriteFile(t, dir, ".leankg/keep", "")
+	gittest.WriteFile(t, dir, "src/.leankg/leankg.yaml", "project:\n  project_path: "+dir+"\n")
+	if err := startServe(t, filepath.Join(dir, "src")); err != nil {
+		t.Errorf("serve refused: %v", err)
+	}
+}

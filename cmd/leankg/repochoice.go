@@ -14,14 +14,15 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// A listening server does not start on a store that the repository chose:
-// whoever can push to it would swap the accounts that guard the server.
-// Ignoring the setting instead could open an empty store that has no accounts,
+// A listening server does not start on a store or a root that the repository
+// chose: whoever can push to it would swap the accounts that guard the server,
+// or widen what it serves. Ignoring a setting instead could open an empty store
+// that has no accounts,
 // so the operator has to decide. It holds on loopback too: a proxy or another
 // local user reaches that, and the accounts that would say so are in the store.
 
 // serveDir is anchorProjectDir for serve. A listening one is refused first when
-// the repository chose its store.
+// the repository chose its store or a root outside itself.
 func serveDir(ctx context.Context, dir, engine, dbFlag string, listening bool) (string, error) {
 	if !listening {
 		return anchorProjectDir(dir), nil
@@ -31,6 +32,9 @@ func serveDir(ctx context.Context, dir, engine, dbFlag string, listening bool) (
 		repo = top
 	}
 	if err := refuseNamedStore(dir, repo, engine, dbFlag); err != nil {
+		return "", err
+	}
+	if err := refuseOutsideRoot(dir, repo); err != nil {
 		return "", err
 	}
 	dir = anchorProjectDir(dir)
@@ -62,6 +66,32 @@ func refuseNamedStore(dir, repo, engine, dbFlag string) error {
 	return fmt.Errorf("refusing to serve: %s sets %s, so whoever can push to the repository chooses the store and its accounts; "+
 		"name the store yourself with %s, or remove the setting (%s=1 accepts it, not with a webhook secret)",
 		file, setting, instead, setupcfg.TrustRepoEnv)
+}
+
+// refuseOutsideRoot refuses a project.project_path or project.root anchor that
+// would move the server out of the repository. Nothing moves while a standalone
+// store is named (anchorProjectDir).
+func refuseOutsideRoot(dir, repo string) error {
+	if projectcfg.StandaloneDBPath(dir) != "" || setupcfg.OperatorTrusts(dir) {
+		return nil
+	}
+	dbDir := filepath.Join(dir, ".leankg")
+	at := projectcfg.Anchor(dbDir)
+	if at == dbDir {
+		return nil
+	}
+	// The server moves to the folder holding what .leankg resolves to.
+	to := at
+	if real, err := filepath.EvalSymlinks(at); err == nil {
+		to = real
+	}
+	if !pathguard.Escapes(filepath.Dir(to), repo) {
+		return nil
+	}
+	return fmt.Errorf("refusing to serve: %s sets project.project_path or project.root to a folder outside the repository, "+
+		"so whoever can push to the repository chooses what is served; serve the folder you mean with --project, "+
+		"name the store with %s, or remove the setting (%s=1 accepts it, not with a webhook secret)",
+		projectcfg.ConfigPath(dbDir), store.StandalonePathEnv, setupcfg.TrustRepoEnv)
 }
 
 // refuseTrackedStore refuses a store file that git tracks, or one reached

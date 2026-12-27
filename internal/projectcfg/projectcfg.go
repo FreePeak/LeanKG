@@ -354,6 +354,11 @@ func ResolveProjectDBDir(dbDir string) string {
 	return at
 }
 
+// Anchor is the .leankg directory the config at <dbDir>/leankg.yaml points at,
+// dbDir itself when it points nowhere else. ResolveProjectDBDir decides whether
+// it is followed.
+func Anchor(dbDir string) string { return anchoredDBDir(dbDir) }
+
 func anchoredDBDir(dbDir string) string {
 	data, err := readConfig(dbDir)
 	if err != nil {
