@@ -128,6 +128,7 @@ func Mint(ctx context.Context, st Store, req MintRequest) (string, store.Token, 
 	if err := st.TokenUpsert(ctx, tok); err != nil {
 		return "", store.Token{}, fmt.Errorf("auth: mint token: %w", store.Fail("token upsert", err))
 	}
+	accountsStored(ctx, st)
 	tok.Secret = store.HashToken(secret)
 	return secret, tok, nil
 }

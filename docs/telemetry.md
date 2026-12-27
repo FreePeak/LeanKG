@@ -106,6 +106,7 @@ leankg telemetry enable [--bodies] [--sessions claude-code,pi|all] [--yes]
 leankg telemetry disable                         # capture off, transcript reading off
 leankg telemetry purge [--before 30d | --all]    # delete recorded data
 leankg telemetry link [--older-than 2m]          # link calls to transcripts once
+leankg telemetry accounts [--forget <path>]      # stores with accounts that close the dashboard
 leankg telemetry import-ab <dir>                 # load controlled A/B benchmark results
 
 leankg dashboard                                 # web UI on 127.0.0.1:9701, opens the browser
@@ -114,6 +115,7 @@ leankg dashboard --format text|json              # the previous text/JSON usage 
 ```
 
 Records older than `retention_days` (default 30) are swept daily.
+A purge keeps the list of stores with accounts on; see [the usage ledger is one per home](cli-reference.md).
 
 ## How to read the numbers
 
