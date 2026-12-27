@@ -4,6 +4,9 @@
 Claude Code, opencode, Antigravity (`agy`) and the shared `~/.agents` folder. It
 returns the path to read; the agent opens the file itself.
 
+To distribute these files from one repository, see
+[harness source](harness-source.md).
+
 ## Commands
 
 ```bash
