@@ -345,7 +345,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // doc-comment boundaries, so the merged bump is 20.
 // A store recorded under another version re-extracts every file once.
 // 21: receivers typed from a method's results and a constructed value's field.
-const extractorVersion = "21"
+// 22: //line directives no longer move Go lines, and std-module imports resolve.
+const extractorVersion = "22"
 
 const extractorKVKey = "extractor_version"
 
