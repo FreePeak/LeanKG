@@ -360,6 +360,8 @@ leankg memory forget <name|id> [--scope project|global] [--dir DIR] [--json]
 leankg memory hook                      # SessionStart, PostToolUse and SessionEnd hook; reads hook JSON on stdin
 leankg install --target claude-code --register-memory [--hook-only]
 leankg install --target claude-code --unregister-memory
+leankg install --target claude-code --register-search [--hook-only]
+leankg install --target claude-code --unregister-search
 ```
 
 The `memory` verb with no subcommand prints the usage and exits 1. An unknown
@@ -553,6 +555,33 @@ from it.
 Nothing is printed when there is nothing to inject. The process always exits 0.
 A failure writes at most a couple of lines on stderr. The run has a 3 s deadline
 inside the process; `settings.json` allows 10 s.
+
+### install --register-search
+
+Opt-in. `leankg install --target claude-code --register-search` adds one
+`PostToolUse` hook (matcher `Grep|Bash`, timeout 5) running `leankg hook search`
+to the Claude Code `settings.json`, beside the hooks already there. The file is
+backed up first. `--unregister-search` removes only that hook.
+`--hook-only` writes no MCP entry.
+
+`leankg hook search` reads one JSON object on stdin: `cwd`, `session_id`,
+optional `agent_id`, `tool_name`, `tool_input`, optional `tool_response`. With
+`hook_event_name` (Claude Code) the answer is
+`hookSpecificOutput.additionalContext`; without it, one plain line.
+
+```
+leankg: function ProjectID at internal/store/tenant.go:24; 3 call sites in 2 files, 0 unresolved. Transitive impact: leankg query ProjectID --action impact --compress
+```
+
+It speaks only when the search was for one plain identifier (the `Grep`,
+`grep` or `grep_search` pattern, or a simple `rg`, `bgrep`, `grep` or
+`git grep` command) that names exactly one function, method or type, and the
+result was cut, the call sites span 3 or more files, or some are unresolved. It
+is silent when the index is missing, unfinished or behind HEAD, when an
+uncommitted change touches the answer, the second time for one session and
+agent, and after 85 ms. It opens the SQLite store read-only and always exits 0.
+`LEANKG_SEARCH_HOOK=off` switches it off. It keeps empty files named by hashes
+under `$LEANKG_HOME/hook-search` (64 sessions, 200 symbols each).
 
 ### install --register-memory
 

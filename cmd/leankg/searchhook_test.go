@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -272,4 +274,60 @@ func runCLIStdin(t *testing.T, stdin string, args ...string) (string, string, in
 		t.Fatalf("run %v: %v", args, err)
 	}
 	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()
+}
+
+// --register-search is the opt-in: one PostToolUse hook beside the memory and
+// the user's own hooks, a backup of what it changed, and an exact undo.
+func TestInstallRegistersAndRemovesSearchHook(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	path := filepath.Join(home, ".claude", "settings.json")
+	writeSeed(t, path, foreignHookSeed)
+	if err := RegisterMemory(home, ClientClaudeCode, testExe); err != nil {
+		t.Fatal(err)
+	}
+	before := readJSON(t, path)
+	opts := InstallOptions{RegisterSearch: true, HookOnly: true}
+	for range 2 {
+		if err := Install(home, ClientClaudeCode, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(raw), " hook search"); n != 1 || !strings.Contains(string(raw), `"Grep|Bash"`) {
+		t.Fatalf("%d search hooks in %s", n, raw)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude.json")); !os.IsNotExist(err) {
+		t.Fatalf("--hook-only wrote the MCP config: %v", err)
+	}
+	if backups, _ := filepath.Glob(path + ".leankg-bak-*"); len(backups) < 2 {
+		t.Fatalf("backups = %v, want one per change", backups)
+	}
+	if err := Install(home, ClientClaudeCode, InstallOptions{UnregisterSearch: true}); err != nil {
+		t.Fatal(err)
+	}
+	if after := readJSON(t, path); !reflect.DeepEqual(after, before) {
+		t.Fatalf("after unregister = %#v\nwant %#v", after, before)
+	}
+	for name, bad := range map[string]InstallOptions{
+		"hook only alone":   {HookOnly: true},
+		"both directions":   {RegisterSearch: true, UnregisterSearch: true},
+		"unregister + http": {UnregisterSearch: true, HTTP: true},
+	} {
+		if err := Install(home, ClientClaudeCode, bad); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+	if err := Install(home, ClientCursor, InstallOptions{RegisterSearch: true, HookOnly: true}); !errors.Is(err, ErrUnsupportedClient) {
+		t.Fatalf("cursor: %v", err)
+	}
+	if _, stderr, code := runCLIWith(t, "", []string{"HOME=" + home}, "install", "--target", "cursor", "--register-search"); code == 0 {
+		t.Fatalf("cursor install exit 0: %s", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".cursor")); !os.IsNotExist(err) {
+		t.Fatalf("a refused install wrote the client config: %v", err)
+	}
 }

@@ -179,6 +179,7 @@ Usage:
                  [--lines SPEC] [--fresh] [--limit N] [--depth N]
                  [--service NAME] [--env E] [--base REF] [--head REF]
   leankg run [--compress] -- <command> [args...]
+  leankg hook search < hook.json   (one line of graph facts after a search, or nothing)
   leankg detect-clusters [--path DIR] [--min-hub-edges N]
   leankg report [--project DIR] [--project-name NAME] [--out FILE]
   leankg gods [--project DIR] [--limit N] [--exclude-hubs-percentile N]
