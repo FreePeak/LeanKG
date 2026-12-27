@@ -474,6 +474,9 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", errFileNotIndexed, req.Query)
 		return graphDone(resp, req)
 	}
+	if errors.Is(err, graph.ErrUnknownNode) && e.answeredFromChanges(ctx, resp, seed, "impact") {
+		return graphDone(resp, req)
+	}
 	if errors.Is(err, graph.ErrUnknownNode) {
 		candidates, derr := e.didYouMean(ctx, seed)
 		if derr != nil {
@@ -497,6 +500,20 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 		if missed.Note, err = e.outsideNote(ctx, e.graphReads(), seed); err != nil {
 			return nil, err
 		}
+		p := e.pendingFor(ctx, e.changedFiles(ctx), seed)
+		stale := len(hits)
+		hits = slices.DeleteFunc(hits, func(h graph.Hit) bool { return h.Depth == 1 && p.stale(fileOfQN(h.QN), 0) })
+		stale -= len(hits)
+		have := map[string]bool{}
+		for _, site := range missed.Sites {
+			have[site] = true
+		}
+		if len(p.lines) > 0 {
+			if err := e.callLines(ctx, seed, have); err != nil {
+				return nil, err
+			}
+		}
+		uncommittedAnswer(resp, p, have, keep, stale)
 	}
 	addPossible(resp, "possible_callers", missed)
 	if file != "" {
@@ -635,6 +652,9 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	if err != nil {
 		return nil, err
 	}
+	if !resolved && incoming && e.answeredFromChanges(ctx, resp, seeds[0], key) {
+		return graphDone(resp, req)
+	}
 	if !resolved {
 		return e.graphUnknownSeed(ctx, req, seeds, key, resp)
 	}
@@ -671,6 +691,20 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 				}
 				resp["implementers"] = names
 			}
+		}
+	}
+	var p pending
+	stale := 0
+	if incoming {
+		p = e.pendingFor(ctx, e.changedFiles(ctx), seeds[0])
+		for seed, list := range bySeed {
+			bySeed[seed] = slices.DeleteFunc(slices.Clone(list), func(s graph.Site) bool {
+				gone := p.stale(s.File, s.Line)
+				if gone {
+					stale++
+				}
+				return gone
+			})
 		}
 	}
 	all := graph.UnionSites(walk, bySeed)
@@ -785,6 +819,16 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		if missed.Note, err = e.outsideNote(ctx, e.graphReads(), seeds[0]); err != nil {
 			return nil, err
 		}
+	}
+	if incoming {
+		have := map[string]bool{}
+		for _, s := range lined {
+			have[s.File+":"+strconv.Itoa(s.Line)] = true
+		}
+		for _, site := range missed.Sites {
+			have[site] = true
+		}
+		uncommittedAnswer(resp, p, have, keep, stale)
 	}
 	addPossible(resp, "possible_"+key, missed)
 	return graphDone(resp, req)

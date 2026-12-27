@@ -587,13 +587,6 @@ func (s *PGStore) GoTypes(ctx context.Context) ([]Element, error) {
 	return out, rows.Err()
 }
 
-// HasMethod reports whether a method is named exactly name.
-func (s *PGStore) HasMethod(ctx context.Context, name string) (bool, error) {
-	var found bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM code_elements WHERE name = $1 AND element_type = 'method')`, name).Scan(&found)
-	return found, err
-}
-
 // ElementNames is every element with only Name and QualifiedName set.
 func (s *PGStore) ElementNames(ctx context.Context) ([]Element, error) {
 	rows, err := s.pool.Query(ctx, `SELECT name, qualified_name FROM code_elements`)
