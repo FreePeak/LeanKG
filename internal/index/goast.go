@@ -326,6 +326,7 @@ func (w *seedWalker) typeDecl(decls *goDecls, ts *ast.TypeSpec) {
 			}
 			if len(f.Names) == 0 {
 				s.embedded = append(s.embedded, ft)
+				s.fields[ft.Name] = ft // an embedded field is named after its type
 			}
 			for _, n := range f.Names {
 				s.fields[n.Name] = ft

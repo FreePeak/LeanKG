@@ -118,6 +118,8 @@ func useChain()     { foreignMade.Inner.Deep() }
 func useElem()      { many[0].Local() }
 func useRange()     { for _, x := range many { x.Local() } }
 func useExpr()      { S.Local(plain) }
+func useEmbedName() { embed.Base.Promoted() }
+func useEmbedParam(w Wrap) { w.Base.Promoted() }
 
 func useImported()      { lib.Default.Run() }
 func useImportedTyped() { lib.Std.Run() }
@@ -168,6 +170,7 @@ func TestGoPackageVariableReceivers(t *testing.T) {
 		"useElem": local, "useRange": local, "useExpr": local,
 		"useImported": run, "useImportedTyped": run, "useImportedAlias": run,
 		"useImportedChain": deep, "useImportedElem": deep,
+		"useEmbedName": promoted, "useEmbedParam": promoted,
 		"shadowParam": other, "shadowLocal": other, "shadowDecl": other,
 		"shadowResult": other, "shadowEnded": local,
 		"shadowUnknown": "", "useUnknown": "",
