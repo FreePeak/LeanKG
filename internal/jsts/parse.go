@@ -28,6 +28,8 @@ type parser struct {
 	fields []field // class field types
 	f      *File
 	pend   []pending // names read before every declaration is known
+	// declared holds the contextual words that this file binds.
+	declared map[string]bool
 	budget
 }
 
@@ -58,7 +60,7 @@ func Parse(src []byte, jsx bool) (f *File) {
 	p.f.Incomplete = lost
 	p.match, p.skip = make([]int, n), make([]bool, n)
 	p.brackets()
-	p.scopes = map[span]map[string]Binding{}
+	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
@@ -219,7 +221,7 @@ func (p *parser) typeEnd(i int) int {
 			j = p.end(j) + 1
 		case p.is(j, "|"), p.is(j, "&"):
 			return p.typeEnd(j)
-		case p.is(j, "is"):
+		case p.is(j, "is") && !p.t[j].nl:
 			return p.typeEnd(j + 1)
 		case p.is(j, "extends"):
 			j = p.typeEnd(j + 1)
@@ -287,6 +289,9 @@ func (p *parser) add(s span, name string, b Binding) {
 		p.scopes[s] = map[string]Binding{}
 	}
 	p.scopes[s][name] = b
+	if contextual[name] {
+		p.declared[name] = true
+	}
 }
 
 // nesting answers which of a set of properly nested spans is innermost at a
@@ -415,7 +420,7 @@ func (p *parser) declare(i int) {
 			p.params(i+1, c, span{i + 1, p.end(c + 1)}, "")
 		}
 	case "as", "satisfies":
-		if p.canEnd(i-1) && !p.is(i+1, "const") {
+		if !t.nl && p.canEnd(i-1) && !p.is(i+1, "const") {
 			p.skip[i] = true
 			p.skipType(i + 1)
 		}
@@ -1000,7 +1005,8 @@ func (p *parser) importDecl(i int) {
 			return
 		case p.is(j, ";"), p.is(j, "("):
 			return
-		case p.ident(j) && !p.is(j, "from"):
+		// "import from from './x'" binds a default import named "from".
+		case p.ident(j) && (!p.is(j, "from") || j+1 < len(p.t) && p.t[j+1].kind != tString):
 			names = append(names, name{p.t[j].text, "default"})
 		}
 	}
@@ -1125,12 +1131,49 @@ func (p *parser) exportValue(k int, as string) {
 	}
 }
 
-var keywords = map[string]bool{}
+// A reserved word names nothing. A contextual word names a function or a value
+// like any other, wherever it is not used as syntax.
+var (
+	reserved   = words("await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield")
+	contextual = words("abstract any as asserts async boolean declare from get infer is keyof namespace never number object of override readonly require satisfies set string symbol type undefined unique unknown")
+)
 
-func init() {
-	for _, k := range strings.Fields("abstract any as asserts async await boolean break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let namespace never new null number object of override private protected public readonly require return satisfies set static string super switch symbol this throw true try type typeof undefined unique unknown var void while with yield") {
-		keywords[k] = true
+func words(list string) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range strings.Fields(list) {
+		out[w] = true
 	}
+	return out
+}
+
+// syntax reports that the contextual word at i is a modifier, an operator or a
+// module load here, and no use of a name.
+func (p *parser) syntax(i int) bool {
+	sameLine := func(k int) bool { return k >= 0 && k < len(p.t) && !p.t[k].nl }
+	// "async function", "get x", "declare const": a word follows on the line.
+	if sameLine(i+1) && p.t[i+1].kind != tPunct {
+		return true
+	}
+	// "for (x of [y])": it follows a value on the line.
+	if t := i - 1; t >= 0 && sameLine(i) && (p.ident(t) && !reserved[p.t[t].text] || p.is(t, "]")) {
+		return true
+	}
+	switch p.t[i].text {
+	case "require":
+		return p.is(i+1, "(") && i+2 < len(p.t) && p.t[i+2].kind == tString
+	case "async": // async (x) => …
+		j := i + 1
+		if p.is(j, "<") {
+			if c := p.typeArgs(j); c >= 0 {
+				j = c + 1
+			}
+		}
+		if p.is(j, "(") {
+			after := p.end(j) + 1
+			return p.is(after, "=>") || p.is(after, ":")
+		}
+	}
+	return false
 }
 
 // ref records a use; its receiver and name are bound once every declaration is
@@ -1208,10 +1251,16 @@ func (p *parser) use(i int) {
 		p.exportValue(i+4, p.t[i+2].text)
 		return
 	}
-	if keywords[t.text] || p.is(i-1, "break") || p.is(i-1, "continue") {
+	if reserved[t.text] || p.is(i-1, "break") || p.is(i-1, "continue") {
 		return
 	}
-	p.ref(Ref{Line: t.line, Name: t.text, Call: p.called(i)}, i, "")
+	call := p.called(i)
+	// Most contextual words read as a value are types; one that is neither
+	// called nor declared here is not a use.
+	if contextual[t.text] && (p.syntax(i) || !call && !p.declared[t.text]) {
+		return
+	}
+	p.ref(Ref{Line: t.line, Name: t.text, Call: call}, i, "")
 }
 
 func (p *parser) member(i int) {

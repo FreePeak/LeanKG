@@ -1,0 +1,75 @@
+package core_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// syntaxCase is a small project and the sites that use symbol.
+type syntaxCase struct {
+	name, symbol string
+	sites        []string // "<file>:<line>" of each use, and of nothing else
+	files        map[string]string
+}
+
+// checkUses indexes each project, asks for the callers and compares: every site
+// is an edge or a possible one, nothing else is, and the answer is complete.
+func checkUses(t *testing.T, cases []syntaxCase) {
+	t.Helper()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			seen, unverified, note := usesOf(t, c.files, c.symbol)
+			want := slices.Sorted(slices.Values(c.sites))
+			if !slices.Equal(seen, want) || unverified {
+				t.Errorf("%s: sites %v unverified %v (%s), want %v complete", c.symbol, seen, unverified, note, want)
+			}
+		})
+	}
+}
+
+func usesOf(t *testing.T, files map[string]string, symbol string) (sites []string, unverified bool, note string) {
+	t.Helper()
+	got, err := engineOver(t, files).Relations(context.Background(), "callers", symbol, 0, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range got.Rows {
+		for _, line := range r.Lines {
+			sites = append(sites, fmt.Sprintf("%s:%d", r.File, line))
+		}
+	}
+	for _, s := range got.Possible {
+		site, _, _ := strings.Cut(s, " | ")
+		sites = append(sites, site)
+	}
+	slices.Sort(sites)
+	return slices.Compact(sites), got.Unverified, got.Note
+}
+
+// A word that is not reserved is a name like any other: only its use as syntax
+// is no use of it.
+func TestScriptFunctionNamedLikeAKeyword(t *testing.T) {
+	lib := "export function get(k) {}\nexport function from(v) {}\nexport function is(n) {}\nexport function type(v) {}\nexport function async(f) {}\nexport function of(v) {}\n"
+	use := "import { get, from, is, type, async, of } from './lib'\n" +
+		"export function run(xs) {\n  get('x')\n  from('y')\n  is(1)\n  xs.map(type)\n  return as(1)\n}\n" +
+		"export const later = async (a) => a\nexport async function wait() {}\ntype A = string\n" +
+		"export function each(xs) { for (const x of (xs)) x }\n"
+	files := map[string]string{"lib.ts": lib, "app.ts": use}
+	checkUses(t, []syntaxCase{
+		{"get", "lib.ts::get", []string{"app.ts:3"}, files},
+		{"from", "lib.ts::from", []string{"app.ts:4"}, files},
+		{"is", "lib.ts::is", []string{"app.ts:5"}, files},
+		{"passed on", "lib.ts::type", []string{"app.ts:6"}, files},
+		{"async is syntax", "lib.ts::async", nil, files},
+		{"of is syntax", "lib.ts::of", nil, files},
+		{"same file, after a type", "a.ts::is", []string{"a.ts:3"}, map[string]string{
+			"a.ts": "function is(n: number) {}\nconst s: string = ''\nis(1)\n",
+		}},
+		{"default import named from", "lib.ts::make", []string{"app.ts:2"}, map[string]string{
+			"lib.ts": "export default function make() {}\n", "app.ts": "import from from './lib'\nfrom()\n",
+		}},
+	})
+}
