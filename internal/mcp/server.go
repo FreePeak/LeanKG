@@ -269,11 +269,11 @@ const version = "0.43.0" // x-release-please-version
 // first call went out with no arguments because the sentence read as a
 // conditional that did not apply to it.
 const serverInstructionsTemplate = `LeanKG is a code knowledge graph (exactly 4 tools: import, query, status, authenticate).
-- Code discovery: query before bash/grep/read. Leave action empty for search. For a symbol's uses call callers, callees or impact with a qualified name or Type.Method; context on an element lists its edges, on a package directory lists who imports it; history takes a file path. Unknown names return did_you_mean. scope=prod drops test callers; interface_spec:true is a declaration, not an implementer.
-- Literal text (string, comment, config key): rg is fine.
+- Code discovery: query before bash/grep/read, action empty. For behaviour add 4-8 likely names and synonyms in English (retryPolicy maxAttempts backoff). Symbol uses: callers/callees/impact with a qualified name or Type.Method; context lists an element's edges; on a package dir, lists who imports it; history takes a file. Unknown names give did_you_mean. scope=prod drops test callers; interface_spec:true is only a declaration.
+- Literal text or a miss: rg is fine.
 - %s
-- A cold store: import action=repo path=<absolute path> once. Importing does not create vectors (run leankg-embed run for semantic search).
-- Memory: query action=memory args.command=session_recall at session start; at the end import action=memory command=session_retain (session_id, turns[] in args, args.scope=per-project|global|per-project-tagged, retained_through_user_turn = cumulative user turns; not above the stored cursor writes nothing). Memory writes need project = a registered repository, turns inside args; elsewhere read with command=agent_recall. One durable fact: command=remember (name, type, content), supersede, forget. Lesson: action=session command=lesson.`
+- Cold store: import action=repo path=<absolute path> once. Importing does not create vectors (run leankg-embed run for semantic search).
+- Memory: query action=memory args.command=session_recall at session start; at the end import action=memory command=session_retain (session_id, turns[], args.scope=per-project|global|per-project-tagged, retained_through_user_turn = cumulative user turns; not above the stored cursor writes nothing). Memory writes need project = a registered repository, turns inside args; elsewhere read with command=agent_recall. One durable fact: command=remember (name, type, content), supersede, forget. Lesson: action=session command=lesson.`
 
 // projectRuleRequired is the project clause for a server that serves several
 // projects. The tool schema already requires the argument there; the clause
