@@ -25,7 +25,12 @@ func SourceLine(el store.Element, n int) string {
 	if n < first || n-first >= len(lines) {
 		return ""
 	}
-	s := strings.TrimSpace(lines[n-first])
+	return cutSource(lines[n-first])
+}
+
+// cutSource trims one source line and cuts it to sourceWidth.
+func cutSource(s string) string {
+	s = strings.TrimSpace(s)
 	if len(s) > sourceWidth {
 		s = store.ClipUTF8(s, sourceWidth) + "..."
 	}

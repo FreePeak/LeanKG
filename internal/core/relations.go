@@ -25,7 +25,7 @@ type Relations struct {
 	Dirty      int        // uncommitted indexable files the index does not hold
 	SeedsUsed  int        // elements seeded from a file; 0 for a symbol
 
-	Possible      []string // "<file>:<line>" sites with an unresolved receiver, capped
+	Possible      []string // "<file>:<line> | <source>" sites no edge explains, capped
 	PossibleTotal int
 	Unverified    bool // unresolved sites could not be checked
 }
@@ -168,7 +168,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			return out, err
 		}
 	}
-	out.Possible, out.PossibleTotal, out.Unverified = missed.Sites, missed.Total, missed.Unverified
+	out.Possible, out.PossibleTotal, out.Unverified = missed.lines(), missed.Total, missed.Unverified
 
 	changed := <-dirty
 	slices.SortFunc(rows, func(a, b Relation) int {

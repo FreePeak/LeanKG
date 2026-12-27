@@ -70,7 +70,8 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 		b.WriteByte('\n')
 	}
 	for _, site := range res.Possible {
-		fmt.Fprintf(&b, "%s possible (receiver not resolved)\n", site)
+		at, src, _ := strings.Cut(site, " | ")
+		fmt.Fprintf(&b, "%s possible | %s\n", at, src)
 	}
 	if n := res.PossibleTotal - len(res.Possible); n > 0 {
 		fmt.Fprintf(&b, "(%d more possible sites not listed)\n", n)

@@ -419,7 +419,7 @@ func addPossible(resp map[string]any, key string, missed unresolvedSites) {
 	if missed.Total == 0 {
 		return
 	}
-	resp[key], resp["possible_total"] = missed.Sites, missed.Total
+	resp[key], resp["possible_total"] = missed.lines(), missed.Total
 	withGuidance(resp, []string{missed.note()})
 }
 

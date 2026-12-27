@@ -87,8 +87,8 @@ func TestCallersThroughMethodResultsAndUnresolvedSites(t *testing.T) {
 	if want := "[b/b.go::Server.handle b/b.go::viaField]"; got != want {
 		t.Errorf("callers = %s, want %s", got, want)
 	}
-	if got := fmt.Sprint(out["possible_callers"]); got != "[b/b.go:26]" {
-		t.Errorf("possible_callers = %s, want [b/b.go:26]", got)
+	if got := fmt.Sprint(out["possible_callers"]); got != "[b/b.go:26 | v.Answer()]" {
+		t.Errorf("possible_callers = %s, want [b/b.go:26 | v.Answer()]", got)
 	}
 }
 

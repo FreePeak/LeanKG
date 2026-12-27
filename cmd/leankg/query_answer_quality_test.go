@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -58,5 +59,87 @@ func TestCompactSearchPrintsOneLinePerHit(t *testing.T) {
 		if got := queryOK(t, dir, args...); got != want {
 			t.Fatalf("query %v = %q, want %q", args, got, want)
 		}
+	}
+}
+
+// openFixture holds the uses that once made no edge and no "possible" line while
+// the answer still said complete.
+func openFixture(t *testing.T) string {
+	t.Helper()
+	dir := writeFiles(t, map[string]string{
+		"go.mod": "module ex\n",
+		"shop/shop.go": `package shop
+
+type A struct{}
+
+func (A) Run() {}
+
+func Helper() {}
+
+func Expr() { A.Run(A{}) }
+
+func PtrExpr() { (*A).Run(&A{}) }
+
+func ExprValue() func(A) { return A.Run }
+
+func Send(a A, ch chan func()) { ch <- a.Run }
+
+var _ = Helper
+
+type Base struct{}
+
+func (Base) Close() {}
+
+type Closer interface {
+	Close()
+	Name() string
+}
+
+type Embeds struct{ Base }
+
+func (Embeds) Name() string { return "" }
+
+func Shut(c Closer) { c.Close() }
+`,
+		"app/app.go": "package app\n\nimport \"ex/shop\"\n\nvar _ = func() int {\n\tshop.Helper()\n\treturn 0\n}()\n",
+	})
+	if _, stderr, code := runCLI(t, "index", dir, "--no-embed"); code != 0 {
+		t.Fatalf("index exit %d: %s", code, stderr)
+	}
+	return dir
+}
+
+func TestCompactCallersSeesMethodExpressionsAndValues(t *testing.T) {
+	out := queryOK(t, openFixture(t), "shop.A.Run", "--action", "callers", "--compress")
+	for _, want := range []string{" Expr calls ", " PtrExpr calls ", " ExprValue references ", " Send references ", ": 4, complete"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %q", want, out)
+		}
+	}
+}
+
+func TestCompactCallersListsUsesInBlankDeclarations(t *testing.T) {
+	out := queryOK(t, openFixture(t), "shop.Helper", "--action", "callers", "--compress")
+	for _, want := range []string{"app/app.go:6 possible", "shop/shop.go:17 possible | var _ = Helper", "2 possible"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %q", want, out)
+		}
+	}
+}
+
+func TestCompactCallersListsImplementersByEmbedding(t *testing.T) {
+	dir := openFixture(t)
+	out := queryOK(t, dir, "shop.Closer", "--action", "callers", "--compress")
+	if !strings.Contains(out, " Embeds implements ") {
+		t.Fatalf("Embeds gets Close from Base: %q", out)
+	}
+	out = queryOK(t, dir, "shop.Closer.Close", "--action", "callers", "--compress")
+	if !strings.Contains(out, " Base.Close implements ") || !strings.Contains(out, " Shut calls ") {
+		t.Fatalf("Base.Close implements Closer.Close through Embeds: %q", out)
+	}
+	// The call through the interface may reach Base.Close.
+	out = queryOK(t, dir, "shop.Base.Close", "--action", "callers", "--compress")
+	if !strings.Contains(out, "shop/shop.go:") || strings.Contains(out, "0, complete") {
+		t.Fatalf("a call through Closer may reach Base.Close: %q", out)
 	}
 }
