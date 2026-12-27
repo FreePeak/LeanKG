@@ -19,10 +19,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
@@ -62,12 +64,25 @@ const deprecatedSubCommandNote = "args.cmd is deprecated; send args.command"
 // here, and the handler receives them. An unknown key or a wrong type is
 // refused before the handler runs.
 func queryAction[A any](h func(*Engine, context.Context, QueryRequest, A) (map[string]any, error)) actionHandler[QueryRequest] {
+	noteArgNames[A]()
 	return func(e *Engine, ctx context.Context, req QueryRequest) (map[string]any, error) {
 		a, err := decodeArgs[A](req.Args)
 		if err != nil {
 			return nil, err
 		}
 		return h(e, ctx, req, a)
+	}
+}
+
+// queryArgNames holds every args key some query action reads, so that one sent
+// at the top level can be told where it belongs.
+var queryArgNames sync.Map
+
+func noteArgNames[A any]() {
+	fields := map[string]reflect.Value{}
+	collectArgFields(reflect.ValueOf(new(A)).Elem(), fields)
+	for name := range fields {
+		queryArgNames.Store(name, true)
 	}
 }
 
@@ -104,6 +119,7 @@ func importNoArgs(h func(*Engine, context.Context, ImportRequest) (map[string]an
 var queryActions map[string]actionHandler[QueryRequest]
 
 func init() {
+	noteArgNames[queryMemoryArgs]()
 	queryActions = map[string]actionHandler[QueryRequest]{
 		"":                queryAction((*Engine).queryLadder),
 		"search":          queryAction((*Engine).queryLadder),

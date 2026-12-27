@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -13,12 +14,15 @@ import (
 // DecodeQuery reads one query request from the fields a transport carries:
 // action and query (strings), limit (a whole number: a JSON number or a Go
 // integer from a typed transport) and args (an object of any values, or of
-// strings from the proto wire). Absent keys take their zero value and unknown
-// keys are ignored. A wrong type or a fractional limit is an
-// errs.InvalidParam error, whichever transport the request came in on.
+// strings from the proto wire). Absent keys take their zero value. An unknown
+// key, a wrong type or a fractional limit is an errs.InvalidParam error,
+// whichever transport the request came in on.
 func DecodeQuery(fields map[string]any) (QueryRequest, error) {
 	var q QueryRequest
 	var err error
+	if err = refuseUnknownKeys(fields); err != nil {
+		return QueryRequest{}, err
+	}
 	if q.Action, err = stringField(fields, "action"); err != nil {
 		return QueryRequest{}, err
 	}
@@ -54,6 +58,33 @@ func DecodeQuery(fields map[string]any) (QueryRequest, error) {
 		return QueryRequest{}, errs.NewError(errs.InvalidParam, fmt.Sprintf("unknown format %q", q.Format), "send format=compact or format=json")
 	}
 	return q, nil
+}
+
+// queryKeys are the top-level keys of a query request. project selects the
+// repository and is read by the transport.
+var queryKeys = []string{"action", "query", "limit", "format", "args", "project"}
+
+func isQueryKey(key string) bool {
+	return slices.ContainsFunc(queryKeys, func(k string) bool { return strings.EqualFold(k, key) })
+}
+
+// refuseUnknownKeys refuses a key no query request has, naming where the value
+// belongs: a dropped key would answer another question than the one asked.
+func refuseUnknownKeys(fields map[string]any) error {
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		if isQueryKey(key) || fields[key] == nil {
+			continue
+		}
+		name := strings.ToLower(key)
+		fix := "query takes " + strings.Join(queryKeys, ", ") + "; an action's parameters go in args"
+		if _, ok := queryArgNames.Load(name); ok {
+			fix = "send it as args." + name
+		} else if i := slices.IndexFunc(queryKeys, func(k string) bool { return editDistance(name, k) <= 2 }); i >= 0 {
+			fix = "did you mean " + queryKeys[i] + "?"
+		}
+		return errs.NewError(errs.InvalidParam, fmt.Sprintf("unknown key %q", key), fix)
+	}
+	return nil
 }
 
 // DecodeQueryParams reads the web API's flat form, {query, params}: params
