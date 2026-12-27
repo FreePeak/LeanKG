@@ -53,6 +53,12 @@ func TestRecorderBodiesStoresOnlyMarkerForReservedBank(t *testing.T) {
 		ArgsRedacted: Cap(Redact(rpcArgs), DefaultMaxBodyBytes),
 		BodyRedacted: Cap(Redact(rpcBody), DefaultMaxBodyBytes),
 	})
+	// A memory write carries the text in its arguments, and only its answer
+	// names the isolated bank.
+	rec.RecordCall(CallEvent{Tool: "write",
+		ArgsRedacted: `{"content":"` + isolatedWriterCanary + `"}`,
+		BodyRedacted: `{"bank":"` + isolatedWriterBank + `"}`,
+	})
 	if err := rec.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +79,7 @@ func TestRecorderBodiesStoresOnlyMarkerForReservedBank(t *testing.T) {
 	want := map[string][2]string{ // tool: {ArgsRedacted, BodyRedacted}
 		"response": {"", marker},
 		"args":     {marker, ""},
+		"write":    {marker, marker},
 		"error":    {"", marker},
 		"rpc":      {marker, marker},
 	}

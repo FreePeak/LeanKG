@@ -155,7 +155,7 @@ func scopeBanks(scope, projectBank string, central []string) []string {
 func rowFilter(types []string, pol readPolicy) func(memory.Entry) bool {
 	seen := map[string]bool{}
 	return func(e memory.Entry) bool {
-		if !pol.keep(e) {
+		if !pol.keep(e) || pol.hides(e) {
 			return false
 		}
 		if len(types) > 0 && !slices.Contains(types, metaString(e, "kind")) {

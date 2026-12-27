@@ -217,7 +217,8 @@ func syncForHook(ctx context.Context, opts HookOptions, onlySlug string) (*memor
 		return nil, nil
 	}
 
-	if !isDir(projects) {
+	hasNotes := isDir(filepath.Join(central, notesDir))
+	if !isDir(projects) && !hasNotes {
 		return nil, nil
 	}
 	sctx, cancel := context.WithTimeout(ctx, hookSyncBudget)
@@ -230,7 +231,7 @@ func syncForHook(ctx context.Context, opts HookOptions, onlySlug string) (*memor
 			hookFail(opts.Stderr, fmt.Errorf("sync skipped: %w", err))
 			return nil, nil
 		}
-		if len(disc.Docs) == 0 {
+		if len(disc.Docs) == 0 && !hasNotes {
 			return nil, nil
 		}
 	}
@@ -261,7 +262,7 @@ func hookBlock(ctx context.Context, mem *memory.Memory, opts HookOptions, ex exc
 		return "", fmt.Errorf("nothing injected: %w", err)
 	}
 	keep := func(e memory.Entry) bool {
-		return metaString(e, "project") != caller && policy.keep(e)
+		return metaString(e, "project") != caller && policy.keep(e) && !policy.hides(e)
 	}
 	block, _, _, _, err := mem.InjectBanks(ctx, []string{GlobalBank}, "", HookMaxEntries, hookTokenBudget, keep, hookLine)
 	if err != nil || block == "" {

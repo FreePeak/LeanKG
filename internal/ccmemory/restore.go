@@ -233,17 +233,21 @@ func planRestore(into string, rows []restoreRow) ([]restoreFile, error) {
 	files := make([]restoreFile, 0, len(rows))
 	for _, r := range rows {
 		slug, file := metaString(r.row, "project"), metaString(r.row, "file")
-		path, err := safeRestorePath(into, slug, file)
+		group, path, err := restoreTarget(into, r.row.Source, slug, file)
 		if err != nil {
 			return nil, fmt.Errorf("%w (%s, %s)", err, r.key.Bank, r.key.DocID)
 		}
 		name, description := metaString(r.row, "name"), metaString(r.row, "description")
+		content := renderMemoryFile(name, description, metaString(r.row, "kind"), storedBody(r.row.Content))
+		if r.row.Source == noteSource {
+			content = renderNote(name, description, metaString(r.row, "kind"), metaString(r.row, "superseded_by"), storedBody(r.row.Content))
+		}
 		files = append(files, restoreFile{
 			path:        path,
-			slug:        slug,
+			slug:        group,
 			name:        name,
 			description: description,
-			content:     renderMemoryFile(name, description, metaString(r.row, "kind"), storedBody(r.row.Content)),
+			content:     content,
 			archived:    r.archived,
 		})
 	}
@@ -304,13 +308,25 @@ func indexText(files []restoreFile) string {
 	return b.String()
 }
 
-// safeRestorePath is the file a row restores to under into. A project or file
-// name that is not one plain path element, or that resolves outside into, is refused.
-func safeRestorePath(into, slug, file string) (string, error) {
-	if !plainName(slug) || !plainName(file) {
+// restoreTarget is where a row restores to, and the group whose MEMORY.md
+// lists it. A note restores to the layout it has under the central root.
+func restoreTarget(into, source, slug, file string) (group, path string, err error) {
+	if source == noteSource {
+		dir := noteDirName(slug)
+		path, err = safeRestorePath(into, file, notesDir, dir)
+		return notesDir + "/" + dir, path, err
+	}
+	path, err = safeRestorePath(into, file, slug, "memory")
+	return slug, path, err
+}
+
+// safeRestorePath is into/dirs.../file. A directory or file name that is not one
+// plain path element, or a path that resolves outside into, is refused.
+func safeRestorePath(into, file string, dirs ...string) (string, error) {
+	if !plainName(file) || slices.ContainsFunc(dirs, func(d string) bool { return !plainName(d) }) {
 		return "", errUnsafeName
 	}
-	path := filepath.Join(into, slug, "memory", file)
+	path := filepath.Join(into, filepath.Join(dirs...), file)
 	if !pathguard.Within(path, into) {
 		return "", errUnsafeName
 	}

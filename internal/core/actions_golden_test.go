@@ -534,6 +534,13 @@ var actionCases = []actionCase{
 			"session_id": "s1", "scope": "per-project",
 			"turns": []any{"first turn", "second turn"}, "retained_through_user_turn": float64(2),
 		}})},
+	// The fixture engine wires no central memory, as hosted serving does not.
+	{name: "import_memory_remember", action: "import/memory", sub: "remember",
+		run: imp(ImportRequest{Action: "memory", Command: "remember", Name: "note", Old: "old-note", Type: "user", Content: "body"})},
+	{name: "import_memory_forget", action: "import/memory", sub: "forget",
+		run: imp(ImportRequest{Action: "memory", Command: "forget", Name: "note", Old: "old-note", Type: "user", Content: "body"})},
+	{name: "import_memory_supersede", action: "import/memory", sub: "supersede",
+		run: imp(ImportRequest{Action: "memory", Command: "supersede", Name: "note", Old: "old-note", Type: "user", Content: "body"})},
 	{name: "import_memory_unknown_command", action: "import/memory", run: imp(ImportRequest{Action: "memory", Command: "bogus"})},
 
 	// --- import: session writes (command=offload|lesson) -------------------

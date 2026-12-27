@@ -131,7 +131,7 @@ func (s *Server) engineFor(ctx context.Context, req *mcp.CallToolRequest) (*core
 			return nil, noRelease, err
 		}
 	}
-	if isAgentRecall(req, args) {
+	if isAgentRecall(req, args) || isMemoryWrite(req, args) {
 		return s.centralEngine(ctx)
 	}
 	if s.router == nil {
@@ -185,9 +185,19 @@ func isAgentRecall(req *mcp.CallToolRequest, args map[string]any) bool {
 	return nested["command"] == ccmemory.RecallCommand
 }
 
-// centralEngine answers agent_recall from the default engine, whatever project
-// the call names: the central banks are not per project (KD-8). A caller
-// limited to some projects, or to an organization's projects, is refused,
+// isMemoryWrite reports whether a call is import{action:"memory"} remember,
+// forget or supersede, which write the central memory agent_recall reads.
+func isMemoryWrite(req *mcp.CallToolRequest, args map[string]any) bool {
+	if req == nil || req.Params == nil || req.Params.Name != core.ToolImport || args["action"] != "memory" {
+		return false
+	}
+	command, _ := args["command"].(string)
+	return ccmemory.IsWriteCommand(command)
+}
+
+// centralEngine answers agent_recall, and takes the memory writes, on the
+// default engine, whatever project the call names: the central banks are not
+// per project (KD-8). A caller limited to some projects, or to an organization's projects, is refused,
 // because the banks span every repository and no grant can narrow them.
 func (s *Server) centralEngine(ctx context.Context) (*core.Engine, func(), error) {
 	if auth.ProjectLimited(ctx) {
@@ -262,7 +272,7 @@ const serverInstructionsTemplate = `LeanKG is a code knowledge graph (exactly 4 
 3. Inspect retrieval{rung,reason}, guidance (when present), and freshness. If a store is cold, import it once with action=repo, path=<absolute repository path>, then query; do not re-import on every turn. On zero hits, follow guidance instead of abandoning LeanKG for bash.
 4. Importing indexes elements but does not create vectors. If L3 is required, run ` + "`leankg-embed run`" + ` (or ` + "`leankg-embed full`" + ` on stamp drift); a degraded L3 is not proof that the query ladder is broken.
 5. Use status for health, freshness, resolved project_dir, and embedding coverage — not as a substitute for query.
-6. Keep context across sessions: at session start call query action=memory with args.command=session_recall (or memories). At session end call import action=memory command=session_retain with session_id + turns[] (args.scope=per-project|global|per-project-tagged, args.cwd optional; args.retained_through_user_turn is the cumulative count of user turns covered, and a retain at or below the session's stored cursor writes nothing, so pass a larger value to append); durable lessons use import action=session command=lesson with session_id + text. Memory writes (session_retain, lesson) need project to name a registered repository, and turns go inside args, not top-level (scope, cwd and retained_through_user_turn are also read at top level, and args wins); a working folder that is not a registered project can still read via query action=memory command=agent_recall.
+6. Keep context across sessions: at session start call query action=memory with args.command=session_recall (or memories). At session end call import action=memory command=session_retain with session_id + turns[] (args.scope=per-project|global|per-project-tagged, args.cwd optional; args.retained_through_user_turn is the cumulative count of user turns covered, and a retain at or below the session's stored cursor writes nothing, so pass a larger value to append); save one durable fact with import action=memory command=remember (name, type, content), correct it with supersede and drop it with forget; durable lessons use import action=session command=lesson with session_id + text. Memory writes (session_retain, lesson) need project to name a registered repository, and turns go inside args, not top-level (scope, cwd and retained_through_user_turn are also read at top level, and args wins); a working folder that is not a registered project can still read via query action=memory command=agent_recall.
 7. Call sites: callers, callees and impact take a qualified name; use them instead of re-grepping for a function's uses. callers on a bare method name merges every type that has it; pass a qualified name (file::Type.Method) to narrow; unknown names return did_you_mean.
 8. Who references a symbol: query action=context with its qualified name. context on a package path (the directory) lists who imports it and what it imports; on a qualified element name it lists its edges.
 9. A file's git history: query action=history with the file path (after import action=git).
@@ -508,6 +518,9 @@ func (s *Server) registerTools() {
 		Description: "Import content into LeanKG: index a repository or directory " +
 			"of repositories (action=repo|dir, path), or curate agent memory " +
 			"(action=memory, command=create|str_replace|insert|delete|rename|add|replace|remove; create overwrites an existing file). " +
+			"To save a durable fact that query action=memory command=agent_recall returns in later sessions, use command=remember " +
+			"(name, type=user|feedback|project|reference, description, content; scope and cwd optional); it updates the same name in place. " +
+			"Correct a fact with command=supersede (old, name, content) and drop one with command=forget (name or id). " +
 			"Legacy tool name 'set' is superseded by this tool. " +
 			"Use action=dir with path=\".\" to import the current directory as a scoped index target (FR-P2). " +
 			"The store is the shared $LEANKG_HOME/leankg.db (else ~/.leankg/leankg.db), holding every project's rows " +
@@ -522,8 +535,14 @@ func (s *Server) registerTools() {
 			"properties": {
 				"action": {"type": "string", "enum": ["repo", "dir", "docs", "prd", "git", "memory", "session", "ontology", "read"], "description": "what to import (docs = markdown under path via docindex, rows keyed <file>#<heading>; the index keeps the markdown it lists, rows keyed <file>::<heading>, whichever ran last, so docs covers only files the index does not list, such as git-ignored or uncommitted ones; prd = index a PRD markdown document; git = record the commit history (args.max_commits, default 5000; incremental from the last imported HEAD); read = compressed file read: args.mode/lines/fresh)"},
 				"path": {"type": "string", "description": "repository/directory to index, or memory file path (e.g. MEMORY.md, topics/x.md)"},
-				"command": {"type": "string", "enum": ["create", "str_replace", "insert", "delete", "delete_document", "rename", "add", "replace", "remove", "session_retain", "offload", "lesson"], "description": "memory write command (action=memory; session_retain carries transcript turns in args; delete_document removes a bank row by document_id), or session command (action=session: offload|lesson)"},
+				"command": {"type": "string", "enum": ["create", "str_replace", "insert", "delete", "delete_document", "rename", "add", "replace", "remove", "session_retain", "remember", "forget", "supersede", "offload", "lesson"], "description": "memory write command (action=memory; remember|forget|supersede write the central memory agent_recall reads; session_retain carries transcript turns in args; delete_document removes a bank row by document_id), or session command (action=session: offload|lesson)"},
 				"content": {"type": "string"},
+				"name": {"type": "string", "description": "memory name, a lower-case slug (remember, supersede; forget by name)"},
+				"type": {"type": "string", "enum": ["user", "feedback", "project", "reference"], "description": "memory type (remember; supersede keeps the old one's when omitted); user and feedback default to global scope"},
+				"description": {"type": "string", "description": "one-line summary shown in recall and at session start (remember, supersede)"},
+				"id": {"type": "string", "description": "memory id to forget, as remember or agent_recall returned it"},
+				"scope": {"type": "string", "description": "remember|forget|supersede: project or global; session_retain: per-project|global|per-project-tagged"},
+				"cwd": {"type": "string", "description": "absolute path of the caller's repository (memory commands)"},
 				"old": {"type": "string"},
 				"new": {"type": "string"},
 				"insert_line": {"type": "integer"},
@@ -672,6 +691,17 @@ func (s *Server) handleImport(ctx context.Context, req *mcp.CallToolRequest) (*m
 	var in core.ImportRequest
 	if err := unmarshalArgs(req, &in); err != nil {
 		return nil, err
+	}
+	var fields map[string]any
+	if err := unmarshalArgs(req, &fields); err != nil {
+		return nil, err
+	}
+	// As for agent_recall, project is the caller's identity, not a route.
+	if project, _ := fields["project"].(string); project != "" && isMemoryWrite(req, fields) && in.Cwd == "" && in.Args["cwd"] == nil {
+		if err := core.CheckAgentIdentity("project", project); err != nil {
+			return nil, err
+		}
+		in.Cwd = project
 	}
 	eng, release, err := s.engineFor(ctx, req)
 	if err != nil {

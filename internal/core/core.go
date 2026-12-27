@@ -319,6 +319,12 @@ type ImportRequest struct {
 	// (K2). normalizeTags folds it into args.tags, so one lookup path serves
 	// both call shapes.
 	Tags []string `json:"tags,omitempty"`
+	// Name, Type, Description and ID are the fields of the central memory
+	// writes (action=memory command=remember|forget|supersede).
+	Name        string `json:"name,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Description string `json:"description,omitempty"`
+	ID          string `json:"id,omitempty"`
 }
 
 // splitCommaList turns "a, b" into ["a","b"]; an empty or blank string
@@ -393,6 +399,14 @@ func (r ImportRequest) withFlatArgs() ImportRequest {
 	} {
 		if v != "" {
 			flat[k] = v
+		}
+	}
+	// Only the memory action takes these: a session args struct refuses them.
+	if r.Action == "memory" {
+		for k, v := range map[string]string{"name": r.Name, "type": r.Type, "description": r.Description, "id": r.ID} {
+			if v != "" {
+				flat[k] = v
+			}
 		}
 	}
 	// Path fills whichever name the command family reads, without overwriting a

@@ -153,7 +153,12 @@ type memoryWriteHandler func(e *Engine, ctx context.Context, req ImportRequest, 
 // memoryWriteCommands is the import{action:"memory"} sub-command registry.
 var memoryWriteCommands = map[string]memoryWriteHandler{
 	"session_retain": (*Engine).memSessionRetain,
-	"create":         (*Engine).memCreate,
+	// The keys stay literals (the registry guards read them from source);
+	// ccmemory.IsWriteCommand names the same three.
+	"remember":  (*Engine).memCentralWrite,
+	"forget":    (*Engine).memCentralWrite,
+	"supersede": (*Engine).memCentralWrite,
+	"create":    (*Engine).memCreate,
 	"str_replace": memFileEdit(func(e *Engine, ctx context.Context, a memoryArgs) error {
 		return e.mem.StrReplace(ctx, a.Path, a.Old, a.New)
 	}),
@@ -926,7 +931,7 @@ func CheckAgentIdentity(field, value string) error {
 		return nil
 	}
 	return errs.NewError(errs.InvalidParam,
-		field+" must be an absolute directory path for agent_recall",
+		field+" must be an absolute directory path for agent_recall and memory writes",
 		"pass the repository's absolute path, or omit it to use this server's project")
 }
 
@@ -1306,16 +1311,21 @@ type memoryArgs struct {
 	Tags                    []string `json:"tags"`
 	Turns                   []string `json:"turns"`
 	RetainedThroughUserTurn int      `json:"retained_through_user_turn"`
+	Name                    string   `json:"name"`
+	Type                    string   `json:"type"`
+	Description             string   `json:"description"`
+	ID                      string   `json:"id"`
 }
 
 // memoryWrite dispatches import{action:"memory"} on its command.
 func (e *Engine) memoryWrite(ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
-	if e.mem == nil {
+	// The central memory writes do not use the markdown memory layer.
+	if e.mem == nil && !ccmemory.IsWriteCommand(req.Command) {
 		return nil, fmt.Errorf("memory not initialized")
 	}
 	h, ok := memoryWriteCommands[req.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory command %q (valid: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain)", req.Command)
+		return nil, fmt.Errorf("unknown memory command %q (valid: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain, remember, forget, supersede)", req.Command)
 	}
 	return h(e, ctx, req, a)
 }

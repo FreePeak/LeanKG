@@ -68,6 +68,12 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 | FIX-WAVE-2026-10-22 | Seven defects found by measuring the live self-host's own stores, ledgers and registry — the scheduled maintenance pass that ran hourly and reclaimed nothing, the vector row that owned a whole page, the memory row with no stable identity, the telemetry ledger that was never purged, the registry that pruned itself only by hand, the heading that stored its descendants' bodies, and the store that never reconciled with the tree it indexed | 2026-10-22 | **DONE — 7 fixes, one PR each, all merged.** #564 (memory lifecycle), #565 (markdown sections), #566 (the scheduled pass does its job), #567 (the store's page size), #568 (the registry's automatic prune), #570 (the telemetry ledger), #571 (reconcile with HEAD) — each with a regression test that fails on `main` and passes on its branch. The per-defect rows live in the sections each fix inserted; this row is the wave's index |
 
 
+## agent-memory-write - an agent saves, corrects and drops central memories (2026-12-27, branch feat/agent-memory-write)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| CAM-21 | `remember` / `forget` / `supersede` as file-backed notes, synced as a second source; Vietnamese `đ` and NFD folding; cross-process bank lock | **DONE** (not merged) | `internal/ccmemory/notes_test.go`, `internal/core/memory_write_test.go`, `internal/memory/fold_test.go`, `internal/memory/banklock_test.go` |
+
 ## central-agent-memory - Claude Code memories shared across repositories (2026-11-27, branch docs/central-agent-memory)
 
 Plan, decisions and task breakdown: [`docs/plan-central-agent-memory.md`](plan-central-agent-memory.md) (section 12). Implemented in PRs #619, #620 and #621; CAM-00 is DONE with item (a) not fully verified (see its row).

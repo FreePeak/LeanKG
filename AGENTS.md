@@ -57,6 +57,7 @@ The `go-engine` CI job runs only the in-process suite (both tag sets) with a
 |`leankg memory migrate [--project SLUG] [--dry-run] [--json]`|One-time verified import of all Claude Code memory through the sync path; exit 1 when verification fails|
 |`leankg memory restore --into DIR [--project SLUG] [--deleted] [--json]`|Rebuilds `<slug>/memory/*.md` and a `MEMORY.md` per project under DIR from the `cc-` banks (and the archive banks with `--deleted`). An isolated project is written only with `--project SLUG`; otherwise its rows are counted as `skipped_isolated`. Never overwrites; refuses the Claude Code projects directory|
 |`leankg memory recall <query...> [--scope project\|global\|all] [--type KIND] [--limit N] [--dir DIR] [--json]`|Keyword recall over the central banks (same function as the `agent_recall` MCP command)|
+|`leankg memory remember\|supersede\|forget`|Write the LeanKG notes (`~/.leankg/memory/notes/<global or slug>/<name>.md`, the file is the truth) that `agent_recall` reads; same functions as `import action=memory command=remember\|supersede\|forget`. Reference: [saving memories](docs/central-agent-memory.md#saving-memories)|
 |`leankg memory hook`|Hook handler for three events, read from stdin JSON: SessionStart (sync, then print the cross-repository memory block), PostToolUse on Write or Edit of a Claude Code memory file (sync that project only, no stdout), SessionEnd (sync the session's project, no stdout). Empty stdin runs as SessionStart; stdin that is invalid, over 1 MiB or late prints nothing. Always exits 0|
 |`leankg doctor --project <dir>`|Store diagnostics|
 |`leankg status [--project <dir>]`|Health, inventory, freshness and embed state (JSON)|
@@ -137,7 +138,7 @@ follow-up workflow (that is how v0.28.1–v0.30.0 shipped with no binaries).
 |`internal/core/`|3-tool envelope + L0–L3 ladder|
 |`internal/index/`, `docindex/`, `prdindex/`|code / markdown-doc / PRD-requirement extractors (regex tier; Go files use the go/parser AST tier in `goast.go`, `crosspkg.go`, `packages.go`; tree-sitter behind `-tags tstree`)|
 |`internal/memory/`|full-markdown memory + mnemopi banks|
-|`internal/ccmemory/`|central agent memory: Claude Code memory files to `cc-` banks (sync, migrate, recall, hook)|
+|`internal/ccmemory/`|central agent memory: Claude Code memory files and LeanKG notes to `cc-` banks (sync, migrate, recall, hook, remember/forget/supersede)|
 |`internal/mdmeta/`|leaf helpers: frontmatter splitter and `[[link]]` extractor (used by `ccmemory` and the Obsidian sync)|
 |`internal/embed/`|Provider port, ModelStamp guards, pipeline, pinned model catalog (`catalog.go`)|
 |`scripts/hf-embed.sh`, `scripts/hf_embed_job.py`|EmbeddingGemma 2 bulk path on a Hugging Face Job (orchestrator and in-job embedder)|
