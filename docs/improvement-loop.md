@@ -37,6 +37,7 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 | The source for rules, skills and setup is a git repository of files, not the database | Review by pull request, history, recovery | - |
 | No ontology or bounded-context injection on each prompt | The expected file was in the top 3 concepts for 2 of 40 Vietnamese and 4 of 40 English questions; 5 and 12 of 15 unrelated requests matched | a shadow run has precision of at least 70%, speaks on at least 30% of code requests and on at most 5% of unrelated ones |
 | Embeddings: embeddinggemma-2 at 256 dimensions where Vietnamese matters, bge-small where size matters | File MRR on raw Vietnamese 0.307 against 0.162; no clear difference between 256 and 768 | a smaller multilingual model appears |
+| Only MCP answers are trimmed; REST, web and ConnectRPC keep every field, and the parity test names the trimmed fields | A model pays for every token of an MCP answer; programs read the echoed request and the defaults, and removing them would break those clients | a REST or ConnectRPC client is itself a model |
 
 ## Lessons
 
@@ -56,14 +57,13 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 
 ## Queue
 
-State on 2026-12-27: all fix branches are merged into `feat/lightweight-agent-hub`; gofmt and vet are clean; 76 packages pass on SQLite and one test fails (item 1). Nothing is on origin.
+State on 2026-12-27: all fix branches are merged into `feat/lightweight-agent-hub`; gofmt and vet are clean; 76 packages pass on SQLite, and the parity test that failed there passes now. Nothing is on origin.
 
-1. `TestSameQueryReturnsOneBodyOnEveryTransport` (`internal/httpx/budget_parity_test.go`) fails: MCP answers are now trimmed on purpose (`internal/mcp/trim.go`), and the test requires the same body as REST. Decide: compare after the same trimming, or move the trimming into core for all transports.
-2. Concurrent first starts on an uninitialised home: 5 of 6 servers exit on `UNIQUE constraint failed: schema_migrations.version`, on v0.43.0 too. The failing test is on branch `wip/migrate-race`. A local branch `fix/single-migrator` (21656e0) in the checkout this moved to already serialises migrations: review and merge it instead of writing a second fix. Pass: 5 rounds of 6 servers, no exit, the counts of a single run.
-3. Race tests of the packages touched by the security fixes (stopped before a result), and a second independent security review of hub and webhook. Blocks every release.
-4. A pushed `leankg.yaml` can still choose where the store is created (`db.standalone_db_path`) when a webhook indexes. It writes a database and runs nothing; close it before a release.
-5. `freshness` still says `fresh` beside `worktree.dirty: true`.
-6. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI (`leankg query --compress`). Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes). The set is kept outside the repository; whoever changes LeanKG does not open it.
-7. `harness status`, `apply` and `undo` are built. Show the owner the plan of a first `apply` before running it on a real machine.
-8. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
-9. Shadow router for bounded contexts, only if 6 to 8 leave goal 1 or 2 open.
+1. Concurrent first starts on an uninitialised home: 5 of 6 servers exit on `UNIQUE constraint failed: schema_migrations.version`, on v0.43.0 too. The failing test is on branch `wip/migrate-race`. A local branch `fix/single-migrator` (21656e0) in the checkout this moved to already serialises migrations: review and merge it instead of writing a second fix. Pass: 5 rounds of 6 servers, no exit, the counts of a single run.
+2. Race tests of the packages touched by the security fixes (stopped before a result), and a second independent security review of hub and webhook. Blocks every release.
+3. A pushed `leankg.yaml` can still choose where the store is created (`db.standalone_db_path`) when a webhook indexes. It writes a database and runs nothing; close it before a release.
+4. `freshness` still says `fresh` beside `worktree.dirty: true`.
+5. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI (`leankg query --compress`). Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes). The set is kept outside the repository; whoever changes LeanKG does not open it.
+6. `harness status`, `apply` and `undo` are built. Show the owner the plan of a first `apply` before running it on a real machine.
+7. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
+8. Shadow router for bounded contexts, only if 5 to 7 leave goal 1 or 2 open.
