@@ -511,7 +511,7 @@ func RunFleet(ctx context.Context, targets func() []Target, opts Options, interv
 			if t.Store == nil {
 				continue
 			}
-			unlock, err := lockTarget(t.Dir)
+			unlock, err := LockDir(ctx, t.Dir, 0)
 			if err != nil {
 				if opts.Logf != nil {
 					opts.Logf("maintain: skipped %s until the next pass: %v", t.Dir, err)
@@ -605,13 +605,15 @@ func RunFleet(ctx context.Context, targets func() []Target, opts Options, interv
 	return done
 }
 
-// lockTarget takes the index lock of dir without waiting. A directory with no
-// .leankg has never been indexed: it is not locked, so that a pass creates
-// nothing in it.
-func lockTarget(dir string) (func(), error) {
+// LockDir takes the index lock of dir for a sweep, waiting at most wait (0:
+// not at all); its error names the lock file. A directory with no .leankg has
+// never been indexed: it is not locked, so that a sweep creates nothing in it.
+func LockDir(ctx context.Context, dir string, wait time.Duration) (func(), error) {
 	if dir != "" {
 		if _, err := os.Stat(filepath.Dir(index.LockPath(dir))); err == nil {
-			return index.TryLock(dir)
+			ctx, cancel := context.WithTimeout(ctx, wait)
+			defer cancel()
+			return index.Lock(ctx, dir)
 		}
 	}
 	return func() {}, nil

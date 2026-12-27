@@ -113,6 +113,11 @@ func cmdVacuum(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	unlock, err := lockForSweep(ctx, "vacuum", *project)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	res, err := maintain.Pass(ctx, st, maintain.Options{
 		MaxPages:     *maxPages,
 		MinFreeBytes: 0,

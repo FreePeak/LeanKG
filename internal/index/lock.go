@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/FreePeak/LeanKG/internal/flock"
 )
@@ -17,6 +18,10 @@ import (
 //
 // It is one lock per project directory, also in the shared store: every row an
 // index writes or sweeps is scoped to its project.
+
+// LockWait is how long a caller that reports back (MCP import, gc, vacuum)
+// waits for another writer before it gives up.
+const LockWait = 2 * time.Minute
 
 // LockPath is the lock file of the project at projectDir.
 func LockPath(projectDir string) string {

@@ -572,7 +572,7 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 
 | ID | Title | Status | Evidence |
 |----|-------|--------|----------|
-| FR-LOCK-01 | Every writer of a project's graph takes one lock; start-up auto-index skips without waiting and re-checks freshness under it | **DONE** (branch `fix/auto-index-lock`, unmerged) | `internal/index/lock.go`, `cmd/leankg/setup_serve.go`. Tests `TestAutoIndexSkipsWhileIndexLockHeld`, `TestConcurrentAutoIndexMatchesSingleRun`, `TestAutoIndexSkipsAStoreThatMirrorsHead`, `TestDecideHeadSync`, and one `indexlock_test.go` each in core, maintain, watch and refresh. Open limit: `gc` and `vacuum` do not take it. |
+| FR-LOCK-01 | Every writer of a project's graph takes one lock; start-up auto-index skips without waiting and re-checks freshness under it | **DONE** (branch `fix/auto-index-lock`, unmerged) | `internal/index/lock.go`, `cmd/leankg/setup_serve.go`. Tests `TestAutoIndexSkipsWhileIndexLockHeld`, `TestConcurrentAutoIndexMatchesSingleRun`, `TestAutoIndexSkipsAStoreThatMirrorsHead`, `TestDecideHeadSync`, and one `indexlock_test.go` each in core, maintain, watch and refresh. `gc` and `vacuum` wait for it before sweeping (`TestSweepVerbsRefuseWhileTheIndexLockIsHeld`). |
 | FR-LOCK-02 | Nothing but MCP frames on stdout under `--stdio` | **DONE** | `runIndex` takes its summary writer (`cmd/leankg/helpers.go`). Test `TestStdioStartOnStaleStoreWritesOnlyJSONRPCToStdout`. |
 | FR-LOCK-03 | Two projects write the shared store at once without `SQLITE_BUSY` | **DONE** | `_txlock=immediate` in `internal/store/store.go`. Test `TestTwoProjectsWriteTheSharedStoreConcurrently`. |
 

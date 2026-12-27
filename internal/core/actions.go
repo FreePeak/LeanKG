@@ -22,7 +22,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
@@ -1205,7 +1204,7 @@ func (e *Engine) importPRD(ctx context.Context, req ImportRequest, a prdArgs) (m
 
 // importLockWait bounds how long an import waits for another index run. Tests
 // set it to zero.
-var importLockWait = 2 * time.Minute
+var importLockWait = index.LockWait
 
 // importIndex serves import{action:"repo"} and import{action:"dir"}.
 func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string]any, error) {

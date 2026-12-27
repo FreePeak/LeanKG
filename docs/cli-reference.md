@@ -79,7 +79,7 @@ the shared store.
 | `leankg index`, `refresh`, `setup`, the `LEANKG_SETUP=1` pipeline, `writer`, the watcher | waits |
 | `leankg index --hook` | skips, exit 0 |
 | `serve` start-up auto-index, REST auto-config index | skips with one log line; the server answers from the store at once and sees the holder's writes as they land |
-| MCP `import` (`repo`, `dir`) | waits up to 2 minutes, then returns an error |
+| MCP `import` (`repo`, `dir`), `leankg gc`, `leankg vacuum` (the sweeping pass, not `--full` or `--page-size`) | waits up to 2 minutes, then returns an error |
 | hourly maintenance (HEAD reconcile and orphan sweep) | skips that store until the next pass |
 
 Start-up auto-index checks freshness again after it takes the lock. A store that
