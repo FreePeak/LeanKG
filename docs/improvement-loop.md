@@ -1,0 +1,64 @@
+# Improvement loop
+
+The working memory of the loop that improves LeanKG by building, testing and comparing it on its own codebase. Update entries in place: replace a statement that is no longer true, and add a line only for something new. History stays in git.
+
+## Goals and how each is measured
+
+| Goal | Target | Latest measurement (2026-12-27) | State |
+| --- | --- | --- | --- |
+| 1. Better answers | Mean score at least 0.05 above the rg arm on a hard question set | 1.00 in both arms: the set was too easy to tell | not shown |
+| 2. Fewer look-up turns, less time | Turns down 20%, wall time down 10% | turns 115 to 83 (-28%), wall 237 s to 230 s (-3%) | partly met |
+| 3. Fewer tokens | Relation questions down 20%; all others at most 5% up | all +9.5%; relation -23%, locate +26%, explain +16% | not met |
+| 4. One source of truth across harnesses | One source repository; `harness status` clean for Claude Code, opencode and Antigravity; a memory saved in one is recalled in the others | search over rules and skills built; distribution not built | not met |
+| Real use | LeanKG is called in at least 30% of sessions that ask relation questions, over 7 days | 1 MCP call in 30 days | not met |
+
+The loop ends when every row is met in two rounds in a row.
+
+## Procedure
+
+1. Take the first open item in the queue. Write its pass criterion before any work.
+2. Build in the shared worktree, failing test first. One item per commit.
+3. Validate: the touched packages, then the full suite, vet and gofmt; then the real scenario that exposed the problem.
+4. Compare with the last measurement. A retrieval or token change needs an agent A/B with new questions. The person or agent that changes LeanKG never sees the questions.
+5. Decide keep, change or revert by the criterion, and update this file: measurement, decision, lesson, queue.
+6. Go to 1.
+
+Checkpoints: stop and report after three items in a row that improve no goal, when the only open items need the owner, or when a check cannot be run honestly.
+
+Limits: at most 10 agents work at the same time. Nothing is pushed, tagged or published without the owner's explicit permission. Changes to a real machine setup are backed up and reversible. No secrets, personal paths or company names in this repository.
+
+## Decisions in force
+
+| Decision | Reason | Revisit when |
+| --- | --- | --- |
+| Do not install the code-search MCP server by default | Round 1: +9.5% tokens, equal quality | an A/B round passes |
+| Offer relation queries through the CLI, not MCP tools | Tool definitions and instructions cost 2,959 tokens in every model request | round 2 result |
+| Memory: one markdown file per fact is the truth, indexes are derived | Survives a server outage; readable and easy to diff | - |
+| The source for rules, skills and setup is a git repository of files, not the database | Review by pull request, history, recovery | - |
+| No ontology or bounded-context injection on each prompt | The expected file was in the top 3 concepts for 2 of 40 Vietnamese and 4 of 40 English questions; 5 and 12 of 15 unrelated requests matched | a shadow run has precision of at least 70%, speaks on at least 30% of code requests and on at most 5% of unrelated ones |
+| Embeddings: embeddinggemma-2 at 256 dimensions where Vietnamese matters, bge-small where size matters | File MRR on raw Vietnamese 0.307 against 0.162; no clear difference between 256 and 768 | a smaller multilingual model appears |
+
+## Lessons
+
+- A tool that waits to be called is not used. The agent's own rules sent code search to rg, so LeanKG stayed idle however good it was. Check the routing rules before improving the engine.
+- Fixed overhead is multiplied by every model request. Measure it before answer quality.
+- Several processes indexing one store dropped correct edges while status still said fresh. Concurrency needs a comparison with a single run, not only the absence of errors.
+- A flag can carry a value nobody chose: old releases wrote `"embed": false` on every index. Look at who writes a setting before giving it an effect.
+- Importing the ontology silently turned semantic search off (39 of 40 questions to 0 of 40 in English). A feature that feeds a gate needs a test of the gate.
+- Questions that every arm answers perfectly measure cost only. Check difficulty before spending on a round.
+- Documentation of a setup is not its state: links described as shared were real, old files. Verify by resolving paths.
+- Parallel workers need separate scratch folders and one worktree each until they merge.
+- A green suite did not find that a repository's own `leankg.yaml` could run commands on a hub that indexes after a webhook. Code that reaches indexed content from a server needs a review by someone who did not write it, with a reproduction for every serious finding.
+- A new lock or a new index version needs three tests: a read-only project, several processes starting during the rebuild, and an old binary that still writes.
+- A command that deletes what is missing must first prove that its own view is complete: a push from an empty store removed every row of that source.
+
+## Queue
+
+1. Fix the review findings of the merged slices (security of hub and webhook, locks and startup), then the PostgreSQL gate and a second security review. Blocks every release.
+2. Search gate: a `/` or `(` in a prose question must not disable semantic search; a weak ontology match must not disable it either.
+3. `callers` must not include callers of a same-named method on another type; uncertain edges are marked.
+4. Compact relation output for the CLI, and shorter tool descriptions and answers for MCP.
+5. A/B round 2 on a frozen hard set: 8 relation questions, 4 others.
+6. `harness status` and `harness apply` from one source repository.
+7. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
+8. Shadow router for bounded contexts, only if 5 to 7 leave goal 1 or 2 open.
