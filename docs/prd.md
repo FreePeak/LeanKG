@@ -54,6 +54,12 @@
 
 **Status.** Implemented in PRs #619 (CAM-02..CAM-11, CAM-20: `leankg memory sync`, `leankg memory migrate`), #620 (CAM-12..CAM-15: `agent_recall` query action, `leankg memory recall`) and #621 (CAM-16..CAM-19: `leankg memory hook`, `install --register-memory`, reference docs). Assumption A3 is verified on a real install (2026-11-27); A2 is supported but not verified for linked worktrees; A6 is not verified. Tracker rows are in `docs/prd-task-tracker.md` under `central-agent-memory`.
 
+### agent-memory-write - an agent saves, corrects and drops central memories (CAM-21) (2026-12-27)
+
+**Requirement (CAM-21).** Through the `import` tool (`action=memory`) and `leankg memory`, an agent can `remember`, `supersede` and `forget` a memory that `agent_recall` returns at once. Each fact is a readable Markdown file under the central root, the banks are derived from it, and `memory sync` rebuilds them. Claude Code's files are never written; a forgotten or superseded one is hidden until its text changes. Exclude, isolate and scrub rules apply, and the MCP surface stays at four tools.
+
+**Acceptance.** Remember then recall; update in place; rebuild after deleting banks and index; sync of either source leaves the other's rows; forget archives; an interrupted supersede never loses both; two writers lose nothing; path traversal and symlink escape are refused; `dia`, `don`, `dem` and decomposed queries find `địa`, `đơn`, `đêm`. Guide: `docs/central-agent-memory.md#saving-memories`.
+
 ### hosted-multi-tenant - one cell serves many orgs, each seeing only its own projects (FR-HOST-01..04) (2026-11-25)
 
 **Requirement (FR-HOST-01).** A hosted cell (`leankg serve --hosted`) serves many organisations from one listener. A token is bound to an org (`org_id`) and sees only that org's projects. A request for another org's project is answered exactly like a request for an unknown project, so the response does not reveal that the project exists. Every request must name its project (FR-ZCP-02 fail-closed rule applies). Routed project stores are read-only; the cell home store (tokens, org claims, registry) stays writable.

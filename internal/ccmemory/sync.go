@@ -41,6 +41,9 @@ type Plan struct {
 	DeletesWithheld bool
 	// IsolatedArchives marks the Archives whose copy goes to IsolatedArchiveBank.
 	IsolatedArchives map[Key]bool
+	// SupersededBy maps the document id of a retired note to its successor,
+	// which its archive copy records.
+	SupersededBy map[string]string
 	// Migrated are the copies of ArchiveBank rows of isolated projects, written to
 	// IsolatedArchiveBank before their Deletes in ArchiveBank.
 	Migrated []memory.Entry
@@ -129,6 +132,8 @@ type SyncOptions struct {
 	Rebuild     bool   // delete every cc- row, then sync from scratch
 	WaitForLock bool   // block for the lock instead of failing with ErrLockHeld
 	OnlySlug    string // limit the run to one project slug; empty means every project
+	notesOnly   bool   // a note write: apply the note files, leave Claude Code rows alone
+	locked      bool   // the caller holds the sync lock
 }
 
 // SyncResult is the outcome of one sync run, in the JSON shape of plan 6.4.
@@ -237,7 +242,7 @@ func syncPass(ctx context.Context, mem *memory.Memory, opts SyncOptions, after f
 		return res, syncState{}, err
 	}
 	// A dry run only reads, so it takes no lock and creates no file under the root.
-	if !opts.DryRun {
+	if !opts.DryRun && !opts.locked {
 		release, err := takeLock(opts)
 		if err != nil {
 			return res, syncState{}, err
@@ -253,12 +258,20 @@ func syncPass(ctx context.Context, mem *memory.Memory, opts SyncOptions, after f
 
 	// A scan that failed or was cancelled says nothing about the stored rows, so
 	// the run ends here with deletes withheld.
-	disc, err := discover(ctx, opts.Projects, ex)
+	var disc Discovery
+	if !opts.notesOnly {
+		if disc, err = discover(ctx, opts.Projects, ex); err != nil {
+			res.DeletesWithheld = true
+			return res, syncState{}, err
+		}
+		disc = scopeDiscovery(disc, opts.Projects, opts.OnlySlug)
+	}
+	notes, err := discoverNotes(ctx, opts.CentralRoot, ex, opts.OnlySlug)
 	if err != nil {
 		res.DeletesWithheld = true
 		return res, syncState{}, err
 	}
-	disc = scopeDiscovery(disc, opts.Projects, opts.OnlySlug)
+	live := liveNotes(notes.Docs)
 	rows, err := actualRows(mem, opts.OnlySlug)
 	if err != nil {
 		return res, syncState{}, err
@@ -268,14 +281,21 @@ func syncPass(ctx context.Context, mem *memory.Memory, opts SyncOptions, after f
 	sticky := stickyRoutes(rows, registry)
 	projectOf := map[string]string{}
 	hashes, docs := desiredSet(disc.Docs, ex, sticky, projectOf)
+	noteHashes, noteDocs := desiredSet(live, ex, sticky, projectOf)
 	rowSlug := map[Key]string{}
 	actual := splitRows(rows, projectOf, rowSlug)
+	noteActual := takeNoteRows(actual, rows)
+	if opts.notesOnly {
+		clear(actual)
+	}
 	// Rows of excluded projects are deleted whatever the scan saw, so they are
 	// taken out of the diff before it: a withheld delete must not keep them.
-	purged := takeExcludedRows(actual, rowSlug, ex)
-	archives, err := archiveRows(mem, opts.OnlySlug)
-	if err != nil {
-		return res, syncState{}, err
+	purged := append(takeExcludedRows(actual, rowSlug, ex), takeExcludedRows(noteActual, rowSlug, ex)...)
+	var archives []archiveEntry
+	if !opts.notesOnly {
+		if archives, err = archiveRows(mem, opts.OnlySlug); err != nil {
+			return res, syncState{}, err
+		}
 	}
 	purged = append(purged, excludedArchiveKeys(archives, ex)...)
 	migrated, migratedKeys := migratedArchiveRows(archives, ex, sticky)
@@ -285,19 +305,36 @@ func syncPass(ctx context.Context, mem *memory.Memory, opts SyncOptions, after f
 	// Archives are chosen before the purged rows join the deletes, so an
 	// excluded row can never be archived.
 	plan.Archives = archiveKeys(plan.Deletes, hashes, forget)
+	// Notes are diffed on their own, so neither source deletes the other's rows.
+	// A vanished or retired note is always archived.
+	notePlan := planNotes(noteHashes, noteActual, rowSlug, notes, opts.Rebuild)
+	plan.Upserts = append(plan.Upserts, notePlan.Upserts...)
+	plan.Deletes = append(plan.Deletes, notePlan.Deletes...)
+	plan.Archives = append(plan.Archives, archiveKeys(notePlan.Deletes, noteHashes, false)...)
+	plan.DeletesWithheld = plan.DeletesWithheld || notePlan.DeletesWithheld
+	plan.SupersededBy = map[string]string{}
+	for _, d := range notes.Docs {
+		if d.SupersededBy != "" {
+			plan.SupersededBy[d.id()] = d.SupersededBy
+		}
+	}
+	maps.Copy(hashes, noteHashes)
+	maps.Copy(docs, noteDocs)
+	maps.Copy(actual, noteActual)
+	sortKeys(plan.Upserts)
 	plan.IsolatedArchives = isolatedArchiveSet(plan.Archives, rowSlug, ex, sticky)
 	plan.Deletes = append(plan.Deletes, purged...)
 	plan.Deletes = append(plan.Deletes, migratedKeys...)
 	plan.Migrated = migrated
 	sortKeys(plan.Deletes)
-	next := nextRegistry(sticky, disc.Docs, ex, opts.OnlySlug)
+	next := nextRegistry(sticky, append(slices.Clone(disc.Docs), live...), ex, opts.OnlySlug)
 
-	res.Documents = len(disc.Docs)
+	res.Documents = len(disc.Docs) + len(live)
 	res.Upserted = len(plan.Upserts)
 	// A migrated copy is a move between archive banks, not a deletion.
 	res.Deleted = len(plan.Deletes) - len(migratedKeys)
 	res.Migrated = len(migratedKeys)
-	res.Skipped = len(disc.Skipped)
+	res.Skipped = len(disc.Skipped) + len(notes.Skipped)
 	res.DeletesWithheld = plan.DeletesWithheld
 	res.FailedProjects = append([]string{}, disc.FailedSlugs...)
 	for key := range hashes {
@@ -320,8 +357,14 @@ func syncPass(ctx context.Context, mem *memory.Memory, opts SyncOptions, after f
 	if err := apply(ctx, mem, plan, hashes, docs, rows); err != nil {
 		return res, st, err
 	}
-	if err := compactCentral(ctx, mem); err != nil {
+	if err := writeNoteIndexes(opts.CentralRoot, notes); err != nil {
 		return res, st, err
+	}
+	// A note write leaves compaction to the next sync.
+	if !opts.notesOnly {
+		if err := compactCentral(ctx, mem); err != nil {
+			return res, st, err
+		}
 	}
 	if after != nil {
 		if err := after(st); err != nil {
@@ -391,7 +434,7 @@ func desiredSet(docs []Doc, ex excludeList, sticky map[string]bool, projectOf ma
 	byKey := make(map[Key]Doc, len(docs))
 	for _, d := range docs {
 		isolated := ex.isolates(d.Slug) || sticky[memory.Redact(d.Slug)]
-		key := Key{Bank: routeBank(string(d.Kind), d.Slug, isolated), DocID: DocID(d.Slug, d.File)}
+		key := Key{Bank: d.bank(isolated), DocID: d.id()}
 		hashes[key] = sourceHash(d)
 		byKey[key] = d
 		noteProject(projectOf, key.Bank, d.Slug)
@@ -636,7 +679,11 @@ func sourceHash(d Doc) string {
 
 // rowFor maps one document to the row that holds it (plan 6.4).
 func rowFor(d Doc, hash string) memory.Entry {
-	id := DocID(d.Slug, d.File)
+	id := d.id()
+	source := claudeCodeSource
+	if d.Note {
+		source = noteSource
+	}
 	links := d.Links
 	if links == nil {
 		links = []string{}
@@ -644,7 +691,7 @@ func rowFor(d Doc, hash string) memory.Entry {
 	return memory.Entry{
 		ID:        id,
 		Content:   fmt.Sprintf("[%s] %s - %s\n%s", d.Kind, d.Name, d.Description, d.Body),
-		Source:    claudeCodeSource,
+		Source:    source,
 		Timestamp: d.ModTime,
 		Metadata: map[string]any{
 			"document_id": id,
@@ -731,6 +778,9 @@ func apply(ctx context.Context, mem *memory.Memory, plan Plan, hashes map[Key]st
 		deletes[key.Bank] = append(deletes[key.Bank], key.DocID)
 		if archive[key] {
 			archived := archivedRow(rows[key], deletedAt)
+			if next := plan.SupersededBy[key.DocID]; next != "" {
+				archived.Metadata["superseded_by"] = next
+			}
 			if plan.IsolatedArchives[key] {
 				isolatedArchives[key.Bank] = append(isolatedArchives[key.Bank], archived)
 			} else {

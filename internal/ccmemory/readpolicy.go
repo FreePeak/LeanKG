@@ -14,6 +14,7 @@ import (
 type readPolicy struct {
 	ex               excludeList
 	isolatedRegistry map[string]bool // masked slugs the isolated-projects registry lists
+	hidden           map[string]bool // Claude Code rows an agent forgot or superseded
 	caller           string          // the caller's project slug; empty when unknown
 	callerMasked     string          // the caller as stored in row metadata (memory.Redact)
 }
@@ -28,7 +29,11 @@ func newReadPolicy(ex excludeList, central, caller string) (readPolicy, error) {
 	if err != nil {
 		return readPolicy{}, err
 	}
-	return readPolicy{ex: ex, isolatedRegistry: registry, caller: caller, callerMasked: memory.Redact(caller)}, nil
+	hidden, err := readHidden(central)
+	if err != nil {
+		return readPolicy{}, err
+	}
+	return readPolicy{ex: ex, isolatedRegistry: registry, hidden: hidden, caller: caller, callerMasked: memory.Redact(caller)}, nil
 }
 
 // hasOwnBank reports whether the caller has a bank in all: its project bank or its
@@ -65,6 +70,12 @@ func (rp readPolicy) isolated(p string) bool {
 func (rp readPolicy) keep(e memory.Entry) bool {
 	p := metaString(e, "project")
 	return !rp.ex.excludes(p) && (!rp.isolated(p) || p == rp.callerMasked)
+}
+
+// hides reports whether an agent asked to drop e. restore ignores this: it
+// rebuilds the files, which LeanKG never deleted.
+func (rp readPolicy) hides(e memory.Entry) bool {
+	return rp.hidden[hiddenKey(metaString(e, "document_id"), metaString(e, "content_id"))]
 }
 
 // centralBanks keeps the cc- banks of all. Isolated banks sit under the cci- prefix

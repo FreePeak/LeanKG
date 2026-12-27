@@ -47,6 +47,10 @@ type Doc struct {
 	ModTime     int64    // file modification time, Unix seconds
 	SourceHash  string   // left empty here; sync computes it
 	FileSHA     string   // hex sha256 of the raw file bytes, set by Discover
+	Note        bool     // a LeanKG note under the central root, not a Claude Code file
+	// SupersededBy is the id of the memory that replaced this one. Only a note
+	// is retired by it.
+	SupersededBy string
 }
 
 // Skipped records a file that Discover did not read, and why.
@@ -83,6 +87,7 @@ func ParseDoc(slug, file string, content []byte, modTime int64) Doc {
 		ModTime: modTime,
 	}
 	d.Description = unquote(meta["description"])
+	d.SupersededBy = unquote(meta["superseded_by"])
 	if d.Name == "" {
 		d.Name = strings.TrimSuffix(file, ".md")
 	}

@@ -49,6 +49,9 @@ var memorySynopsis = []string{
 	"leankg memory migrate [--project SLUG] [--dry-run] [--json]",
 	"leankg memory restore --into DIR [--project SLUG] [--deleted] [--json]",
 	"leankg memory recall <query...> [--scope project|global|all] [--type KIND ...] [--limit N] [--dir DIR] [--json] (keyword search)",
+	"leankg memory remember <name> <content...> --type user|feedback|project|reference [--description TEXT] [--scope project|global] [--dir DIR] [--json]",
+	"leankg memory supersede <old> <name> <content...> [--type KIND] [--description TEXT] [--scope project|global] [--dir DIR] [--json]",
+	"leankg memory forget <name|id> [--scope project|global] [--dir DIR] [--json]",
 	"leankg memory hook (SessionStart: reads the hook JSON on stdin; always exits 0)",
 }
 
@@ -65,6 +68,10 @@ var memorySubcommands = map[string]verbFunc{
 	"restore": cmdMemoryRestore,
 	"recall":  cmdMemoryRecall,
 	"hook":    cmdMemoryHook,
+
+	ccmemory.CommandRemember:  cmdMemoryWrite(ccmemory.CommandRemember, 2),
+	ccmemory.CommandSupersede: cmdMemoryWrite(ccmemory.CommandSupersede, 3),
+	ccmemory.CommandForget:    cmdMemoryWrite(ccmemory.CommandForget, 1),
 }
 
 func cmdMemory(ctx context.Context, args []string) error {
@@ -299,6 +306,78 @@ func recallPreview(content string) string {
 		return string(r[:120]) + "..."
 	}
 	return line
+}
+
+// cmdMemoryWrite serves remember, forget and supersede, the functions the
+// import{action:"memory"} commands call. The command takes at least minWords
+// words: its names first, then the content.
+func cmdMemoryWrite(command string, minWords int) verbFunc {
+	return func(ctx context.Context, args []string) error {
+		verb := "memory " + command
+		flags := flag.NewFlagSet(verb, flag.ContinueOnError)
+		kind := flags.String("type", "", "user, feedback, project or reference")
+		description := flags.String("description", "", "one-line summary (default: the first line of the content)")
+		scope := flags.String("scope", "", "project or global (default: by type)")
+		dir := flags.String("dir", "", "caller repository (default: the current directory)")
+		jsonOut := flags.Bool("json", false, "print the result as JSON")
+		words, err := parseInterspersed(verb, flags, args, -1)
+		if err != nil {
+			return err
+		}
+		if len(words) < minWords || command == ccmemory.CommandForget && len(words) != 1 {
+			return cliexit.Usage(errors.New(verb + ": missing or extra arguments; run `leankg memory` for the usage"))
+		}
+		req := ccmemory.NoteRequest{Type: *kind, Description: *description, Scope: *scope}
+		switch command {
+		case ccmemory.CommandForget:
+			req.Name = words[0]
+		case ccmemory.CommandSupersede:
+			req.Old, req.Name, req.Content = words[0], words[1], strings.Join(words[2:], " ")
+		default:
+			req.Name, req.Content = words[0], strings.Join(words[1:], " ")
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return verbFatal(err)
+		}
+		if req.Cwd, err = filepath.Abs(*dir); err != nil {
+			return verbFatal(err)
+		}
+		req.Projects = claudecode.ProjectsRoot(home)
+		ctx, flush := withMemoryTelemetry(ctx, telemetry.Identity{})
+		defer flush()
+		h := ccmemory.NewHandle(home, nil)
+		defer h.Close()
+		mem, err := h.Create(ctx)
+		if err != nil {
+			return verbFatal(err)
+		}
+		res, err := ccmemory.Write(ctx, mem, command, req)
+		if err != nil {
+			return verbFatal(err)
+		}
+		if *jsonOut {
+			return printOrgJSON(res)
+		}
+		printMemoryWrite(res)
+		return nil
+	}
+}
+
+func printMemoryWrite(res ccmemory.NoteResult) {
+	fmt.Printf("memory %s: %s (%s)\n", res.Command, res.Name, res.ID)
+	if res.File != "" {
+		fmt.Printf("  file: %s\n", res.File)
+	}
+	if res.Superseded != "" {
+		fmt.Printf("  superseded: %s\n", res.Superseded)
+	}
+	for _, f := range res.EditFiles {
+		fmt.Printf("  hidden from recall; edit or delete the Claude Code file: %s\n", f)
+	}
+	for _, s := range res.Similar {
+		fmt.Printf("  similar: [%s] %s (%s) - %s\n", s.Type, s.Name, s.ID, s.Description)
+	}
 }
 
 // migrateExitCode maps a migrate result to the process status: 0 when every

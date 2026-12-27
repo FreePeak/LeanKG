@@ -58,6 +58,7 @@ The `go-engine` CI job runs only the in-process suite (both tag sets) with a
 |`leankg memory restore --into DIR [--project SLUG] [--deleted] [--json]`|Rebuilds `<slug>/memory/*.md` and a `MEMORY.md` per project under DIR from the `cc-` banks (and the archive banks with `--deleted`). An isolated project is written only with `--project SLUG`; otherwise its rows are counted as `skipped_isolated`. Never overwrites; refuses the Claude Code projects directory|
 |`leankg memory recall <query...> [--scope project\|global\|all] [--type KIND] [--limit N] [--dir DIR] [--json]`|Keyword recall over the central banks (same function as the `agent_recall` MCP command)|
 |`leankg harness sync [--project DIR] [--dry-run] [--json]` / `list` / `search <query>`|Harness index: the allow-listed rule, skill, agent, command and instruction files of Claude Code, opencode, Antigravity and `~/.agents`, in the reserved `cci-h-` banks; also `query` action=memory command=harness_search. Reference: [harness index](docs/harness-index.md)|
+|`leankg memory remember\|supersede\|forget`|Write the LeanKG notes (`~/.leankg/memory/notes/<global or slug>/<name>.md`, the file is the truth) that `agent_recall` reads; same functions as `import action=memory command=remember\|supersede\|forget`. Reference: [saving memories](docs/central-agent-memory.md#saving-memories)|
 |`leankg memory hook`|Hook handler for three events, read from stdin JSON: SessionStart (sync, print the cross-repository memory block, then refresh an existing harness index), PostToolUse on Write or Edit of a Claude Code memory file (sync that project only, no stdout), SessionEnd (sync the session's project, no stdout). Empty stdin runs as SessionStart; stdin that is invalid, over 1 MiB or late prints nothing. Always exits 0|
 |`leankg doctor --project <dir>`|Store diagnostics|
 |`leankg status [--project <dir>]`|Health, inventory, freshness, embed state and uncommitted changes (`worktree`) (JSON)|
@@ -138,7 +139,7 @@ follow-up workflow (that is how v0.28.1–v0.30.0 shipped with no binaries).
 |`internal/core/`|3-tool envelope + L0–L3 ladder|
 |`internal/index/`, `docindex/`, `prdindex/`|code / markdown-doc / PRD-requirement extractors (regex tier; Go files use the go/parser AST tier in `goast.go`, `crosspkg.go`, `packages.go`; tree-sitter behind `-tags tstree`)|
 |`internal/memory/`|full-markdown memory + mnemopi banks|
-|`internal/ccmemory/`|central agent memory: Claude Code memory files to `cc-` banks (sync, migrate, recall, hook)|
+|`internal/ccmemory/`|central agent memory: Claude Code memory files and LeanKG notes to `cc-` banks (sync, migrate, recall, hook, remember/forget/supersede)|
 |`internal/harnessdocs/`|harness index: `sources.go` is the path allow-list; scan, sync (hash diff shared with `ccmemory`) and search|
 |`internal/mdmeta/`|leaf helpers: frontmatter splitter and `[[link]]` extractor (used by `ccmemory` and the Obsidian sync)|
 |`internal/embed/`|Provider port, ModelStamp guards, pipeline, pinned model catalog (`catalog.go`)|

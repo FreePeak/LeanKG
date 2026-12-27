@@ -232,6 +232,9 @@ leankg memory sync [--dry-run] [--rebuild] [--project SLUG] [--json]
 leankg memory migrate [--project SLUG] [--dry-run] [--json]
 leankg memory restore --into DIR [--project SLUG] [--deleted] [--json]
 leankg memory recall <query...> [--scope project|global|all] [--type KIND] [--limit N] [--dir DIR] [--json]
+leankg memory remember <name> <content...> --type KIND [--description TEXT] [--scope project|global] [--dir DIR] [--json]
+leankg memory supersede <old> <name> <content...> [--type KIND] [--description TEXT] [--scope project|global] [--dir DIR] [--json]
+leankg memory forget <name|id> [--scope project|global] [--dir DIR] [--json]
 leankg memory hook                      # SessionStart, PostToolUse and SessionEnd hook; reads hook JSON on stdin
 leankg install --target claude-code --register-memory [--hook-only]
 leankg install --target claude-code --unregister-memory
@@ -378,6 +381,15 @@ Exit codes: 0 on success (including no match), 2 when no query is given (the
 usage error), 1 on other errors. An unknown `--scope` exits 1 and lists the
 valid scopes. When the central root has no index yet, it exits 1 with
 `` run `leankg memory sync` once ``.
+
+### memory remember, supersede, forget
+
+Write the LeanKG notes that `agent_recall` reads; the same functions as the
+`import` action `memory` commands. `--dir` is the caller's repository (default:
+the current directory). `remember` prints the id, the file and up to 3 similar
+memories; `forget` and `supersede` of a Claude Code memory print the file to
+edit. A missing argument exits 2; a refused or failed write exits 1. See
+[Saving memories](central-agent-memory.md#saving-memories).
 
 ### memory hook
 

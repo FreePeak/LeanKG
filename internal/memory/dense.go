@@ -171,7 +171,7 @@ func (m *Memory) ensureVectors(ctx context.Context, v *denseArm, banks []string)
 		marks = append(marks, "?")
 	}
 	args = append(args, key, denseEmbedPerRun) // SQL order: banks…, model, limit
-	rows, err := m.fts.QueryContext(ctx, `SELECT f.bank, f.entry_id, f.body FROM memory_fts f
+	rows, err := m.fts.QueryContext(ctx, `SELECT f.bank, f.entry_id, json_extract(f.doc, '$.content') FROM memory_fts f
 		WHERE f.kind = 'bank' AND f.bank IN (`+strings.Join(marks, ",")+`)
 		  AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.model = ? AND v.bank = f.bank AND v.entry_id = f.entry_id)
 		LIMIT ?`, args...)

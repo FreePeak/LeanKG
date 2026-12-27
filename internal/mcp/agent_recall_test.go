@@ -273,3 +273,32 @@ func TestSearchWithAgentRecallCommandIsNotRoutedAsRecall(t *testing.T) {
 		t.Fatalf("action=search met the agent_recall refusal: %v", err)
 	}
 }
+
+// A memory write goes to the central memory too: the project argument is the
+// caller's identity and never routes it.
+func TestMemoryWriteUsesProjectAsCallerIdentity(t *testing.T) {
+	srv := agentRecallSetup(t)
+	call := func(args string) (string, error) {
+		req := &mcp.CallToolRequest{}
+		req.Params = &mcp.CallToolParamsRaw{Name: core.ToolImport, Arguments: json.RawMessage(args)}
+		res, err := srv.handleImport(context.Background(), req)
+		if err != nil {
+			return "", err
+		}
+		return res.Content[0].(*mcp.TextContent).Text, nil
+	}
+	out, err := call(`{"action":"memory","command":"remember","project":"` + placeholderRepoDir + `","name":"kumquat-rule","type":"project","content":"kumquat rule"}`)
+	if err != nil {
+		t.Fatalf("remember: %v", err)
+	}
+	if !strings.Contains(out, ccmemory.ProjectBank(claudecode.Slug(placeholderRepoDir))) {
+		t.Errorf("not saved for the named repository: %s", out)
+	}
+	got, err := callAgentQuery(context.Background(), srv, `{"action":"memory","query":"kumquat","project":"`+placeholderRepoDir+`","args":{"command":"agent_recall"}}`)
+	if err != nil || !strings.Contains(got, "kumquat-rule") {
+		t.Fatalf("recall = %s, %v", got, err)
+	}
+	if _, err := call(`{"action":"memory","command":"remember","project":"repo-name","name":"x","type":"user","content":"y"}`); err == nil {
+		t.Error("a relative project identity: want a refusal")
+	}
+}

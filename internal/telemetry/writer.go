@@ -249,6 +249,11 @@ func (r *recorder) prepareCall(c CallEvent) CallEvent {
 		c.TS = time.Now()
 	}
 	if r.Level() == Bodies {
+		// A memory write holds the text in its arguments, so an answer that
+		// names an isolated bank masks them too.
+		if c.ArgsRedacted != "" && reserved.RedactBody(c.BodyRedacted) != c.BodyRedacted {
+			c.ArgsRedacted = reserved.BodyRedaction
+		}
 		c.ArgsRedacted = Cap(Redact(reserved.RedactBody(c.ArgsRedacted)), r.maxBody)
 		c.BodyRedacted = Cap(Redact(reserved.RedactBody(c.BodyRedacted)), r.maxBody)
 	} else {
