@@ -966,3 +966,18 @@ func TestGoRemovedDirectoryBringsACallUnderTheCap(t *testing.T) {
 		t.Fatalf("under the cap: no dispatch edge; outgoing %v", targetsFrom(t, st, caller, "calls"))
 	}
 }
+
+// A removal that leaves a call over the cap changes nothing for its caller, so
+// the caller is not linked again; the one that brings it under the cap is.
+func TestGoRemovalThatStaysOverTheCapRelinksNothing(t *testing.T) {
+	st, dir := overTheCap(t, 2)
+	if n := removeAndIndex(t, st, dir, "impl0"); n != 0 {
+		t.Fatalf("still over the cap: %d directories linked again, want none", n)
+	}
+	if n := removeAndIndex(t, st, dir, "impl1"); n != 1 {
+		t.Fatalf("under the cap: %d directories linked again, want the caller's", n)
+	}
+	if _, ok := edgeTo(t, st, "use/use.go::Talk", "impl2/i.go::T.Speak", "calls"); !ok {
+		t.Fatal("under the cap: no dispatch edge")
+	}
+}

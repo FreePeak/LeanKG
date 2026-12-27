@@ -185,6 +185,8 @@ type crossIndex struct {
 	// qualifiedTargets call, one per method ref implementers visits (test seam).
 	refsScanned int
 
+	sure map[string]map[string]int // staysOverCap: per key, the sure implementers by directory
+
 	ts *tsProject // the run's TypeScript and JavaScript files (tsgraph.go)
 }
 
@@ -192,7 +194,7 @@ type crossIndex struct {
 // directories with a changed file, lost those that a deleted file left. The
 // directories to link again although no file of theirs changed are returned in
 // relink.
-func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidate, changed, lost map[string]bool, rd *gitobj.Reader, mods goModules) (*crossIndex, error) {
+func newCrossIndex(ctx context.Context, st Store, named goElementsNamer, dirCands map[string][]candidate, changed, lost map[string]bool, rd *gitobj.Reader, mods goModules) (*crossIndex, error) {
 	cx := &crossIndex{
 		base:    map[string][]string{},
 		changed: map[string]bool{},
@@ -201,6 +203,7 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		decls:   map[string]goDecls{},
 		all:     map[string]nameHits{},
 		mods:    mods,
+		named:   named,
 	}
 	pending, _, err := st.KVGet(ctx, rootKVNamespace, relinkKVKey)
 	if err != nil {
@@ -349,7 +352,11 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 			if err != nil {
 				return nil, err
 			}
-			if slices.ContainsFunc(splitLines(used), differ.touches) {
+			stale, err := cx.answersMayDiffer(ctx, st, differ, d, splitLines(used))
+			if err != nil {
+				return nil, err
+			}
+			if stale {
 				cx.relink[d], cx.changed[d] = true, true
 				if err := parse(d); err != nil {
 					return nil, err
@@ -385,18 +392,11 @@ func (cx *crossIndex) prefetch(ctx context.Context, st Store, els []indexedElem)
 			refs := slices.Clone(cx.byName[s.Name])
 			capped := false
 			if cx.partial {
-				rows, limited, err := cx.goElementsNamed(ctx, st, s.Name)
+				stored, limited, err := cx.storedRefs(ctx, st, s.Name)
 				if err != nil {
 					return err
 				}
-				for _, r := range rows {
-					d := dirOf(r.FilePath)
-					if r.Name != s.Name || r.Language != "go" || cx.changed[d] || inTestdata(d) {
-						continue
-					}
-					refs = append(refs, symRef{rel: r.FilePath, qn: r.QualifiedName, etype: r.ElementType})
-				}
-				capped = limited
+				refs, capped = append(refs, stored...), limited
 				// The order a first index meets them: directory, then file.
 				slices.SortStableFunc(refs, func(a, b symRef) int {
 					return cmp.Or(strings.Compare(dirOf(a.rel), dirOf(b.rel)), strings.Compare(a.rel, b.rel))
@@ -406,6 +406,24 @@ func (cx *crossIndex) prefetch(ctx context.Context, st Store, els []indexedElem)
 		}
 	}
 	return nil
+}
+
+// storedRefs are the Go elements named name of the directories this run does not
+// re-extract, and whether a row cap may have cut them.
+func (cx *crossIndex) storedRefs(ctx context.Context, st Store, name string) ([]symRef, bool, error) {
+	rows, limited, err := cx.goElementsNamed(ctx, st, name)
+	if err != nil {
+		return nil, false, err
+	}
+	var out []symRef
+	for _, r := range rows {
+		d := dirOf(r.FilePath)
+		if r.Name != name || r.Language != "go" || cx.changed[d] || inTestdata(d) {
+			continue
+		}
+		out = append(out, symRef{rel: r.FilePath, qn: r.QualifiedName, etype: r.ElementType})
+	}
+	return out, limited, nil
 }
 
 // goElementsNamer is a store with an uncapped exact name lookup (SQLite).
@@ -804,7 +822,7 @@ func (cx *crossIndex) implementers(name, file, dir, iface string) []string {
 	var out []string
 	for _, r := range hits.methods {
 		cx.refsScanned++
-		if (!callerTest && isTestFile(r.rel)) || !cx.linkable(file, r.rel) || !cx.hasMethods(cx.unit(r.rel), ownerOf(r.qn), need) {
+		if (!callerTest && isTestFile(r.rel)) || !cx.linkable(file, r.rel) || !cx.typeHas(r, need) {
 			continue
 		}
 		out = append(out, r.qn)
@@ -818,6 +836,11 @@ func (cx *crossIndex) implementers(name, file, dir, iface string) []string {
 		return nil
 	}
 	return out
+}
+
+// typeHas reports whether the type of the method r has every method of need.
+func (cx *crossIndex) typeHas(r symRef, need []string) bool {
+	return cx.hasMethods(cx.unit(r.rel), ownerOf(r.qn), need)
 }
 
 // ownerOf is the owning type of an element's qualified name ("file.go::T.M" -> "T").

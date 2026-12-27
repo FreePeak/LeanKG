@@ -643,11 +643,10 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	if err != nil {
 		return res, err
 	}
-	cx, err := newCrossIndex(ctx, st, dirCands, changedDirs, lost, rd, mods)
+	cx, err := newCrossIndex(ctx, st, named, dirCands, changedDirs, lost, rd, mods)
 	if err != nil {
 		return res, err
 	}
-	cx.named = named
 	// After the changed directories, so a run the budget cuts short still gets
 	// through them.
 	for _, d := range slices.Sorted(maps.Keys(cx.relink)) {
