@@ -153,7 +153,8 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 		}
 		raw := map[string]any{"hits": []any{}}
 		e.stampAccess(ctx, raw, false)
-		return notFound(what, names, e.missIndex(ctx), req.Style), raw, nil
+		text, err := e.Miss(ctx, what, names, nil, req.Style)
+		return text, raw, err
 	}
 	if err != nil {
 		return "", nil, err
@@ -240,15 +241,14 @@ func (e *Engine) SearchElements(ctx context.Context, req QueryRequest) ([]store.
 		return nil, "", err
 	}
 	els, err := e.HitElements(ctx, hitsOf(resp), true)
-	return els, searchNotice(req, resp), err
-}
-
-// searchNotice is the closing lines of a search answer.
-func searchNotice(req QueryRequest, resp map[string]any) string {
-	if len(hitsOf(resp)) == 0 {
-		return notFound(req.Query, Strings(resp["did_you_mean"]), answerIndex(resp), req.Style) + emptyIndexNote(resp, req.Style)
+	if err != nil {
+		return nil, "", err
 	}
-	return searchState(resp, req.Style, "")
+	if len(hitsOf(resp)) == 0 {
+		notice, err := e.Miss(ctx, req.Query, Strings(resp["did_you_mean"]), resp, req.Style)
+		return els, notice, err
+	}
+	return els, searchState(resp, req.Style, ""), nil
 }
 
 // hitLines is one line per element, in the order given:
@@ -281,7 +281,8 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 	}
 	lines := hitLines(els, hits)
 	if len(els) == 0 {
-		return notFound(req.Query, Strings(resp["did_you_mean"]), answerIndex(resp), req.Style) + emptyIndexNote(resp, req.Style), resp, nil
+		text, err := e.Miss(ctx, req.Query, Strings(resp["did_you_mean"]), resp, req.Style)
+		return text, resp, err
 	}
 	var tail string
 	if low, _ := resp["retrieval"].(map[string]any); low["confidence"] == "low" {
@@ -371,7 +372,8 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	}
 	el, found := resp["element"].(store.Element)
 	if !found {
-		return notFound(req.Query, Strings(resp["did_you_mean"]), answerIndex(resp), req.Style) + emptyIndexNote(resp, req.Style), resp, nil
+		text, err := e.Miss(ctx, req.Query, Strings(resp["did_you_mean"]), resp, req.Style)
+		return text, resp, err
 	}
 	env, err := decodeKnownArgs[envelopeArgs](req.Args)
 	if err != nil {
@@ -612,42 +614,41 @@ func answerIndex(resp map[string]any) string {
 	return indexBehind
 }
 
-// notFound is the answer for a name the index does not hold.
-func notFound(what string, suggestions []string, index string, style CompactStyle) string {
+// Miss is the answer for a name the index does not hold: not found, with the
+// state of the index when it may not hold the name yet, and how to index when
+// nothing is indexed. resp is the structured answer, when there is one.
+func (e *Engine) Miss(ctx context.Context, what string, suggestions []string, resp map[string]any, style CompactStyle) (string, error) {
+	index := answerIndex(resp)
+	if index == indexFresh {
+		// Any uncommitted file or commit may hold the name.
+		switch {
+		case store.HeadSync(ctx, e.st) == store.HeadSyncStale:
+			index = indexBehind
+		case len(e.changedFiles(ctx)) > 0:
+			index = indexDirty
+		}
+	}
 	line := "-- not found: " + what
 	if len(suggestions) > 0 {
 		line += "; did you mean " + strings.Join(suggestions, ", ") + "?"
 	}
 	switch index {
 	case indexFresh: // unsaid, as for a whole search answer
-		return OneLine(line) + "\n"
 	case indexBehind:
-		index += ", " + style.reindex()
+		line += "; index " + index + ", " + style.reindex()
+	default:
+		line += "; index " + index
 	}
-	return OneLine(line+"; index "+index) + "\n"
-}
-
-// emptyIndexNote says that there was nothing to search.
-func emptyIndexNote(resp map[string]any, style CompactStyle) string {
-	if r, _ := resp["retrieval"].(map[string]any); r["rung"] != "L0" {
-		return ""
+	var out answerText
+	out.line("%s", line)
+	present, err := e.st.ElementPresence(ctx)
+	if err != nil {
+		return "", err // an unreadable index is no miss
 	}
-	if style.CLI {
-		return "-- nothing is indexed, run: leankg index .\n"
+	if present == 0 {
+		out.line("-- nothing is indexed, %s", style.reindex())
 	}
-	return "-- nothing is indexed, run import action=repo\n"
-}
-
-// missIndex is the index state beside a name that was not found: any
-// uncommitted file may hold it.
-func (e *Engine) missIndex(ctx context.Context) string {
-	switch {
-	case store.HeadSync(ctx, e.st) == store.HeadSyncStale:
-		return indexBehind
-	case len(e.changedFiles(ctx)) > 0:
-		return indexDirty
-	}
-	return indexFresh
+	return out.String(), nil
 }
 
 // searchState is the state line of a search, "" for a whole answer from a

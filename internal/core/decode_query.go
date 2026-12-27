@@ -164,6 +164,15 @@ func invalidParam(key, want string) error {
 // badValue is a parameter the engine cannot use, with the fix that fits it.
 func badValue(cause, fix string) error { return errs.NewError(errs.InvalidParam, cause, fix) }
 
+// needSymbol refuses a graph question about nothing: it would be answered "not
+// found".
+func needSymbol(verb, symbol string) error {
+	if strings.TrimSpace(symbol) != "" {
+		return nil
+	}
+	return missing("query "+verb+" requires a symbol in query", "send query: the symbol or file to ask about")
+}
+
 // missing is a request without a value the action needs.
 func missing(cause, fix string) error { return errs.NewError(errs.MissingParam, cause, fix) }
 

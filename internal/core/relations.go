@@ -187,6 +187,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	if err != nil {
 		return out, err
 	}
+	if err := needSymbol(verb, symbol); err != nil {
+		return out, err
+	}
 	if verb == "callees" && depth > 1 {
 		return out, errCalleeDepth
 	}

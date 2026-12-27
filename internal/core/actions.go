@@ -400,6 +400,11 @@ func withGuidance(resp map[string]any, notes []string) {
 // graphFanQuery is graphQuery for a verb that walks every resolved seed.
 func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 	return queryAction(func(e *Engine, ctx context.Context, req QueryRequest, a graphArgs) (map[string]any, error) {
+		if IsRelationVerb(req.Action) || req.Action == "context" {
+			if err := needSymbol(req.Action, req.Query); err != nil {
+				return nil, err
+			}
+		}
 		if err := checkRelType(a.RelType); err != nil {
 			return nil, err
 		}
