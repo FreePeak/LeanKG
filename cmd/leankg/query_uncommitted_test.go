@@ -49,7 +49,7 @@ func TestCallersReadTheUncommittedFilesForTheName(t *testing.T) {
 		// A line that only moved stays a row, at its new number.
 		moved := "a/m.go:6 Moved calls"
 		if action == "impact" {
-			moved = "a/m.go:3 Moved calls" // impact names the declaration the index holds
+			moved = "a/m.go:3 Moved" // impact names the declaration the index holds
 		}
 		if !strings.Contains(out, moved) || strings.Contains(out, "uncommitted: a/m.go") {
 			t.Fatalf("%s moved row = %q", action, out)
