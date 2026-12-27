@@ -115,8 +115,8 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
-// A store that cannot be read closes the usage API only when it is known to
-// have accounts on.
+// A store that cannot be read closes the usage API, also for a server that never
+// read it with accounts on, and the answer does not claim that accounts are on.
 func TestUsageLedgerGateWithAnUnreadableStore(t *testing.T) {
 	usage := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
 	const path = "/api/dashboard/v1/overview"
@@ -129,8 +129,8 @@ func TestUsageLedgerGateWithAnUnreadableStore(t *testing.T) {
 			}
 			ledgerNaming(t, dir)
 			breakIt(t, dir)
-			if code, body := get(t, guardHomeLedger(nil, usage), "", path); code != http.StatusOK {
-				t.Errorf("no accounts anywhere: %d %s", code, body)
+			if code, body := get(t, guardHomeLedger(nil, usage), "", path); code != http.StatusForbidden || !strings.Contains(body, "cannot be read") {
+				t.Errorf("accounts not known: %d %s, want 403 and the reason", code, body)
 			}
 		})
 		t.Run(name+" that had accounts", func(t *testing.T) {
@@ -143,8 +143,10 @@ func TestUsageLedgerGateWithAnUnreadableStore(t *testing.T) {
 				t.Fatalf("accounts on: %d", code)
 			}
 			breakIt(t, dir)
-			if code, _ := get(t, h, "", path); code != http.StatusForbidden {
-				t.Errorf("after the store broke: %d, want 403", code)
+			for name, h := range map[string]http.Handler{"running server": h, "after a restart": guardHomeLedger(nil, usage)} {
+				if code, _ := get(t, h, "", path); code != http.StatusForbidden {
+					t.Errorf("%s, after the store broke: %d, want 403", name, code)
+				}
 			}
 		})
 	}

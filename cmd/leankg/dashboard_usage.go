@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/core"
@@ -94,16 +93,19 @@ func openCodeReadOnly(ctx context.Context, dir string) (readCode, error) {
 // the usage API. A caller of a listener with accounts on has already passed
 // the server admin check.
 //
-// A store that cannot be read is logged once and passed over, unless this
-// process has read it with accounts on. That is safe because accounts keep out
-// callers over the network, and none of them can damage a store: whoever can is
-// the home's own user, who can read the ledger file directly. With accounts off
-// the usage API still answers only on loopback, or to the --token holder.
+// A store that cannot be read closes it too: whether that store has accounts is
+// not known, and loopback is open to every user of the machine.
 func guardHomeLedger(st auth.Store, next http.Handler) http.Handler {
-	gate := &homeGate{accounts: map[string]bool{}, told: map[string]bool{}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !servingGate(r.Context(), st)() {
-			if path := gate.gatedStore(r.Context()); path != "" {
+			path, err := gatedStore(r.Context())
+			if err != nil {
+				log.Printf("dashboard: usage data refused: cannot read %s, so its accounts are not known: %v", path, err)
+				httpx.WriteMessage(w, http.StatusForbidden, "a LeanKG store of this home cannot be read, so it is not known "+
+					"whether it has accounts: the dashboard's log names the file; repair it or move it away")
+				return
+			}
+			if path != "" {
 				log.Printf("dashboard: usage data refused: accounts are on in %s", path)
 				httpx.WriteMessage(w, http.StatusForbidden, "accounts are on in another LeanKG store of this home: "+
 					"start the dashboard from the project that has them and send a server admin token")
@@ -114,23 +116,17 @@ func guardHomeLedger(st auth.Store, next http.Handler) http.Handler {
 	})
 }
 
-// homeGate is what a listener has seen of the other stores of its home.
-type homeGate struct {
-	mu       sync.Mutex
-	accounts map[string]bool // store files last read with accounts on
-	told     map[string]bool // unreadable ones already logged
-}
-
 // gatedStore names a store of this home that has accounts on, or "". The stores
 // are the shared one and those of the projects the usage ledger holds rows
-// about, in either layout.
-func (g *homeGate) gatedStore(ctx context.Context) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+// about, in either layout. Accounts found on win over a store that cannot be
+// read, which is named with the error.
+func gatedStore(ctx context.Context) (string, error) {
 	dirs, err := telemetry.Projects(ctx, telemetry.Home())
 	if err != nil {
-		g.unreadable(telemetry.DBPath(telemetry.Home()), err)
+		return telemetry.DBPath(telemetry.Home()), err
 	}
+	var unread string
+	var unreadErr error
 	seen := map[string]bool{}
 	gated := func(dir, path string) bool {
 		if seen[path] {
@@ -138,33 +134,24 @@ func (g *homeGate) gatedStore(ctx context.Context) string {
 		}
 		seen[path] = true
 		on, err := storeAccounts(ctx, dir, path)
-		if err != nil {
-			g.unreadable(path, err)
-			return g.accounts[path]
+		if err != nil && unreadErr == nil {
+			unread, unreadErr = path, err
 		}
-		g.accounts[path] = on
 		return on
 	}
 	// The shared store is read as the current directory's: tokens are not
 	// kept per project.
 	if path := store.DefaultDBPath(); gated(".", path) {
-		return path
+		return path, nil
 	}
 	for _, dir := range dirs {
 		for _, path := range []string{store.SQLitePath(dir), filepath.Join(dir, ".leankg", "leankg.db")} {
 			if gated(dir, path) {
-				return path
+				return path, nil
 			}
 		}
 	}
-	return ""
-}
-
-func (g *homeGate) unreadable(path string, err error) {
-	if !g.told[path] {
-		g.told[path] = true
-		log.Printf("dashboard: cannot read %s, so its accounts are not known: %v", path, err)
-	}
+	return unread, unreadErr
 }
 
 // storeAccounts reports whether the store file at path has accounts on. No
