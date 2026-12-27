@@ -203,7 +203,9 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 		}
 		for _, file := range holds {
 			for _, u := range uses[file] {
-				if u.Under != "" && (wanted[u.Target] || u.Open && names[u.Name]) {
+				// Only a value that resolves to a target gives it a new name: from
+				// a mere "x.name" the names of half a project would follow.
+				if u.Under != "" && wanted[u.Target] {
 					add(u.Under)
 				}
 			}

@@ -301,10 +301,35 @@ func TestScriptFunctionStoredUnderAProperty(t *testing.T) {
 			"card.tsx": "import { memo } from 'react'\nexport function Card() { return null }\nfunction CardBody() { return null }\nCard.Body = memo(CardBody)\n",
 			"app.tsx":  "import { Card } from './card'\nexport function App() {\n  return <Card.Body />\n}\n",
 		}},
-		{"stored twice over", "a.ts::getUser", []string{"c.ts:3"}, map[string]string{
+		{"stored twice over", "a.ts::getUser", []string{"c.ts:2"}, map[string]string{
 			"a.ts": "export function getUser() {}\n",
 			"b.ts": "import { getUser } from './a'\nexport const api = { user: getUser }\n",
 			"c.ts": "import { api } from './b'\nconst o = { current: api.user }\nexport function f(x: any) { x.on(o.current) }\n",
+		}},
+	})
+}
+
+// "import('./x').then((m) => …)" binds m to the module, and lazy and dynamic
+// load what that arrow picks.
+func TestScriptThenOfADynamicImport(t *testing.T) {
+	chart := "export function Chart() { return null }\nexport default function Other() { return null }\nexport function run() {}\n"
+	pkg := `{"dependencies": {"next": "1", "react": "1"}}`
+	app := func(load string) map[string]string {
+		return map[string]string{"chart.tsx": chart, "package.json": pkg,
+			"app.tsx": "import dynamic from 'next/dynamic'\nconst C = " + load + "\nexport function App() {\n  return <C />\n}\n"}
+	}
+	picked := app("dynamic(() => import('./chart').then((m) => m.Chart))")
+	wrapped := app("lazy(() => import('./chart').then(m => ({ default: m.Chart })))")
+	checkUses(t, []syntaxCase{
+		{"picked", "chart.tsx::Chart", []string{"app.tsx:2", "app.tsx:4"}, picked},
+		{"picked, not the default", "chart.tsx::Other", nil, picked},
+		{"wrapped as default", "chart.tsx::Chart", []string{"app.tsx:2", "app.tsx:4"}, wrapped},
+		{"wrapped, not the default", "chart.tsx::Other", nil, wrapped},
+		{"a member of m", "chart.tsx::run", []string{"a.ts:2"}, map[string]string{
+			"chart.tsx": chart, "a.ts": "export function f() {\n  return import('./chart').then((m) => m.run())\n}\n",
+		}},
+		{"a destructured m", "chart.tsx::run", []string{"a.ts:2"}, map[string]string{
+			"chart.tsx": chart, "a.ts": "export function f() {\n  return import('./chart').then(({ run }) => run())\n}\n",
 		}},
 	})
 }

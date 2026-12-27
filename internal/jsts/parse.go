@@ -31,6 +31,9 @@ type parser struct {
 	// nsEnd is where the namespaces opened so far end: what is exported before
 	// it is a namespace's member and no export of the file.
 	nsEnd int
+	// loaded holds, by the first token of an arrow's parameters, the module that
+	// "import().then" hands to it.
+	loaded map[int]*Binding
 	// under holds, by the token of a use, the property name it is stored under.
 	under map[int]string
 	// declared holds the contextual words that this file binds.
@@ -69,7 +72,7 @@ func Parse(src []byte, jsx bool) (f *File) {
 	p.match, p.skip = make([]int, n), make([]bool, n)
 	p.brackets()
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
-	p.under = map[int]string{}
+	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
@@ -410,6 +413,8 @@ func (p *parser) declare(i int) {
 	case "import":
 		if !p.is(i+1, "(") && !p.is(i+1, ".") {
 			p.importDecl(i)
+		} else if from, _ := p.then(i); from >= 0 {
+			p.loaded[from] = &Binding{Kind: Imported, Spec: p.t[i+2].text, Name: "*"}
 		}
 	case "export":
 		if i >= p.nsEnd {
@@ -457,7 +462,11 @@ func (p *parser) declare(i int) {
 	default:
 		if p.is(i+1, "=>") { // x => …
 			p.skip[i] = true
-			p.add(p.body(i, i+2), t.text, Binding{Kind: Local})
+			b := Binding{Kind: Local}
+			if from := p.loaded[i]; from != nil {
+				b = *from
+			}
+			p.add(p.body(i, i+2), t.text, b)
 		}
 	}
 }
@@ -534,7 +543,7 @@ func (p *parser) params(open, close int, s span, class string) {
 		var names []string
 		switch {
 		case p.is(i, "{"), p.is(i, "["):
-			p.pattern(i, s, nil)
+			p.pattern(i, s, p.loaded[open])
 			i = p.end(i) + 1
 		case p.ident(i):
 			p.skip[i] = true
@@ -550,7 +559,10 @@ func (p *parser) params(open, close int, s span, class string) {
 			i = p.skipType(i + 1)
 		}
 		for _, n := range names {
-			if n != "this" {
+			switch from := p.loaded[open]; {
+			case from != nil:
+				p.add(s, n, *from)
+			case n != "this":
 				p.add(s, n, Binding{Kind: Local, Type: typ})
 			}
 			if property && class != "" {
@@ -856,6 +868,52 @@ func (p *parser) fnValue(i, end int) bool {
 	return p.fnValue(j+1, p.end(j)-1)
 }
 
+// then reads ".then(m => …)" after the "import(x)" at i: the first token of the
+// arrow's parameters and the first of its body, or -1.
+func (p *parser) then(i int) (from, body int) {
+	if !p.is(i+1, "(") || i+2 >= len(p.t) || p.t[i+2].kind != tString || !p.is(i+3, ")") ||
+		!p.is(i+4, ".") || !p.is(i+5, "then") || !p.is(i+6, "(") {
+		return -1, -1
+	}
+	j := i + 7
+	if p.is(j, "async") {
+		j++
+	}
+	switch {
+	case p.ident(j) && p.is(j+1, "=>"):
+		return j, j + 2
+	case p.is(j, "(") && p.is(p.end(j)+1, "=>"):
+		return j, p.end(j) + 2
+	}
+	return -1, -1
+}
+
+// picked is the export that "lazy(() => import(x))", with or without a ".then",
+// loads, "" when the arrow of the ".then" does not say.
+func (p *parser) picked(i int) string {
+	if !p.is(i+4, ".") || !p.is(i+5, "then") {
+		return "default"
+	}
+	from, body := p.then(i)
+	if from >= 0 && p.is(from, "(") {
+		from++
+	}
+	if from < 0 || !p.ident(from) {
+		return ""
+	}
+	m := p.t[from].text
+	if p.is(body, "(") && p.is(body+1, "{") && p.is(body+2, "default") && p.is(body+3, ":") {
+		body += 4
+	}
+	switch {
+	case p.is(body, m) && p.is(body+1, ".") && p.ident(body+2) && (p.is(body+3, ")") || p.is(body+3, "}")):
+		return p.t[body+2].text
+	case p.is(body, m) && p.is(body+1, ")"):
+		return "default"
+	}
+	return ""
+}
+
 // source is the module an expression from i yields: require("x"), import("x")
 // or lazy(() => import("x")).
 func (p *parser) source(i, end int) (spec, name string, ok bool) {
@@ -879,7 +937,10 @@ func (p *parser) source(i, end int) (spec, name string, ok bool) {
 			}
 			return "", "", false
 		}
-		return p.t[i+2].text, name, true
+		if name == "default" {
+			name = p.picked(i)
+		}
+		return p.t[i+2].text, name, name != ""
 	}
 	return "", "", false
 }
