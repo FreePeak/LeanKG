@@ -50,6 +50,7 @@ type wantedName struct {
 	method  bool            // some target is a method: x.Name may reach it
 	renamed bool            // a function's package is not named like its directory, so pkg.Name reads as x.Name
 	dirs    map[string]bool // directories of the targets that are functions
+	files   []string        // the files of the targets
 }
 
 // renamedPackage reports whether the package of file is imported under a name
@@ -94,6 +95,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 			w = &wantedName{dirs: map[string]bool{}}
 			wanted[el.Name] = w
 		}
+		w.files = append(w.files, el.FilePath)
 		if el.ElementType == "method" {
 			w.method = true
 		} else {
@@ -130,9 +132,20 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	if err != nil {
 		return out, err
 	}
+	// The scan holds the store's connection, so the build rules are read first.
+	programs := index.ProgramsOf(ctx, e.st)
+	var targetFiles, sources []string
+	for _, w := range wanted {
+		targetFiles = append(targetFiles, w.files...)
+	}
+	for _, f := range records {
+		sources = append(sources, f.Path)
+	}
+	programs.Seal(sources, targetFiles)
 	out, err = e.scanUses(ctx, files, names, stored, func(file string, u index.GoUse) bool {
 		w := wanted[u.Name]
-		if w == nil || attributed[useKey{file, u.Line, u.Name}] {
+		if w == nil || attributed[useKey{file, u.Line, u.Name}] ||
+			!slices.ContainsFunc(w.files, func(to string) bool { return programs.Links(file, to) }) {
 			return false
 		}
 		switch {

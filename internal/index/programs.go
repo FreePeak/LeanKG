@@ -213,22 +213,62 @@ func linkable(from, to string, fd, td goDecls) bool {
 	return coexist(from, fd.builds[from], to, td.builds[to])
 }
 
-// Linker is linkable over the directory records of an index, for queries.
-func Linker(ctx context.Context, st Store) func(from, to string) bool {
-	read := map[string]goDecls{}
-	decls := func(dir string) goDecls {
-		d, ok := read[dir]
-		if !ok {
-			v, _, err := st.KVGet(ctx, declKVNamespace, dir)
-			if err != nil {
-				v = "" // nothing is known: nothing is ruled out
-			}
-			d = parseDeclLines(v)
-			read[dir] = d
+// Programs answers, from the directory records of an index, what the build of
+// its Go files allows.
+type Programs struct {
+	read   map[string]goDecls
+	load   func(dir string) goDecls
+	sealed bool // no more reads: an unread directory is taken to rule nothing out
+}
+
+// ProgramsOf reads the records of st as they are asked for.
+func ProgramsOf(ctx context.Context, st Store) *Programs {
+	return &Programs{read: map[string]goDecls{}, load: func(dir string) goDecls {
+		v, _, err := st.KVGet(ctx, declKVNamespace, dir)
+		if err != nil {
+			v = "" // nothing is known: nothing is ruled out
 		}
-		return d
+		return parseDeclLines(v)
+	}}
+}
+
+func (p *Programs) decls(dir string) goDecls {
+	d, ok := p.read[dir]
+	if !ok && !p.sealed {
+		d = p.load(dir)
+		p.read[dir] = d
 	}
-	return func(from, to string) bool { return linkable(from, to, decls(dirOf(from)), decls(dirOf(to))) }
+	return d
+}
+
+// Seal reads what Links needs to judge calls from the files of sources into
+// targets, and reads nothing after it: a caller that holds the store's only
+// connection while it asks must seal first. The sources' records matter only
+// when a target is not in every build.
+func (p *Programs) Seal(sources, targets []string) {
+	restricted := false
+	for _, to := range targets {
+		d := p.decls(dirOf(to))
+		restricted = restricted || d.builds[to] != "" || nameTags(to) != nil
+	}
+	if restricted {
+		for _, from := range sources {
+			p.decls(dirOf(from))
+		}
+	}
+	p.sealed = true
+}
+
+// Links reports whether a name of file from can mean a declaration of file to.
+func (p *Programs) Links(from, to string) bool {
+	return linkable(from, to, p.decls(dirOf(from)), p.decls(dirOf(to)))
+}
+
+// Variant reports whether a and b are files of one package that no build takes
+// together, so that a declaration of one stands in for the other's.
+func (p *Programs) Variant(a, b string) bool {
+	d := p.decls(dirOf(a))
+	return a != b && dirOf(a) == dirOf(b) && !d.solo[a] && !d.solo[b] && !coexist(a, d.builds[a], b, d.builds[b])
 }
 
 // markPrograms gives each program of its own among a directory's n files a

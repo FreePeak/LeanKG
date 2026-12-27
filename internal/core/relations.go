@@ -276,7 +276,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	out.PossibleTests, out.PossibleAtLeast = missed.InTests, missed.AtLeast
 	out.Note = missed.Note
 	if verb != "callees" && file == "" {
-		if out.Note, err = e.outsideNote(ctx, reads, out.Seed); err != nil {
+		if out.Note, err = e.seedNote(ctx, reads, out.Seed); err != nil {
 			return out, err
 		}
 	}
