@@ -54,8 +54,58 @@ type ClientLookups struct {
 	Lookups int    `json:"lookups"`
 }
 
-// Benchmark is the controlled A/B evidence, present only when valid.
+// Metric is one measured figure. Value is null when not measured; a real zero
+// is 0. Previous is null unless the whole previous window was recorded.
+type Metric struct {
+	Group    string   `json:"group"`
+	Key      string   `json:"key"`
+	Label    string   `json:"label"`
+	Value    *float64 `json:"value"`
+	Unit     string   `json:"unit"` // count | percent | ms | tokens | usd | bytes | days
+	Previous *float64 `json:"previous"`
+	Basis    string   `json:"basis"` // measured | estimate
+	N        int      `json:"n"`
+	Method   string   `json:"method"`
+	Link     string   `json:"link"`
+}
+
+// Share is one bar of a breakdown.
+type Share struct {
+	Key   string  `json:"key"`
+	Label string  `json:"label"`
+	Count int     `json:"count"`
+	Share float64 `json:"share"`
+}
+
+// ActionStat is one row of the actions table.
+type ActionStat struct {
+	Action      string  `json:"action"`
+	Lookups     int     `json:"lookups"`
+	Full        int     `json:"full"`
+	Partial     int     `json:"partial"`
+	None        int     `json:"none"`
+	Unknown     int     `json:"unknown"`
+	P50MS       float64 `json:"p50_ms"`
+	P95MS       float64 `json:"p95_ms"`
+	OutTokens   int64   `json:"out_tokens"`
+	TokensSaved int64   `json:"tokens_saved"`
+}
+
+// DayMetrics is one day of speed and tokens.
+type DayMetrics struct {
+	Date        string   `json:"date"`
+	P50MS       *float64 `json:"p50_ms"`
+	P95MS       *float64 `json:"p95_ms"`
+	OutTokens   int64    `json:"out_tokens"`
+	TokensSaved int64    `json:"tokens_saved"`
+	Sessions    int      `json:"sessions"`
+}
+
+// Benchmark is the imported controlled A/B evidence; Passed says whether the
+// controlled panel is valid.
 type Benchmark struct {
+	Date    time.Time    `json:"date"`
+	Passed  bool         `json:"passed"`
 	Runs    int          `json:"runs"`
 	Note    string       `json:"note"`
 	Metrics []ArmCompare `json:"metrics"`
@@ -68,6 +118,11 @@ type Usage struct {
 	Clients   []ClientLookups `json:"clients"`
 	Causes    []Count         `json:"causes"`
 	Benchmark *Benchmark      `json:"benchmark"`
+
+	Metrics      []Metric           `json:"metrics"`
+	Breakdowns   map[string][]Share `json:"breakdowns"`
+	Actions      []ActionStat       `json:"actions"`
+	DailyMetrics []DayMetrics       `json:"daily_metrics"`
 }
 
 // SessionCard is one row of GET /sessions.

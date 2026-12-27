@@ -126,6 +126,13 @@ func readAnswer(c telemetry.CallEvent) answer {
 
 func (a answer) empty() bool { return a.unresolved || (a.known && a.count == 0) }
 
+// seenCall is c with every file its answer named, so that a used call site
+// counts like a used hit.
+func seenCall(c telemetry.CallEvent, a answer) telemetry.CallEvent {
+	c.HitFiles = strings.Join(a.files, "\n")
+	return c
+}
+
 // nextStep reads what the agent did after c, from its transcript window (nil
 // when the client has no grant or the call is not linked) and, failing that,
 // from the next look-up of the same session.
@@ -144,9 +151,7 @@ func nextStep(c telemetry.CallEvent, a answer, w *sessionlink.Window, later []te
 				return report.NextStep{Kind: report.NextSearchedAgain, Detail: tc.Norm + " " + query}
 			}
 		}
-		seen := c
-		seen.HitFiles = strings.Join(a.files, "\n")
-		sig := SignalsFor(seen, *w)
+		sig := SignalsFor(seenCall(c, a), *w)
 		switch {
 		case sig.Requery:
 			return report.NextStep{Kind: report.NextSearchedAgain, Detail: "asked LeanKG again"}

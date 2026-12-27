@@ -17,6 +17,8 @@ import (
 // View is the window and the grants every usage route shares.
 type View struct {
 	Since    time.Time // inclusive start of the window
+	Until    time.Time // zero = now
+	Level    telemetry.Level
 	Client   string
 	Project  string
 	Now      time.Time
@@ -32,9 +34,10 @@ func WindowStart(days int, now time.Time) time.Time {
 func (v View) granted(client string) bool { return v.Granted != nil && v.Granted(client) }
 
 type judged struct {
-	call   telemetry.CallEvent
-	lookup report.Lookup
-	cause  string
+	call    telemetry.CallEvent
+	lookup  report.Lookup
+	cause   string
+	signals *report.Signals // nil without a transcript window
 }
 
 type judgedSession struct {
@@ -46,7 +49,7 @@ type judgedSession struct {
 // sessions judges every look-up of the window, grouped by session, newest
 // session first. id narrows to one session.
 func (v View) sessions(ctx context.Context, st telemetry.Store, id string) ([]judgedSession, error) {
-	f := telemetry.CallFilter{Since: v.Since, Client: v.Client, Project: v.Project, SessionID: id}
+	f := telemetry.CallFilter{Since: v.Since, Until: v.Until, Client: v.Client, Project: v.Project, SessionID: id}
 	calls, err := toolCalls(ctx, st, f)
 	if err != nil {
 		return nil, err
@@ -116,7 +119,12 @@ func (v View) judge(c telemetry.CallEvent, w *sessionlink.Window, later []teleme
 	if why != "" {
 		res.Count, res.Summary = 0, causeText[why].Title
 	}
-	return judged{call: c, cause: why, lookup: report.Lookup{
+	var signals *report.Signals
+	if w != nil {
+		sig := SignalsFor(seenCall(c, a), *w)
+		signals = &sig
+	}
+	return judged{call: c, cause: why, signals: signals, lookup: report.Lookup{
 		ID: c.ID, At: c.TS, Question: Question(action, query), Action: action, Query: query,
 		Verdict: verdictName, VerdictBasis: basis, Result: res, NextStep: next,
 		LatencyMS: c.LatencyMS, Tokens: c.OutTokensPost, Freshness: c.Freshness,
@@ -313,12 +321,8 @@ func Totals(ctx context.Context, st telemetry.Store, v View) (report.Usage, erro
 		out.Clients = append(out.Clients, report.ClientLookups{Client: c.Key, Lookups: int(c.Count)})
 	}
 	out.Causes = append(out.Causes, countBy(causes)...)
-	ev, err := Evidence(ctx, st, Options{Since: v.Since, Client: v.Client, Project: v.Project, Now: func() time.Time { return v.Now }}, nil)
-	if err != nil {
+	if err := v.measureAll(ctx, st, all, &out); err != nil {
 		return report.Usage{}, err
-	}
-	if ev.ControlledValid {
-		out.Benchmark = &report.Benchmark{Runs: ev.ControlledRuns, Note: ev.ControlledNote, Metrics: ev.Controlled}
 	}
 	return out, nil
 }

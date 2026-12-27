@@ -178,7 +178,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) (reqCtx, metrics.V
 		}
 		path = all[i].path
 	}
-	v := metrics.View{Since: since, Client: q.Get("client"), Project: path, Now: now,
+	v := metrics.View{Level: telemetry.EffectiveLevel(cfg, os.Getenv("LEANKG_TELEMETRY")), Since: since, Client: q.Get("client"), Project: path, Now: now,
 		Granted:  func(client string) bool { return telemetry.SessionsGranted(cfg, client) },
 		Compared: s.comparedSnapshot(),
 	}
@@ -225,6 +225,9 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := metrics.Totals(r.Context(), rc.st, v)
+	if err == nil {
+		err = s.stateMetrics(r.Context(), rc, v.Level, &out)
+	}
 	s.respond(w, out, err)
 }
 

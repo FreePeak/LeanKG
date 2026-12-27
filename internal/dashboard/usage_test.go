@@ -227,3 +227,73 @@ func TestSessionInsight(t *testing.T) {
 		}
 	}
 }
+
+func metricsByKey(v any) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	for _, m := range v.(map[string]any)["metrics"].([]any) {
+		e := m.(map[string]any)
+		out[e["key"].(string)] = e
+	}
+	return out
+}
+
+func TestOverviewMetrics(t *testing.T) {
+	const api, win = "/api/dashboard/v1/", "?days=7"
+	srv := seedUsage(t, true)
+	over := getJSON(t, srv, api+"overview"+win)
+	sameShape(t, "overview", contract(t, "overview"), over)
+	got := metricsByKey(over)
+	for k := range metricsByKey(contract(t, "overview")) {
+		if got[k] == nil {
+			t.Errorf("metric %s is missing", k)
+		}
+	}
+	verdicts, again := map[string]int{}, 0
+	cards := getJSON(t, srv, api+"sessions"+win).([]any)
+	for _, c := range cards {
+		again += num(c, "searched_again")
+		for _, v := range c.(map[string]any)["lookups"].([]any) {
+			verdicts[v.(string)]++
+		}
+	}
+	for k, want := range map[string]int{
+		"lookups": 5, "sessions": len(cards), "full": verdicts["full"], "partial": verdicts["partial"], "none": verdicts["none"],
+		"unknown": verdicts["unknown"], "searched_again": again,
+		"recalls": 0, "dropped_events": num(getJSON(t, srv, api+"consent"), "dropped_events"),
+	} {
+		if v := got[k]["value"]; v == nil || int(v.(float64)) != want {
+			t.Errorf("%s = %v, want %d", k, v, want)
+		}
+	}
+	if got["none"]["value"].(float64) != float64(num(getJSON(t, srv, api+"failures"+win), "total")) {
+		t.Error("none disagrees with failures")
+	}
+	if got["recall_hit_rate"]["value"] != nil || got["lookups"]["previous"] != nil || got["baseline_tokens"]["value"] != nil {
+		t.Errorf("unmeasured values must be null: %v %v %v", got["recall_hit_rate"], got["lookups"], got["baseline_tokens"])
+	}
+
+	st, err := telemetry.OpenStore(context.Background(), srv.opts.Home, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := telemetry.CallEvent{ID: "old", TS: time.Now().AddDate(0, 0, -20), Tool: "query", Method: telemetry.MethodToolsCall, SessionID: "x:old", Outcome: "ok"}
+	if err := st.InsertCalls(context.Background(), []telemetry.CallEvent{old}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	if p := metricsByKey(getJSON(t, srv, api+"overview"+win))["lookups"]["previous"]; p == nil || p.(float64) != 0 {
+		t.Errorf("a fully recorded empty window is 0, got %v", p)
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	empty, err := New(Options{Home: t.TempDir(), UserHome: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := metricsByKey(getJSON(t, empty, api+"overview"))
+	for _, k := range []string{"lookups", "p95_ms", "out_tokens", "recalls"} {
+		if none[k]["value"] != nil {
+			t.Errorf("%s = %v with recording off, want null", k, none[k]["value"])
+		}
+	}
+}
