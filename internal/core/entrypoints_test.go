@@ -56,7 +56,7 @@ export const PREFIX = 'admin'
 -- users.controller.ts --
 import { Controller, Get, Post, Version } from '@nestjs/common'
 import { PREFIX } from './names'
-@Controller({ path: '/users', version: '2' })
+@Controller({ path: BACKTICK/usersBACKTICK, version: '2' })
 export class Users {
   @Get(':id')
   one() {}
@@ -185,6 +185,8 @@ import * as vscode from 'vscode'
 import { list } from './handlers'
 const program = new Command()
 program.command('show <id>').description('x').action(list)
+const group = program.command('contact')
+group.command(BACKTICKadd <name>BACKTICK).action(list)
 export function activate() { vscode.commands.registerCommand('ext.run', list) }
 -- args.js --
 const yargs = require('yargs')
@@ -210,10 +212,12 @@ t.get('/test-only', () => {})
 		"queue mails work.ts:3 handlers.ts::list",
 		"queue {topic} work.ts:4 inline in make (unresolved)",
 		"command show cli.ts:5 handlers.ts::list",
-		"command ext.run cli.ts:6 handlers.ts::list",
+		"command contact cli.ts:6 unresolved: no action in the chain",
+		"command contact add cli.ts:7 handlers.ts::list",
+		"command ext.run cli.ts:8 handlers.ts::list",
 		"command serve args.js:2 inline",
 	})
-	if want := "-- complete for known forms, unresolved=2, 1 in tests left out; index fresh"; state != want {
+	if want := "-- complete for known forms, unresolved=3, 1 in tests left out; index fresh"; state != want {
 		t.Errorf("state %q, want %q", state, want)
 	}
 }

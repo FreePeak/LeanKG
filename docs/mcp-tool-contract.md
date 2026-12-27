@@ -30,6 +30,7 @@ _None. The Go registry's tool count shrank from 76 Rust tools to 3, which is a r
 - Over MCP, search, callers, callees, impact and context answer one line per result; `format: "json"` gives the full structure. REST, RPC and web answer JSON unless asked for `format: "compact"`, which is `{"text": ...}`.
 - An `impact` row that starts with `:line` is in the file of the row before it; no relation means `calls`, no `dN` means depth 1. Other rows are whole.
 - State line: `complete`, `cut`, `possible=N` or `not verified`; `index fresh`, `behind` or `dirty`. A search says nothing when it is whole and fresh.
+- `entrypoints` answers one line per registered handler, compact over MCP ([entry points](cli-reference.md#entry-points)); its state line says `complete for known forms` at most.
 - A search of several words leaves weak matches out and says `N weaker hits left out`; no option returns them (a one-word search keeps every match).
 - A callers line is a call site. A callees line is where the callee is declared, and `@60,72` are the lines of the asked symbol that call it (JSON `sites`). A symbol that calls itself is no caller of itself: `also calls itself at line N`, in JSON `self_calls`.
 - An unknown name is an answer, not an error: `not found`, up to 3 suggestions (JSON `did_you_mean`).

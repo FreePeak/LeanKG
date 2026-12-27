@@ -49,6 +49,10 @@ var (
 	lifecycleHooks = map[string]bool{"onModuleInit": true, "onModuleDestroy": true, "onApplicationBootstrap": true, "onApplicationShutdown": true, "beforeApplicationShutdown": true, "afterInit": true, "handleConnection": true, "handleDisconnect": true}
 )
 
+// nestPackages hold the decorators that register; the ones that only describe,
+// such as @nestjs/swagger, are not read.
+var nestPackages = []string{"@nestjs/common", "@nestjs/core", "@nestjs/schedule", "@nestjs/microservices", "@nestjs/event-emitter", "@nestjs/websockets", "@nestjs/bull", "@nestjs/bullmq"}
+
 var routeVerbs = []string{"get", "post", "put", "patch", "delete", "del", "options", "head", "all"}
 
 // The objects a chain can be proven to be.
@@ -123,7 +127,7 @@ func entryWant(unread *[]string) jsts.Want {
 		if n := notRead(spec); n != "" && !slices.Contains(*unread, n) {
 			*unread = append(*unread, n)
 		}
-		if strings.HasPrefix(spec, "@nestjs/") {
+		if slices.ContainsFunc(nestPackages, func(p string) bool { return spec == p || strings.HasPrefix(spec, p+"/") }) {
 			return []string{"@"}
 		}
 		return moduleMembers[moduleObject(spec)]
@@ -291,10 +295,12 @@ func (e *entryReader) origin(m *tsModule, c *jsts.Chain, upto, depth int) proven
 	}
 	for i := out.rest; i < upto && i < len(c.Segs); i++ {
 		s := c.Segs[i]
-		if out.obj == objHono && s.Name == "basePath" || out.obj == objExpress && s.Name == "route" {
-			if len(s.Args) == 1 {
-				out.prefix = append(slices.Clip(out.prefix), e.part(m, s.Args[0]))
-			}
+		switch {
+		case (out.obj == objHono && s.Name == "basePath" || out.obj == objExpress && s.Name == "route") && len(s.Args) == 1:
+			out.prefix = append(slices.Clip(out.prefix), e.part(m, s.Args[0]))
+		case out.obj == objCommand && s.Name == "command" && len(s.Args) > 0:
+			// A command made from a command is its subcommand.
+			out.prefix = append(slices.Clip(out.prefix), firstWord(e.part(m, s.Args[0])))
 		}
 	}
 	return out
@@ -702,7 +708,7 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			}
 		case o.obj == objCommand && seg.Name == "command" && len(args) > 0:
 			f.Kind, f.Open = EntryCommand, "no action in the chain"
-			f.Parts = []entryPart{e.word(at(0))}
+			f.Parts = append(slices.Clip(o.prefix), firstWord(e.part(e.m, at(0))))
 			for _, x := range c.Segs[s.Seg+1:] {
 				if x.Name == "command" {
 					break
@@ -727,7 +733,7 @@ func (e *entryReader) calls(sites []jsts.Site) {
 				}
 				first, _ = property(first, "command")
 			}
-			f.Kind, f.Parts = EntryCommand, []entryPart{e.word(first)}
+			f.Kind, f.Parts = EntryCommand, []entryPart{firstWord(e.part(e.m, first))}
 			e.add(e.handled(f, handler, s.Def))
 		case o.obj == objCLI && seg.Name == "make" && len(args) > 0:
 			if at(0).Param == 1 && e.m.isFunction(s.Def) {
@@ -742,7 +748,10 @@ func (e *entryReader) calls(sites []jsts.Site) {
 		case o.obj == objEndpoint:
 			method, call := verb, args
 			if seg.Name == "make" && len(args) == 1 && s.Seg+1 < len(c.Segs) {
-				method, call = strings.ToUpper(args[0].Text), c.Segs[s.Seg+1].Args
+				method, call = "{"+args[0].Text+"}", c.Segs[s.Seg+1].Args
+				if args[0].Kind == jsts.ArgString {
+					method = strings.ToUpper(args[0].Text)
+				}
 			} else if !slices.Contains(routeVerbs, seg.Name) {
 				continue
 			}
@@ -769,9 +778,8 @@ func (e *entryReader) calls(sites []jsts.Site) {
 	}
 }
 
-// word is the first word of a command line such as "show <id>".
-func (e *entryReader) word(a jsts.Arg) entryPart {
-	p := e.part(e.m, a)
+// firstWord is the name of a command line such as "show <id>".
+func firstWord(p entryPart) entryPart {
 	if fields := strings.Fields(p.Text); len(fields) > 0 {
 		p.Text = fields[0]
 	}
@@ -821,7 +829,7 @@ func (p *tsProject) entries(m *tsModule, unread []string) string {
 			continue
 		}
 		v, _ := p.ref(m, m.file.Refs[l.Ref])
-		if !v.isDef() || len(v.mod.file.Sites) == 0 {
+		if !v.isDef() {
 			continue
 		}
 		if kind, ok := p.wrappers(v.mod)[v.def]; ok {

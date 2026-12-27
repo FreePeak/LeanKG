@@ -122,6 +122,17 @@ With embedding on, an `index` or `refresh` with nothing to embed does not spawn
 the sidecar. It still does when the configured model, dimensions, sidecar
 command line or a model file it names changed since the last embed.
 
+## Entry points
+
+`leankg query [filter] --action entrypoints [--kind k] [--scope all] [--limit N] --compress` (MCP: `query {action: "entrypoints", query, limit, args: {kind, scope}}`). One line an entry, `kind label file:line handler`, 50 by default; without `--compress` the CLI prints JSON.
+
+- An entry point is a registration that tells a framework to call code of the repository, in TypeScript or JavaScript. Fields: kind (`http`, `schedule`, `message`, `event`, `websocket`, `queue`, `command`), label (`GET /v2/x/:id`, topic, queue, cron expression, command), file and line of the registration, handler (qualified name, `inline`, or `unresolved: why`).
+- A framework is proven through imports, never by a name alone. Read: NestJS decorators (controller and method paths joined, a version written in a decorator, `Cron`, `Interval`, `Timeout`, events, messages, `SubscribeMessage`, `Processor`); routes by call in Express, Hono and Fastify (and `.route`, `.on`, same-file mounts); BullMQ `new Worker`; commander, yargs and `vscode.commands.registerCommand`; Effect `HttpApiEndpoint` with its `.handle`, and `Command.make`; a function that passes its first parameter to one of the last three as the name.
+- A constant in a label is read when asked, from the file that declares it. A value that the repository does not hold stays as written, `{Name}`, and the line ends with `(unresolved)`.
+- Not found: mount prefixes across files, global prefixes and default versions set at start-up, the parent names of commands that a project wrapper nests, registrations through a project's own registry or base class, routes built in a loop, file-based routes, lifecycle hooks, `process.on` and raw servers.
+- The list is `complete for known forms` at most. It is `not verified` when the repository imports a framework that is not read, has a route-like call on an unproven receiver, a script file not parsed whole, or code in another language. Test files are left out unless `scope` is `all`.
+- The store holds one row for each file that registers something; no migration. PostgreSQL uses the same key-value rows and was not run.
+
 ## Query actions
 
 An empty action tries L1 exact identifier, L2 keyword, then L3 semantic. For

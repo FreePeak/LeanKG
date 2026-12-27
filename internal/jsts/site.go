@@ -110,6 +110,8 @@ func (p *parser) interest(spec string) {
 	for _, name := range p.sites.want(spec) {
 		if p.sites.wanted == nil {
 			p.sites.wanted = map[string]bool{}
+			p.sites.inits, p.sites.params = map[initKey]int{}, map[initKey]int{}
+			p.sites.finits = map[[2]string]int{}
 		}
 		p.sites.wanted[name] = true
 	}
@@ -125,8 +127,8 @@ func (p *parser) siteAt(i int) {
 		return
 	}
 	name := p.t[i].text
-	str := open+1 < len(p.t) && p.t[open+1].kind == tString
-	if str {
+	first, str := p.str(open + 1)
+	if str && oneWord(first) {
 		p.sites.lits = append(p.sites.lits, i)
 	}
 	switch {
@@ -136,9 +138,27 @@ func (p *parser) siteAt(i int) {
 		}
 	case p.sites.wanted[name]:
 		p.sites.calls = append(p.sites.calls, i)
-	case str && strings.HasPrefix(p.t[open+1].text, "/") && slices.Contains(p.sites.anywhere, name):
+	case str && strings.HasPrefix(first, "/") && slices.Contains(p.sites.anywhere, name):
 		p.sites.calls = append(p.sites.calls, i)
 	}
+}
+
+// str is the value of the string at token i; a template with a substitution
+// has none.
+func (p *parser) str(i int) (string, bool) {
+	switch {
+	case i < 0 || i >= len(p.t) || p.t[i].kind != tString:
+		return "", false
+	case p.t[i].text != "`":
+		return p.t[i].text, true
+	}
+	v, ok := p.plain[i]
+	return v, ok
+}
+
+// oneWord reports that s can be the name of a command or of a queue.
+func oneWord(s string) bool {
+	return s != "" && len(s) <= 80 && !strings.ContainsAny(s, " \t\n")
 }
 
 // openOf is the "(" of the call of the name at i, or -1.
@@ -320,6 +340,8 @@ func (p *parser) written(from, to int) string {
 	for k := from; k <= to && b.Len() < 40; k++ {
 		t := p.t[k]
 		switch {
+		case t.kind == tString && t.text == "`":
+			b.WriteString("`...`")
 		case t.kind == tString:
 			b.WriteString("'" + t.text + "'")
 		default:
@@ -345,8 +367,8 @@ func (p *parser) arg(from, to, depth int) Arg {
 		}
 	}
 	a.Text = p.written(from, to)
-	if from == to && p.t[from].kind == tString {
-		a.Kind, a.Text = ArgString, p.t[from].text
+	if v, ok := p.str(from); ok && from == to {
+		a.Kind, a.Text = ArgString, v
 		return a
 	}
 	if from == to && p.t[from].kind == tNumber {
@@ -443,6 +465,10 @@ func (p *parser) collect() {
 	s.chains, s.segAt = map[int]*Chain{}, map[*Chain][]int{}
 	if s.wanted["@"] {
 		for _, d := range s.decos {
+			// Only the decorators of a module that asks for them are read.
+			if b := p.lookup(d.at, p.t[d.at].text); b.Kind != Imported || !slices.Contains(s.want(b.Spec), "@") {
+				continue
+			}
 			c := p.chain(d.at, 0)
 			if c == nil {
 				continue
@@ -479,7 +505,8 @@ func (p *parser) collect() {
 			continue
 		}
 		if ref := p.refAt(i); ref >= 0 {
-			p.f.Literals = append(p.f.Literals, Literal{Ref: ref, Line: p.line(i), Text: strings.Clone(p.t[p.openOf(i)+1].text)})
+			name, _ := p.str(p.openOf(i) + 1)
+			p.f.Literals = append(p.f.Literals, Literal{Ref: ref, Line: p.line(i), Text: strings.Clone(name)})
 		}
 	}
 }

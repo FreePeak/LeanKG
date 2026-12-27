@@ -528,6 +528,10 @@ func (p *tsProject) link(fe *fileElements) {
 		set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
 	}
 	p.records[m.rel] = p.entries(m, fe.unread)
+	// What other files still ask of m is its wrappers and its Made: the sites,
+	// which hold every argument, are dropped with the uses.
+	p.wrappers(m)
+	m.file.Sites = nil
 	m.file.Release()
 	fe.rels = set.rels()
 }

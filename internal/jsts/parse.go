@@ -19,8 +19,9 @@ type span struct{ from, to int }
 
 type parser struct {
 	t      []token
-	match  []int  // bracket partner, -1 when unmatched
-	skip   []bool // a token that is no use: a type, a declaration, a key
+	plain  map[int]string // see lexer
+	match  []int          // bracket partner, -1 when unmatched
+	skip   []bool         // a token that is no use: a type, a declaration, a key
 	scopes map[span]map[string]Binding
 	nest   nesting // of scopes
 	defs   nesting // of Defs
@@ -131,10 +132,10 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 			scratches.Put(sc)
 		}
 	}()
-	toks, attrs, lost := lex(string(src), jsx, sc.toks)
+	toks, attrs, plain, lost := lex(string(src), jsx, sc.toks)
 	sc.toks = toks
 	n := len(toks)
-	p := &parser{t: toks, typed: typed, f: empty(), budget: budget{baseSteps + parseStepsPerWord*n}}
+	p := &parser{t: toks, plain: plain, typed: typed, f: empty(), budget: budget{baseSteps + parseStepsPerWord*n}}
 	p.f.Incomplete = lost
 	sc.match, sc.skip, sc.blocks, sc.at = sized(sc.match, n), sized(sc.skip, n), sized(sc.blocks, n), sized(sc.at, n+1)
 	clear(sc.skip)
@@ -152,7 +153,6 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
-		p.sites.inits, p.sites.finits, p.sites.params = map[initKey]int{}, map[[2]string]int{}, map[initKey]int{}
 	}
 	for i := 0; i < n; i++ {
 		p.declare(i)
@@ -713,7 +713,7 @@ func (p *parser) params(open, close int, s span, class string) {
 			}
 		}
 		for _, n := range names {
-			if place++; p.sites.want != nil {
+			if place++; p.sites.wanted != nil {
 				p.sites.params[initKey{s, n}] = place
 			}
 			switch from := p.loaded[open]; {
@@ -1018,7 +1018,7 @@ func (p *parser) members(open int, class string) {
 				typ = p.typeName(j + 2)
 			}
 			p.fields = append(p.fields, field{class, name, typ})
-			if p.sites.want != nil {
+			if p.sites.wanted != nil {
 				p.sites.finits[[2]string{class, name}] = j + 1
 			}
 			i = end
@@ -1233,7 +1233,7 @@ func (p *parser) variables(i int) {
 		if p.is(j, "=") {
 			start := j + 1
 			end = p.exprEnd(start)
-			if p.sites.want != nil && name != "" && (p.is(start, "new") || p.ident(start) && p.is(end, ")")) {
+			if p.sites.wanted != nil && name != "" && (p.is(start, "new") || p.ident(start) && p.is(end, ")")) {
 				p.sites.inits[initKey{scope, name}] = start
 			}
 			switch spec, imported, ok := p.source(start, end); {
@@ -1958,7 +1958,7 @@ func (p *parser) member(i int) {
 	if r.Call {
 		p.siteAt(i)
 	}
-	if r.Write && r.RecvKind == This && p.sites.want != nil {
+	if r.Write && r.RecvKind == This && p.sites.wanted != nil {
 		p.sites.finits[[2]string{r.Via, t.text}] = i + 2
 	}
 	if r.Write { // "Card.Header = CardHeader"

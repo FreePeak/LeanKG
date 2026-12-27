@@ -52,10 +52,8 @@ func (m *tsModule) surface() string {
 		c := m.file.Made[name]
 		fmt.Fprintln(&b, name, c.Name, c.Root.Spec, c.Root.Name, len(c.Segs))
 	}
-	for _, s := range m.file.Sites {
-		if !s.Decorator && m.isFunction(s.Def) && len(s.Chain.Segs[s.Seg].Args) > 0 && s.Chain.Segs[s.Seg].Args[0].Param == 1 {
-			fmt.Fprintln(&b, "registers", m.definition(s.Def))
-		}
+	for _, def := range slices.Sorted(maps.Keys(m.wraps)) {
+		fmt.Fprintln(&b, "registers", m.definition(def), m.wraps[def])
 	}
 	return sha256Hex([]byte(b.String()))
 }
@@ -78,6 +76,7 @@ func scriptsStale(ctx context.Context, st Store, p *tsProject, changed []string)
 	for _, rel := range changed {
 		now := ""
 		if m := p.module(rel); m != nil {
+			p.wrappers(m)
 			now = m.surface()
 		}
 		old, ok, err := st.KVGet(ctx, tsSurfaceKVNamespace, rel)
@@ -160,6 +159,7 @@ func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string,
 	aliases := map[string][]string{}
 	for _, rel := range slices.Sorted(maps.Keys(p.mods)) {
 		if m := p.mods[rel]; m != nil {
+			p.wrappers(m)
 			if err := putChanged(ctx, st, tsSurfaceKVNamespace, rel, m.surface()); err != nil {
 				return err
 			}

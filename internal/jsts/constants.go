@@ -6,14 +6,14 @@ package jsts
 func Constants(src []byte, jsx, typed bool) (out map[string]string) {
 	out = map[string]string{}
 	defer func() { _ = recover() }() // a spent budget keeps what was read
-	toks, _, _ := lex(string(src), jsx, nil)
+	toks, _, plain, _ := lex(string(src), jsx, nil)
 	n := len(toks)
-	p := &parser{t: toks, typed: typed, f: &File{}, budget: budget{baseSteps + parseStepsPerWord*n}, match: make([]int, n), blocks: make([]span, n)}
+	p := &parser{t: toks, plain: plain, typed: typed, f: &File{}, budget: budget{baseSteps + parseStepsPerWord*n}, match: make([]int, n), blocks: make([]span, n)}
 	p.brackets()
 	members := func(open int, name, sep string) {
 		p.parts(open, func(from, to int) {
-			if to == from+2 && p.is(from+1, sep) && p.t[to].kind == tString {
-				out[name+"."+p.t[from].text] = p.t[to].text
+			if v, ok := p.str(to); ok && to == from+2 && p.is(from+1, sep) {
+				out[name+"."+p.t[from].text] = v
 			}
 		})
 	}
@@ -29,10 +29,11 @@ func Constants(src []byte, jsx, typed bool) (out map[string]string) {
 			if p.is(j, ":") {
 				j = p.typeEnd(j + 1)
 			}
+			v, str := p.str(j + 1)
 			switch {
 			case !p.is(j, "="):
-			case j+1 < n && toks[j+1].kind == tString && !p.is(j+2, "+"):
-				out[p.t[i+1].text] = toks[j+1].text
+			case str && !p.is(j+2, "+"):
+				out[p.t[i+1].text] = v
 			case p.is(j+1, "{"):
 				members(j+1, p.t[i+1].text, ":")
 				i = p.end(j + 1)
