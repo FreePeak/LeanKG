@@ -58,7 +58,6 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	}
 	wanted, names := map[string]bool{}, map[string]bool{}
 	methods := map[string]bool{} // names a property read may reach
-	all := false                 // a target is used under another name somewhere
 	// A call of a method's name on a class that its class extends or implements
 	// may run it: bases holds those classes by name, anyBase the names for which
 	// one could not be named.
@@ -73,7 +72,6 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 		}
 		wanted[qn], names[el.Name] = true, true
 		methods[el.Name] = methods[el.Name] || el.ElementType == "method"
-		all = all || scan.Aliased(el.FilePath, el.Name)
 		if el.ElementType == "method" {
 			classes, unknown := scan.Ancestors(el.FilePath, qn)
 			if bases[el.Name] == nil {
@@ -92,38 +90,39 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	}); err != nil {
 		return out, err
 	}
+	// A target exported under another name is used under that one.
+	aliases, err := index.ScriptAliases(ctx, e.st, wanted)
+	if err != nil {
+		return out, err
+	}
+	for _, alias := range aliases {
+		names[alias] = true
+	}
 	found := map[string]string{}
 	unread := map[string]bool{} // files that hold a name and were not parsed
-	for pass := 0; pass < 2; pass++ {
-		for _, file := range files {
-			if err := ctx.Err(); err != nil {
-				return out, err
-			}
-			if !keep(file) || !all && !e.spells(file, names) {
-				continue
-			}
-			uses, ok := scan.Uses(file)
-			if (!ok || scan.Partial(file)) && e.spells(file, names) {
-				unread[file], out.Unverified = true, true
-			}
-			var sites []int
-			for _, u := range uses {
-				// An unknown "x.name" that is only read can hand on a method, not a
-				// plain function: whoever put that one on x named it there.
-				open := u.Open && names[u.Name] && (!u.Member || u.Call || methods[u.Name])
-				virtual := u.Member && u.On != "" && (bases[u.Name][u.On] || anyBase[u.Name])
-				hit := wanted[u.Target] && u.Source != u.Target || open || virtual
-				if hit && !attributed[useKey{file: file, line: u.Line}] {
-					sites = append(sites, u.Line)
-				}
-				// A file that renames a target: its users need not spell it.
-				all = all || wanted[u.Target] && scan.Aliased(file, fileName(u.Target))
-			}
-			e.addSites(found, file, sites)
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return out, err
 		}
-		if !all {
-			break
+		if !keep(file) || !e.spells(file, names) {
+			continue
 		}
+		uses, ok := scan.Uses(file)
+		if !ok || scan.Partial(file) {
+			unread[file], out.Unverified = true, true
+		}
+		var sites []int
+		for _, u := range uses {
+			// An unknown "x.name" that is only read can hand on a method, not a
+			// plain function: whoever put that one on x named it there.
+			open := u.Open && names[u.Name] && (!u.Member || u.Call || methods[u.Name])
+			virtual := u.Member && u.On != "" && (bases[u.Name][u.On] || anyBase[u.Name])
+			hit := wanted[u.Target] && u.Source != u.Target || open || virtual
+			if hit && !attributed[useKey{file: file, line: u.Line}] {
+				sites = append(sites, u.Line)
+			}
+		}
+		e.addSites(found, file, sites)
 	}
 	out = listSites(out, found)
 	out.Unsearched = unreadNote(unread)
@@ -157,10 +156,6 @@ func unreadNote(files map[string]bool) string {
 	return s
 }
 
-func fileName(qn string) string {
-	return qn[strings.LastIndexAny(qn, ".:")+1:]
-}
-
 // addSites records the lines of file with their source.
 func (e *Engine) addSites(found map[string]string, file string, lines []int) {
 	if len(lines) == 0 {
@@ -177,18 +172,40 @@ func (e *Engine) addSites(found map[string]string, file string, lines []int) {
 	}
 }
 
-// spells reports whether file holds one of names.
+// spells reports whether file holds one of names as a word. "default", the
+// name of every default export, counts only as a property.
 func (e *Engine) spells(file string, names map[string]bool) bool {
 	src, ok := e.readProjectFile(file)
 	if !ok {
 		return true // let the scan report it
 	}
-	for n := range names {
-		if strings.Contains(src, n) {
+	for name := range names {
+		if name == "default" {
+			name = ".default"
+		}
+		if hasWord(src, name) {
 			return true
 		}
 	}
 	return false
+}
+
+// hasWord reports whether word is in src and no part of a longer name.
+func hasWord(src, word string) bool {
+	part := func(b byte) bool {
+		return b == '_' || b == '$' || b >= 0x80 || b >= '0' && b <= '9' || b|0x20 >= 'a' && b|0x20 <= 'z'
+	}
+	for at := 0; ; at++ {
+		i := strings.Index(src[at:], word)
+		if i < 0 {
+			return false
+		}
+		at += i
+		end := at + len(word)
+		if (at == 0 || !part(src[at-1]) || !part(word[0])) && (end == len(src) || !part(src[end])) {
+			return true
+		}
+	}
 }
 
 // readProjectFile reads an indexed file of the project.

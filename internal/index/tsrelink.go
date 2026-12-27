@@ -9,6 +9,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/jsts"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // A script edge can depend on any module of the project and on the files that
@@ -21,6 +22,7 @@ import (
 const (
 	tsSurfaceKVNamespace = "ts-surface" // script file -> hash of its surface
 	tsConfigKVKey        = "ts_configs" // "path\thash" of each configuration read
+	tsAliasKVKey         = "ts_aliases" // "file\talias\tqualified name": exported under another name
 )
 
 // surface is a hash of what other files can take from m: its exports, its
@@ -115,15 +117,43 @@ func relinkScripts(ctx context.Context, st Store, p *tsProject, cands []candidat
 	return nil
 }
 
+// aliases is the definitions that m exports under a name that is not theirs.
+func (p *tsProject) aliases(m *tsModule) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(m.file.Exports)) {
+		if name == "=" {
+			continue
+		}
+		if v := p.value(m, m.file.Exports[name], 0); v.isDef() && v.mod.file.Defs[v.def].Name != name {
+			out = append(out, name+"\t"+v.qn())
+		}
+	}
+	return out
+}
+
+// ScriptAliases is the other names under which the indexed script files export
+// the definitions qns.
+func ScriptAliases(ctx context.Context, kv store.KV, qns map[string]bool) ([]string, error) {
+	recorded, _, err := kv.KVGet(ctx, rootKVNamespace, tsAliasKVKey)
+	out := map[string]bool{}
+	for _, line := range splitLines(recorded) {
+		if f := strings.SplitN(line, "\t", 3); len(f) == 3 && qns[f[2]] {
+			out[f[1]] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(out)), err
+}
+
 // saveScriptState records, at the end of a run, what the next one compares
-// against. After a run that linked every script file the configurations read
-// are those of this run alone.
+// against and what a query looks up.
 func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string, all bool) error {
+	aliases := map[string][]string{}
 	for _, rel := range slices.Sorted(maps.Keys(p.mods)) {
 		if m := p.mods[rel]; m != nil {
 			if err := putChanged(ctx, st, tsSurfaceKVNamespace, rel, m.surface()); err != nil {
 				return err
 			}
+			aliases[rel] = p.aliases(m)
 		}
 	}
 	for _, rel := range gone {
@@ -131,23 +161,40 @@ func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string,
 			if err := putChanged(ctx, st, tsSurfaceKVNamespace, rel, ""); err != nil {
 				return err
 			}
+			aliases[rel] = nil
 		}
 	}
-	configs := map[string]string{}
+	if err := putRecords(ctx, st, tsAliasKVKey, aliases, all); err != nil {
+		return err
+	}
+	configs := map[string][]string{}
+	for rel, hash := range p.probed {
+		configs[rel] = []string{hash}
+	}
+	return putRecords(ctx, st, tsConfigKVKey, configs, all)
+}
+
+// putRecords rewrites the "file\t..." lines under key: the lines of each file of
+// now are replaced by its own. After a run that linked every script file, all,
+// only the files of now remain.
+func putRecords(ctx context.Context, st Store, key string, now map[string][]string, all bool) error {
+	lines := map[string]bool{}
 	if !all {
-		old, _, err := st.KVGet(ctx, rootKVNamespace, tsConfigKVKey)
+		old, _, err := st.KVGet(ctx, rootKVNamespace, key)
 		if err != nil {
 			return err
 		}
 		for _, line := range splitLines(old) {
-			rel, hash, _ := strings.Cut(line, "\t")
-			configs[rel] = hash
+			rel, _, _ := strings.Cut(line, "\t")
+			if _, replaced := now[rel]; !replaced {
+				lines[line] = true
+			}
 		}
 	}
-	maps.Copy(configs, p.probed)
-	lines := map[string]bool{}
-	for rel, hash := range configs {
-		lines[rel+"\t"+hash] = true
+	for rel, rest := range now {
+		for _, r := range rest {
+			lines[rel+"\t"+r] = true
+		}
 	}
-	return putChanged(ctx, st, rootKVNamespace, tsConfigKVKey, joinSorted(lines))
+	return putChanged(ctx, st, rootKVNamespace, key, joinSorted(lines))
 }

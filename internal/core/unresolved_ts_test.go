@@ -220,3 +220,28 @@ func TestScriptMemberNotFoundIsOpen(t *testing.T) {
 		}},
 	})
 }
+
+// A target exported under another name is used under that name.
+func TestScriptRenamedExportsAreSearched(t *testing.T) {
+	lib := "export function target() {}\n"
+	use := "export function f(m: any) {\n  m.renamed()\n  return import('./barrel').then((n) => n.renamed())\n}\n"
+	sites := []string{"use.ts:2", "use.ts:3"}
+	checkListed(t, []openCase{
+		{"renaming barrel", "a.ts::target", sites, map[string]string{
+			"a.ts": lib, "barrel.ts": "export { target as renamed } from './a'\n", "use.ts": use,
+		}},
+		{"two renames", "a.ts::target", sites, map[string]string{
+			"a.ts": lib, "mid.ts": "export { target as other } from './a'\n",
+			"barrel.ts": "export { other as renamed } from './mid'\n", "use.ts": use,
+		}},
+		{"default passed on", "a.ts::target", sites, map[string]string{
+			"a.ts": "export default function target() {}\n", "barrel.ts": "export { default as renamed } from './a'\n", "use.ts": use,
+		}},
+		{"imported then exported", "a.ts::target", sites, map[string]string{
+			"a.ts": lib, "barrel.ts": "import { target as t } from './a'\nexport { t as renamed }\n", "use.ts": use,
+		}},
+		{"default member", "a.ts::target", []string{"use.ts:2"}, map[string]string{
+			"a.ts": "export default function target() {}\n", "use.ts": "export function f(m: any) {\n  m.default()\n}\n",
+		}},
+	})
+}

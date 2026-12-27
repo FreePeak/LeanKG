@@ -574,25 +574,6 @@ func (p *tsProject) external(from, spec string) string {
 	return spec
 }
 
-// Aliased reports whether rel exports something under a name other than its
-// own, so a file can use it without spelling it.
-func (s *TSScan) Aliased(rel, name string) bool {
-	m := s.p.module(rel)
-	if m == nil {
-		return false
-	}
-	for exported, b := range m.file.Exports {
-		own := b.Name
-		if b.Kind == jsts.Defined && b.Def < len(m.file.Defs) {
-			own = m.file.Defs[b.Def].Name
-		}
-		if own == name && exported != name {
-			return true
-		}
-	}
-	return false
-}
-
 // Module resolution.
 
 var tsExtensions = []string{".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
