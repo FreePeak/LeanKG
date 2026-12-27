@@ -130,14 +130,15 @@ func ReadEntryPoints(ctx context.Context, kv store.KV, have map[string]bool, rea
 	// A registrar that is called somewhere has its calls as its entries.
 	// A caller whose name is not proven is no entry of its own: the row of the
 	// registrar stays for all of them.
-	unproven := func(f entryFact) (open bool) {
+	unproven := func(f entryFact) bool {
 		if f.Via == "" || f.Registrar != "" {
 			return false
 		}
-		for _, part := range f.Parts {
+		return slices.ContainsFunc(f.Parts, func(part entryPart) bool {
+			open := false
 			render(part, lookup, &open)
-		}
-		return open
+			return open && part.local()
+		})
 	}
 	called, loose := map[string]bool{}, map[string]bool{}
 	for file, r := range records {

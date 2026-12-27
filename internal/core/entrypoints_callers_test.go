@@ -52,6 +52,8 @@ createTool(server, {}, { name: 'fetch' })
 declare const items: any[]
 items.forEach((item) => createTool(server, {}, item))
 export function more(one: any) { createTool(server, {}, one.spec) }
+import { NAMES } from '@other/names'
+createTool(server, {}, { name: NAMES.read })
 `).files)
 	rows, _ := entryLines(t, e, "", nil)
 	wantRows(t, rows, []string{
@@ -64,5 +66,7 @@ export function more(one: any) { createTool(server, {}, one.spec) }
 		"message tool fetch use.ts:5 inline in tools.ts::createTool",
 		// One row stands for the callers whose name is not proven.
 		"message tool {config.name} tools.ts:4 callback (unresolved)",
+		// A constant that is not found still names one entry of its own.
+		"message tool {NAMES.read} use.ts:10 inline in tools.ts::createTool (unresolved)",
 	})
 }

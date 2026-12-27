@@ -197,13 +197,15 @@ func entryWant(unread *[]string, src []byte, cli *bool) jsts.Want {
 // entryPart is one piece of a label: a text, or a constant that is read when
 // asked, as Key of File.
 type entryPart struct {
-	Text string `json:"t,omitempty"`
-	Name string `json:"c,omitempty"` // a constant or an expression, as written
-	File string `json:"f,omitempty"`
-	Key  string `json:"k,omitempty"`
-	Lang string `json:"l,omitempty"` // the language the index parsed File with
-	Pre  string `json:"a,omitempty"` // before the value: "v" of a version
-	Suf  string `json:"z,omitempty"`
+	// Outer: the name is of something declared outside every function.
+	Outer bool   `json:"ou,omitempty"`
+	Text  string `json:"t,omitempty"`
+	Name  string `json:"c,omitempty"` // a constant or an expression, as written
+	File  string `json:"f,omitempty"`
+	Key   string `json:"k,omitempty"`
+	Lang  string `json:"l,omitempty"` // the language the index parsed File with
+	Pre   string `json:"a,omitempty"` // before the value: "v" of a version
+	Suf   string `json:"z,omitempty"`
 	// Sub is the pieces of a template, read one after the other; Tmpl marks a
 	// substitution among them.
 	Sub  []entryPart `json:"s,omitempty"`
@@ -211,6 +213,11 @@ type entryPart struct {
 }
 
 func text(s string) entryPart { return entryPart{Text: s} }
+
+// local reports that p is or has a name that only its function knows.
+func (p entryPart) local() bool {
+	return p.Name != "" && !p.Outer || slices.ContainsFunc(p.Sub, entryPart.local)
+}
 
 type entryFact struct {
 	Kind     string      `json:"k,omitempty"`
@@ -466,7 +473,7 @@ func (e *entryReader) part(m *tsModule, a jsts.Arg) entryPart {
 		}
 		return text("{" + strings.Join(fields, ", ") + "}")
 	case jsts.ArgName:
-		out := entryPart{Name: a.Text}
+		out := entryPart{Name: a.Text, Outer: a.Module || a.Bind.Kind == jsts.Imported}
 		_, member, dotted := strings.Cut(a.Text, ".")
 		switch {
 		case a.Bind.Kind == jsts.Imported:
