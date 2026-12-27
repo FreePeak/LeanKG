@@ -195,7 +195,7 @@ func searchFacts(ctx context.Context, st store.Backend, root, name string, cut b
 
 	engine := core.New(cached, core.Options{ProjectDir: root})
 	defer engine.Close()
-	res, err := engine.Relations(ctx, "callers", def.QualifiedName, 0, 1<<30)
+	res, err := engine.Relations(ctx, "callers", def.QualifiedName, 0, 1<<30, "")
 	if err != nil || len(res.Candidates) > 0 || res.Partial {
 		return ""
 	}

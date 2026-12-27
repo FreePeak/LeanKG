@@ -42,23 +42,6 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// buildLeanKG compiles the real CLI into a temp dir. Both guards below need
-// the actual binary: the whole point is to execute what clients and hooks
-// execute, which string-equality tests cannot check.
-func buildLeanKG(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("builds the leankg binary")
-	}
-	bin := filepath.Join(t.TempDir(), "leankg")
-	cmd := exec.Command("go", "build", "-o", bin, "./cmd/leankg")
-	cmd.Dir = "../.."
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
-	return bin
-}
-
 // seedProject builds a one-file Go repo for a spawn or hook to target.
 func seedProject(t *testing.T) string {
 	t.Helper()
@@ -78,7 +61,7 @@ func seedProject(t *testing.T) string {
 // binary does not have — so every wired client spawned a process that died
 // immediately, and the pinned strings in connect_test.go said nothing.
 func TestStdioSpawnServesMCP(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 
 	cmd := exec.Command(bin, stdioArgs("", "")...)
@@ -193,7 +176,7 @@ func TestStdioSpawnServesMCP(t *testing.T) {
 // fail the hook every session. The assertion is behavioral: run the expanded
 // hook and require the store it promises to create.
 func TestHookCommandRuns(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 
 	expanded := hookCommand(bin)
 	if !strings.Contains(expanded, ` index --hook "$CLAUDE_PROJECT_DIR"`) {
@@ -224,7 +207,7 @@ func TestHookCommandRuns(t *testing.T) {
 // favicon must come from the embedded build. Store is indexed first because
 // the read-only role refuses to open a missing store.
 func TestDashboardListenerServesHealthAndShell(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
@@ -289,7 +272,7 @@ func TestDashboardListenerServesHealthAndShell(t *testing.T) {
 // anyway. Two cases: the sidecar port held by a stranger, and a sidecar
 // command that does not exist.
 func TestServeSurvivesUnusableEmbedProvider(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
@@ -379,7 +362,7 @@ func TestServeSurvivesUnusableEmbedProvider(t *testing.T) {
 // 2026-09-11; measured live on 2026-10-11 all 11 return data, so this guard
 // turns a stale claim into either a passing fact or a build failure.
 func TestLegacyAPIRoutesServeData(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)

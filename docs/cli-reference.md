@@ -12,7 +12,7 @@ leankg index . --no-embed               # index only
 leankg index <dir> --hook               # session-start mode with a time budget
 leankg writer --project <dir>           # index once, then re-index on each new commit
 leankg query "parseConfig"              # name lookup (exact, then fuzzy), JSON output
-leankg query "parseConfig" --compress   # one line per result
+leankg query "parseConfig" --compress   # path:line name | source line
 leankg query Engine.IndexDir --action callers --compress   # or callees, impact
 leankg impact src/main.go --depth 3     # blast radius of a file or element
 leankg status                           # health, inventory, freshness, embed state, uncommitted changes
@@ -22,32 +22,25 @@ leankg doctor --deep                    # extended checks
 
 ## Relation queries
 
-`leankg query <symbol> --action callers|callees|impact --compress` reads the
-store directly (no server) and prints one line per result, then one summary line:
+`leankg query <symbol> --action callers|callees|impact --compress` (or
+`leankg query "callers <symbol>"`) reads the store directly and prints one line
+per result, then one summary line. Do not open a file for a line it shows.
 
 ```
-internal/x/a.go:12,30 Engine.run calls d1
-internal/x/b.go:8 Sink.Put calls d1 ?iface
--- callers of internal/x/c.go::Mem.Put: 2, complete; 1 uncertain (?); index fresh
+internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
+  :30 | return m.Put(w)
+-- callers of internal/x/c.go::Mem.Put: 1, complete; index fresh
 ```
 
-- `<symbol>` is a qualified name, `Type.Method`, `pkg.Name` or a bare name. A
-  symbol that names several elements lists one command per candidate. An unknown
-  symbol prints one line and exits 1.
-- Callers show the use lines; callees and impact show the definition line.
-- `?iface`: the call may dispatch to another implementation. `?name`: matched by
-  name only (non-Go, or a one-method or embedding interface).
-- `implements` rows list the implementers of an interface or interface method
-  (method names compared, not signatures; methods promoted by embedding are not
-  seen). `calls-impl` is a direct call of an implementation.
-- "complete" means nothing was cut and no unresolved call site was found. A Go
-  call whose receiver or package the index cannot resolve is listed as
-  `path:line possible (receiver not resolved)` (the first 10, production files
-  first) and counted in the last line instead of "complete"; check those sites.
-  Other languages say "not verified for unresolved call sites".
-- `impact <file>` seeds every element defined in the file and reports the seed
-  count. A path the index lacks is the error "file not in the index".
-- Without `--compress` the JSON answer is unchanged.
+- `<symbol>`: a bare name works, as do `Type.Method`, `pkg.Name` and a qualified
+  name. Two or three matches are all answered; more are listed.
+- `--depth N` (up to 5): transitive callers, level `dN`. `impact` is transitive
+  (default 2) and also takes a file. `--scope prod` leaves tests out.
+- `path A --to B` follows calls from A to B and says if only B reaches A.
+- `?iface`, `?name`: the call may reach something else. `implements` rows are
+  implementers (by method name); `calls-impl` calls one directly.
+- "complete": nothing cut, no open use. Check each `path:line possible` line.
+  Non-Go code says "not verified for unresolved call sites".
 
 `leankg index --hook` exits 0 without indexing when HEAD has more than
 `LEANKG_HOOK_MAX_FILES` (default 10000) indexable files, or when another index
@@ -708,4 +701,19 @@ carries the verdict of the benchmark's pass rule. The dashboard shows it as
 
 ```json
 {"group":"relation questions","token_change_pct":-4.5,"target_pct":-20,"score":0.9,"score_target":0.9,"met":false}
+```
+
+**Difficulty.** A run record and a pass rule record may carry
+`"level":"easy"`, `"medium"` or `"hard"`. The Benchmark section then adds one
+row per level with its token change, score and verdict; a level with fewer than
+6 questions is marked "direction only". A level with pass rule records shows
+their figures, one row per group. A level with runs only shows the figures of
+those runs (tokens against plain search, mean judge score with LeanKG) and no
+verdict. "Questions" counts the level's questions that have runs in both arms.
+An unknown level is reported: the run is kept without it, the pass rule record
+is skipped. Give the level in the first import: a changed record is stored as a
+new run. Records without a level show as before.
+
+```json
+{"group":"relation questions","level":"hard","token_change_pct":-12,"target_pct":-20,"met":false}
 ```

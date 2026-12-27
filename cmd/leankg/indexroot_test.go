@@ -59,7 +59,7 @@ func TestSameIndexRoot(t *testing.T) {
 // while own.go::OwnThing died and lib.go::FromSource took its place) and that
 // the run is refused, not silently destructive.
 func TestIndexSourceDoesNotSweepProject(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 
 	proj := t.TempDir()
 	if err := os.WriteFile(filepath.Join(proj, "own.go"),

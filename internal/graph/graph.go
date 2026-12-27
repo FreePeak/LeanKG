@@ -146,8 +146,8 @@ func Impact(ctx context.Context, st graphStore, qn string, depth int) ([]Hit, Bo
 	return hits, bounds, nil
 }
 
-// ShortestPath finds the shortest path from from to to over the undirected
-// view of the graph, inclusive of both endpoints. Returns nil (no error) when
+// ShortestPath finds the shortest chain of edges from from to to, followed in
+// their direction, inclusive of both endpoints. Returns nil (no error) when
 // unreachable. maxDepth is clamped like every traversal depth.
 func ShortestPath(ctx context.Context, st graphStore, from, to string, maxDepth int) ([]string, Bounds, error) {
 	maxDepth = clampDepth(maxDepth)
@@ -173,7 +173,7 @@ func ShortestPath(ctx context.Context, st graphStore, from, to string, maxDepth 
 			if err := ctx.Err(); err != nil {
 				return nil, Bounds{}, err
 			}
-			neighbors, err := undirectedNeighbors(ctx, st, node)
+			neighbors, err := successors(ctx, st, node)
 			if err != nil {
 				return nil, Bounds{}, err
 			}
@@ -199,9 +199,15 @@ func ShortestPath(ctx context.Context, st graphStore, from, to string, maxDepth 
 	return nil, bounds, nil
 }
 
-// undirectedNeighbors returns both directions of edges touching node,
-// deduplicated and sorted.
-func undirectedNeighbors(ctx context.Context, st graphStore, node string) ([]string, error) {
+// notDependencies are the edge types that record history or knowledge, not one
+// element reaching another.
+var notDependencies = map[string]bool{
+	"authored_by": true, "co_changed_with": true, "decided_about": true,
+	"modified_in": true, "tested_by": true,
+}
+
+// successors is the targets of node's outgoing edges, deduplicated and sorted.
+func successors(ctx context.Context, st graphStore, node string) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -209,26 +215,14 @@ func undirectedNeighbors(ctx context.Context, st graphStore, node string) ([]str
 	if err != nil {
 		return nil, err
 	}
-	in, err := st.Incoming(ctx, node)
-	if err != nil {
-		return nil, err
-	}
-	seen := map[string]bool{}
-	var nb []string
+	var next []string
 	for _, r := range out {
-		if !seen[r.Target] {
-			seen[r.Target] = true
-			nb = append(nb, r.Target)
+		if !notDependencies[r.RelType] {
+			next = append(next, r.Target)
 		}
 	}
-	for _, r := range in {
-		if !seen[r.Source] {
-			seen[r.Source] = true
-			nb = append(nb, r.Source)
-		}
-	}
-	slices.Sort(nb)
-	return nb, nil
+	slices.Sort(next)
+	return slices.Compact(next), nil
 }
 
 // reconstruct walks the parent chain back to the seed and reverses it.

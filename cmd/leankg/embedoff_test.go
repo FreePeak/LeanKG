@@ -48,7 +48,7 @@ func TestEmbedFalseKeepsRecallAwayFromTheProvider(t *testing.T) {
 		}
 	}()
 
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	free := func() string {
 		l, err := net.Listen("tcp", "127.0.0.1:0")

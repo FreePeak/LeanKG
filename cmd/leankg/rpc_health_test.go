@@ -18,7 +18,7 @@ import (
 // so an orchestrator health check against it saw a dead server that was
 // in fact serving.
 func TestRPCListenerServesHealth(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
@@ -71,7 +71,7 @@ func TestRPCListenerServesHealth(t *testing.T) {
 // not displace the ConnectRPC service route, which is the reason the
 // listener exists.
 func TestRPCListenerServesService(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)

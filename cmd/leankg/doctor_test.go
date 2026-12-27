@@ -41,7 +41,7 @@ func doctorProject(t *testing.T, broken bool) string {
 // TestDoctorDeepCLI pins the H9 exit-code contract: 0 all-pass, 2 any
 // fail, with the table on stdout and the offending check named.
 func TestDoctorDeepCLI(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 
 	healthy := doctorProject(t, false)
 	cmd := exec.Command(bin, "doctor", "--deep", "--project", healthy)
