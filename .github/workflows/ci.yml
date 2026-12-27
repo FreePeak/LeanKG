@@ -56,7 +56,9 @@ env:
 jobs:
   dual-engine:
     name: Dual Engine (sqlite + live pgvector)
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted","macOS","ARM64","leankg"]') }}
+    # Hosted on purpose: the self-hosted runner is a developer Mac, where only
+    # SQLite tests run. Fork pull requests already used this image.
+    runs-on: ubuntu-latest
     # 25m is a ceiling on a hang, not a budget: measured wall time on the
     # self-hosted Mac is 1m20s-1m30s (run 39003423067), and the gate step
     # carries its own 20m cap. Same reason as go-engine's cap — an uncapped
