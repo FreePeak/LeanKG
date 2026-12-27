@@ -2,6 +2,7 @@ package auto
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/errs"
+	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/refresh"
@@ -248,6 +250,10 @@ func startAutoIndex(ctx context.Context, engine *core.Engine, dir string) {
 		return
 	}
 	res, err := engine.IndexDir(ctx, dir, langReg)
+	if errors.Is(err, flock.ErrHeld) {
+		log.Printf("auto-config: index skipped: another index of this store is running")
+		return
+	}
 	if err != nil {
 		log.Printf("auto-config: index failed: %v", err)
 		return

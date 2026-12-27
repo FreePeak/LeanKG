@@ -568,6 +568,14 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 | FR-GRAPH-04 | Go files are extracted by the `go/parser` AST tier: constants, variables, types, exact ranges, call-site lines, cross-package edges (0.8 / 0.4 / 0.3), `package` elements with `imports` edges | **DONE** | `internal/index/goast.go`, `internal/index/crosspkg.go`, `internal/index/packages.go`. Tests `internal/index/goast_test.go`, `goast_cross_test.go`, `goast_calls_test.go`, `packages_test.go`. |
 | FR-GRAPH-05 | The index keeps stored counts equal to `status`: same-named elements get `name (n)`, orphan edges are swept | **DONE** | `internal/index/index.go` (orphan sweep next to `DeleteOrphanVectors`), `internal/index/extract.go` (`uniqueQNs`). Test `internal/index/count_parity_test.go`. |
 
+## auto-index-lock - one index run per store (2026-12-27, branch fix/auto-index-lock)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-LOCK-01 | Every writer of a project's graph takes one lock; start-up auto-index skips without waiting and re-checks freshness under it | **DONE** (branch `fix/auto-index-lock`, unmerged) | `internal/index/lock.go`, `cmd/leankg/setup_serve.go`. Tests `TestAutoIndexSkipsWhileIndexLockHeld`, `TestConcurrentAutoIndexMatchesSingleRun`, `TestAutoIndexSkipsAStoreThatMirrorsHead`, `TestDecideHeadSync`, and one `indexlock_test.go` each in core, maintain, watch and refresh. Open limit: `gc` and `vacuum` do not take it. |
+| FR-LOCK-02 | Nothing but MCP frames on stdout under `--stdio` | **DONE** | `runIndex` takes its summary writer (`cmd/leankg/helpers.go`). Test `TestStdioStartOnStaleStoreWritesOnlyJSONRPCToStdout`. |
+| FR-LOCK-03 | Two projects write the shared store at once without `SQLITE_BUSY` | **DONE** | `_txlock=immediate` in `internal/store/store.go`. Test `TestTwoProjectsWriteTheSharedStoreConcurrently`. |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |

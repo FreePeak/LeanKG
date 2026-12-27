@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/flock"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/indexgate"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/registry"
@@ -29,29 +32,54 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool) {
 	}
 	cfg := projectcfg.LoadOrDefault(dir).MCP
 
-	// The store may live under the config's project_path anchor, not the
-	// serve dir itself (cmdServe applies the same anchor above).
-	st, err := openStore(ctx, dir, "", store.RO)
-	if err != nil {
-		log.Printf("auto-index: cannot read store state: %v", err)
-		return
-	}
-	elements, eerr := st.ElementCount(ctx)
-	seq, at, werr := st.Watermark(ctx)
-	st.Close()
-	state := indexgate.StoreState{
-		Elements:    elements,
-		LastWrite:   at,
-		LastWriteOK: werr == nil && eerr == nil && seq > 0,
+	decide := func() (indexgate.Decision, bool) {
+		// The store may live under the config's project_path anchor, not the
+		// serve dir itself (cmdServe applies the same anchor above).
+		st, err := openStore(ctx, dir, "", store.RO)
+		if err != nil {
+			log.Printf("auto-index: cannot read store state: %v", err)
+			return 0, false
+		}
+		defer st.Close()
+		elements, eerr := st.ElementCount(ctx)
+		seq, at, werr := st.Watermark(ctx)
+		state := indexgate.StoreState{
+			Elements:    elements,
+			LastWrite:   at,
+			LastWriteOK: werr == nil && eerr == nil && seq > 0,
+			HeadSync:    store.HeadSync(ctx, st),
+		}
+		return indexgate.Decide(cfg, setup.Workspace{Root: dir}, state, readOnly,
+			indexgate.SkipFreshnessFromEnv(os.Getenv)), true
 	}
 
-	decision := indexgate.Decide(cfg, setup.Workspace{Root: dir}, state, readOnly,
-		indexgate.SkipFreshnessFromEnv(os.Getenv))
+	decision, ok := decide()
+	if !ok {
+		return
+	}
+	if decision.Go() {
+		// Never wait: the server answers from the store meanwhile, and reads
+		// whatever the holder writes (nothing about the graph is cached).
+		unlock, err := index.TryLock(dir)
+		if errors.Is(err, flock.ErrHeld) {
+			log.Printf("auto-index on start: skipped: another index of this store is running")
+			return
+		}
+		if err != nil {
+			log.Printf("auto-index failed: %v", err)
+			return
+		}
+		defer unlock()
+		// The holder of a moment ago may have done this work.
+		if decision, ok = decide(); !ok {
+			return
+		}
+	}
 	log.Printf("auto-index on start: %s", decision)
 	if !decision.Go() {
 		return
 	}
-	if err := runIndex(ctx, "", dir, "", "", ""); err != nil {
+	if err := runIndex(ctx, log.Writer(), "", dir, "", "", ""); err != nil {
 		log.Printf("auto-index failed: %v", err)
 	}
 }
@@ -80,7 +108,7 @@ func maybeRunServeSetup(ctx context.Context, dir string) {
 	}
 	res, err := setup.RunSetup(ctx, setup.Options{
 		Clone: true, Index: true, Embed: true, Status: false,
-		Stages: cliStages{}, Logf: log.Printf,
+		Stages: cliStages{out: log.Writer()}, Logf: log.Printf,
 	})
 	if err != nil {
 		log.Printf("LEANKG_SETUP: pipeline failed: %v", err)

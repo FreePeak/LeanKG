@@ -4,9 +4,11 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/refresh"
 	"github.com/FreePeak/LeanKG/internal/registry"
@@ -51,7 +53,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 	res, err := setup.RunSetup(ctx, setup.Options{
 		Clone: *clone, Index: *index, Embed: *embed, Status: *status,
 		Env:    os.Getenv("LEANKG_ENV"),
-		Stages: cliStages{},
+		Stages: cliStages{out: os.Stdout},
 		Logf:   log.Printf,
 	})
 	if err != nil {
@@ -77,10 +79,19 @@ func cmdSetup(ctx context.Context, args []string) error {
 // cliStages adapts the existing CLI flows to setup.Stages. IndexOne reuses
 // runIndex verbatim (identical to `leankg index <dir>`); EmbedOne mirrors
 // the refresh verb's embed stage.
-type cliStages struct{}
+type cliStages struct {
+	out io.Writer // the index summary: stderr inside a serving process
+}
 
-func (cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool) (int, error) {
-	if err := runIndex(ctx, "", dir, "", "", ""); err != nil {
+func (c cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool) (int, error) {
+	// One-time pipeline: wait for a running index instead of skipping, or the
+	// setup.done marker would be written over a repository setup never indexed.
+	unlock, err := index.Lock(ctx, dir)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	if err := runIndex(ctx, c.out, "", dir, "", "", ""); err != nil {
 		return 0, err
 	}
 	st, err := openStore(ctx, dir, "", store.RO)

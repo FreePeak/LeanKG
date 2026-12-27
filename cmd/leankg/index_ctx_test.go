@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,7 +52,7 @@ func TestRunIndexStopsOnDoneContext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeSourceTree(t, 200)
 			start := time.Now()
-			err := runIndex(tc.ctx, "", dir, "", "", "")
+			err := runIndex(tc.ctx, io.Discard, "", dir, "", "", "")
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("runIndex error = %v, want %v", err, tc.want)
 			}

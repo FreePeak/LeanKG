@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
@@ -1202,6 +1203,10 @@ func (e *Engine) importPRD(ctx context.Context, req ImportRequest, a prdArgs) (m
 	return map[string]any{"prd": res}, nil
 }
 
+// importLockWait bounds how long an import waits for another index run. Tests
+// set it to zero.
+var importLockWait = 2 * time.Minute
+
 // importIndex serves import{action:"repo"} and import{action:"dir"}.
 func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
@@ -1218,6 +1223,13 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 			return nil, fmt.Errorf("language detection: %w", aerr)
 		}
 	}
+	lctx, cancel := context.WithTimeout(ctx, importLockWait)
+	defer cancel()
+	unlock, err := index.Lock(lctx, e.lockDir(target))
+	if err != nil {
+		return nil, fmt.Errorf("import %s: another index of this project is still running, retry when it finishes: %w", req.Action, err)
+	}
+	defer unlock()
 	res, err := index.IndexDirWith(ctx, e.st, target, e.langsReg)
 	if err != nil {
 		return nil, fmt.Errorf("index %s: %w", target, err)

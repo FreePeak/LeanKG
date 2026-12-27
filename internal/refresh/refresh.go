@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/docindex"
 	"github.com/FreePeak/LeanKG/internal/embed"
@@ -104,6 +105,15 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, fmt.Errorf("refresh: migrate: %w", err)
 	}
 
+	// The index stages wait for another writer of this store and release it
+	// before the embed stage, which has its own lock.
+	unlock, err := index.Lock(ctx, project)
+	if err != nil {
+		return res, fmt.Errorf("refresh: %w", err)
+	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+
 	// 1. Index code — lazy language activation governs what gets indexed.
 	reg := langs.DefaultRegistry()
 	if _, err := reg.Activate(ctx, indexPath); err != nil {
@@ -130,6 +140,8 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		res.DocsDir = docsDir
 		res.DocsIndexed = true
 	}
+
+	unlock()
 
 	// 3. Embed — always incremental (see Options.Full on the Rust vestige).
 	mode := "incremental"

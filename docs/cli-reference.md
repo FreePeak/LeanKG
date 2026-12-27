@@ -68,6 +68,25 @@ leankg serve --embed-provider local     # embedding provider for query vectors
 With neither `--stdio` nor an address, the default is
 `--http 127.0.0.1:9699`. `--project` defaults to the working directory.
 
+### One index run per store
+
+At most one process indexes a project's store at a time, held by
+`<project>/.leankg/index.lock`. Different projects index in parallel, also in
+the shared store.
+
+| Writer | When the lock is held |
+| --- | --- |
+| `leankg index`, `refresh`, `setup`, the `LEANKG_SETUP=1` pipeline, `writer`, the watcher | waits |
+| `leankg index --hook` | skips, exit 0 |
+| `serve` start-up auto-index, REST auto-config index | skips with one log line; the server answers from the store at once and sees the holder's writes as they land |
+| MCP `import` (`repo`, `dir`) | waits up to 2 minutes, then returns an error |
+| hourly maintenance (HEAD reconcile and orphan sweep) | skips that store until the next pass |
+
+Start-up auto-index checks freshness again after it takes the lock. A store that
+mirrors the current HEAD is fresh. A store that was written after the newest
+commit but does not record that commit is indexed again (an unfinished run).
+Under `--stdio` the index summary goes to stderr; stdout carries MCP frames only.
+
 At startup `serve` loads the deny-list `<central root>/scrub.txt` (see
 [Memory](#memory)) once and applies it to every memory write it accepts. A
 missing file is a no-op. `serve --hosted` loads no deny-list at all.

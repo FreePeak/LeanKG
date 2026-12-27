@@ -10,6 +10,12 @@
 
 ## Changelog
 
+### auto-index-lock: one index run per store (FR-LOCK-01..04) (2026-12-27)
+
+**Trigger (v0.43.0):** six `serve --stdio --memory` processes started on one stale store all auto-indexed. One failed with `SQLITE_BUSY`, the graph ended with fewer relationships than one run produces, a later reindex did not restore them, and `status` said fresh. The orphan sweep of one run removed edges into files another run had deleted and not yet rewritten; unchanged directories are never re-linked, and the file records read as current. The `indexed ...` line also went to stdout, the MCP stream.
+
+**Acceptance:** (1) every writer of a project's graph takes `.leankg/index.lock`; start-up auto-index never waits, and re-checks freshness once it has the lock. (2) Concurrent auto-index on a stale store ends with the element and relationship counts of one run. (3) A `--stdio` start on a stale store writes only JSON-RPC to stdout. (4) Two projects writing the shared store at once do not fail with `SQLITE_BUSY` (RW transactions take the write lock at begin). Who waits and who skips: [CLI reference](cli-reference.md#one-index-run-per-store). Open limits: `leankg gc` and `leankg vacuum` do not take the lock; a first index that is interrupted records no HEAD, so auto-index reads it as fresh until the next commit or `leankg index`.
+
 ### graph-accuracy: callers and callees answer per call site; the Go extractor reads the AST (2026-11-20)
 
 **Trigger:** callers returned a name list with no call lines, a bare name shared by several functions answered for one of them only, and the Go regex tier missed package-level constants, variables and interface methods.
