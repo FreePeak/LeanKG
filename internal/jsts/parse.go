@@ -472,7 +472,8 @@ func (p *parser) typeBody(i int) {
 	case p.t[i].text == "enum":
 		p.mark(i, j)
 		// A member's name is no use, and it hides the name in the other members.
-		for k := j + 1; k < end; k++ {
+		// An unclosed body would be read again for each enum inside it.
+		for k := j + 1; p.match[min(j, len(p.t)-1)] >= 0 && k < end; k++ {
 			if p.t[k].kind == tIdent || p.t[k].kind == tString {
 				p.skip[k] = true
 				p.add(span{j, end}, p.t[k].text, Binding{Kind: Local})
@@ -674,7 +675,8 @@ func (p *parser) class(i int) {
 		p.skip[j] = true
 		j++
 	}
-	// "extends ns.Base" is base Base of through ns.
+	// "extends ns.Base" is base Base of through ns. No binding is named ".", so
+	// a longer chain stays open.
 	base, through := "", ""
 	for j < len(p.t) && !p.is(j, "{") {
 		switch {
@@ -686,7 +688,12 @@ func (p *parser) class(i int) {
 		case p.is(j, "extends") && p.ident(j+1):
 			base = p.t[j+1].text
 			for p.is(j+2, ".") && p.ident(j+3) {
-				through, base = through+base+".", p.t[j+3].text
+				if through == "" {
+					through = base
+				} else {
+					through = "."
+				}
+				base = p.t[j+3].text
 				j += 2
 			}
 			j++
@@ -719,7 +726,7 @@ func (p *parser) class(i int) {
 			p.f.Extends[name] = Binding{Kind: Unbound, Name: base}
 			q := pending{at: i, ref: -1, name: base, recvName: name}
 			if through != "" {
-				q.name, q.member = strings.TrimSuffix(through, "."), base
+				q.name, q.member = through, base
 			}
 			p.pend = append(p.pend, q)
 		}
