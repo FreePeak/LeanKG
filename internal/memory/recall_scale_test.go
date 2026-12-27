@@ -224,8 +224,56 @@ func TestRecallLatencyAtScale(t *testing.T) {
 				return err
 			}))
 		}
-		report(fmt.Sprintf("row=%d list", rowBytes), list)
-		report(fmt.Sprintf("row=%d retain", rowBytes), retain)
+		// The whole 4 MB bank is read, and rewritten by a document replace.
+		for what, d := range map[string][]time.Duration{"list": list, "retain": retain} {
+			if p95 := report(fmt.Sprintf("row=%d %s", rowBytes, what), d); p95 > time.Second {
+				t.Errorf("row=%d: %s p95 %v, want under 1s", rowBytes, what, p95)
+			}
+		}
+		// A recall shares the index connection with the writer's transaction.
+		stop, written := make(chan struct{}), make(chan error, 1)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					written <- nil
+					return
+				default:
+				}
+				if _, err := m.RetainReplacing(ctx, "bank00", []Entry{{Content: "one turn", Metadata: map[string]any{"document_id": "doc"}}}, []string{"doc"}); err != nil {
+					written <- err
+					return
+				}
+			}
+		}()
+		var during []time.Duration
+		for range 12 {
+			during = append(during, timed(func() error {
+				_, err := m.RecallBanks(ctx, []string{"bank00"}, synthText(r, 8), 8)
+				return err
+			}))
+		}
+		close(stop)
+		if err := <-written; err != nil {
+			t.Fatal(err)
+		}
+		if p95 := report(fmt.Sprintf("row=%d recall during retains", rowBytes), during); p95 > time.Second {
+			t.Errorf("row=%d: recall during retains p95 %v, want under 1s", rowBytes, p95)
+		}
 		m.Close()
+		// A server start over an index that is already built.
+		cold := timed(func() error {
+			s, err := OpenServingRoot(ctx, root)
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+			_, err = s.RecallBanks(ctx, []string{"bank00"}, synthText(r, 8), 8)
+			return err
+		})
+		t.Logf("row=%d open and first recall %v", rowBytes, cold.Round(time.Millisecond))
+		if cold > time.Second {
+			t.Errorf("row=%d: open and first recall %v, want under 1s", rowBytes, cold)
+		}
 	}
 }

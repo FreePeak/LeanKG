@@ -101,8 +101,8 @@ func (m *Memory) rebuildIndex(ctx context.Context) error {
 // insertBankRows indexes entries of one bank and advances the cursors.
 func insertBankRows(ctx context.Context, tx *sql.Tx, bank string, entries []Entry) error {
 	bank = sanitizeBank(bank)
-	for _, e := range entries {
-		e = redactEntry(e)
+	redacted := redactEntries(slices.Clone(entries))
+	for _, e := range redacted {
 		doc, err := json.Marshal(e)
 		if err != nil {
 			return err

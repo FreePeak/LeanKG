@@ -576,7 +576,7 @@ func rowKey(e Entry) string {
 // rewriteBankLocked drops the rows drop selects and atomically replaces the
 // bank file (temp file + rename, so a crash leaves the old bank intact).
 // Lines that fail to parse are kept verbatim: a rewrite must never be the
-// thing that loses data. Callers hold lockBanks.
+// thing that loses data. drop runs on several goroutines. Callers hold lockBanks.
 func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(Entry) bool) (int, error) {
 	data, err := m.readFile(bankRel(bank))
 	if err != nil {
@@ -585,19 +585,23 @@ func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(E
 		}
 		return 0, fmt.Errorf("memory: read bank %s: %w", bank, err)
 	}
+	lines := strings.Split(string(data), "\n")
+	gone := make([]bool, len(lines))
+	eachParallel(len(lines), func(i int) {
+		var e Entry
+		gone[i] = json.Unmarshal([]byte(lines[i]), &e) == nil && drop(e)
+	})
 	var kept strings.Builder
 	removed := 0
-	for _, line := range strings.Split(string(data), "\n") {
-		if line == "" {
-			continue
-		}
-		var e Entry
-		if json.Unmarshal([]byte(line), &e) == nil && drop(e) {
+	for i, line := range lines {
+		switch {
+		case line == "":
+		case gone[i]:
 			removed++
-			continue
+		default:
+			kept.WriteString(line)
+			kept.WriteByte('\n')
 		}
-		kept.WriteString(line)
-		kept.WriteByte('\n')
 	}
 	if removed == 0 {
 		return 0, nil
