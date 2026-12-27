@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/graph"
@@ -35,6 +36,12 @@ type Relations struct {
 	PossibleTests int    // sites of PossibleTotal in test files
 	Unverified    bool   // unresolved sites could not be checked
 	Note          string // calls that leave the repository, or callers outside it
+	// What the uncommitted files hold of the asked name: lines the answer
+	// lacks (at most 5 of UncommittedTotal), and rows dropped as gone.
+	Uncommitted      []string
+	UncommittedTotal int
+	Stale            int
+	Added            bool // the symbol is declared only in an uncommitted file
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
@@ -194,6 +201,14 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			return out, err
 		}
 		if !known {
+			if verb != "callees" {
+				p := e.pendingFor(ctx, <-dirty, symbol)
+				if file := p.declares(symbol); file != "" {
+					out.Seed, out.Added = file+"::"+bareName(symbol), true
+					out.Uncommitted, out.UncommittedTotal = p.missing(nil, keep)
+					return out, nil
+				}
+			}
 			if verb == "impact" && e.looksLikeFile(symbol) {
 				return out, fmt.Errorf("%w: %s", errFileNotIndexed, symbol)
 			}
@@ -246,6 +261,29 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	}
 
 	changed := <-dirty
+	var p pending
+	if verb != "callees" && file == "" {
+		p = e.pendingFor(ctx, changed, out.Seed)
+		rows, out.Stale = dropStale(p, verb, rows)
+		have := map[string]bool{}
+		for _, row := range rows {
+			for _, line := range row.Lines {
+				have[row.File+":"+strconv.Itoa(line)] = true
+			}
+		}
+		for _, site := range missed.Sites {
+			have[site] = true
+		}
+		if verb == "impact" && len(p.lines) > 0 {
+			if err := e.callLines(ctx, out.Seed, have); err != nil {
+				return out, err
+			}
+		}
+		out.Uncommitted, out.UncommittedTotal = p.missing(have, keep)
+		changed = nil // said by the lines above, or not at all
+	} else if _, ok := slices.BinarySearch(changed, fileOfQN(out.Seed)); !ok && file == "" {
+		changed = nil
+	}
 	slices.SortFunc(rows, func(a, b Relation) int {
 		return cmp.Or(
 			boolCompare(isTestPath(a.File), isTestPath(b.File)),
@@ -289,6 +327,29 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		out.Head = e.freshness(ctx, els)
 	}
 	return out, nil
+}
+
+// dropStale drops what the changed files no longer back: for callers the call
+// lines of direct rows, for impact the direct rows whose file lost the name.
+func dropStale(p pending, verb string, rows []Relation) ([]Relation, int) {
+	stale := 0
+	rows = slices.DeleteFunc(rows, func(r Relation) bool {
+		if r.Depth != 1 || r.Rel == relImplements {
+			return false
+		}
+		if verb != "callers" {
+			gone := p.stale(r.File, 0)
+			if gone {
+				stale++
+			}
+			return gone
+		}
+		n := len(r.Lines)
+		r.Lines = slices.DeleteFunc(slices.Clone(r.Lines), func(line int) bool { return p.stale(r.File, line) })
+		stale += n - len(r.Lines)
+		return n > 0 && len(r.Lines) == 0
+	})
+	return rows, stale
 }
 
 const relImplements = "implements"
