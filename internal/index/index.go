@@ -389,8 +389,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 33: a lookup through an interface records the methods it needs.
 // 34: a TypeScript receiver that is another name of this is this, a decorated
 // parameter keeps its type, and a decorator ends the value written before it.
+// 35: the entry points of each TypeScript and JavaScript file are stored
+// (tsentry.go).
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "34" + extractorTier
+const extractorVersion = "35" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

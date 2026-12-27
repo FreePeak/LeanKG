@@ -310,6 +310,8 @@ type fileElements struct {
 	build string
 	// script is the parsed TypeScript or JavaScript file (tsgraph.go).
 	script *jsts.File
+	// unread is the frameworks a script file imports that are not read.
+	unread []string
 }
 
 // setPackage records the Go package clause of fe and of each of its elements.

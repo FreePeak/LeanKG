@@ -47,6 +47,16 @@ func (m *tsModule) surface() string {
 			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind)
 		}
 	}
+	// What another file takes an application from, or registers by calling.
+	for _, name := range slices.Sorted(maps.Keys(m.file.Made)) {
+		c := m.file.Made[name]
+		fmt.Fprintln(&b, name, c.Name, c.Root.Spec, c.Root.Name, len(c.Segs))
+	}
+	for _, s := range m.file.Sites {
+		if !s.Decorator && m.isFunction(s.Def) && len(s.Chain.Segs[s.Seg].Args) > 0 && s.Chain.Segs[s.Seg].Args[0].Param == 1 {
+			fmt.Fprintln(&b, "registers", m.definition(s.Def))
+		}
+	}
 	return sha256Hex([]byte(b.String()))
 }
 
@@ -164,6 +174,9 @@ func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string,
 			aliases[rel] = nil
 		}
 	}
+	if err := saveEntries(ctx, st, p, gone); err != nil {
+		return err
+	}
 	if err := putRecords(ctx, st, tsAliasKVKey, aliases, all); err != nil {
 		return err
 	}
@@ -172,6 +185,32 @@ func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string,
 		configs[rel] = []string{hash}
 	}
 	return putRecords(ctx, st, tsConfigKVKey, configs, all)
+}
+
+// saveEntries stores the entry points of the files the run linked, and drops
+// those of the files that are gone. A file without any takes no row.
+func saveEntries(ctx context.Context, st Store, p *tsProject, gone []string) error {
+	keys, err := st.KVKeys(ctx, entryKVNamespace)
+	if err != nil {
+		return err
+	}
+	stored := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		stored[k] = true
+	}
+	for _, rel := range gone {
+		if stored[rel] {
+			p.records[rel] = ""
+		}
+	}
+	for _, rel := range slices.Sorted(maps.Keys(p.records)) {
+		if v := p.records[rel]; v != "" || stored[rel] {
+			if err := putChanged(ctx, st, entryKVNamespace, rel, v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // putRecords rewrites the "file\t..." lines under key: the lines of each file of

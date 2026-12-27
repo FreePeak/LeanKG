@@ -1,0 +1,158 @@
+package index
+
+// The entry points of the index: the records of the files, joined.
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/jsts"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// EntryPoint is one registration of a handler.
+type EntryPoint struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+	File  string `json:"file"`
+	Line  int    `json:"line"`
+	// Handler is the qualified name of the handler; of an inline one, the
+	// definition around it, "" at the top of a file.
+	Handler string `json:"handler,omitempty"`
+	Inline  bool   `json:"inline,omitempty"`
+	// HandlerFile and HandlerLine are set when the handler is given elsewhere
+	// than the label.
+	HandlerFile string `json:"handler_file,omitempty"`
+	HandlerLine int    `json:"handler_line,omitempty"`
+	// Open says why the handler is not known; Unresolved that a part of the
+	// label stands as it is written.
+	Open       string `json:"handler_unresolved,omitempty"`
+	Unresolved bool   `json:"label_unresolved,omitempty"`
+}
+
+// EntryReport is the entry points and what was not read for them.
+type EntryReport struct {
+	Points   []EntryPoint
+	NotRead  []string // frameworks that the files import and that are not read
+	Unproven int      // calls like a route whose receiver no import proves
+	Mounted  bool     // a router of another file is mounted: its prefix is not joined
+}
+
+// ReadEntryPoints joins the records of the files that have holds. read gives
+// the source of a file, for the constants that a label names.
+func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]bool, read func(string) ([]byte, bool)) (EntryReport, error) {
+	var out EntryReport
+	keys, err := kv.KVKeys(ctx, entryKVNamespace)
+	if err != nil {
+		return out, err
+	}
+	records := map[string]entryRecord{}
+	type handle struct {
+		entryFact
+		file string
+	}
+	handles := map[string][]handle{} // by endpoint name
+	for _, file := range keys {
+		if !have[file] {
+			continue
+		}
+		v, _, err := kv.KVGet(ctx, entryKVNamespace, file)
+		if err != nil {
+			return out, err
+		}
+		var r entryRecord
+		if json.Unmarshal([]byte(v), &r) != nil {
+			continue
+		}
+		records[file] = r
+		for _, h := range r.Handles {
+			handles[h.Endpoint] = append(handles[h.Endpoint], handle{h, file})
+		}
+		for _, u := range r.Unread {
+			if !slices.Contains(out.NotRead, u) {
+				out.NotRead = append(out.NotRead, u)
+			}
+		}
+		out.Unproven += r.Unproven
+		out.Mounted = out.Mounted || r.Mounted
+	}
+	slices.Sort(out.NotRead)
+	constants := map[string]map[string]string{}
+	lookup := func(file, key string) (string, bool) {
+		of, ok := constants[file]
+		if !ok {
+			of = map[string]string{}
+			if src, ok := read(file); ok {
+				ext := strings.TrimPrefix(path.Ext(file), ".")
+				of = jsts.Constants(src, ext != "ts", ext == "ts" || ext == "tsx")
+			}
+			constants[file] = of
+		}
+		v, ok := of[key]
+		return v, ok
+	}
+	for _, file := range keys {
+		for _, f := range records[file].Entries {
+			p := EntryPoint{Kind: f.Kind, File: file, Line: f.Line, Handler: f.Handler, Inline: f.Inline, Open: f.Open}
+			var parts []string
+			for _, part := range f.Parts {
+				v := part.Text
+				if part.Name != "" {
+					var ok bool
+					if v, ok = lookup(part.File, part.Key); !ok {
+						v, p.Unresolved = "{"+part.Name+"}", true
+					}
+				}
+				if v != "" {
+					parts = append(parts, part.Pre+v+part.Suf)
+				}
+			}
+			p.Label = label(f, parts)
+			if f.Endpoint != "" {
+				var match []handle
+				for _, h := range handles[f.Endpoint] {
+					if h.Group == f.Group || f.Group == "" || h.Group == "" {
+						match = append(match, h)
+					}
+				}
+				if len(match) == 1 {
+					h := match[0]
+					p.Handler, p.Inline, p.Open = h.Handler, h.Inline, h.Open
+					p.HandlerFile, p.HandlerLine = h.file, h.Line
+				} else if len(match) == 0 {
+					p.Open = "no handler found"
+				} else {
+					p.Open = "more than one handler of this name"
+				}
+			}
+			out.Points = append(out.Points, p)
+		}
+	}
+	slices.SortStableFunc(out.Points, func(a, b EntryPoint) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Label, b.Label), cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line))
+	})
+	out.Points = slices.Compact(out.Points)
+	return out, nil
+}
+
+// label is the words of an entry point. A path is its parts joined by one slash
+// each.
+func label(f entryFact, parts []string) string {
+	if f.Kind == EntryHTTP {
+		var path []string
+		for _, p := range parts {
+			if p = strings.Trim(p, "/"); p != "" {
+				path = append(path, p)
+			}
+		}
+		return f.Verb + " /" + strings.Join(path, "/")
+	}
+	if f.Verb != "" {
+		parts = append([]string{f.Verb}, parts...)
+	}
+	return strings.Join(parts, " ")
+}
