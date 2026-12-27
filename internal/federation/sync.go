@@ -279,14 +279,22 @@ func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 		if err != nil {
 			return PushResult{}, fmt.Errorf("federation: encode push payload: %w", err)
 		}
-		if _, err := res.call(ctx, opts, http.MethodPost, endpoint(opts.Remote, PushPath), body); err != nil {
+		text, err := res.call(ctx, opts, http.MethodPost, endpoint(opts.Remote, PushPath), body)
+		if err != nil {
 			return PushResult{}, err
 		}
 		if !ok2xx(res.StatusCode) {
 			return res, nil
 		}
-		res.Elements += len(payload.Elements)
-		res.Relationships += len(payload.Relationships)
+		// An older server answers with no skip counts, and need not answer JSON.
+		var done graphDocument
+		if json.Unmarshal(text, &done) != nil {
+			done = graphDocument{}
+		}
+		res.Elements += len(payload.Elements) - done.SkippedElements
+		res.Relationships += len(payload.Relationships) - done.SkippedRelationships
+		res.SkippedElements += done.SkippedElements
+		res.SkippedRelationships += done.SkippedRelationships
 	}
 
 	for _, o := range oversize {
@@ -476,15 +484,15 @@ func (h *receiver) commit(w http.ResponseWriter, req *http.Request) {
 		httpx.WriteMessage(w, http.StatusBadRequest, "federation: a commit needs service and push_id")
 		return
 	}
-	if err := checkPushID(in.PushID, time.Now()); err != nil {
-		httpx.WriteMessage(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	unlock, ok := h.lockWrite(w, req)
 	if !ok {
 		return
 	}
 	defer unlock()
+	if err := checkPushID(in.PushID, time.Now()); err != nil {
+		httpx.WriteMessage(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if !h.admit(w, req, caller, sourceName(in.Service), in.Identity, true) {
 		return
 	}

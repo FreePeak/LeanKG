@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -134,12 +135,40 @@ func pushDoc(t *testing.T, env, service string, elements []wireElement, relation
 	return string(body)
 }
 
+// stampSource marks the rows of qn and the edges it sources as last written by
+// source.
+func stampSource(t *testing.T, st store.Backend, source, qn string) {
+	t.Helper()
+	rels, err := st.RelationshipsAll(context.Background(), maxRelationships)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := func(meta map[string]any) map[string]any {
+		out := map[string]any{MetaSource: source}
+		maps.Copy(out, meta)
+		return out
+	}
+	el := elementsByQN(t, st)[qn]
+	el.Metadata = stamp(el.Metadata)
+	var own []store.Relationship
+	for _, r := range rels {
+		if r.Source == qn {
+			r.Metadata = stamp(r.Metadata)
+			own = append(own, r)
+		}
+	}
+	put(t, st, []store.Element{el}, own)
+}
+
 // TestReceiverAppliesPushPolicy is the heart of #372: what a received graph may
 // and may not do to the receiving store.
 func TestReceiverAppliesPushPolicy(t *testing.T) {
 	clearTokenEnv(t)
 	st := openStore(t)
 	seedGraph(t, st)
+	// The conflicting rows stand for an earlier push of the same source; rows from
+	// anywhere else are never rewritten (TestPushSkipsRowsThatBelongToOthers).
+	stampSource(t, st, "pusher-service", "pkg.Svc.Handle")
 	token := mint(t, st, "contributor")
 	h := Receiver(st, "/srv/shared-project")
 
@@ -295,6 +324,11 @@ func TestReceiverAuthLadder(t *testing.T) {
 		"wrong method":               {http.MethodPut, PushPath, body, map[string]string{"Authorization": "Bearer " + admin}, http.StatusMethodNotAllowed},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.body != "" {
+				// Each case its own source: the cases run in map order, and a
+				// source belongs to the first principal that writes it.
+				tc.body = pushDoc(t, "local", name, nil, nil)
+			}
 			rec := serve(t, h, tc.method, tc.path, tc.body, tc.header)
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())

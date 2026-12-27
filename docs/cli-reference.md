@@ -160,6 +160,12 @@ name. A source pushed before this release is bound by its next write. The server
 also refuses (400) a `push_id` it cannot have issued: another format, or more
 than five minutes ahead of its clock.
 
+**Collisions.** Qualified names carry no source, so two repositories can both
+have `main.go::main`. A push writes only rows the server does not hold, or holds
+from this source. Rows from the server's own index or from another source are
+left unchanged, together with the edges of a skipped element, and the output
+counts them as not written.
+
 `push` sends only the files the remote does not already hold, in requests under
 1 MiB, and then removes on the remote what you deleted locally. A query on the
 remote URL selects the project on a multi-project server

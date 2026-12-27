@@ -63,10 +63,15 @@ leankg push --remote 'https://leankg.example.com?project=my-repo' --token "$LEAN
   named in the output and the push exits 1.
 - A symbol or file deleted locally is removed on the hub after every batch has
   arrived. A push that stops halfway removes nothing; run it again.
-- The hub removes only rows that came from a push by the same source, which is
-  the repository's directory name. It never removes rows from a file it indexed
-  itself, rows another source or its own index also wrote, or rows from a newer
-  push. Two repositories with the same directory name count as one source.
+- A push writes and removes only rows of its own source. Rows the hub indexed
+  itself, or holds from another source, are left as they are and counted as not
+  written; removal also spares rows from a newer push.
+- A source is named by `--name`, `federation.name` in `leankg.yaml` or the
+  directory name. It is bound to the repository and to the account or token that
+  wrote it first, so two repositories called `app` need two names
+  ([push and pull](cli-reference.md#push-and-pull)).
+- A push of an empty or half-indexed store is refused; `--allow-empty` removes
+  every row of the source on purpose.
 - A hosted server's routed projects, and any `serve --read-only` server, refuse
   a push.
 - An older server takes the whole graph in batches and cannot remove anything;

@@ -188,7 +188,7 @@ func (h *receiver) push(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	elements, relationships, err := applyGraph(ctx, h.st, payload, now)
+	counts, err := applyGraph(ctx, h.st, payload, now, true)
 	if err != nil {
 		var bad *badPayload
 		if errors.As(err, &bad) {
@@ -205,8 +205,10 @@ func (h *receiver) push(w http.ResponseWriter, req *http.Request) {
 			Elements:      wireElements(nil),
 			Relationships: wireRelationships(nil),
 		},
-		AppliedElements:      elements,
-		AppliedRelationships: relationships,
+		AppliedElements:      counts.Elements,
+		AppliedRelationships: counts.Relationships,
+		SkippedElements:      counts.SkippedElements,
+		SkippedRelationships: counts.SkippedRelationships,
 		PushedAt:             now.Format(time.RFC3339),
 	})
 }
@@ -273,6 +275,15 @@ type graphDocument struct {
 	AppliedElements      int    `json:"applied_elements"`
 	AppliedRelationships int    `json:"applied_relationships"`
 	PushedAt             string `json:"pushed_at"`
+	// The rows a push did not write because someone else holds them.
+	SkippedElements      int `json:"skipped_elements,omitempty"`
+	SkippedRelationships int `json:"skipped_relationships,omitempty"`
+}
+
+// applied is what one applyGraph did with a document's rows.
+type applied struct {
+	Elements, Relationships               int
+	SkippedElements, SkippedRelationships int
 }
 
 // applyGraph upserts a received graph and reports the rows that landed. Push
@@ -284,9 +295,22 @@ type graphDocument struct {
 // Two store transactions (elements, then relationships) rather than one: the
 // store contract exposes no cross-table transaction, and both writes are
 // idempotent upserts, so re-running a sync that failed between them converges.
-func applyGraph(ctx context.Context, st graphStore, payload pushPayload, at time.Time) (int, int, error) {
+// With ownOnly a row someone else holds (the receiver's own index or another
+// source) is left as it is, and so are the edges of a skipped element: qualified
+// names are not namespaced by source, so two repositories may state the same one.
+func applyGraph(ctx context.Context, st graphStore, payload pushPayload, at time.Time, ownOnly bool) (applied, error) {
+	var out applied
 	if err := validateGraph(payload); err != nil {
-		return 0, 0, err
+		return out, err
+	}
+	source := sourceName(payload.Service)
+	foreign := func(prior map[string]any) bool { return ownOnly && prior[MetaSource] != source }
+	var local map[string]store.Element
+	if len(payload.Elements) > 0 || ownOnly && len(payload.Relationships) > 0 {
+		var err error
+		if local, err = localElements(ctx, st); err != nil {
+			return out, err
+		}
 	}
 
 	if len(payload.Elements) > 0 {
@@ -299,13 +323,13 @@ func applyGraph(ctx context.Context, st graphStore, payload pushPayload, at time
 		// ponytail: reads the whole local graph per sync that carries elements.
 		// Upgrade path is a qualified-name-batched read, or a content-preserving
 		// upsert in internal/store — both outside this package's ownership.
-		local, err := localElements(ctx, st)
-		if err != nil {
-			return 0, 0, err
-		}
 		elements := make([]store.Element, 0, len(payload.Elements))
 		for _, in := range payload.Elements {
 			prior, exists := local[in.QualifiedName]
+			if exists && foreign(prior.Metadata) {
+				out.SkippedElements++
+				continue
+			}
 			element := store.Element{
 				QualifiedName: in.QualifiedName,
 				ElementType:   in.ElementType,
@@ -323,18 +347,23 @@ func applyGraph(ctx context.Context, st graphStore, payload pushPayload, at time
 			elements = append(elements, element)
 		}
 		if err := st.UpsertElements(ctx, elements); err != nil {
-			return 0, 0, fmt.Errorf("federation: apply elements: %w", err)
+			return out, fmt.Errorf("federation: apply elements: %w", err)
 		}
 	}
 
 	if len(payload.Relationships) > 0 {
-		local, err := localEdges(ctx, st)
+		edges, err := localEdges(ctx, st)
 		if err != nil {
-			return 0, 0, err
+			return out, err
 		}
 		relationships := make([]store.Relationship, 0, len(payload.Relationships))
 		for _, in := range payload.Relationships {
-			prior, exists := local[edgeKey{in.SourceQualified, in.TargetQualified, in.RelType}]
+			prior, exists := edges[edgeKey{in.SourceQualified, in.TargetQualified, in.RelType}]
+			from, known := local[in.SourceQualified]
+			if exists && foreign(prior) || known && foreign(from.Metadata) {
+				out.SkippedRelationships++
+				continue
+			}
 			relationships = append(relationships, store.Relationship{
 				Source:     in.SourceQualified,
 				Target:     in.TargetQualified,
@@ -344,13 +373,15 @@ func applyGraph(ctx context.Context, st graphStore, payload pushPayload, at time
 			})
 		}
 		if err := st.UpsertRelationships(ctx, relationships); err != nil {
-			return 0, 0, fmt.Errorf("federation: apply relationships: %w", err)
+			return out, fmt.Errorf("federation: apply relationships: %w", err)
 		}
 	}
 
 	// The counts describe the document, not the receiver's total: a partial
 	// sync cannot claim to know the whole graph.
-	return len(payload.Elements), len(payload.Relationships), nil
+	out.Elements = len(payload.Elements) - out.SkippedElements
+	out.Relationships = len(payload.Relationships) - out.SkippedRelationships
+	return out, nil
 }
 
 // validateGraph rejects rows the store could not address afterwards. It runs

@@ -470,3 +470,29 @@ func TestConfiguredName(t *testing.T) {
 		t.Errorf("configured: %q, %v", name, err)
 	}
 }
+
+// Qualified names are not namespaced by source, so a pushed main.go::main may
+// collide with one the hub indexed itself. It is skipped and reported.
+func TestPushSkipsRowsThatBelongToOthers(t *testing.T) {
+	h := newHub(t)
+	put(t, h.st, []store.Element{function("main.go::main", "main.go")}, nil)
+	client := openStore(t)
+	mainElsewhere := function("main.go::main", "main.go")
+	mainElsewhere.LineStart, mainElsewhere.LineEnd = 40, 50
+	put(t, client, []store.Element{mainElsewhere, function("main.go::mine", "main.go")},
+		[]store.Relationship{calls("main.go::main", "main.go::mine"), calls("main.go::mine", "main.go::main")})
+
+	for _, round := range []string{"first", "second"} {
+		res := h.mustPush(t, client, "app")
+		if res.SkippedElements != 1 || res.SkippedRelationships != 1 || !strings.Contains(res.Message(), "not written") {
+			t.Errorf("%s push: %s", round, res.Message())
+		}
+		hub := elementsByQN(t, h.st)
+		if got := hub["main.go::main"]; got.LineStart != 1 || got.Metadata[MetaSource] != nil {
+			t.Fatalf("%s push rewrote the hub's row: %+v", round, got)
+		}
+		if got, want := rows(t, h.st), "main.go::main main.go::mine | map[main.go::mine>main.go::main:true]"; got != want {
+			t.Errorf("%s push: hub = %s, want %s", round, got, want)
+		}
+	}
+}
