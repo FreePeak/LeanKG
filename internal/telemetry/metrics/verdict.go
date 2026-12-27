@@ -64,6 +64,7 @@ type answer struct {
 	unresolved bool // the symbol is unknown
 	incomplete bool // truncated or has unresolved call sites
 	open       bool // lists possible call sites nobody resolved
+	ambiguous  bool // lists the symbols a name could be, not an answer
 	stale      bool // the index was behind the code
 	relation   bool // lists what calls, is called or is impacted
 	count      int
@@ -76,10 +77,14 @@ func readAnswer(c telemetry.CallEvent) answer {
 	a := answer{count: c.Hits, unit: "results", files: splitFiles(c.HitFiles)}
 	var m map[string]any
 	if json.Unmarshal([]byte(c.BodyRedacted), &m) != nil {
-		return a
+		return readCompact(a, c.Action, c.BodyRedacted)
 	}
 	if r, ok := m["result"].(map[string]any); ok {
 		m = r
+	}
+	// REST, RPC and the web API wrap the compact form.
+	if text, ok := m["text"].(string); ok {
+		return readCompact(a, c.Action, text)
 	}
 	a.known = true
 	if v, ok := m["resolved"].(bool); ok && !v {
@@ -237,7 +242,8 @@ func cause(c telemetry.CallEvent, a answer) string {
 		return "error"
 	case c.Outcome == telemetry.OutcomeCold:
 		return "not_indexed"
-	case c.Outcome == telemetry.OutcomeZeroHit || a.empty():
+	// A compact list of candidates is classified as holding no hit.
+	case c.Outcome == telemetry.OutcomeZeroHit && !a.ambiguous || a.empty():
 		return "not_found"
 	}
 	return ""
