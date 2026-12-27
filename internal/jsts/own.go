@@ -36,6 +36,9 @@ func (f *File) own() {
 	for i := range f.Handed {
 		str(&f.Handed[i].Prop)
 	}
+	for i := range f.Decorated {
+		str(&f.Decorated[i].Name)
+	}
 	for i := range f.Stars {
 		str(&f.Stars[i])
 	}

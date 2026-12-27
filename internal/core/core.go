@@ -1423,12 +1423,12 @@ func (e *Engine) resolveGraphSeeds(ctx context.Context, seed string) (seeds []st
 	case len(els) > 0:
 		return []string{els[0].QualifiedName}, false, truncated, nil
 	}
-	alias, aliasTruncated, err := e.seedAliases(ctx, seed)
+	alias, err := e.seedAliases(ctx, seed)
 	if err != nil {
 		return nil, false, false, err
 	}
 	if len(alias) > 0 {
-		return alias, true, truncated || aliasTruncated, nil
+		return alias, true, truncated, nil
 	}
 	return []string{seed}, false, truncated, nil
 }
@@ -1449,21 +1449,29 @@ var aliasElementTypes = map[string]bool{
 //   - a path suffix such as dir/file.go::Name or file.go::Name: the element's
 //     qualified name ends in the seed at a path-segment boundary.
 //
-// Both look the element up by its last name segment (FindExact), so no new
-// store lookup is needed. It returns nil when no element matches, and truncated
-// when that lookup hit the store's row cap.
-func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, truncated bool, err error) {
+// The store narrows the elements of the last name segment by the qualified
+// part, so no number of namesakes hides one. It returns nil when no element
+// matches.
+func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, err error) {
 	name := seedName(seed)
 	if name == "" {
-		return nil, false, nil
+		return nil, nil
 	}
-	els, err := e.st.FindExact(ctx, name)
-	if err != nil {
-		return nil, false, err
-	}
-	truncated = len(els) >= graph.StoreFindExactLimit
 	pkg, tail, dotted := strings.Cut(seed, ".")
 	pathSuffix := strings.Contains(seed, "::")
+	suffix, dir := "", ""
+	switch {
+	case pathSuffix:
+		suffix = seed[strings.Index(seed, "::"):]
+	case dotted:
+		suffix, dir = "::"+seed, pkg
+	default:
+		return nil, nil
+	}
+	els, err := e.st.FindQualified(ctx, name, suffix, dir)
+	if err != nil {
+		return nil, err
+	}
 	for _, el := range els {
 		if !aliasElementTypes[el.ElementType] {
 			continue
@@ -1483,7 +1491,7 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, tr
 		}
 	}
 	sort.Strings(out)
-	return out, truncated, nil
+	return out, nil
 }
 
 // didYouMeanLimit caps the candidate names an unknown seed is offered.

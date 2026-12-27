@@ -556,8 +556,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	if res.PossibleTotal > 0 {
 		words = append(words, fmt.Sprintf("possible%s=%d%s", atLeast(res.PossibleAtLeast, ">"), res.PossibleTotal, InTests(res.PossibleTests)))
 	}
-	// The possible sites may not be all of them either.
-	if res.Unverified {
+	// The possible sites may not be all of them either. A framework that
+	// calls the seed is a caller no list holds, said in the note.
+	if res.Unverified || res.ByFramework && res.Total == 0 {
 		words = append(words, stateUnverified)
 	}
 	index := indexFresh

@@ -5,7 +5,7 @@
 # here: `make go-ui-assets` is what re-syncs that directory, and this image
 # ships whatever revision the tree carries (see embed/ui-build.json).
 
-FROM golang:1.25-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/ ./cmd/

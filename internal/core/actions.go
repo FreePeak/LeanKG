@@ -516,7 +516,7 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 		return nil, err
 	}
 	if file == "" {
-		if missed.Note, err = e.seedNote(ctx, e.graphReads(), seed); err != nil {
+		if missed.Note, _, err = e.seedNote(ctx, e.graphReads(), seed); err != nil {
 			return nil, err
 		}
 		p := e.pendingFor(ctx, e.changedFiles(ctx), seed)
@@ -831,8 +831,12 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		resp["guidance"] = strings.TrimSpace("Some implementers of this interface spec were not expanded (seeds_truncated is true), so the answer covers the expanded seeds only. " + g)
 	}
 	if incoming && len(seeds) == 1 {
-		if missed.Note, err = e.seedNote(ctx, e.graphReads(), seeds[0]); err != nil {
+		var byFramework bool
+		if missed.Note, byFramework, err = e.seedNote(ctx, e.graphReads(), seeds[0]); err != nil {
 			return nil, err
+		}
+		if byFramework && len(sites) == 0 {
+			resp["guidance"] = missed.Note
 		}
 	}
 	if incoming {

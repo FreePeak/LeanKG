@@ -21,3 +21,12 @@ func TestLimitLinesCountsLines(t *testing.T) {
 		t.Fatalf("kept %v total %d cut %v", kept, total, cut)
 	}
 }
+
+// No caller of a method that a framework calls is not a complete "none".
+func TestRenderRelationsOfAFrameworkMethod(t *testing.T) {
+	res := Relations{Seed: "a.ts::A.tick", Note: "the framework calls it through @Cron of @nestjs/schedule", ByFramework: true}
+	out := renderRelations("callers", "a.ts::A.tick", CompactStyle{}, res)
+	if !strings.Contains(out, "@Cron") || !strings.Contains(out, ": 0, not verified;") {
+		t.Errorf("rendered %q", out)
+	}
+}
