@@ -426,12 +426,12 @@ func isMajorVersion(s string) bool {
 // cleanly (a documented ceiling).
 type seedWalker struct {
 	fset    *token.FileSet
-	imports map[string]string    // import name -> import path
-	env     map[string]recvRef   // names the declaration declares -> their receiver type (zero when unknown)
-	from    map[string]token.Pos // where the scope of each of those names first begins
-	defs    map[token.Pos]bool   // the identifiers that declare them
-	tparams map[string]bool      // type parameter names, which shadow package types
-	lits    map[string]goIface   // inline interface literals read so far, by literalName
+	imports map[string]string         // import name -> import path
+	env     map[string]recvRef        // names the declaration declares -> their receiver type (zero when unknown)
+	spans   map[string][][2]token.Pos // where each of those names is in scope
+	defs    map[token.Pos]bool        // the identifiers that declare them
+	tparams map[string]bool           // type parameter names, which shadow package types
+	lits    map[string]goIface        // inline interface literals read so far, by literalName
 	out     []goSeed
 	dynamic []goSeed // calls through values, over every declaration
 }
@@ -440,7 +440,7 @@ type seedWalker struct {
 // ValueSpec), in source order. The declaration's own name is never a seed.
 func (w *seedWalker) seeds(root ast.Node) []goSeed {
 	w.tparams = tparamsOf(root)
-	w.env, w.from, w.defs = map[string]recvRef{}, map[string]token.Pos{}, map[token.Pos]bool{}
+	w.env, w.spans, w.defs = map[string]recvRef{}, map[string][][2]token.Pos{}, map[token.Pos]bool{}
 	w.scope(root)
 	w.out = nil
 	w.walk(root)
@@ -453,13 +453,13 @@ func (w *seedWalker) seeds(root ast.Node) []goSeed {
 // (typed when recvOf can tell), and range, type-switch, select and local type
 // binds (untyped). A name bound twice to different receivers becomes untyped.
 func (w *seedWalker) scope(root ast.Node) {
+	// ends is where the scope of each enclosing node ends, innermost last.
+	ends, nodes := []token.Pos{root.End()}, []bool(nil)
 	bind := func(name string, at token.Pos, r recvRef) {
 		if name == "_" {
 			return
 		}
-		if old, seen := w.from[name]; !seen || at < old {
-			w.from[name] = at
-		}
+		w.spans[name] = append(w.spans[name], [2]token.Pos{at, ends[len(ends)-1]})
 		if old, seen := w.env[name]; seen && old != r {
 			r = recvRef{}
 		}
@@ -486,6 +486,21 @@ func (w *seedWalker) scope(root ast.Node) {
 		}
 	}
 	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil {
+			if nodes[len(nodes)-1] {
+				ends = ends[:len(ends)-1]
+			}
+			nodes = nodes[:len(nodes)-1]
+			return true
+		}
+		scoped := false
+		switch n.(type) {
+		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause, *ast.IfStmt, *ast.ForStmt,
+			*ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.RangeStmt, *ast.FuncLit:
+			scoped = true
+			ends = append(ends, n.End())
+		}
+		nodes = append(nodes, scoped)
 		switch x := n.(type) {
 		case *ast.FuncDecl:
 			bindFields(x.Recv)
@@ -941,10 +956,10 @@ func (w *seedWalker) qualifiedAlias(sel *ast.SelectorExpr) (string, bool) {
 }
 
 // local reports whether name, used at pos, is one the declaration declares:
-// before its scope begins the name still means what it means outside.
+// outside its scope the name still means what it means outside.
 func (w *seedWalker) local(name string, pos token.Pos) bool {
-	at, declared := w.from[name]
-	return declared && (pos >= at || w.defs[pos])
+	spans, declared := w.spans[name]
+	return declared && (w.defs[pos] || slices.ContainsFunc(spans, func(s [2]token.Pos) bool { return s[0] <= pos && pos < s[1] }))
 }
 
 // ident records a bare identifier use unless the declaration declares it.

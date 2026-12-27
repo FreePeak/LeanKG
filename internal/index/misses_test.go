@@ -60,9 +60,9 @@ func TestLocalScopeStartsAfterItsDeclaration(t *testing.T) {
 	st := newParityStore(t)
 	index(t, st, writeTree(t, map[string]string{
 		"go.mod": "module ex\n",
-		"p/p.go": "package p\n\nfunc zero(n int) {}\n\nfunc use() {\n\tzero := func(n int) { zero(n) }\n\tzero(1)\n}\n\nfunc before() {\n\tzero(1)\n\tzero := 2\n\t_ = zero\n}\n",
+		"p/p.go": "package p\n\nfunc zero(n int) {}\n\nfunc use() {\n\tzero := func(n int) { zero(n) }\n\tzero(1)\n}\n\nfunc before() {\n\tzero(1)\n\tzero := 2\n\t_ = zero\n}\n\nfunc cases(n int) {\n\tswitch n {\n\tcase 1:\n\t\tzero := 1\n\t\t_ = zero\n\tcase 2:\n\t\tzero := func() { zero(n) }\n\t\tzero()\n\t}\n}\n",
 	}))
-	want := []string{"p/p.go::before", "p/p.go::use"}
+	want := []string{"p/p.go::before", "p/p.go::cases", "p/p.go::use"}
 	if got := callersIn(t, st, "p/p.go::zero"); !slices.Equal(got, want) {
 		t.Errorf("callers of zero = %v, want %v", got, want)
 	}
