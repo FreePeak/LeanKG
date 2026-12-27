@@ -261,6 +261,12 @@ func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTy
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
+// deleteFileEdgesSQL deletes the edges a file owns. One IN list, not
+// "source = ? OR source IN (...)": the OR form read every edge of the project
+// for each file, which made a first index quadratic.
+const deleteFileEdgesSQL = `DELETE FROM relationships WHERE project_id = ? AND source_qualified IN (
+	SELECT ? UNION ALL SELECT qualified_name FROM code_elements WHERE project_id = ? AND file_path = ?)`
+
 // DeleteByFile removes all elements and relationships belonging to a file and
 // their FTS rows. Used by incremental re-index before a file is re-inserted.
 // It is scoped to the store's project: the same path in another project is
@@ -277,7 +283,7 @@ func (s *Store) DeleteByFile(ctx context.Context, path string) error {
 	// A file owns the edges its elements source and the edges sourced by its
 	// path (a Kotlin WorkManager request names its worker from the file, which
 	// has no element).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM relationships WHERE project_id = ? AND (source_qualified = ? OR source_qualified IN (SELECT qualified_name FROM code_elements WHERE project_id = ? AND file_path = ?))`, s.project, path, s.project, path); err != nil {
+	if _, err := tx.ExecContext(ctx, deleteFileEdgesSQL, s.project, path, s.project, path); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM code_elements WHERE project_id = ? AND file_path = ?`, s.project, path); err != nil {
