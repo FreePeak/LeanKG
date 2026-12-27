@@ -643,7 +643,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	// back. An upgrade (reextract) records a cursor after each finished
 	// directory, so the next run re-extracts only the directories after it.
 	wctx := context.WithoutCancel(ctx)
-	partial, err := partialSet(ctx, st)
+	partial, err := PartialSet(ctx, st)
 	if err != nil {
 		return res, err
 	}

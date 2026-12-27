@@ -18,7 +18,9 @@ type partialReader interface {
 	Files(ctx context.Context) ([]store.FileRecord, error)
 }
 
-func partialSet(ctx context.Context, st partialReader) (map[string]bool, error) {
+// PartialSet is PartialFiles without the check against the file records, for a
+// reader that asks only about indexed files.
+func PartialSet(ctx context.Context, st partialReader) (map[string]bool, error) {
 	v, _, err := st.KVGet(ctx, rootKVNamespace, partialKVKey)
 	set := map[string]bool{}
 	for p := range strings.SplitSeq(v, "\n") {
@@ -32,7 +34,7 @@ func partialSet(ctx context.Context, st partialReader) (map[string]bool, error) 
 // PartialFiles is the indexed files extracted only in part, sorted. A file that
 // has left the index since is not listed.
 func PartialFiles(ctx context.Context, st partialReader) ([]string, error) {
-	set, err := partialSet(ctx, st)
+	set, err := PartialSet(ctx, st)
 	if err != nil || len(set) == 0 {
 		return nil, err
 	}
