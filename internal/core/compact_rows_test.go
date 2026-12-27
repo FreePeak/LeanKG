@@ -26,6 +26,14 @@ func TestCompactImpactRowsAreShort(t *testing.T) {
 	if said["a/m.go"] != 1 || !strings.Contains(text, "\n:") || strings.Contains(text, " calls") || strings.Contains(text, " d1") {
 		t.Errorf("impact:\n%s", text)
 	}
+	// The answer explains its short rows, and only an answer that has them.
+	legend := "\":n\" = file above"
+	if !strings.Contains(text, legend) {
+		t.Errorf("impact does not explain a short row:\n%s", text)
+	}
+	if text := compactText(t, e, core.QueryRequest{Action: "impact", Query: "a/m.go::Drain"}); strings.Contains(text, "\n:") || strings.Contains(text, legend) {
+		t.Errorf("impact without a short row:\n%s", text)
+	}
 	text = compactText(t, e, core.QueryRequest{Action: "callers", Query: "a/m.go::Drain"})
 	if !strings.Contains(text, "a/m.go:11 Top calls d1 | ") {
 		t.Errorf("callers:\n%s", text)

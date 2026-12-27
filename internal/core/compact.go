@@ -779,11 +779,13 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	// An impact row is short: it leaves out the path of the row before it (a row
 	// with no line writes its own), the relation calls and depth 1. A cut drops
 	// rows from the end, so a short row keeps the row that names its path.
-	short, path := verb == "impact", ""
+	short, path, pathLeftOut := verb == "impact", "", false
 	for _, r := range res.Rows {
 		var row strings.Builder
 		if !short || r.File != path || len(r.Lines) == 0 {
 			row.WriteString(r.File)
+		} else {
+			pathLeftOut = true
 		}
 		path = r.File
 		sep := ":"
@@ -859,6 +861,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	}
 	if res.Added {
 		walked = append(walked, "only in uncommitted files")
+	}
+	if pathLeftOut {
+		walked = append(walked, `":n" = file above`)
 	}
 	if len(walked) > 0 {
 		seed += " (" + strings.Join(walked, ", ") + ")"
