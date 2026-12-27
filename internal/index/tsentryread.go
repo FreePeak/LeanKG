@@ -103,13 +103,7 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 			p := EntryPoint{Kind: f.Kind, File: file, Line: f.Line, Handler: f.Handler, Inline: f.Inline, Open: f.Open}
 			var parts []string
 			for _, part := range f.Parts {
-				v := part.Text
-				if part.Name != "" {
-					var ok bool
-					if v, ok = lookup(part); !ok {
-						v, p.Unresolved = "{"+part.Name+"}", true
-					}
-				}
+				v := render(part, lookup, &p.Unresolved)
 				if v != "" {
 					parts = append(parts, part.Pre+v+part.Suf)
 				}
@@ -141,6 +135,29 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 	})
 	out.Points = slices.Compact(out.Points)
 	return out, nil
+}
+
+// render is the text of one part of a label. A constant that the repository does
+// not hold stays as written and sets open.
+func render(part entryPart, lookup func(entryPart) (string, bool), open *bool) string {
+	switch {
+	case part.Sub != nil:
+		var b strings.Builder
+		for _, s := range part.Sub {
+			b.WriteString(render(s, lookup, open))
+		}
+		return b.String()
+	case part.Name == "":
+		return part.Text
+	}
+	if v, ok := lookup(part); ok {
+		return v
+	}
+	*open = true
+	if part.Tmpl {
+		return "${" + part.Name + "}"
+	}
+	return "{" + part.Name + "}"
 }
 
 // label is the words of an entry point. A path is its parts joined by one slash

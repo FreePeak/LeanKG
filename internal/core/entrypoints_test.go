@@ -384,3 +384,94 @@ export const H = HttpApiBuilder.group(Api, 'one', (handlers) => handlers.handle(
 	rows, _ := entryLines(t, e, "", nil)
 	wantRows(t, rows, []string{"http GET /one api.ts:2 unresolved: no handler found"})
 }
+
+// .handle is a handler of an endpoint only on the value that the group of the
+// builder passes to its callback.
+func TestEntryPointsHandleReceiver(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- api.ts --
+import { HttpApiEndpoint } from 'effect/http-api'
+export const E = HttpApiEndpoint.get('one', '/one')
+export const F = HttpApiEndpoint.get('two', '/two')
+-- server.ts --
+import { HttpApiBuilder } from 'effect/http-api'
+import { Effect } from 'effect'
+import { Api } from './api'
+import { bus } from './bus'
+export const H = HttpApiBuilder.group(Api, 'g', Effect.fn(function* (handlers) {
+  bus.handle('two', () => {})
+  const next = handlers.handle('one', () => {})
+  return next
+}))
+-- bus.ts --
+export const bus = { handle(n: string, f: any) {} }
+bus.handle('one', () => {})
+`).files)
+	rows, _ := entryLines(t, e, "", nil)
+	wantRows(t, rows, []string{
+		"http GET /one api.ts:2 server.ts:7 inline",
+		"http GET /two api.ts:3 unresolved: no handler found",
+	})
+}
+
+// A mount takes the router that the name means there, through routers mounted
+// on routers; what cannot be joined is said.
+func TestEntryPointsMounts(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- a.ts --
+import express, { Router } from 'express'
+const app = express()
+const v1 = Router()
+const admin = Router()
+app.use('/api', v1)
+v1.use('/admin', admin)
+admin.get('/a', () => {})
+export function other(admin: Router) { admin.get('/param', () => {}) }
+app.use(express.json())
+app.use('/static', express.static('public'))
+`).files)
+	rows, state := entryLines(t, e, "", nil)
+	wantRows(t, rows, []string{"http GET /api/admin/a a.ts:7 inline", "http GET /param a.ts:8 inline in other"})
+	if !strings.HasPrefix(state, "-- complete for known forms") {
+		t.Errorf("state %q", state)
+	}
+	for name, use := range map[string]string{"a constant path": "app.use(API, r)\nr.get('/x', () => {})", "a made router": "function make() { return Router() }\napp.use('/u', make())"} {
+		e := engineOver(t, map[string]string{"a.ts": "import express, { Router } from 'express'\nimport { API } from './c'\nconst app = express()\nconst r = Router()\n" + use + "\n", "c.ts": "export const API = '/api'\n"})
+		rows, state := entryLines(t, e, "", nil)
+		if strings.HasPrefix(use, "app.use(API") {
+			wantRows(t, rows, []string{"http GET /api/x a.ts:6 inline"})
+		} else if !strings.Contains(state, "mount prefixes of other files not joined") {
+			t.Errorf("%s: state %q does not say that a prefix is not joined", name, state)
+		}
+	}
+}
+
+// A value that changes is no constant, and a template keeps its source form.
+func TestEntryPointsLabels(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- c.ts --
+export let moved = '/old'
+moved = '/new'
+export const joined = '/base'.concat('/more')
+export const sum = '/a' +
+  'b'
+export const ID = 'ident' as const
+-- a.ts --
+import express from 'express'
+import { moved, joined, sum, ID } from './c'
+const app = express()
+app.get(moved, () => {})
+app.get(joined, () => {})
+app.get(sum, () => {})
+app.get(BACKTICK/users/${ID}/aBACKTICK, () => {})
+app.get(BACKTICK/u/${req.id + 1}BACKTICK, () => {})
+`).files)
+	rows, _ := entryLines(t, e, "", nil)
+	wantRows(t, rows, []string{
+		"http GET /{moved} a.ts:4 inline (unresolved)",
+		"http GET /{joined} a.ts:5 inline (unresolved)",
+		"http GET /{sum} a.ts:6 inline (unresolved)",
+		"http GET /users/ident/a a.ts:7 inline",
+		"http GET /u/${req.id + 1} a.ts:8 inline (unresolved)",
+	})
+}

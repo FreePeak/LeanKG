@@ -145,6 +145,10 @@ type entryPart struct {
 	Lang string `json:"l,omitempty"` // the language the index parsed File with
 	Pre  string `json:"a,omitempty"` // before the value: "v" of a version
 	Suf  string `json:"z,omitempty"`
+	// Sub is the pieces of a template, read one after the other; Tmpl marks a
+	// substitution among them.
+	Sub  []entryPart `json:"s,omitempty"`
+	Tmpl bool        `json:"m,omitempty"`
 }
 
 func text(s string) entryPart { return entryPart{Text: s} }
@@ -359,6 +363,14 @@ func (e *entryReader) part(m *tsModule, a jsts.Arg) entryPart {
 	switch a.Kind {
 	case jsts.ArgString, jsts.ArgNumber:
 		return text(a.Text)
+	case jsts.ArgTemplate:
+		var out entryPart
+		for _, item := range a.Items {
+			piece := e.part(m, item)
+			piece.Tmpl = item.Kind != jsts.ArgString
+			out.Sub = append(out.Sub, piece)
+		}
+		return out
 	case jsts.ArgObject:
 		var fields []string
 		for _, f := range a.Fields {
@@ -589,6 +601,7 @@ type groupSpan struct {
 	from, to int
 	name     string
 	prefix   []entryPart
+	receiver string // of a builder: the parameter that its callback gets
 }
 
 func around(spans []groupSpan, line int) (groupSpan, bool) {
@@ -606,10 +619,10 @@ func (e *entryReader) calls(sites []jsts.Site) {
 	var groups, builders []groupSpan
 	type routed struct {
 		at       int
-		receiver string
+		receiver declared
 	}
 	var routes []routed
-	mounts := map[string]entryPart{}
+	mounts := map[declared]mounted{}
 	serves := slices.ContainsFunc(sites, func(s jsts.Site) bool {
 		return e.origin(e.m, s.Chain, s.Seg, 0).obj != ""
 	})
@@ -635,7 +648,11 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			}
 			groups = append(groups, g)
 		case o.obj == objBuilder && seg.Name == "group" && len(seg.Args) > 1:
-			builders = append(builders, groupSpan{from: seg.Line, to: seg.End, name: seg.Args[1].Text})
+			g := groupSpan{from: seg.Line, to: seg.End, name: seg.Args[1].Text}
+			if len(seg.Args) > 2 {
+				g.receiver = seg.Args[2].First
+			}
+			builders = append(builders, g)
 		}
 	}
 	for _, s := range sites {
@@ -661,7 +678,7 @@ func (e *entryReader) calls(sites []jsts.Site) {
 		route := func(method string, path jsts.Arg, handler jsts.Arg) {
 			for _, p := range values(path) {
 				f.Kind, f.Verb, f.Parts = EntryHTTP, method, append(slices.Clip(o.prefix), e.part(e.m, p))
-				routes = append(routes, routed{len(e.rec.Entries), c.Name})
+				routes = append(routes, routed{len(e.rec.Entries), declared{c.Name, c.Scope}})
 				e.add(e.handled(f, handler, s.Def))
 			}
 		}
@@ -694,13 +711,9 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			for _, m := range values(method) {
 				route(strings.ToUpper(m.Text), path, handler)
 			}
-		case web && (seg.Name == "use" && o.obj == objExpress || seg.Name == "route" && o.obj == objHono) && len(args) > 1 && at(0).Kind == jsts.ArgString:
-			// A router of this file takes the prefix; one of another file does not.
-			switch {
-			case last.Kind == jsts.ArgName && last.Module && last.Bind.Kind != jsts.Imported:
-				mounts[last.Text] = e.part(e.m, at(0))
-			case last.Kind == jsts.ArgName:
-				e.rec.Mounted = true
+		case web && (seg.Name == "use" && o.obj == objExpress || seg.Name == "route" && o.obj == objHono) && len(args) > 1:
+			if prefix, ok := e.mount(at(0), last); ok {
+				mounts[declared{last.Text, last.Scope}] = mounted{prefix, declared{c.Name, c.Scope}}
 			}
 		case o.obj == objVSCode && len(args) > 1:
 			f.Kind, f.Parts = EntryCommand, []entryPart{e.part(e.m, at(0))}
@@ -771,7 +784,10 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			f.Parts = append(slices.Clip(g.prefix), e.part(e.m, call[1]))
 			e.add(f)
 		case (seg.Name == "handle" || seg.Name == "handleRaw") && len(args) > 1 && at(0).Kind == jsts.ArgString:
-			g, _ := around(builders, seg.Line)
+			g, ok := around(builders, seg.Line)
+			if !ok || !receives(c, g.receiver) {
+				continue
+			}
 			f.Group, f.Endpoint = g.name, at(0).Text
 			e.rec.Handles = append(e.rec.Handles, e.handled(f, at(1), s.Def))
 		case o.obj == "" && serves && slices.Contains(routeVerbs, seg.Name) && len(args) > 1 &&
@@ -780,14 +796,95 @@ func (e *entryReader) calls(sites []jsts.Site) {
 		}
 	}
 	for _, r := range routes {
-		if p, ok := mounts[r.receiver]; ok {
-			e.rec.Entries[r.at].Parts = append([]entryPart{p}, e.rec.Entries[r.at].Parts...)
+		// A router can be mounted on a router that is mounted itself.
+		for at, depth := r.receiver, 0; depth < 8; depth++ {
+			m, ok := mounts[at]
+			if !ok {
+				break
+			}
+			e.rec.Entries[r.at].Parts = append([]entryPart{m.prefix}, e.rec.Entries[r.at].Parts...)
+			at = m.on
 		}
 	}
 }
 
+// declared is one declaration of a name: the name and the scope that has it.
+type declared struct {
+	name  string
+	scope int
+}
+
+type mounted struct {
+	prefix entryPart
+	on     declared
+}
+
+// mount reads "use(path, router)": the prefix that a router of this file takes.
+// What it cannot join it records as not joined.
+func (e *entryReader) mount(path, router jsts.Arg) (entryPart, bool) {
+	inProject := func(b jsts.Binding) bool {
+		if b.Kind != jsts.Imported {
+			return b.Kind == jsts.Defined
+		}
+		t, _ := e.p.resolve(e.m.rel, b.Spec)
+		return t != nil
+	}
+	switch path.Kind {
+	case jsts.ArgString, jsts.ArgTemplate, jsts.ArgName:
+	case jsts.ArgArray:
+		e.rec.Mounted = e.rec.Mounted || router.Kind == jsts.ArgName
+		return entryPart{}, false
+	default:
+		return entryPart{}, false // middleware, no path
+	}
+	switch {
+	case router.Kind == jsts.ArgCall && inProject(router.Bind):
+		e.rec.Mounted = true
+	case router.Kind != jsts.ArgName:
+	case router.Bind.Kind == jsts.Imported:
+		e.rec.Mounted = e.rec.Mounted || inProject(router.Bind)
+	default:
+		prefix := e.part(e.m, path)
+		// A name that no constant of the project holds may be middleware.
+		if path.Kind == jsts.ArgName && !e.holds(prefix) {
+			e.rec.Mounted = true
+			break
+		}
+		return prefix, true
+	}
+	return entryPart{}, false
+}
+
+// holds reports that the repository declares the constant that part names.
+func (e *entryReader) holds(part entryPart) bool {
+	src, ok := e.p.read(part.File)
+	if !ok {
+		return false
+	}
+	jsx, typed := scriptFlags(part.Lang)
+	_, ok = jsts.Constants(src, jsx, typed)[part.Key]
+	return ok
+}
+
+// receives reports that the chain c is on the parameter name, or on a variable
+// made from a chain that is.
+func receives(c *jsts.Chain, name string) bool {
+	for depth := 0; c != nil && depth < 4; c, depth = c.Made, depth+1 {
+		if name != "" && c.Name == name && !c.Module && c.Root.Kind != jsts.Imported {
+			return true
+		}
+	}
+	return false
+}
+
 // firstWord is the name of a command line such as "show <id>".
 func firstWord(p entryPart) entryPart {
+	for i, s := range p.Sub {
+		if at := strings.IndexAny(s.Text, " \t\n"); at >= 0 && !(i == 0 && at == 0) {
+			p.Sub = append(slices.Clip(p.Sub[:i]), text(s.Text[:at]))
+			return p
+		}
+	}
 	if fields := strings.Fields(p.Text); len(fields) > 0 {
 		p.Text = fields[0]
 	}

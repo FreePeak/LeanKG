@@ -29,6 +29,7 @@ type Chain struct {
 	Name   string   // the first name as written; "this.x" for a field
 	Root   Binding  // what Name is
 	Module bool     // Name is declared at module level
+	Scope  int      // tells apart the declarations of one name; -1: none here
 	New    bool     // "new Name(…)"
 	Made   *Chain   // a variable or field: the expression that gave it its value
 	Type   *Binding // an annotated parameter or field: what the type name is
@@ -53,7 +54,9 @@ const (
 	ArgName // a name or member chain
 	ArgObject
 	ArgArray
-	ArgFunc // an inline function, also one wrapped by a call
+	ArgFunc     // an inline function, also one wrapped by a call
+	ArgCall     // a call that wraps no function; Bind is what its first name is
+	ArgTemplate // a template with substitutions; Items are its pieces in order
 )
 
 // Arg is one argument, or a value inside one.
@@ -62,6 +65,8 @@ type Arg struct {
 	Text   string  // the string, or the expression as written
 	Bind   Binding // ArgName: what its first name is
 	Module bool    // ArgName: the first name is declared at module level
+	Scope  int     // ArgName: as Chain.Scope
+	First  string  // ArgFunc: the name of the first parameter of the function
 	Ref    int     // ArgName: the use of its last name in File.Refs, -1
 	Param  int     // ArgName: its place, from 1, among the parameters of the definition around
 	Fields []Prop  // ArgObject
@@ -154,7 +159,17 @@ func (p *parser) str(i int) (string, bool) {
 		return p.t[i].text, true
 	}
 	v, ok := p.plain[i]
-	return v, ok
+	return v, ok && !strings.HasPrefix(v, substituted)
+}
+
+// scope is where name is declared as seen from token at: the first token of
+// that scope, -1 when the file does not declare it.
+func (p *parser) scope(at int, name string) (from int, module bool) {
+	s, ok := p.scopeOf(at, name)
+	if !ok {
+		return -1, false
+	}
+	return s.from, s == p.module()
 }
 
 // oneWord reports that s can be the name of a command or of a queue.
@@ -267,8 +282,9 @@ func (p *parser) chain(start, depth int) *Chain {
 		k += 3
 	default:
 		c.Root = p.lookup(k, c.Name)
+		c.Scope = -1
 		if scope, ok := p.scopeOf(k, c.Name); ok {
-			c.Module = scope == p.module()
+			c.Module, c.Scope = scope == p.module(), scope.from
 			if v, found := p.sites.inits[initKey{scope, c.Name}]; found && v != start {
 				c.Made = p.chain(v, depth+1)
 			}
@@ -357,7 +373,8 @@ func (p *parser) written(from, to int) string {
 		t := p.t[k]
 		switch {
 		case t.kind == tString && t.text == "`":
-			b.WriteString("`...`")
+			b.WriteString("`" + strings.TrimPrefix(p.plain[k], substituted) + "`")
+			k = max(k, p.substitutions(k))
 		case t.kind == tString:
 			b.WriteString("'" + t.text + "'")
 		default:
@@ -387,6 +404,10 @@ func (p *parser) arg(from, to, depth int) Arg {
 		a.Kind, a.Text = ArgString, v
 		return a
 	}
+	if p.substitutions(from) == to {
+		a.Kind, a.Items = ArgTemplate, p.pieces(from)
+		return a
+	}
 	if from == to && p.t[from].kind == tNumber {
 		a.Kind = ArgNumber
 		return a
@@ -402,7 +423,7 @@ func (p *parser) arg(from, to, depth int) Arg {
 		return a
 	}
 	if p.fnValue(from, to) || p.is(from, "function") || p.is(from, "async") {
-		a.Kind = ArgFunc
+		a.Kind, a.First = ArgFunc, p.firstParam(from, to)
 		return a
 	}
 	end := to // "x.bind(this)" is x
@@ -415,9 +436,9 @@ func (p *parser) arg(from, to, depth int) Arg {
 	}
 	if k == end && p.ident(end) {
 		a.Kind, a.Text = ArgName, p.written(from, end)
-		a.Bind = p.lookup(from, p.t[from].text)
+		a.Bind, a.Scope = p.lookup(from, p.t[from].text), -1
 		if scope, ok := p.scopeOf(from, p.t[from].text); ok {
-			a.Module = scope == p.module()
+			a.Module, a.Scope = scope == p.module(), scope.from
 			if d := p.enclosing(from); d >= 0 && from == end && p.spans[d].to == scope.to && p.spans[d].from <= scope.from {
 				a.Param = p.sites.params[initKey{scope, a.Text}]
 			}
@@ -428,11 +449,95 @@ func (p *parser) arg(from, to, depth int) Arg {
 	if p.is(to, ")") && p.match[to] > from && depth < 2 {
 		for _, in := range p.args(p.match[to], depth+1) {
 			if in.Kind == ArgFunc {
-				a.Kind = ArgFunc
+				a.Kind, a.First = ArgFunc, in.First
 			}
+		}
+		if a.Kind == ArgOther && p.ident(from) {
+			a.Kind, a.Bind = ArgCall, p.lookup(from, p.t[from].text)
 		}
 	}
 	return a
+}
+
+// substitutions is the last token of the template at i that has substitutions,
+// which the lexer writes as a bracketed group each after it; -1 for any other
+// token.
+func (p *parser) substitutions(i int) int {
+	if i < 0 || i >= len(p.t) || p.t[i].kind != tString || p.t[i].text != "`" || !strings.HasPrefix(p.plain[i], substituted) {
+		return -1
+	}
+	for p.is(i+1, "(") {
+		i = p.end(i + 1)
+	}
+	return i
+}
+
+// firstParam is the first parameter of the first function written in from..to.
+func (p *parser) firstParam(from, to int) string {
+	name := func(k int) string {
+		if p.ident(k) && k <= to {
+			return p.t[k].text
+		}
+		return ""
+	}
+	for k := from; k <= to; k++ {
+		switch {
+		case p.is(k, "function"):
+			for k < to && !p.is(k, "(") {
+				k++
+			}
+			return name(k + 1)
+		case p.is(k, "(") && (p.is(p.end(k)+1, "=>") || p.is(p.end(k)+1, ":")):
+			return name(k + 1)
+		case p.ident(k) && p.is(k+1, "=>"):
+			return p.t[k].text
+		}
+	}
+	return ""
+}
+
+// pieces is what the template at token i: its text, and each
+// substitution as the name it is or as it is written.
+func (p *parser) pieces(i int) (out []Arg) {
+	rest := strings.TrimPrefix(p.plain[i], substituted)
+	for rest != "" {
+		before, after, found := strings.Cut(rest, "${")
+		if before != "" {
+			out = append(out, Arg{Kind: ArgString, Text: before, Ref: -1})
+		}
+		if !found {
+			break
+		}
+		depth, end := 1, 0
+		for ; end < len(after); end++ {
+			if after[end] == '{' {
+				depth++
+			} else if after[end] == '}' {
+				if depth--; depth == 0 {
+					break
+				}
+			}
+		}
+		expr := strings.TrimSpace(after[:end])
+		rest = after[min(end+1, len(after)):]
+		a := Arg{Kind: ArgOther, Text: expr, Ref: -1}
+		if dottedName(expr) {
+			first, _, _ := strings.Cut(expr, ".")
+			a.Kind, a.Bind = ArgName, p.lookup(i, first)
+			a.Scope, a.Module = p.scope(i, first)
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func dottedName(s string) bool {
+	for _, r := range s {
+		if !(r == '.' || r == '_' || r == '$' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return s != "" && (s[0] < '0' || s[0] > '9')
 }
 
 func (p *parser) property(from, to, depth int) Prop {
@@ -573,7 +678,7 @@ func (c *Chain) own() {
 }
 
 func (a *Arg) own() {
-	a.Text = strings.Clone(a.Text)
+	a.Text, a.First = strings.Clone(a.Text), strings.Clone(a.First)
 	ownBinding(&a.Bind)
 	for i := range a.Fields {
 		a.Fields[i].Name = strings.Clone(a.Fields[i].Name)

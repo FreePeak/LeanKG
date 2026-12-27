@@ -65,7 +65,9 @@ func TestEntryConstantReadsByLanguage(t *testing.T) {
 	if err := st.KVSet(ctx, entryKVNamespace, "a.ts", record.encode()); err != nil {
 		t.Fatal(err)
 	}
-	read := func(string) ([]byte, bool) { return []byte("const cast = <string>'x'\nexport const PATH = '/m'\n"), true }
+	read := func(string) ([]byte, bool) {
+		return []byte("const cast = <string>'x'\nexport const PATH = '/m'\n"), true
+	}
 	report, err := ReadEntryPoints(ctx, st, map[string]bool{"a.ts": true}, read, func(string) bool { return false })
 	if err != nil {
 		t.Fatal(err)
