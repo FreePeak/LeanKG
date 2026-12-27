@@ -50,7 +50,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	reads := e.graphReads()
 	var ends [2][]string
 	var named [2]string
-	var several []string
+	var several, spelling []string
 	for i, name := range []string{req.Query, a.To} {
 		seeds, cut, err := e.relationSeeds(ctx, name)
 		if err != nil {
@@ -62,6 +62,9 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 			} else if ok {
 				ends[i] = append(ends[i], qn)
 			}
+		}
+		if otherSpelling(name, ends[i]) {
+			spelling = append(spelling, spellingNote(name, strings.Join(ends[i][:min(len(ends[i]), answeredCandidates)], ", ")))
 		}
 		switch len(ends[i]) {
 		case 0:
@@ -139,6 +142,9 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 		raw["hits"] = hits
 	}
 
+	if len(spelling) > 0 && !slices.Contains(words, stateUnverified) {
+		words = append(words, stateUnverified)
+	}
 	detail := ""
 	if n := forward.uncertain; n > 0 {
 		detail = fmt.Sprintf("; %d uncertain (?)", n)
@@ -148,6 +154,9 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	}
 	render := func(sources bool) string {
 		b.Reset()
+		for _, line := range spelling {
+			b.line("%s", line)
+		}
 		forward.write(&b, sources)
 		if note != "" {
 			b.line("%s", note)

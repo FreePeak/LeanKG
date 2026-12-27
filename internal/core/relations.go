@@ -18,6 +18,7 @@ import (
 // query envelope does.
 type Relations struct {
 	Seed       string      // the qualified name answered for
+	Asked      string      // the name asked for, set when no symbol is spelled so
 	Candidates []string    // set instead of an answer when the symbol names many
 	Groups     []Relations // one answer per symbol, when it names a few
 	Rows       []Relation  // production files first, then depth, file and line
@@ -185,6 +186,23 @@ func (r qnReads) lineAt(ctx context.Context, file string, line int) (string, err
 	return SourceLine(best, line), nil
 }
 
+// otherSpelling reports that none of qns holds asked in its own spelling: the
+// name lookup folds case, so the answer is for a symbol nobody named.
+func otherSpelling(asked string, qns []string) bool {
+	parts := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("./: ()*", r) })
+	}
+	return len(qns) > 0 && !slices.ContainsFunc(qns, func(qn string) bool {
+		held := parts(qn)
+		return !slices.ContainsFunc(parts(asked), func(p string) bool { return !slices.Contains(held, p) })
+	})
+}
+
+// spellingNote says which symbol a name of another spelling was answered for.
+func spellingNote(asked, answered string) string {
+	return "no symbol is spelled " + asked + ": answered for " + answered
+}
+
 // answeredCandidates is the most symbols of one name that are each answered.
 const answeredCandidates = 3
 
@@ -255,6 +273,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			return out, err
 		}
 		out.SeedsCut = cut
+		if otherSpelling(symbol, seeds) {
+			out.Asked = symbol
+		}
 		if len(seeds) > answeredCandidates {
 			out.Candidates, out.Dirty = seeds, len(<-dirty)
 			out.Head, err = e.headState(ctx)
@@ -266,7 +287,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 				if err != nil {
 					return out, err
 				}
-				one.SeedsCut = one.SeedsCut || cut
+				one.SeedsCut, one.Asked = one.SeedsCut || cut, out.Asked
 				out.Groups = append(out.Groups, one)
 			}
 			return out, nil

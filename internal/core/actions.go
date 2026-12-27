@@ -428,6 +428,9 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 			return out, err
 		}
 		var notes []string
+		if otherSpelling(req.Query, seeds) {
+			notes = append(notes, spellingNote(req.Query, strings.Join(seeds[:min(len(seeds), graphSeedLead)], ", "))+".")
+		}
 		if len(seeds) >= 2 {
 			notes = append(notes, fmt.Sprintf("%d different symbols are named %q and their answers are merged here (%s); pass one qualified name for one of them.", len(seeds), req.Query, strings.Join(seeds[:min(len(seeds), graphSeedLead)], ", ")))
 		}
@@ -595,6 +598,9 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 	to := tos[0]
 	if to != toRaw {
 		resp["resolved_to"] = to
+	}
+	if otherSpelling(toRaw, tos[:1]) {
+		defer func() { withGuidance(resp, []string{spellingNote(toRaw, to) + "."}) }()
 	}
 	// maxDepth comes from args.depth (default 2) — Limit is a result
 	// count, not a traversal bound; paths are a single answer anyway.

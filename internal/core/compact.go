@@ -480,6 +480,10 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	if seedsCut {
 		cuts = append(cuts, "name lookup")
 	}
+	folded := otherSpelling(req.Query, seeds)
+	if folded && len(seeds) > 1 {
+		lines = append(lines, listLine{head: spellingNote(req.Query, el.QualifiedName)})
+	}
 	if in.ByFramework && in.Total == 0 {
 		lines = append(lines, listLine{head: "note: " + in.Note})
 	}
@@ -493,7 +497,7 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 		words = append(words, "cut ("+strings.Join(cuts, "; ")+")")
 	}
 	open := Relations{PossibleTotal: in.PossibleTotal + out.PossibleTotal, PossibleTests: in.PossibleTests + out.PossibleTests,
-		PossibleAtLeast: in.PossibleAtLeast || out.PossibleAtLeast, Unverified: in.unverified() || out.unverified()}
+		PossibleAtLeast: in.PossibleAtLeast || out.PossibleAtLeast, Unverified: folded || in.unverified() || out.unverified()}
 	words = append(words, open.openWords()...)
 	seed, detail := el.QualifiedName, ""
 	if scope != ScopeAll {
@@ -717,7 +721,7 @@ func atLeast(lower bool, word string) string {
 // unverified reports that the uses of the seed could not all be checked. A
 // framework that calls the seed is a caller no list holds, said in the note.
 func (res Relations) unverified() bool {
-	return res.Unverified || res.ByFramework && res.Total == 0
+	return res.Unverified || res.Asked != "" || res.ByFramework && res.Total == 0
 }
 
 // openWords is what the walk could not settle: the possible sites, which may
@@ -767,6 +771,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		return b.String()
 	}
 	if len(res.Candidates) > 0 {
+		if res.Asked != "" {
+			b.line("no symbol is spelled %s", res.Asked)
+		}
 		next := "pass one as query"
 		if style.CLI {
 			next = "run one"
@@ -794,6 +801,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	// with no line writes its own), the relation calls and depth 1. A cut drops
 	// rows from the end, so a short row keeps the row that names its path.
 	short, path, pathLeftOut := verb == "impact", "", false
+	if res.Asked != "" {
+		b.line("%s", spellingNote(res.Asked, res.Seed))
+	}
 	for _, r := range res.Rows {
 		var row strings.Builder
 		if !short || r.File != path || len(r.Lines) == 0 {
