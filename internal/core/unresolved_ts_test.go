@@ -102,6 +102,8 @@ func TestScriptRelationsSayWhatIsOpen(t *testing.T) {
 func TestScriptUnreadCodeIsNotComplete(t *testing.T) {
 	const head = "import { brew } from './pot'\n"
 	cases := map[string]string{
+		"namespace body":        head + "export namespace N {\n  export function go() { brew() }\n}\n",
+		"enum initializer":      head + "enum E { A = brew() }\n",
 		"unterminated template": head + "const s = `abc\nbrew()\n",
 		"unterminated comment":  head + "/* abc\nbrew()\n",
 		"unterminated string":   head + "if (x) /'/.test(s), brew()\n",

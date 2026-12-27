@@ -389,6 +389,13 @@ func (p *parser) declare(i int) {
 			for j < len(p.t) && !p.is(j, "{") {
 				j++
 			}
+			// The body is not walked. Where it can hold a call (a namespace or an
+			// enum that is not only declared), that code is not read.
+			if end := p.end(j); t.text != "interface" && !p.is(p.stmtStart(i), "declare") && !p.is(i-1, "declare") {
+				for k := j; k <= end && k < len(p.t); k++ {
+					p.f.Incomplete = p.f.Incomplete || p.is(k, "(")
+				}
+			}
 			p.mark(i, p.end(j))
 		}
 	case "type":
