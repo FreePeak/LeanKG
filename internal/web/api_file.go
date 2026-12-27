@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/index"
 )
 
@@ -175,7 +176,11 @@ func (h *apiH) getFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clean := cleanProjectRelativePath(raw, h.projectDir)
-	extras := projectDirsFromEnv()
+	// Sibling mounts belong to other projects, and this probe knows no grant.
+	var extras []string
+	if !auth.ProjectLimited(r.Context()) {
+		extras = projectDirsFromEnv()
+	}
 
 	resolved, ferr := resolveReadableFile(clean, h.projectDir, extras)
 	if ferr != nil {
