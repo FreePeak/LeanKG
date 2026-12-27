@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -53,6 +54,10 @@ func isScriptLang(lang string) bool {
 // scriptFlags is how jsts reads a file of the script language lang.
 func scriptFlags(lang string) (jsx, typed bool) { return lang != "ts", lang == "ts" || lang == "tsx" }
 
+// minified reports a generated bundle: nobody writes lines of this length
+// throughout a file.
+func minified(src []byte) bool { return len(src) > 500*(1+bytes.Count(src, []byte{'\n'})) }
+
 // scriptElements is the TypeScript and JavaScript definitions tier, the same in
 // every build. Without lines, a read for resolution only, no element has its
 // text.
@@ -60,7 +65,11 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 	var unread []string
 	jsx, typed := scriptFlags(lang)
 	var cli bool
-	file := jsts.ParseSites(src, jsx, typed, entryWant(&unread, src, &cli))
+	want := entryWant(&unread, src, &cli)
+	if minified(src) {
+		want = nil // a bundle registers nothing of the repository's own
+	}
+	file := jsts.ParseSites(src, jsx, typed, want)
 	defs := make([]indexDef, len(file.Defs))
 	for i, d := range file.Defs {
 		defs[i] = indexDef{Kind: d.Kind, Name: d.Name, StartLine: d.Start, EndLine: d.End, Owner: d.Owner}

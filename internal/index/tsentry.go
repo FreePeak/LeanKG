@@ -822,7 +822,7 @@ func (e *entryReader) calls(sites []jsts.Site) {
 				e.add(f)
 			}
 		case (o.obj == objSocket && (seg.Name == "on" || seg.Name == "once") || o.obj == objEmitter && slices.Contains(moduleMembers[objEmitter], seg.Name)) && len(args) > 1:
-			if at(0).Kind != jsts.ArgString && at(0).Kind != jsts.ArgName {
+			if at(0).Kind != jsts.ArgString && at(0).Kind != jsts.ArgName || passing(c, s.Def) {
 				continue
 			}
 			f.Kind = EntryEvent
@@ -1106,6 +1106,21 @@ func (e *entryReader) holds(part entryPart) bool {
 	jsx, typed := scriptFlags(part.Lang)
 	_, ok = jsts.Constants(src, jsx, typed)[part.Key]
 	return ok
+}
+
+// passing reports that the object of the chain c is made inside the function
+// around it, so that what listens on it goes with a call of that function. A
+// server is what a function starts: it is listened to from outside.
+func passing(c *jsts.Chain, around int) bool {
+	made := c.Made
+	switch {
+	case c.New && around >= 0:
+		made = c
+	case c.Module || made == nil || strings.HasPrefix(c.Name, "this."):
+		return false
+	}
+	server := func(name string) bool { return name == "Server" || name == "WebSocketServer" }
+	return !server(made.Root.Name) && !slices.ContainsFunc(made.Segs, func(s jsts.Seg) bool { return server(s.Name) })
 }
 
 // receives reports that the chain c is on the parameter name, or on a variable
