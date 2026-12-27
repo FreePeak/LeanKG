@@ -32,34 +32,40 @@ const externalShown = 3
 type outbound struct {
 	seed       store.Element
 	attributed map[useKey]bool
-	methods    map[string]bool // names of indexed methods
-	types      map[string]bool // names of indexed types: T(x) is a conversion
-	functions  map[string]bool // "dir name" of indexed functions
 	inRepo     func(string) bool
+	// has reports an indexed Go element of this name and type, in dir when
+	// dir is set. Only the names the seed calls are looked up.
+	has       func(name, elementType, dir string) bool
+	lookupErr error
 
 	external      []string
 	stdlib, value map[string]bool
 }
 
-func (e *Engine) newOutbound(seed store.Element, all []store.Element, attributed map[useKey]bool) (*outbound, error) {
-	o := &outbound{seed: seed, attributed: attributed, methods: map[string]bool{}, types: map[string]bool{},
-		functions: map[string]bool{}, stdlib: map[string]bool{}, value: map[string]bool{}}
-	dirs := map[string]bool{}
-	for _, el := range all {
-		if el.Language != "go" {
-			continue
+func (e *Engine) newOutbound(ctx context.Context, seed store.Element, attributed map[useKey]bool) (*outbound, error) {
+	o := &outbound{seed: seed, attributed: attributed, stdlib: map[string]bool{}, value: map[string]bool{}}
+	found := map[string][]store.Element{}
+	o.has = func(name, elementType, dir string) bool {
+		els, seen := found[name]
+		if !seen && o.lookupErr == nil {
+			els, o.lookupErr = e.st.FindExact(ctx, name)
+			found[name] = els
 		}
-		dirs[path.Dir(el.FilePath)] = true
-		switch el.ElementType {
-		case "method":
-			o.methods[el.Name] = true
-		case "type":
-			o.types[el.Name] = true
-		case "function":
-			o.functions[path.Dir(el.FilePath)+" "+el.Name] = true
+		return slices.ContainsFunc(els, func(el store.Element) bool {
+			return el.Name == name && el.Language == "go" && el.ElementType == elementType &&
+				(dir == "" || path.Dir(el.FilePath) == dir)
+		})
+	}
+	records, err := e.st.Files(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dirs := map[string]bool{}
+	for _, f := range records {
+		if path.Ext(f.Path) == ".go" {
+			dirs[path.Dir(f.Path)] = true
 		}
 	}
-	var err error
 	o.inRepo, err = index.RepoImports(e.projectDir, dirs)
 	return o, err
 }
@@ -86,7 +92,7 @@ func (o *outbound) classify(file string, u index.GoUse) bool {
 		o.value[site] = true
 	case u.Import != "":
 		if o.inRepo(u.Import) {
-			return !o.types[u.Name]
+			return !o.has(u.Name, "type", "")
 		}
 		leaves(u.Import, u.Name)
 	case u.Method:
@@ -98,17 +104,17 @@ func (o *outbound) classify(file string, u index.GoUse) bool {
 			leaves(u.RecvImport, name)
 			return false
 		}
-		if o.methods[u.Name] {
+		if o.has(u.Name, "method", "") {
 			return true
 		}
 		// No method of the repository has the name: a function field, or a
 		// method of a type the source does not state.
 		o.value[site] = true
 	default:
-		if types.Universe.Lookup(u.Name) != nil || o.types[u.Name] {
+		if types.Universe.Lookup(u.Name) != nil || o.has(u.Name, "type", "") {
 			return false
 		}
-		if o.functions[path.Dir(file)+" "+u.Name] {
+		if o.has(u.Name, "function", path.Dir(file)) {
 			return true
 		}
 		o.value[site] = true

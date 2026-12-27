@@ -225,17 +225,13 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	}); err != nil {
 		return out, err
 	}
-	all, err := e.st.Elements(ctx)
-	if err != nil {
-		return out, err
-	}
-	calls, err := e.newOutbound(seed, all, attributed)
+	calls, err := e.newOutbound(ctx, seed, attributed)
 	if err != nil {
 		return out, err
 	}
 	out, err = e.scanUses(ctx, []string{seed.FilePath}, nil, calls.classify)
 	out.Note = calls.note()
-	return out, err
+	return out, cmp.Or(err, calls.lookupErr)
 }
 
 // eachSite visits the call and reference sites of qns.
