@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -47,13 +48,29 @@ type binding struct {
 	// Identity is the repository's (sources.RepositoryID). A client that sends
 	// none, from before identities or without an origin, is not checked.
 	Identity string `json:"identity,omitempty"`
+	// Owner is the account or token that created the source. Admins write any.
+	Owner string `json:"owner,omitempty"`
+}
+
+// principal names the account or token behind a caller, "" on a server with no
+// gate. The LEANKG_TOKEN_* environment tokens are one owner per role.
+func principal(c auth.AuthContext) string {
+	switch {
+	case c.AccountID != "":
+		return "account:" + c.AccountID
+	case c.TokenID != "":
+		return "token:" + c.TokenID
+	case c.Via == auth.ViaEnv:
+		return "env:" + c.Role.String()
+	}
+	return ""
 }
 
 // admit checks a caller against the binding of source, and with bind records
 // what the binding does not hold yet (the caller then holds the write lock). It
 // answers the refusal itself.
-func (h *receiver) admit(w http.ResponseWriter, req *http.Request, source, identity string, bind bool) bool {
-	status, msg, err := h.claim(req.Context(), source, identity, bind)
+func (h *receiver) admit(w http.ResponseWriter, req *http.Request, caller auth.AuthContext, source, identity string, bind bool) bool {
+	status, msg, err := h.claim(req.Context(), caller, source, identity, bind)
 	if err != nil {
 		httpx.WriteError(w, store.Fail("source binding", err))
 		return false
@@ -65,7 +82,7 @@ func (h *receiver) admit(w http.ResponseWriter, req *http.Request, source, ident
 	return true
 }
 
-func (h *receiver) claim(ctx context.Context, source, identity string, bind bool) (int, string, error) {
+func (h *receiver) claim(ctx context.Context, caller auth.AuthContext, source, identity string, bind bool) (int, string, error) {
 	raw, found, err := h.st.KVGet(ctx, bindingNamespace, source)
 	if err != nil {
 		return 0, "", err
@@ -81,7 +98,15 @@ func (h *receiver) claim(ctx context.Context, source, identity string, bind bool
 			"repository; push this one under its own name (leankg push --name NAME, or federation.name in %s)",
 			source, projectcfg.ConfigFileName), nil
 	}
+	who := principal(caller)
+	if held.Owner != "" && who != held.Owner && caller.Role < auth.Admin {
+		return http.StatusForbidden, fmt.Sprintf("federation: the source name %q belongs to another account or "+
+			"token; push under your own name (--name), or have an admin push it", source), nil
+	}
 	next := held
+	if next.Owner == "" {
+		next.Owner = who
+	}
 	if next.Identity == "" {
 		next.Identity = identity
 	}

@@ -152,6 +152,14 @@ is written; give it its own name. A repository reached through another host name
 or path, or moved, counts as another one. A client from before identities, and a
 directory with no `origin`, send none and are not checked against it.
 
+**Ownership.** The first write also binds the name to the account that sent it,
+or to the token when it has no account (`LEANKG_TOKEN_*` tokens are one owner
+per role). Another Contributor gets 403; an Admin may write any source. After
+rotating a token that has no account, push with an admin token or under another
+name. A source pushed before this release is bound by its next write. The server
+also refuses (400) a `push_id` it cannot have issued: another format, or more
+than five minutes ahead of its clock.
+
 `push` sends only the files the remote does not already hold, in requests under
 1 MiB, and then removes on the remote what you deleted locally. A query on the
 remote URL selects the project on a multi-project server

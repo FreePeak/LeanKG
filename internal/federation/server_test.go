@@ -36,7 +36,13 @@ func clearTokenEnv(t *testing.T) {
 // gate on: with no token anywhere the store is open (auth's local default).
 func mint(t *testing.T, st store.Backend, role string) string {
 	t.Helper()
-	secret, _, err := auth.Mint(context.Background(), st, auth.MintRequest{Name: "federation-" + role, Role: role})
+	return mintNamed(t, st, "federation-"+role, role)
+}
+
+// mintNamed is mint for a second token of one role.
+func mintNamed(t *testing.T, st store.Backend, name, role string) string {
+	t.Helper()
+	secret, _, err := auth.Mint(context.Background(), st, auth.MintRequest{Name: name, Role: role})
 	if err != nil {
 		t.Fatalf("mint %s token: %v", role, err)
 	}
@@ -647,5 +653,61 @@ func TestFederationPushPullRoundTrip(t *testing.T) {
 	want := fmt.Sprintf("Pulled 2 elements and 2 relationships from %s (env: production)", srv.URL)
 	if got := pulled.Message(); got != want {
 		t.Errorf("Message() = %q, want %q", got, want)
+	}
+}
+
+// push_id decides what a commit removes, so it is the server's own format and
+// never from the future.
+func TestPushAndCommitRefuseABadPushID(t *testing.T) {
+	clearTokenEnv(t)
+	st := openStore(t)
+	put(t, st, []store.Element{{QualifiedName: "a.go::A", Name: "A", ElementType: "function", FilePath: "a.go", Metadata: map[string]any{MetaSource: "app", MetaPush: "20260101T000000.000000000Z"}}}, nil)
+	h := Receiver(st, "/srv/hub")
+	for _, id := range []string{"z", "2026-01-01", time.Now().UTC().Add(time.Hour).Format(pushIDLayout)} {
+		commit := fmt.Sprintf(`{"service":"app","push_id":%q,"files":["a.go"]}`, id)
+		if rec := serve(t, h, http.MethodPost, CommitPath, commit, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("commit with push_id %q = %d, want 400", id, rec.Code)
+		}
+		push := fmt.Sprintf(`{"service":"app","push_id":%q,"elements":[],"relationships":[]}`, id)
+		if rec := serve(t, h, http.MethodPost, PushPath, push, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("push with push_id %q = %d, want 400", id, rec.Code)
+		}
+	}
+	if n := elementCount(t, st); n != 1 {
+		t.Fatalf("elements = %d, want 1", n)
+	}
+}
+
+// A source belongs to whoever created it; an admin may still write it.
+func TestOnlyTheOwnerOrAnAdminWritesASource(t *testing.T) {
+	clearTokenEnv(t)
+	st := openStore(t)
+	owner, other, admin := mint(t, st, "contributor"), mintNamed(t, st, "second", "contributor"), mint(t, st, "admin")
+	mux := http.NewServeMux()
+	Register(mux, Receiver(st, "/srv/hub"))
+	h := auth.MiddlewareWithStore(st, mux)
+	now := time.Now().UTC().Format(pushIDLayout)
+	push := fmt.Sprintf(`{"service":"app","push_id":%q,"elements":[{"qualified_name":"a.go::A","name":"A","element_type":"function","file_path":"a.go"}],"relationships":[]}`, now)
+	commit := fmt.Sprintf(`{"service":"app","push_id":%q,"files":["a.go"]}`, time.Now().UTC().Add(time.Second).Format(pushIDLayout))
+	call := func(token, path, body string) int {
+		return serve(t, h, http.MethodPost, path, body, map[string]string{"Authorization": "Bearer " + token}).Code
+	}
+	if code := call(owner, PushPath, push); code != http.StatusOK {
+		t.Fatalf("owner push = %d", code)
+	}
+	if code := call(other, CommitPath, commit); code != http.StatusForbidden {
+		t.Errorf("another contributor's commit = %d, want 403", code)
+	}
+	if code := call(other, PushPath, push); code != http.StatusForbidden {
+		t.Errorf("another contributor's push = %d, want 403", code)
+	}
+	if n := elementCount(t, st); n != 1 {
+		t.Fatalf("elements = %d, want 1", n)
+	}
+	if code := call(owner, PushPath, push); code != http.StatusOK {
+		t.Errorf("owner's next push = %d", code)
+	}
+	if code := call(admin, CommitPath, commit); code != http.StatusOK {
+		t.Errorf("admin commit = %d, want 200", code)
 	}
 }

@@ -129,24 +129,24 @@ func (h *receiver) lockWrite(w http.ResponseWriter, req *http.Request) (func(), 
 
 // writer admits a push step: a Contributor+ caller, on a project this server
 // may write. It answers the refusal itself.
-func (h *receiver) writer(w http.ResponseWriter, req *http.Request) bool {
-	role, err := h.callerRole(req)
+func (h *receiver) writer(w http.ResponseWriter, req *http.Request) (auth.AuthContext, bool) {
+	caller, err := h.caller(req)
 	if err != nil {
 		httpx.WriteMessage(w, http.StatusUnauthorized, err.Error())
-		return false
+		return caller, false
 	}
-	if role < auth.Contributor {
+	if role := caller.Role; role < auth.Contributor {
 		httpx.WriteMessage(w, http.StatusForbidden, fmt.Sprintf(
 			"federation: pushing needs a Contributor token, this caller is %s", role))
-		return false
+		return caller, false
 	}
 	// A hosted server's routed projects, and --read-only serving, stay
 	// read-only: a push does not get a writer of its own.
 	if h.st.Mode() == store.RO {
 		httpx.WriteMessage(w, http.StatusForbidden, readOnlyRefusal)
-		return false
+		return caller, false
 	}
-	return true
+	return caller, true
 }
 
 const readOnlyRefusal = "federation: this server serves the project read-only (hosted or --read-only), " +
@@ -157,7 +157,8 @@ const readOnlyRefusal = "federation: this server serves the project read-only (h
 // transfer's own counts.
 func (h *receiver) push(w http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
-	if !h.writer(w, req) {
+	caller, ok := h.writer(w, req)
+	if !ok {
 		return
 	}
 
@@ -171,12 +172,19 @@ func (h *receiver) push(w http.ResponseWriter, req *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	// A client from before batching sends no id, and its rows carry none.
+	if payload.PushID != "" {
+		if err := checkPushID(payload.PushID, time.Now()); err != nil {
+			httpx.WriteMessage(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	unlock, ok := h.lockWrite(w, req)
 	if !ok {
 		return
 	}
 	defer unlock()
-	if !h.admit(w, req, sourceName(payload.Service), payload.Identity, true) {
+	if !h.admit(w, req, caller, sourceName(payload.Service), payload.Identity, true) {
 		return
 	}
 	now := time.Now().UTC()
@@ -207,7 +215,7 @@ func (h *receiver) push(w http.ResponseWriter, req *http.Request) {
 // caller the token store resolves (including the open local default) may read
 // a graph it could already query through /api/v1/query.
 func (h *receiver) publish(w http.ResponseWriter, req *http.Request) {
-	if _, err := h.callerRole(req); err != nil {
+	if _, err := h.caller(req); err != nil {
 		httpx.WriteMessage(w, http.StatusUnauthorized, err.Error())
 		return
 	}
@@ -237,21 +245,24 @@ func (h *receiver) publish(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
-// callerRole is the role the listener's gate resolved. A routed project's
+// caller is the identity the listener's gate resolved. A routed project's
 // receiver holds the project store, where a token minted in the home store is
 // unknown, so the gate's answer comes first. Without one, the request resolves
 // against this store: a bearer is preferred, and Rust-era clients that only
 // send X-LeanKG-Token are lifted into one so the same token table decides them.
-func (h *receiver) callerRole(req *http.Request) (auth.Role, error) {
+func (h *receiver) caller(req *http.Request) (auth.AuthContext, error) {
+	if ac, ok := auth.AuthFrom(req.Context()); ok {
+		return ac, nil
+	}
 	if role, ok := auth.RoleFrom(req.Context()); ok {
-		return role, nil
+		return auth.AuthContext{Role: role}, nil
 	}
 	if req.Header.Get("Authorization") == "" {
 		if token := strings.TrimSpace(req.Header.Get(HeaderToken)); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 	}
-	return auth.EffectiveRole(h.st, req)
+	return auth.Resolve(h.st, req)
 }
 
 // graphDocument is the federation response: the graph itself, plus what this

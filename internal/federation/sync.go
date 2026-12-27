@@ -40,6 +40,22 @@ const (
 // pushIDLayout is fixed-width, so push ids order as strings.
 const pushIDLayout = "20060102T150405.000000000Z"
 
+// pushIDSkew is how far ahead of this server's clock a push id may be.
+const pushIDSkew = 5 * time.Minute
+
+// checkPushID refuses an id the server cannot have issued. A commit removes the
+// rows written before it, so "z" or a date next year would remove them all.
+func checkPushID(id string, now time.Time) error {
+	at, err := time.Parse(pushIDLayout, id)
+	if err != nil || at.Format(pushIDLayout) != id {
+		return fmt.Errorf("federation: push_id %q is not one the manifest issues", id)
+	}
+	if at.After(now.Add(pushIDSkew)) {
+		return fmt.Errorf("federation: push_id %q is in the future", id)
+	}
+	return nil
+}
+
 type manifestDocument struct {
 	PushID string            `json:"push_id"`
 	Files  map[string]string `json:"files"`
@@ -405,7 +421,8 @@ func chunk(files []string) [][]string {
 // manifest answers a hash per file of the rows source last wrote here, computed
 // from the rows themselves, so it cannot disagree with what the store holds.
 func (h *receiver) manifest(w http.ResponseWriter, req *http.Request) {
-	if !h.writer(w, req) {
+	caller, ok := h.writer(w, req)
+	if !ok {
 		return
 	}
 	at := time.Now().UTC()
@@ -421,7 +438,7 @@ func (h *receiver) manifest(w http.ResponseWriter, req *http.Request) {
 	}
 	source := sourceName(req.URL.Query().Get("service"))
 	// Refused here as well, so a push that would be refused sends nothing.
-	if !h.admit(w, req, source, req.URL.Query().Get("identity"), false) {
+	if !h.admit(w, req, caller, source, req.URL.Query().Get("identity"), false) {
 		return
 	}
 	doc := manifestDocument{PushID: at.Format(pushIDLayout), Files: map[string]string{}}
@@ -446,7 +463,8 @@ func (h *receiver) manifest(w http.ResponseWriter, req *http.Request) {
 // push did not write. A file the hub indexed itself (it has a file record) is
 // never touched, and neither is a shared row or a row from a newer push.
 func (h *receiver) commit(w http.ResponseWriter, req *http.Request) {
-	if !h.writer(w, req) {
+	caller, ok := h.writer(w, req)
+	if !ok {
 		return
 	}
 	var in commitRequest
@@ -458,12 +476,16 @@ func (h *receiver) commit(w http.ResponseWriter, req *http.Request) {
 		httpx.WriteMessage(w, http.StatusBadRequest, "federation: a commit needs service and push_id")
 		return
 	}
+	if err := checkPushID(in.PushID, time.Now()); err != nil {
+		httpx.WriteMessage(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	unlock, ok := h.lockWrite(w, req)
 	if !ok {
 		return
 	}
 	defer unlock()
-	if !h.admit(w, req, sourceName(in.Service), in.Identity, true) {
+	if !h.admit(w, req, caller, sourceName(in.Service), in.Identity, true) {
 		return
 	}
 	done, err := prune(req.Context(), h.st, in)
