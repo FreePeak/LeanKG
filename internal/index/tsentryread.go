@@ -40,11 +40,12 @@ type EntryReport struct {
 	NotRead  []string // frameworks that the files import and that are not read
 	Unproven int      // calls like a route whose receiver no import proves
 	Mounted  bool     // a router of another file is mounted: its prefix is not joined
+	Failed   int      // files whose registrations were not read to their end
 }
 
 // ReadEntryPoints joins the records of the files that have holds. read gives
 // the source of a file, for the constants that a label names.
-func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]bool, read func(string) ([]byte, bool)) (EntryReport, error) {
+func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]bool, read func(string) ([]byte, bool), isTest func(string) bool) (EntryReport, error) {
 	var out EntryReport
 	keys, err := kv.KVKeys(ctx, entryKVNamespace)
 	if err != nil {
@@ -79,6 +80,9 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 		}
 		out.Unproven += r.Unproven
 		out.Mounted = out.Mounted || r.Mounted
+		if r.Failed {
+			out.Failed++
+		}
 	}
 	slices.Sort(out.NotRead)
 	constants := map[string]map[string]string{}

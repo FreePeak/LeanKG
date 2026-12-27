@@ -13,6 +13,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 const actionEntrypoints = "entrypoints"
@@ -41,7 +42,7 @@ func (e *Engine) queryEntrypoints(ctx context.Context, req QueryRequest, a entry
 			otherLanguages = otherLanguages || !isTestPath(f.Path)
 		}
 	}
-	report, err := index.ReadEntryPoints(ctx, e.st, have, index.RepoReader(e.projectDir))
+	report, err := index.ReadEntryPoints(ctx, e.st, have, index.RepoReader(e.projectDir), isTestPath)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +72,8 @@ func (e *Engine) queryEntrypoints(ctx context.Context, req QueryRequest, a entry
 	}
 	resp := map[string]any{"total": len(points), "truncated": len(points) > limit, "unresolved": unresolved,
 		"tests_left_out": tests, "not_read": report.NotRead, "unproven_receivers": report.Unproven,
-		"mounts_not_joined": report.Mounted, "files_not_parsed": notParsed, "other_languages": otherLanguages}
+		"mounts_not_joined": report.Mounted, "files_not_parsed": notParsed, "other_languages": otherLanguages,
+		"files_not_read": report.Failed}
 	points = points[:min(limit, len(points))]
 	resp["entrypoints"] = points
 	changed := e.changedFiles(ctx)
@@ -181,6 +183,7 @@ func entryState(resp map[string]any, style CompactStyle, cut []string) string {
 	}
 	add(count("unproven_receivers", "route-like call on an unproven receiver", "route-like calls on unproven receivers"))
 	add(count("files_not_parsed", "file not parsed whole", "files not parsed whole"))
+	add(count("files_not_read", "file not read whole for entry points", "files not read whole for entry points"))
 	if resp["mounts_not_joined"] == true {
 		add("mount prefixes of other files not joined")
 	}
@@ -188,6 +191,11 @@ func entryState(resp map[string]any, style CompactStyle, cut []string) string {
 		add("only TypeScript and JavaScript are read")
 	}
 	index := answerIndex(resp)
+	// An index without an element is none, as after a first run that failed.
+	if resp["freshness"] == store.FreshnessCold {
+		open = []string{"nothing is indexed"}
+		index = indexBehind
+	}
 	var words []string
 	if len(cut) > 0 {
 		words = append(words, "cut ("+strings.Join(cut, " and ")+" for all)")

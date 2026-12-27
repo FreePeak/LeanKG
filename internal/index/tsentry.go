@@ -9,6 +9,7 @@ package index
 
 import (
 	"encoding/json"
+	"log"
 	"slices"
 	"strings"
 
@@ -167,10 +168,12 @@ type entryRecord struct {
 	// proves; Mounted says that a router of another file is mounted here.
 	Unproven int  `json:"q,omitempty"`
 	Mounted  bool `json:"m,omitempty"`
+	// Failed: the registrations of the file were not read to their end.
+	Failed bool `json:"x,omitempty"`
 }
 
 func (r entryRecord) encode() string {
-	if len(r.Entries)+len(r.Handles)+len(r.Unread)+r.Unproven == 0 && !r.Mounted {
+	if len(r.Entries)+len(r.Handles)+len(r.Unread)+r.Unproven == 0 && !r.Mounted && !r.Failed {
 		return ""
 	}
 	b, err := json.Marshal(r)
@@ -228,7 +231,8 @@ func (e *entryReader) origin(m *tsModule, c *jsts.Chain, upto, depth int) proven
 		}
 		switch obj {
 		case objExpress:
-			router := name == "Router" && len(c.Segs) > out.rest && c.Segs[out.rest].Call
+			// Router is a function: its call makes a router, its members do not.
+			router := name == "Router" && len(c.Segs) > out.rest && c.Segs[out.rest].Call && c.Segs[out.rest].Name == ""
 			switch {
 			case module && called:
 				out.obj, out.rest = obj, 1
@@ -292,6 +296,9 @@ func (e *entryReader) origin(m *tsModule, c *jsts.Chain, upto, depth int) proven
 				out.obj, out.prefix = made.obj, made.prefix
 			}
 		}
+	}
+	if out.rest > upto {
+		return proven{} // the object is made further on than asked
 	}
 	for i := out.rest; i < upto && i < len(c.Segs); i++ {
 		s := c.Segs[i]
@@ -797,6 +804,12 @@ func (p *tsProject) wrappers(m *tsModule) map[int]string {
 		return m.wraps
 	}
 	m.wraps = map[int]string{}
+	// A file that fails here is reported where its entries are read.
+	_ = recoverExtract(func() { p.findWrappers(m) })
+	return m.wraps
+}
+
+func (p *tsProject) findWrappers(m *tsModule) {
 	e := &entryReader{p: p, m: m}
 	for _, s := range m.file.Sites {
 		if s.Decorator || !m.isFunction(s.Def) {
@@ -813,13 +826,25 @@ func (p *tsProject) wrappers(m *tsModule) map[int]string {
 			m.wraps[s.Def] = EntryQueue
 		}
 	}
-	return m.wraps
 }
 
 // entries is the record of m, unread being the frameworks of its imports that
-// are not read.
+// are not read. A fault in reading it costs the entries of this file, never the
+// index run.
 func (p *tsProject) entries(m *tsModule, unread []string) string {
-	e := &entryReader{p: p, m: m, rec: entryRecord{Unread: unread}}
+	e := &entryReader{p: p, m: m, rec: entryRecord{Unread: unread, Failed: m.file.SitesLost}}
+	if err := recoverExtract(func() { readFileEntries(e) }); err != nil {
+		log.Printf("index: %s: entry points not read: %v", m.rel, err)
+		return entryRecord{Unread: unread, Failed: true}.encode()
+	}
+	return e.rec.encode()
+}
+
+// readFileEntries fills the record of one file; a test replaces it.
+var readFileEntries = (*entryReader).read
+
+func (e *entryReader) read() {
+	p, m := e.p, e.m
 	if len(m.file.Sites) > 0 {
 		e.nest(m.file.Sites)
 		e.calls(m.file.Sites)
@@ -836,5 +861,4 @@ func (p *tsProject) entries(m *tsModule, unread []string) string {
 			e.add(entryFact{Kind: kind, Line: l.Line, Parts: []entryPart{text(l.Text)}, Open: "no handler found"})
 		}
 	}
-	return e.rec.encode()
 }

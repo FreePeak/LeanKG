@@ -171,7 +171,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 		p.use(i)
 	}
 	p.bind()
-	p.collect()
+	p.collectSites()
 	sc.pend = p.pend
 	p.f.own()
 	return p.f

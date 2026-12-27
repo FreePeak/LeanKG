@@ -108,6 +108,8 @@ type File struct {
 	Sites    []Site
 	Literals []Literal
 	Made     map[string]*Chain
+	// SitesLost: not every site was recorded.
+	SitesLost bool
 	// Incomplete: text was not read, so anything above may be missing.
 	Incomplete bool
 }

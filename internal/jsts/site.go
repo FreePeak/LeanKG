@@ -99,6 +99,7 @@ type siteState struct {
 	inits    map[initKey]int
 	finits   map[[2]string]int // class, field -> the first token of its value
 	params   map[initKey]int
+	roots    map[int]int
 	chains   map[int]*Chain
 	segAt    map[*Chain][]int // the name or "(" token of each Seg
 }
@@ -179,8 +180,19 @@ func (p *parser) openOf(i int) int {
 }
 
 // root is the first token of the chain that the member at i ends, or -1.
-func (p *parser) root(i int) int {
+// Each step back is kept, so that a long chain is walked once, not once a call.
+func (p *parser) root(i int) (first int) {
+	var walked []int
+	defer func() {
+		for _, k := range walked {
+			p.sites.roots[k] = first
+		}
+	}()
 	for p.is(i-1, ".") || p.is(i-1, "?.") {
+		if r, ok := p.sites.roots[i]; ok {
+			return r
+		}
+		walked = append(walked, i)
 		o := i - 2
 		for p.is(o, "!") {
 			o--
@@ -268,7 +280,11 @@ func (p *parser) chain(start, depth int) *Chain {
 		}
 		k++
 	}
-	for k < len(p.t) && len(c.Segs) < 400 {
+	for k < len(p.t) {
+		if len(c.Segs) == maxSegs {
+			p.f.SitesLost = true
+			break
+		}
 		seg := Seg{Line: p.line(k)}
 		tok := k
 		switch {
@@ -456,13 +472,26 @@ func (p *parser) refAt(at int) int {
 	return -1
 }
 
-// collect turns the recorded tokens into Sites, Literals and Made.
+// collectSites turns the recorded tokens into Sites, Literals and Made. They are
+// an extra: what stops here, a spent budget also, costs the sites and nothing
+// else of the file.
+func (p *parser) collectSites() {
+	defer func() {
+		if recover() != nil {
+			p.f.Sites, p.f.Literals, p.f.Made, p.f.SitesLost = nil, nil, nil, true
+		}
+	}()
+	// Their own budget, so that the definitions and uses never share it.
+	p.left = baseSteps + parseStepsPerWord*len(p.t)
+	p.collect()
+}
+
 func (p *parser) collect() {
 	s := &p.sites
 	if s.want == nil {
 		return
 	}
-	s.chains, s.segAt = map[int]*Chain{}, map[*Chain][]int{}
+	s.chains, s.segAt, s.roots = map[int]*Chain{}, map[*Chain][]int{}, map[int]int{}
 	if s.wanted["@"] {
 		for _, d := range s.decos {
 			// Only the decorators of a module that asks for them are read.
@@ -488,8 +517,8 @@ func (p *parser) collect() {
 		if c == nil {
 			continue
 		}
-		seg := slices.Index(s.segAt[c], i)
-		if seg < 0 { // the call of the name itself: "new Worker(…)"
+		seg, found := slices.BinarySearch(s.segAt[c], i)
+		if !found { // the call of the name itself: "new Worker(…)"
 			seg = slices.IndexFunc(c.Segs, func(g Seg) bool { return g.Call && g.Name == "" })
 		}
 		if seg >= 0 {
