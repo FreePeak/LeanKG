@@ -18,7 +18,7 @@ import (
 )
 
 // frameworkProject is one project. In src "-- name --" starts a file, and a
-// trailing "//@a,b" marks its line as a real use of a and b; "?a" marks a line
+// BACKTICK stands for the character; a trailing "//@a,b" marks its line as a real use of a and b; "?a" marks a line
 // that may be listed for a and need not be. Markers are cut before indexing.
 //
 // open lists the asks whose answer is known to break the rule; one that starts
@@ -39,6 +39,7 @@ type markedProject struct {
 func readMarked(src string) markedProject {
 	p := markedProject{files: map[string]string{}, uses: map[string]map[string]bool{}}
 	file, line := "", 0
+	src = strings.ReplaceAll(src, "BACKTICK", "\x60")
 	for _, text := range strings.Split(strings.Trim(src, "\n"), "\n") {
 		if name, ok := strings.CutPrefix(text, "-- "); ok && strings.HasSuffix(name, " --") {
 			file, line = strings.TrimSuffix(name, " --"), 0
@@ -205,6 +206,70 @@ func TestScriptFrameworkRelations(t *testing.T) {
 }
 
 var frameworkProjects = []frameworkProject{
+	{name: "angular/multiline-template", src: `
+-- hero.component.ts --
+import { Component } from '@angular/core'
+@Component({
+  selector: 'app-hero',
+  template: BACKTICK
+    <h2>{{ title() }}</h2> //@title
+    <input (keyup.enter)="rename($event)" /> //@rename
+  BACKTICK,
+})
+export class HeroComponent {
+  title() {
+    return 'a'
+  }
+  rename(e: any) {}
+}
+`, ask: []string{"hero.component.ts::HeroComponent.title", "hero.component.ts::HeroComponent.rename"}, open: []string{"hero.component.ts::HeroComponent.title", "hero.component.ts::HeroComponent.rename"}},
+
+	{name: "react/class-component", src: `
+-- Button.tsx --
+import React from 'react'
+export class Button extends React.Component<any> {
+  handle = () => {
+    this.props.onPress() //@submit
+  }
+  render() {
+    return <button onClick={this.handle} /> //@handle
+  }
+}
+-- Form.tsx --
+import React from 'react'
+import { Button } from './Button'
+export class Form extends React.Component {
+  submit() {}
+  render() {
+    return <Button onPress={this.submit.bind(this)} /> //@submit,Button
+  }
+}
+`, ask: []string{"Form.tsx::Form.submit", "Button.tsx::Button", "Button.tsx::Button.handle"}},
+
+	{name: "react/custom-hook-argument", src: `
+-- useInterval.ts --
+import { useEffect, useRef } from 'react'
+export function useInterval(callback: () => void, ms: number) {
+  const saved = useRef(callback)
+  useEffect(() => {
+    const id = setInterval(() => saved.current(), ms) //@tick
+    return () => clearInterval(id)
+  }, [ms])
+}
+export function useEvent(handler: () => void) {
+  return () => handler() //@poll
+}
+-- Clock.tsx --
+import { useInterval, useEvent } from './useInterval'
+function tick() {}
+function poll() {}
+export function Clock() {
+  useInterval(tick, 10) //@tick,useInterval
+  const run = useEvent(poll) //@poll,useEvent
+  return <button onClick={run} />
+}
+`, ask: []string{"Clock.tsx::tick", "Clock.tsx::poll"}},
+
 	{name: "react/hook-returns", src: `
 -- useToggle.ts --
 import { useCallback, useState } from 'react'

@@ -183,7 +183,8 @@ func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[
 				continue
 			}
 			switch {
-			case to.prop == "" && u.Call && u.Value:
+			// "saved.current()" runs what a ref was last given.
+			case to.prop == "" && u.Call && (u.Value || u.Open && u.Name == "current"):
 				calls = append(calls, u.Line)
 			case to.prop == "" || u.Name != to.prop || !u.Open && !u.Value:
 			case u.Call:
