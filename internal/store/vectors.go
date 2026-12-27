@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -730,6 +731,11 @@ func (s *Store) Watermark(ctx context.Context) (int64, int64, error) {
 		err = s.db.QueryRowContext(ctx, `SELECT seq, at FROM write_watermark WHERE project_id = ?`, s.project).Scan(&seq, &at)
 	} else {
 		err = s.db.QueryRowContext(ctx, `SELECT seq, at FROM write_watermark WHERE id = 1`).Scan(&seq, &at)
+	}
+	// Migrate seeds a project's row, so a project the shared store holds
+	// nothing for has none: it was never written.
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, nil
 	}
 	return seq, at, err
 }
