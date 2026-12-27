@@ -53,6 +53,30 @@ Measured on 2026-12-27, macOS arm64, bgrep 0.1.9 against ripgrep 14.1.1, 4 searc
 
 An agent waits seconds for the model and 40 to 580 ms for a search here, so a faster grep changes neither turns nor tokens. What we take: the search hook must recognise `bgrep` next to `rg` and `grep` in shell commands. A user may install it for the harness; LeanKG does not depend on it.
 
+## What LeanKG replaces in a harness: no tool, only repeated steps
+
+Read from source on 2026-12-27, nothing was run: opencode `597073a`, omp `a5437f9`, DeepSeek Harness `a27af8b`, Codex `9e3eebc`, Gemini CLI `6506765`.
+
+| Harness tool | Stays | What LeanKG adds |
+|---|---|---|
+| grep, glob, `rg`, bgrep | yes, for text, names of files and anything not indexed | who calls it, how many sites, which could not be resolved |
+| read, edit, shell, subagents, compaction | yes | nothing |
+| LSP (omp; DeepSeek Harness has one that no preset mounts; optional in opencode v1) | yes, better for one definition or one reference list | effects over several levels, answers without a language server |
+| memory and rules of each harness | yes, as readers | one source for all of them |
+
+What it saves is the chain "grep, read each file, grep each caller, read again". That this is where turns are lost follows from the tools' output and is not measured yet.
+
+One command can serve all five: it reads the search on standard input and prints one line or nothing. The place to attach it differs.
+
+| Harness | Attach at | Trap |
+|---|---|---|
+| Claude Code | hook after Grep and shell searches | |
+| opencode | v2 `execute.after`, v1 `tool.execute.after` | no time limit of its own; an exception breaks the call |
+| omp | `tool_result` | grep runs inside `bash`, so text can end up in a pipe |
+| DeepSeek Harness | `tools/post-execute`, extra context only | an exception fails the tool call; the sandbox may block writes |
+| Codex | hook after `Bash` | the search must be parsed from the command |
+| Gemini CLI | `AfterTool` on `grep_search` | |
+
 ## Decision
 
 LeanKG does not try to replace grep. It makes the agent's own search better and answers what text search cannot: who calls this, what breaks, is this list complete.
