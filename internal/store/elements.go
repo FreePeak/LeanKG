@@ -625,8 +625,12 @@ type FuzzyMatch struct {
 }
 
 // FindFuzzy implements the L2 rung over FTS5 and reports ArmFTS5. The query is
-// tokenized into quoted OR terms so user input can never inject FTS syntax.
+// tokenized into quoted OR terms so user input can never inject FTS syntax. A
+// single term is ranked by bm25 alone; several are re-ranked (see rankFuzzy).
 func (s *Store) FindFuzzy(ctx context.Context, query string, limit int) ([]FuzzyMatch, Arm, error) {
+	if len(ftsTerms(query)) > 1 {
+		return s.rankFuzzy(ctx, query, limit)
+	}
 	return s.findFuzzy(ctx, query, limit, ElementFilter{})
 }
 
@@ -641,6 +645,12 @@ func (s *Store) findFuzzy(ctx context.Context, query string, limit int, f Elemen
 	if limit <= 0 {
 		limit = 50
 	}
+	out, err := s.matchElements(ctx, q, limit, f)
+	return out, ArmFTS5, err
+}
+
+// matchElements is the bm25-ordered elements of an FTS5 expression.
+func (s *Store) matchElements(ctx context.Context, q string, limit int, f ElementFilter) ([]FuzzyMatch, error) {
 	args := []any{q, s.project}
 	filter := andWhere(f.whereSQLite("ce.qualified_name", "ce.file_path", &args))
 	args = append(args, limit)
@@ -649,11 +659,10 @@ func (s *Store) findFuzzy(ctx context.Context, query string, limit int, f Elemen
 		WHERE elements_fts MATCH ? AND ce.project_id = ?`+filter+`
 		ORDER BY score LIMIT ?`, args...)
 	if err != nil {
-		return nil, ArmFTS5, err
+		return nil, err
 	}
 	defer rows.Close()
-	out, err := scanFuzzyMatches(rows)
-	return out, ArmFTS5, err
+	return scanFuzzyMatches(rows)
 }
 
 // ftsQuery turns free text into a safe FTS5 query: the terms of ftsTerms,
