@@ -206,6 +206,58 @@ func TestScriptFrameworkRelations(t *testing.T) {
 }
 
 var frameworkProjects = []frameworkProject{
+	{name: "values/stored-in-instance", src: `
+-- queue.ts --
+export class Queue {
+  constructor(private readonly worker: (j: string) => void) {}
+  drain() {
+    this.worker('a') //@process
+  }
+}
+-- jobs.ts --
+import { Queue } from './queue'
+function process(j: string) {}
+export const queue = new Queue(process) //@process,Queue
+`, ask: []string{"jobs.ts::process", "queue.ts::Queue"}},
+
+	{name: "values/compose", src: `
+-- compose.ts --
+export const compose = (...fns: any[]) => (x: any) => fns.reduceRight((acc, f) => f(acc), x) //@trim,upper
+-- text.ts --
+import { compose } from './compose'
+export const trim = (s: string) => s.trim()
+export const upper = (s: string) => s.toUpperCase()
+export const clean = compose(upper, trim) //@trim,upper,compose
+`, ask: []string{"text.ts::trim", "text.ts::upper"}},
+
+	{name: "values/forwarded-twice", src: `
+-- lock.ts --
+export function locked(task: () => void) {
+  task() //@flush
+}
+export function guarded(fn: () => void) {
+  locked(fn) //@locked
+}
+-- app.ts --
+import { guarded } from './lock'
+function flush() {}
+export const stop = () => guarded(flush) //@flush,guarded
+`, ask: []string{"app.ts::flush"}},
+
+	{name: "react/spread-forward", src: `
+-- Button.tsx --
+export function Button(props: any) {
+  return <button onClick={() => props.onPress()} /> //@send
+}
+export function Primary(props: any) {
+  return <Button {...props} /> //@Button
+}
+-- Form.tsx --
+import { Primary } from './Button'
+function send() {}
+export const Form = () => <Primary onPress={send} /> //@send,Primary
+`, ask: []string{"Form.tsx::send"}},
+
 	{name: "angular/multiline-template", src: `
 -- hero.component.ts --
 import { Component } from '@angular/core'

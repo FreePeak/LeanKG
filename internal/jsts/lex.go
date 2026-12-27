@@ -400,9 +400,12 @@ func (l *lexer) tryElement() bool {
 		case l.at(">"):
 			l.pos++
 			return l.children()
-		case l.at("{"):
+		case l.at("{"): // {...spread}
 			l.pos++
 			l.punct(",")
+			if tag >= 0 {
+				l.attrs = append(l.attrs, attr{len(l.out), tag, "..."})
+			}
 			l.group()
 		case l.pos < len(l.src) && isIdentStart(l.src[l.pos]):
 			key := l.jsxName()

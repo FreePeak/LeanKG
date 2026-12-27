@@ -91,7 +91,11 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 	}
 	p.defs = nest(p.spans, n)
 	for _, a := range attrs {
-		p.hand(a.group+1, p.end(a.group)-1, handed{a.tag, a.name})
+		from := a.group + 1
+		if a.name == "..." {
+			from++
+		}
+		p.hand(from, p.end(a.group)-1, handed{a.tag, a.name})
 	}
 	for i := 0; i < n; i++ {
 		p.use(i)
@@ -1813,11 +1817,11 @@ func (p *parser) bind() {
 }
 
 // handedOn turns the callee tokens of f.Handed into uses, and drops the values
-// that are no definition: a parameter, a local, a global.
+// that are a global or a name nothing declares.
 func (p *parser) handedOn() {
 	kept := p.f.Handed[:0]
 	for _, h := range p.f.Handed {
-		if r := &p.f.Refs[h.Ref]; r.RecvKind == Bare && r.Bind.Kind != Defined && r.Bind.Kind != Imported {
+		if r := &p.f.Refs[h.Ref]; r.RecvKind == Bare && r.Bind.Kind == Unbound {
 			continue
 		}
 		if h.Into >= 0 {

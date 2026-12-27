@@ -157,18 +157,32 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	return out, err
 }
 
-// handedTo is a definition a target is handed to, and the JSX attribute it is
+// handedTo is a definition a value is handed to, and the JSX attribute it is
 // handed as, "" for a call argument.
 type handedTo struct{ into, prop string }
 
+// handedLimit bounds how many definitions a handed value is followed through.
+const handedLimit = 32
+
 // handedCalls adds the sites inside each definition a target is handed to that
 // may run it: for an argument the calls of a parameter or local value, for an
-// attribute the uses of its name, the calls before the reads.
+// attribute the uses of its name, the calls before the reads. A value handed on
+// from there is followed too.
 func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[handedTo]bool,
 	keep func(string) bool, attributed map[useKey]bool, found map[string]string,
 ) error {
 	reads := e.graphReads()
-	for to := range given {
+	queue := slices.SortedFunc(maps.Keys(given), func(a, b handedTo) int {
+		return cmp.Or(cmp.Compare(a.into, b.into), cmp.Compare(a.prop, b.prop))
+	})
+	follow := func(to handedTo) {
+		if !given[to] {
+			given[to] = true
+			queue = append(queue, to)
+		}
+	}
+	for i := 0; i < len(queue) && i < handedLimit; i++ {
+		to := queue[i]
 		el, ok, err := elementByQN(ctx, reads, to.into)
 		if err != nil {
 			return err
@@ -179,14 +193,25 @@ func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[
 		uses, _ := scan.Uses(el.FilePath)
 		var calls, others []int
 		for _, u := range uses {
-			if u.Line < el.LineStart || u.Line > el.LineEnd || attributed[useKey{file: el.FilePath, line: u.Line}] {
+			if u.Line < el.LineStart || u.Line > el.LineEnd {
 				continue
 			}
+			named := to.prop != "" && u.Name == to.prop
+			if u.Into != "" && u.Target == "" {
+				switch {
+				case u.Prop == "..." && to.prop != "":
+					follow(handedTo{u.Into, to.prop})
+				case named || to.prop == "" && u.Local:
+					follow(handedTo{u.Into, u.Prop})
+				}
+			}
 			switch {
-			// "saved.current()" runs what a ref was last given.
-			case to.prop == "" && u.Call && (u.Value || u.Open && u.Name == "current"):
+			case attributed[useKey{file: el.FilePath, line: u.Line}]:
+			// "saved.current()" runs what a ref was last given, "this.worker()"
+			// what a constructor was.
+			case to.prop == "" && u.Call && (u.Value || u.Open && (u.Name == "current" || u.On == to.into)):
 				calls = append(calls, u.Line)
-			case to.prop == "" || u.Name != to.prop || !u.Open && !u.Value:
+			case !named || !u.Open && !u.Value:
 			case u.Call:
 				calls = append(calls, u.Line)
 			default:

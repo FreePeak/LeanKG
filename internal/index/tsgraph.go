@@ -541,10 +541,11 @@ type TSUse struct {
 	On             string // the class a member use is made on, "" when not known
 	Under          string // the property name the used value is stored under
 	// Into is the definition of the project that the used value is handed to,
-	// Prop the JSX attribute it is handed as. Positional: it is returned in an
-	// array, whose reader names it.
-	Into, Prop string
-	Positional bool
+	// Prop the JSX attribute it is handed as, "..." for a spread. Local: the
+	// value is a parameter or a local, handed on. Positional: it is returned in
+	// an array, whose reader names it.
+	Into, Prop        string
+	Local, Positional bool
 }
 
 // TSScan resolves the uses of a project's script files from disk.
@@ -615,9 +616,10 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open}
 		u.Source, _ = m.source(r)
 		u.On, u.Under = s.p.receiver(m, r), under[i]
-		if h, ok := handed[i]; ok && v.isDef() {
+		if h, ok := handed[i]; ok {
+			u.Local = r.RecvKind == jsts.Bare && r.Bind.Kind == jsts.Local
 			if h.Into < 0 {
-				u.Positional = true
+				u.Positional = v.isDef()
 			} else if to, _ := s.p.ref(m, m.file.Refs[h.Into]); to.isDef() {
 				u.Into, u.Prop = to.qn(), h.Prop
 			}
@@ -649,7 +651,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 				u.Value = r.Bind.Kind == jsts.Local
 			}
 		}
-		if u.Target != "" || u.Open || u.On != "" || u.External != "" || u.Builtin || u.Value {
+		if u.Target != "" || u.Open || u.On != "" || u.External != "" || u.Builtin || u.Value || u.Into != "" {
 			uses = append(uses, u)
 		}
 	}
