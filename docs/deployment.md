@@ -162,13 +162,18 @@ The webhook then stops updating that checkout until someone removes the link
 there. A `leankg.yaml` or `.leankg/leankg.yaml` that leads out of the checkout is
 neither read nor rewritten. A local run follows its user's own `.leankg` link.
 
-The memory layer is stricter, on every server and local run: a repository's
-`.leankg/memory` never leads out of it. If `.leankg` or `.leankg/memory` links
-outside the project, the memory tree does not open; a linked file or folder
-inside the tree that leads out is neither read nor written. Your own
-`~/.leankg/memory` (and `$LEANKG_HOME/memory`) may be a link. A server that ran
-an earlier version on a checkout with such links should delete that tree's
-`index.db`, which is rebuilt from the files.
+The memory layer follows the same rule for its folder: under those settings, and
+on a server of several projects, a `.leankg` or `.leankg/memory` link that leads
+outside the project keeps the memory tree closed, while a local run follows its
+user's own. A file or folder inside the tree that leads out of the tree is
+neither read nor written, on any run. Your own `~/.leankg/memory` (and
+`$LEANKG_HOME/memory`) may be a link. A server that ran an earlier version on a
+checkout with such links should delete that tree's `index.db`, which is rebuilt
+from the files.
+
+A single-project server that other people can reach, and that has no webhook
+secret, should set `LEANKG_NO_REPO_EXEC=1`, because without a marker the server
+trusts the repository's own settings and folder links.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked

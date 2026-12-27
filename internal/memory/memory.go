@@ -24,6 +24,7 @@ import (
 	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/pathguard"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -140,12 +141,14 @@ func openPrepared(ctx context.Context, root, repo string) (*Memory, error) {
 // openTree creates the files of the tree and a handle that has not yet read or
 // written index.db; prepare does that.
 func openTree(ctx context.Context, root, repo string) (*Memory, error) {
-	// Before anything is created: a repository tree stays inside its project.
-	// A project that does not exist yet has no link to follow.
+	// Before anything is created: where the repository's files are not trusted
+	// its memory folder stays inside it. A local run follows its user's own
+	// folder link. A project that does not exist yet has none.
 	if repo != "" {
-		topics := filepath.Join(".leankg", "memory", "topics")
-		if _, err := os.Lstat(repo); err == nil && pathguard.Escapes(filepath.Join(repo, topics), repo) {
-			return nil, fmt.Errorf("memory: %w", linkOut(topics))
+		if _, err := os.Lstat(repo); err == nil {
+			if err := setupcfg.ConfineRepoFile(repo, filepath.Join(repo, ".leankg", "memory")); err != nil {
+				return nil, fmt.Errorf("memory: %w", err)
+			}
 		}
 	}
 	if err := os.MkdirAll(filepath.Join(root, "topics"), 0o755); err != nil {

@@ -11,9 +11,10 @@ import (
 )
 
 // A memory tree inside a repository holds whatever was pushed to it, symlinks
-// included, so every file of it is confined to the tree. The user's own trees
-// (global, LEANKG_HOME, the home directory) are theirs to lay out, symlinks
-// and all.
+// included, so every file and folder below the tree stays inside the tree.
+// Where the tree itself may sit is setupcfg's rule for repository links. The
+// user's own trees (global, LEANKG_HOME, the home directory) are theirs to lay
+// out, symlinks and all.
 
 // repositoryOf is the project a tree opened for projectDir must stay inside, or
 // "" for the user's own tree.

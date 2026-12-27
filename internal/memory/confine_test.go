@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 )
 
 // A repository can push symlinks. Nothing under its memory tree may be read or
@@ -59,27 +61,75 @@ func TestRepositoryTreeDoesNotFollowSymlinksOut(t *testing.T) {
 	}
 }
 
-func TestRepositoryTreeFolderSymlinkedOutIsRefused(t *testing.T) {
+// linkOutOfProject links project/link to a folder outside the project.
+func linkOutOfProject(t *testing.T, link string) (project, host string) {
+	t.Helper()
+	project, host = t.TempDir(), t.TempDir()
+	at := filepath.Join(project, link)
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(host, at); err != nil {
+		t.Fatal(err)
+	}
+	return project, host
+}
+
+// tryRetain opens the project's tree and writes one bank row.
+func tryRetain(project string) error {
+	m, err := Open(context.Background(), project, false)
+	if err != nil {
+		return err
+	}
+	defer m.Close()
+	return m.RetainRaw(context.Background(), "notes", []Entry{{Content: "row"}})
+}
+
+func clearMarkers(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	for _, link := range []string{".leankg", ".leankg/memory", ".leankg/memory/banks"} {
-		project, host := t.TempDir(), t.TempDir()
-		at := filepath.Join(project, link)
-		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
-			t.Fatal(err)
+	for _, k := range []string{setupcfg.NoRepoExecEnv, setupcfg.WebhookSecretEnv, setupcfg.ServeSetupEnv} {
+		t.Setenv(k, "")
+	}
+}
+
+// On a server that does not trust the repository, a folder link out of the
+// project is refused; a bank folder link out of the tree is refused anywhere.
+func TestRepositoryTreeFolderSymlinkedOutIsRefused(t *testing.T) {
+	clearMarkers(t)
+	for _, tc := range []struct {
+		link   string
+		shared bool
+	}{
+		{".leankg", true},
+		{".leankg/memory", true},
+		{".leankg/memory/banks", true},
+		{".leankg/memory/banks", false},
+	} {
+		project, host := linkOutOfProject(t, tc.link)
+		if tc.shared {
+			setupcfg.MarkShared(project)
 		}
-		if err := os.Symlink(host, at); err != nil {
-			t.Fatal(err)
-		}
-		m, err := Open(context.Background(), project, false)
-		if err == nil {
-			err = m.RetainRaw(context.Background(), "notes", []Entry{{Content: "planted"}})
-			m.Close()
-		}
-		if err == nil {
-			t.Errorf("%s: a write left the project", link)
+		if err := tryRetain(project); err == nil {
+			t.Errorf("%+v: a write left the project", tc)
 		}
 		if found, _ := filepath.Glob(filepath.Join(host, "*.jsonl")); len(found) != 0 {
-			t.Errorf("%s: host folder got %v", link, found)
+			t.Errorf("%+v: host folder got %v", tc, found)
+		}
+	}
+}
+
+// A local user's own folder link keeps working: git worktrees link .leankg to
+// the main checkout.
+func TestLocalRunFollowsItsOwnFolderLink(t *testing.T) {
+	clearMarkers(t)
+	for link, bank := range map[string]string{".leankg": "memory/banks/notes.jsonl", ".leankg/memory": "banks/notes.jsonl"} {
+		project, target := linkOutOfProject(t, link)
+		if err := tryRetain(project); err != nil {
+			t.Errorf("%s: %v", link, err)
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(target, bank)); err != nil {
+			t.Errorf("%s: the row did not reach the linked folder: %v", link, err)
 		}
 	}
 }
