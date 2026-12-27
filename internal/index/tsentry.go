@@ -19,8 +19,6 @@ import (
 	"github.com/FreePeak/LeanKG/internal/jsts"
 )
 
-const entryKVNamespace = "ts-entry" // script file -> entryRecord
-
 // The kinds of an entry point.
 const (
 	EntryHTTP      = "http"
@@ -234,6 +232,7 @@ type entryFact struct {
 	Lazy bool `json:"z,omitempty"`
 }
 
+// entryRecord is what one script file registers, a line of tsEntryKVKey.
 type entryRecord struct {
 	Entries []entryFact `json:"e,omitempty"`
 	Handles []entryFact `json:"h,omitempty"` // handlers of endpoints, by group and name

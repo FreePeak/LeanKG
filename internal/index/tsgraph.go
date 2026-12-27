@@ -276,7 +276,9 @@ func (p *tsProject) keep(s ParsedScript) *tsModule {
 	if !p.keepUses {
 		s.fe.script.Release()
 	}
-	return p.add(s.rel, s.fe)
+	m := p.add(s.rel, s.fe)
+	m.shed()
+	return m
 }
 
 // tsValue is what a name resolves to: a definition, a whole module, a value the
@@ -520,6 +522,48 @@ func (m *tsModule) source(r jsts.Ref) (qn, kind string) {
 	return m.top, tsModuleKind
 }
 
+// shed drops what no other file asks of m: of its sites all but those that can
+// make a function a registrar (see findWrappers), and of the values it exports
+// every argument that origin does not read. A run keeps each module to its end.
+func (m *tsModule) shed() {
+	f := m.file
+	f.Supers = nil
+	var keep []jsts.Site
+	for _, s := range f.Sites {
+		if s.Decorator || !m.isFunction(s.Def) {
+			continue
+		}
+		if args := s.Chain.Segs[s.Seg].Args; len(args) > 0 && (args[0].Param > 0 || strings.HasPrefix(args[0].Text, "this.")) {
+			keep = append(keep, s)
+		}
+	}
+	if f.Sites = keep; len(keep) == 0 {
+		f.Props = nil
+	}
+	for name, c := range f.Made {
+		f.Made[name] = lean(c)
+	}
+}
+
+// lean is a copy of c with the arguments of the steps that carry a prefix.
+func lean(c *jsts.Chain) *jsts.Chain {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.Made, out.Segs = lean(c.Made), slices.Clone(c.Segs)
+	for i, s := range out.Segs {
+		if !carriesPrefix(s.Name) {
+			out.Segs[i].Args = nil
+		}
+	}
+	return &out
+}
+
+func carriesPrefix(member string) bool {
+	return member == "basePath" || member == "route" || member == "command"
+}
+
 // link computes the edges of a script file as soon as it is read, so that a
 // run holds the uses of one file at a time and not of a whole directory.
 func (p *tsProject) link(fe *fileElements) {
@@ -560,6 +604,7 @@ func (p *tsProject) link(fe *fileElements) {
 	// which hold every argument, are dropped with the uses.
 	p.wrappers(m)
 	m.file.Sites = nil
+	m.shed()
 	m.file.Release()
 	fe.rels = set.rels()
 }

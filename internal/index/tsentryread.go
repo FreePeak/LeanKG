@@ -46,9 +46,9 @@ type EntryReport struct {
 
 // ReadEntryPoints joins the records of the files that have holds. read gives
 // the source of a file, for the constants that a label names.
-func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]bool, read func(string) ([]byte, bool), isTest func(string) bool) (EntryReport, error) {
+func ReadEntryPoints(ctx context.Context, kv store.KV, have map[string]bool, read func(string) ([]byte, bool), isTest func(string) bool) (EntryReport, error) {
 	var out EntryReport
-	keys, err := kv.KVKeys(ctx, entryKVNamespace)
+	stored, _, err := kv.KVGet(ctx, rootKVNamespace, tsEntryKVKey)
 	if err != nil {
 		return out, err
 	}
@@ -58,18 +58,17 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 		file string
 	}
 	handles := map[string][]handle{} // by endpoint name
-	for _, file := range keys {
+	var keys []string                // the files, in the order of the lines: sorted
+	for _, line := range splitLines(stored) {
+		file, v, _ := strings.Cut(line, "\t")
 		if !have[file] {
 			continue
-		}
-		v, _, err := kv.KVGet(ctx, entryKVNamespace, file)
-		if err != nil {
-			return out, err
 		}
 		var r entryRecord
 		if json.Unmarshal([]byte(v), &r) != nil {
 			continue
 		}
+		keys = append(keys, file)
 		records[file] = r
 		for _, h := range r.Handles {
 			handles[h.Endpoint] = append(handles[h.Endpoint], handle{h, file})

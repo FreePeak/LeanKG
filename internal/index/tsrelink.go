@@ -23,6 +23,7 @@ const (
 	tsSurfaceKVNamespace = "ts-surface" // script file -> hash of its surface
 	tsConfigKVKey        = "ts_configs" // "path\thash" of each configuration read
 	tsAliasKVKey         = "ts_aliases" // "file\talias\tqualified name": exported under another name
+	tsEntryKVKey         = "ts_entries" // "file\tentryRecord": its entry points
 )
 
 // surface is a hash of what other files can take from m: its exports, its
@@ -72,7 +73,7 @@ func shape(b *strings.Builder, c *jsts.Chain) {
 	}
 	for _, s := range c.Segs {
 		fmt.Fprintf(b, " %q %v", s.Name, s.Call)
-		if (s.Name == "basePath" || s.Name == "route" || s.Name == "command") && len(s.Args) > 0 {
+		if carriesPrefix(s.Name) && len(s.Args) > 0 {
 			a := s.Args[0]
 			fmt.Fprintf(b, " %d %q %q %q", a.Kind, a.Text, a.Bind.Spec, a.Bind.Name)
 		}
@@ -196,7 +197,18 @@ func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string,
 			aliases[rel] = nil
 		}
 	}
-	if err := saveEntries(ctx, st, p, gone); err != nil {
+	// One row for all files: a row each would be a write of its own.
+	entries := map[string][]string{}
+	for rel, record := range p.records {
+		entries[rel] = nil
+		if record != "" {
+			entries[rel] = []string{record}
+		}
+	}
+	for _, rel := range gone {
+		entries[rel] = nil
+	}
+	if err := putRecords(ctx, st, tsEntryKVKey, entries, all); err != nil {
 		return err
 	}
 	if err := putRecords(ctx, st, tsAliasKVKey, aliases, all); err != nil {
@@ -207,32 +219,6 @@ func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string,
 		configs[rel] = []string{hash}
 	}
 	return putRecords(ctx, st, tsConfigKVKey, configs, all)
-}
-
-// saveEntries stores the entry points of the files the run linked, and drops
-// those of the files that are gone. A file without any takes no row.
-func saveEntries(ctx context.Context, st Store, p *tsProject, gone []string) error {
-	keys, err := st.KVKeys(ctx, entryKVNamespace)
-	if err != nil {
-		return err
-	}
-	stored := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		stored[k] = true
-	}
-	for _, rel := range gone {
-		if stored[rel] {
-			p.records[rel] = ""
-		}
-	}
-	for _, rel := range slices.Sorted(maps.Keys(p.records)) {
-		if v := p.records[rel]; v != "" || stored[rel] {
-			if err := putChanged(ctx, st, entryKVNamespace, rel, v); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // putRecords rewrites the "file\t..." lines under key: the lines of each file of

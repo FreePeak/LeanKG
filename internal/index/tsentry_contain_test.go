@@ -62,7 +62,7 @@ func TestEntryConstantReadsByLanguage(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := entryRecord{Entries: []entryFact{{Kind: EntryHTTP, Verb: "GET", Line: 1, Parts: []entryPart{{Name: "PATH", File: "names.mts", Key: "PATH", Lang: "ts"}}}}}
-	if err := st.KVSet(ctx, entryKVNamespace, "a.ts", record.encode()); err != nil {
+	if err := st.KVSet(ctx, rootKVNamespace, tsEntryKVKey, "a.ts\t"+record.encode()); err != nil {
 		t.Fatal(err)
 	}
 	read := func(string) ([]byte, bool) {
