@@ -69,6 +69,10 @@ func TestScriptUsesResolve(t *testing.T) {
 			"pot.js": "function brew() {}\nmodule.exports = { brew }\n",
 			"app.js": "const pot = require('./pot')\nfunction run() { pot.brew() }\n",
 		}},
+		{"function made by a curried wrapper", "app.ts::make.run", "calls", "lib/pot.ts::brew", map[string]string{
+			"lib/pot.ts": "export const brew = Effect.fn('brew')(function* (n: number) { return n })\nexport const pour = Effect.fnUntraced(function* () {})\n",
+			"app.ts":     "import { brew } from './lib/pot'\nexport const make = {\n  run: Effect.fn('run')(function* () { yield* brew(1) }),\n}\n",
+		}},
 		{"use at the top level of a file", "main.ts::(module)", "calls", "lib/pot.ts::brew", map[string]string{
 			"lib/pot.ts": lib,
 			"main.ts":    "import { brew } from './lib/pot'\nbrew(1)\n",

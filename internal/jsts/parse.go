@@ -748,7 +748,7 @@ func (p *parser) members(open int, class string) {
 
 // wrappers return the function they are given, so what they wrap is what the
 // declared name calls.
-var wrappers = map[string]bool{"memo": true, "forwardRef": true, "useCallback": true, "debounce": true, "throttle": true, "throttleRAF": true, "observer": true, "withBatchedUpdates": true}
+var wrappers = map[string]bool{"memo": true, "forwardRef": true, "useCallback": true, "debounce": true, "throttle": true, "throttleRAF": true, "observer": true, "withBatchedUpdates": true, "fn": true, "fnUntraced": true}
 
 // fnValue reports whether the expression from i to end is a function.
 func (p *parser) fnValue(i, end int) bool {
@@ -787,7 +787,14 @@ func (p *parser) fnValue(i, end int) bool {
 			j = c + 1
 		}
 	}
-	return p.is(j, "(") && j < end && p.fnValue(j+1, p.end(j)-1)
+	if !p.is(j, "(") || j >= end {
+		return false
+	}
+	// Effect.fn("name")(function* …): the function is in the second call.
+	if c := p.end(j); p.is(c+1, "(") && p.t[i].text == "fn" {
+		j = c + 1
+	}
+	return p.fnValue(j+1, p.end(j)-1)
 }
 
 // source is the module an expression from i yields: require("x"), import("x")

@@ -97,6 +97,9 @@ type tsProject struct {
 	mods  map[string]*tsModule
 	confs map[string][]tsConfig // directory -> its tsconfig and jsconfig files
 	pkgs  map[string]tsPackage  // package.json name -> package
+	// keepUses keeps each parsed file's uses for TSScan. A run drops them once
+	// linked, so its memory holds definitions and exports only.
+	keepUses bool
 }
 
 func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
@@ -164,6 +167,9 @@ func (p *tsProject) module(rel string) *tsModule {
 	}); err != nil {
 		p.mods[rel] = nil
 		return nil
+	}
+	if !p.keepUses {
+		fe.script.Refs = nil
 	}
 	return p.add(rel, fe)
 }
@@ -348,6 +354,7 @@ func (p *tsProject) relationships(fe fileElements) []store.Relationship {
 		}
 		set.add(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf, Metadata: map[string]any{"line": r.Line}})
 	}
+	m.file.Refs = nil
 	return set.rels()
 }
 
@@ -373,7 +380,9 @@ func NewTSScan(root string, files []string) *TSScan {
 			scripts[f] = strings.TrimPrefix(path.Ext(f), ".")
 		}
 	}
-	return &TSScan{newTSProject(repoReader(root, nil, nil), scripts)}
+	p := newTSProject(repoReader(root, nil, nil), scripts)
+	p.keepUses = true
+	return &TSScan{p}
 }
 
 // Uses is the uses of rel; ok is false when the file cannot be read.
