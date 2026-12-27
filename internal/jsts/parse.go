@@ -872,6 +872,9 @@ func (p *parser) variables(i int) {
 	exported := p.is(i-1, "export") && i >= p.nsEnd
 	from := p.stmtStart(i)
 	scope := p.block(i)
+	if loop, ok := p.loop(i); ok && !p.is(i, "var") {
+		scope = loop
+	}
 	p.skip[i] = true
 	for j := i + 1; j < len(p.t); {
 		var name string
@@ -933,6 +936,19 @@ func (p *parser) variables(i int) {
 		}
 		j = end + 2
 	}
+}
+
+// loop is the span of the "for" whose head declares at i: its variables end with
+// its body.
+func (p *parser) loop(i int) (span, bool) {
+	if !p.is(i-1, "(") || !p.is(i-2, "for") && !(p.is(i-2, "await") && p.is(i-3, "for")) {
+		return span{}, false
+	}
+	body := p.end(i-1) + 1
+	if p.is(body, "{") {
+		return span{i - 1, p.end(body)}, true
+	}
+	return span{i - 1, p.exprEnd(body)}, true
 }
 
 // alias is the binding of "const a = memo(b)": the same value under a new name.

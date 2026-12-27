@@ -155,3 +155,17 @@ func TestScriptCutOffClausesAreRead(t *testing.T) {
 		})
 	}
 }
+
+// The variable of a loop lives in the loop.
+func TestScriptLoopVariableScope(t *testing.T) {
+	lib := "export function item() {}\n"
+	head := "import { item } from './lib'\n"
+	checkUses(t, []syntaxCase{
+		{"after the loop", "lib.ts::item", []string{"a.ts:4"}, map[string]string{"lib.ts": lib,
+			"a.ts": head + "export function f(xs) {\n  for (const item of xs) { item() }\n  item()\n}\n"}},
+		{"unbraced", "lib.ts::item", []string{"a.ts:4"}, map[string]string{"lib.ts": lib,
+			"a.ts": head + "export function f(xs) {\n  for (let item = 0; item < 3; item++) xs(item)\n  item()\n}\n"}},
+		{"destructured, for await", "lib.ts::item", []string{"a.ts:4"}, map[string]string{"lib.ts": lib,
+			"a.ts": head + "export async function f(xs) {\n  for await (const [item] of xs) { item() }\n  item()\n}\n"}},
+	})
+}
