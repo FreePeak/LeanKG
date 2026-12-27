@@ -31,6 +31,8 @@ func answerFixture(t *testing.T) string {
 		"cart/cart.go": "package cart\n\n// Total adds the prices of the basket.\nfunc Total(prices []int) int {\n" +
 			"\tsum := 0\n\tfor _, p := range prices {\n\t\tsum += round(p)\n\t}\n\treturn sum\n}\n\n" +
 			"func round(p int) int { return p }\n",
+		"cart/checkout.go":  "package cart\n\nfunc checkout() int { return Total(nil) }\n\nfunc handle() int { return checkout() }\n",
+		"cart/cart_test.go": "package cart\n\nimport \"testing\"\n\nfunc TestTotal(t *testing.T) { Total(nil) }\n",
 	})
 	if _, stderr, code := runCLI(t, "index", dir, "--no-embed"); code != 0 {
 		t.Fatalf("index exit %d: %s", code, stderr)
@@ -153,5 +155,29 @@ func TestRelationAnswersCarryTheCallSiteLine(t *testing.T) {
 	out = queryOK(t, dir, "cart.round", "--action", "callers")
 	if !strings.Contains(out, `cart/cart.go::Total 0.5 | sum += round(p)"`) {
 		t.Fatalf("envelope site lines carry the source: %s", out)
+	}
+}
+
+func TestCallersDepthWalksCallersByLevel(t *testing.T) {
+	dir := answerFixture(t)
+	out := queryOK(t, dir, "cart.round", "--action", "callers", "--depth", "3", "--compress")
+	for _, want := range []string{" Total calls d1 ", " checkout calls d2 ", " handle calls d3 ", " TestTotal calls d2 ", "(depth 3): 4, complete"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %q", want, out)
+		}
+	}
+	out = queryOK(t, dir, "cart.round", "--action", "callers", "--depth", "3", "--scope", "prod", "--compress")
+	if strings.Contains(out, "TestTotal") || !strings.Contains(out, "(depth 3, tests left out): 3, complete") {
+		t.Fatalf("--scope prod = %q", out)
+	}
+	out = queryOK(t, dir, "cart.round", "--action", "callers", "--depth", "2", "--scope", "prod")
+	if !strings.Contains(out, `cart/checkout.go:3 cart/checkout.go::checkout d2 | func checkout() int { return Total(nil) }`) || strings.Contains(out, "TestTotal") {
+		t.Fatalf("envelope transitive callers = %s", out)
+	}
+	for _, args := range [][]string{{"--compress"}, nil} {
+		_, stderr, code := runCLI(t, append([]string{"query", "cart.Total", "--action", "callees", "--depth", "2", "--project", dir}, args...)...)
+		if code == 0 || !strings.Contains(stderr, "direct calls only") {
+			t.Fatalf("callees --depth %v: exit %d %q", args, code, stderr)
+		}
 	}
 }

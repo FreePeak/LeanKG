@@ -13,6 +13,7 @@ package core
 // handler runs.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -478,7 +479,11 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if err != nil {
 		return nil, err
 	}
-	missed, err := e.impactPossible(ctx, hits, bounds.Depth)
+	keep, scope, err := graphScope(a.Scope)
+	if err != nil {
+		return nil, err
+	}
+	missed, err := e.impactPossible(ctx, hits, bounds.Depth, keep)
 	if err != nil {
 		return nil, err
 	}
@@ -488,10 +493,6 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 		// on the file the caller already named.
 		resp["file"], resp["seeds_used"] = file, len(seeds)
 		hits = slices.DeleteFunc(hits, func(h graph.Hit) bool { return h.Depth == 0 })
-	}
-	keep, scope, err := graphScope(a.Scope)
-	if err != nil {
-		return nil, err
 	}
 	kept := make([]graph.Hit, 0, len(hits))
 	for _, h := range hits {
@@ -604,6 +605,13 @@ const graphSeedLead = 3
 // that expanded set. args.scope drops the sites whose file the scope excludes
 // (graphScope); filtered_out counts them.
 func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphArgs, seeds []string, incoming bool, key string, resp map[string]any) (map[string]any, error) {
+	depth := 1
+	if a.Depth != nil {
+		depth = min(*a.Depth, graph.MaxDepth)
+	}
+	if !incoming && depth > 1 {
+		return nil, errCalleeDepth
+	}
 	resolved, err := e.seedsResolved(ctx, seeds)
 	if err != nil {
 		return nil, err
@@ -655,22 +663,49 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		resp[key+"_truncated"] = true
 	}
 	counts := seedCounts(walk, bySeed)
-	var missed unresolvedSites
-	switch {
-	case incoming:
-		missed, err = e.possibleCallers(ctx, walk)
-	case len(seeds) == 1:
-		missed, err = e.possibleCallees(ctx, seeds[0])
-	}
-	if err != nil {
-		return nil, err
-	}
 	// A site without a use line is still a caller (callers above), but it has
 	// no line to list, so the site list and its total count only lined sites.
 	lined := graph.LinedSites(sites)
 	limit := graphSiteLimit
 	if req.Limit > 0 {
 		limit = req.Limit
+	}
+	targets := walk
+	if depth > 1 {
+		reads, level1 := e.graphReads(), []Relation{}
+		for _, qn := range graph.SiteEnds(sites) {
+			level1 = append(level1, Relation{Symbol: qn})
+		}
+		more, expanded, cut, err := e.furtherCallers(ctx, reads, walk, level1, depth, keep)
+		if err != nil {
+			return nil, err
+		}
+		further, err := transitiveLines(ctx, reads, more)
+		if err != nil {
+			return nil, err
+		}
+		if len(expanded) > 0 {
+			deeper, _, _, err := e.walkSites(ctx, expanded, true, a.RelType)
+			if err != nil {
+				return nil, err
+			}
+			targets = append(slices.Clone(walk), deeper...)
+		}
+		resp["depth"], resp["transitive_total"] = depth, len(further)
+		resp["transitive_callers"] = further[:min(len(further), limit)]
+		if cut {
+			resp["truncated"] = true
+		}
+	}
+	var missed unresolvedSites
+	switch {
+	case incoming:
+		missed, err = e.possibleCallers(ctx, targets, keep)
+	case len(seeds) == 1:
+		missed, err = e.possibleCallees(ctx, seeds[0])
+	}
+	if err != nil {
+		return nil, err
 	}
 	shown := productionFirst(lined)
 	if len(shown) > limit {
@@ -720,6 +755,30 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	}
 	addPossible(resp, "possible_"+key, missed)
 	return graphDone(resp, req)
+}
+
+// transitiveLines renders the callers past the first level, production first,
+// as "<file>:<line> <qn> d<level> | <source>".
+func transitiveLines(ctx context.Context, reads qnReads, rows []Relation) ([]string, error) {
+	slices.SortStableFunc(rows, func(a, b Relation) int {
+		return cmp.Or(boolCompare(isTestPath(a.File), isTestPath(b.File)), cmp.Compare(a.Depth, b.Depth), cmp.Compare(a.Symbol, b.Symbol))
+	})
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if len(r.Lines) == 0 {
+			continue
+		}
+		line := fmt.Sprintf("%s:%d %s d%d", r.File, r.Lines[0], r.Symbol, r.Depth)
+		src, err := reads.lineAt(ctx, r.File, r.Lines[0])
+		if err != nil {
+			return nil, err
+		}
+		if src != "" {
+			line += " | " + src
+		}
+		out = append(out, line)
+	}
+	return out, nil
 }
 
 // walkSites reads the call sites of seeds, per seed. A caller walk of an

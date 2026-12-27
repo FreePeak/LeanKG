@@ -20,7 +20,7 @@ const compactCandidates = 20
 // line per result and one summary line. It reads the store only, so it starts
 // no language detection and no embedder. suffix completes the command an
 // ambiguous symbol suggests.
-func compactRelations(ctx context.Context, dir, verb, symbol string, depth, limit int, suffix string) error {
+func compactRelations(ctx context.Context, dir, verb, symbol string, depth, limit int, scope, suffix string) error {
 	st, err := openStore(ctx, dir, "", store.RO)
 	if err != nil {
 		return fatalJSON(err)
@@ -28,7 +28,7 @@ func compactRelations(ctx context.Context, dir, verb, symbol string, depth, limi
 	defer st.Close()
 	engine := core.New(st, core.Options{ProjectDir: dir})
 	defer engine.Close()
-	res, err := engine.Relations(ctx, verb, symbol, depth, limit)
+	res, err := engine.Relations(ctx, verb, symbol, depth, limit, scope)
 	var unknown *core.UnknownSymbolError
 	if errors.As(err, &unknown) {
 		fmt.Fprintln(os.Stderr, unknown.Error())
@@ -88,6 +88,16 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 	seed := res.Seed
 	if res.SeedsUsed > 0 {
 		seed += fmt.Sprintf(" (%d seeds)", res.SeedsUsed)
+	}
+	var walked []string
+	if res.Depth > 0 {
+		walked = append(walked, "depth "+strconv.Itoa(res.Depth))
+	}
+	if res.ProdOnly {
+		walked = append(walked, "tests left out")
+	}
+	if len(walked) > 0 {
+		seed += " (" + strings.Join(walked, ", ") + ")"
 	}
 	fmt.Fprintf(&b, "-- %s of %s: %d, ", verb, seed, res.Total)
 	switch {

@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -65,7 +66,7 @@ type useKey struct {
 }
 
 // possibleCallers is the sites that may call one of targets.
-func (e *Engine) possibleCallers(ctx context.Context, targets []string) (unresolvedSites, error) {
+func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	reads := e.graphReads()
 	wanted := map[string]*wantedName{}
@@ -113,7 +114,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string) (unresol
 	}
 	var files []string
 	for _, f := range records {
-		if path.Ext(f.Path) == ".go" {
+		if path.Ext(f.Path) == ".go" && keep(f.Path) {
 			files = append(files, f.Path)
 		}
 	}
@@ -152,7 +153,10 @@ func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string,
 	for _, qn := range targets {
 		isTarget[qn] = true
 	}
-	embedders := typeEmbedders(all)
+	var embedders map[string][]string
+	if slices.ContainsFunc(slices.Collect(maps.Values(wanted)), func(w *wantedName) bool { return w.method }) {
+		embedders = typeEmbedders(all)
+	}
 	out, concrete, spec := map[useKey]bool{}, map[useKey]bool{}, map[useKey]bool{}
 	embedded := map[string]bool{}
 	for name := range wanted {
