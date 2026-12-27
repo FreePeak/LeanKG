@@ -581,10 +581,12 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	return graphDone(resp, req)
 }
 
+var errPathNeedsTo = missing("query path requires args.to (target qualified name)", "send args.to: the symbol the path ends at")
+
 func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	toRaw := a.To
 	if toRaw == "" {
-		return nil, missing("query path requires args.to (target qualified name)", "send args.to: the symbol the path ends at")
+		return nil, errPathNeedsTo
 	}
 	tos, _, _, err := e.resolveGraphSeeds(ctx, toRaw)
 	if err != nil {
@@ -628,7 +630,7 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 		// The walk stopped at the node budget: the answer is unknown, so
 		// reachable is left out rather than reported as false.
 		resp["path"] = []string{}
-		resp["guidance"] = "Search stopped at the node budget before reaching the target; the answer is unknown, not unreachable. Narrow the question or lower args.depth."
+		resp["guidance"] = "Search stopped at the node budget before the two ends met; the answer is unknown, not unreachable. Name a symbol between them and ask both halves."
 	default:
 		resp["path"] = []string{}
 		resp["reachable"] = false
