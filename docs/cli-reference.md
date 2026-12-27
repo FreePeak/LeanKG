@@ -35,6 +35,9 @@ then the home file, then on. `leankg-embed run|full` always embeds. The key is
 about writing vectors: a `serve` started with `LEANKG_EMBED_PROVIDER` still
 uses the provider for query-time semantic search.
 
+`index` reads and writes the setup config of the directory whose store it writes
+(`--project`, else the path argument, else the current directory), never another one.
+
 Earlier releases wrote `"embed": false` next to `"setup"` without being asked,
 so that pair is ignored unless the file also has `"config_version": 2`, which
 LeanKG adds to every file it writes (the next `index` removes the unasked key

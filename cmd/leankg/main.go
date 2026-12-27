@@ -1188,7 +1188,11 @@ func cmdIndex(ctx context.Context, args []string) error {
 	// persisted. Precedence: flags > LEANKG_SETUP_MODE > the stored choice >
 	// the interactive prompt (TTY only) > manual. Registration is `index` —
 	// the Rust `add` verb this travelled with does not exist here.
-	root := projectcfg.FindProjectRoot(*project)
+	// The setup config belongs to the project whose store this run writes.
+	root := storeDir
+	if abs, err := filepath.Abs(storeDir); err == nil {
+		root = abs
+	}
 	var flagMode *setupcfg.SetupMode
 	if *auto {
 		m := setupcfg.ModeAuto
