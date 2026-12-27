@@ -228,6 +228,8 @@ type entryFact struct {
 	Registrar string `json:"r,omitempty"`
 	Via       string `json:"w,omitempty"`
 	Action    int    `json:"a,omitempty"`
+	// Lazy marks a command of a map of handlers: it covers its declaration.
+	Lazy bool `json:"z,omitempty"`
 }
 
 type entryRecord struct {
@@ -531,7 +533,9 @@ func (e *entryReader) add(f entryFact) { e.rec.Entries = append(e.rec.Entries, f
 // registration adds the row of a registration that takes name, marked when the
 // definition around it gets that name from its callers.
 func (e *entryReader) registration(f entryFact, name jsts.Arg, def int) {
-	if _, ok := e.p.wrappers(e.m)[def]; ok && name.Param > 0 {
+	// Also a second registration that a registrar makes of what it was given,
+	// as of each alias.
+	if _, ok := e.p.wrappers(e.m)[def]; ok && name.Kind != jsts.ArgString {
 		f.Registrar = e.m.definition(def)
 	}
 	e.add(f)
@@ -985,7 +989,10 @@ func (e *entryReader) calls(sites []jsts.Site) {
 	e.dropGroups()
 }
 
-const noAction = "no action in the chain"
+const (
+	noAction  = "no action in the chain"
+	noHandler = "no handler found"
+)
 
 // dropGroups leaves out a command without an action that has subcommands: it
 // only groups them.
@@ -1025,7 +1032,7 @@ func (e *entryReader) lazy(s jsts.Site, args []jsts.Arg) bool {
 				if !ok {
 					return false
 				}
-				fact := entryFact{Kind: EntryCommand, Line: f.Line, Parts: at, Handler: target.rel}
+				fact := entryFact{Kind: EntryCommand, Line: f.Line, Parts: at, Handler: target.rel, Lazy: true}
 				if v := e.p.value(target, out, 0); v.isDef() {
 					fact.Handler = v.qn()
 				}
@@ -1267,6 +1274,14 @@ func (e *entryReader) registered(made []madeCall) {
 		names = append(names, c.name)
 	}
 	jsx, typed := scriptFlags(e.p.files[e.m.rel])
+	// A command declared inside the call that declares another is under it.
+	type declaration struct {
+		from, to int32
+		at       int // its entry
+		word     entryPart
+		unnamed  bool // the program itself, named by an expression
+	}
+	var declared []declaration
 	for _, s := range jsts.ParseCalls(src, jsx, typed, names).Sites {
 		if s.Decorator {
 			continue
@@ -1295,8 +1310,34 @@ func (e *entryReader) registered(made []madeCall) {
 		default:
 			f.Open = c.Open
 		}
+		if c.Kind == EntryCommand {
+			k := seg.Args[c.Name-1].Kind
+			declared = append(declared, declaration{seg.From, seg.To, len(e.rec.Entries), part, k == jsts.ArgOther || k == jsts.ArgCall})
+		}
 		e.add(f)
 	}
+	groups := map[int]bool{}
+	for _, d := range declared {
+		var above []entryPart
+		for _, o := range declared { // in the order of the file, outermost first
+			if o.from < d.from && d.to < o.to {
+				groups[o.at] = e.rec.Entries[o.at].Open != ""
+				if !o.unnamed {
+					above = append(above, o.word)
+				}
+			}
+		}
+		if len(above) > 0 {
+			e.rec.Entries[d.at].Parts = append(above, e.rec.Entries[d.at].Parts...)
+		}
+	}
+	kept := e.rec.Entries[:0]
+	for i, f := range e.rec.Entries {
+		if !groups[i] {
+			kept = append(kept, f)
+		}
+	}
+	e.rec.Entries = kept
 }
 
 // entries is the record of m, unread being the frameworks of its imports that

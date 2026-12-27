@@ -43,6 +43,7 @@ type Seg struct {
 	Call      bool
 	Args      []Arg
 	Line, End int
+	From, To  int32 // the first and the last token of the step
 }
 
 type ArgKind uint8
@@ -361,7 +362,7 @@ func (p *parser) chain(start, depth int) *Chain {
 			seg.Args = p.args(k, depth)
 			k = p.end(k) + 1
 		}
-		seg.End = p.line(k - 1)
+		seg.End, seg.From, seg.To = p.line(k-1), int32(tok), int32(k-1)
 		c.Segs, at = append(c.Segs, seg), append(at, tok)
 	}
 	p.sites.segAt[c] = at

@@ -110,9 +110,22 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 			}
 		}
 	}
+	// The words of each command that a map of handlers covers.
+	covered := map[string]bool{}
+	for file, r := range records {
+		for _, f := range r.Entries {
+			if f.Lazy && !isTest(file) {
+				covered[commandWords(f.Parts)] = true
+			}
+		}
+	}
 	for _, file := range keys {
 		for _, f := range records[file].Entries {
 			if f.Registrar != "" && called[f.Registrar] {
+				continue
+			}
+			// A declaration without a handler repeats the command of the map.
+			if !f.Lazy && f.Kind == EntryCommand && f.Open == noHandler && covered[commandWords(f.Parts)] {
 				continue
 			}
 			p := EntryPoint{Kind: f.Kind, File: file, Line: f.Line, Handler: f.Handler, Inline: f.Inline, Open: f.Open}
@@ -153,6 +166,15 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 	})
 	out.Points = slices.Compact(out.Points)
 	return out, nil
+}
+
+// commandWords are the parts of a command as written.
+func commandWords(parts []entryPart) string {
+	out := make([]string, len(parts))
+	for i, p := range parts {
+		out[i] = p.Text + p.Name
+	}
+	return strings.Join(out, " ")
 }
 
 // render is the text of one part of a label. A constant that the repository does
