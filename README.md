@@ -75,7 +75,7 @@ an embedded store, and it can serve one developer or a team behind HTTP.
 - **Per-project access.** A bearer token can be limited to named projects with `project:<name>` scopes, and the grant is checked on MCP, REST, auto-config, the dashboard API and project switcher, and portfolio reads. RPC has no grant check of its own: a token that does not cover the default project is refused there. A restricted token lists and revokes only its own token, and cannot create orgs or claim resources. Every query answer's `access` block states the role and project the caller was served as. Viewer, Contributor and Admin roles are declared per HTTP route, and a non-loopback bind is refused without a token.
 - **Several repositories, one server.** `LEANKG_PROJECT_DIRS` registers several repositories in one process. Each request selects its project, and a portfolio query skips the projects the caller cannot see.
 - **Deployment control.** One CGO-free binary and a container image. SQLite needs no database server. PostgreSQL with pgvector is the opt-in for shared, server-scale deployments.
-- **Lower agent cost.** Agents ask for a targeted subgraph (callers, dependents, impact, tests, docs) instead of running grep-and-read loops over whole files. The Rust-era A/B figures are in [Performance](#performance); they have not been re-run on the Go engine.
+- **Lower agent cost.** Agents ask for a targeted subgraph (callers, dependents, impact, tests, docs) instead of running grep-and-read loops over whole files. No A/B figure is published yet; see [Performance](#performance).
 
 A real `query` answer, trimmed to the provenance keys (hits, query and limit omitted). It is the output of `leankg query -action exact Greet` on a three-function Go fixture indexed in a git repository, run through the CLI, which calls the same engine as the MCP tool. `indexed_at` is a unix time and differs on each index run.
 
@@ -176,7 +176,7 @@ Source: the public README of [context-mode](https://github.com/mksglu/context-mo
 | Per-answer freshness | `freshness` (`cold`, `fresh`, `possibly_stale`), `indexed_at` and `head_sync` (`match`, `stale`) on index-backed answers; the key is omitted from an answer when the head state is unknown, and `status` reports `unknown` | Not documented for indexed content |
 | Role/ACL on reads | Viewer, Contributor and Admin roles per route; `project:<name>` grants enforced on the routed surfaces; RPC has no grant check of its own and refuses a token that lacks the default project | Not documented. The README mentions a PreToolUse deny list, not read roles |
 | Multi-project from one server | `LEANKG_PROJECT_DIRS` serves several repositories from one process; each request selects one | One `context.db` per project under `~/.context-mode`; serving several projects from one server is not documented |
-| Measured answer quality | No quality figure published yet; the judge-blind run in [`benchmarks/cross_tool`](benchmarks/cross_tool) is pending | Not documented. It reports bytes-based reduction (`ctx_bytes` against `raw_bytes`) |
+| Measured answer quality | No quality figure published yet; the [benchmark](benchmark/README.md) has not passed yet | Not documented. It reports bytes-based reduction (`ctx_bytes` against `raw_bytes`) |
 
 ## At a glance
 
@@ -227,7 +227,7 @@ archives, client wiring, semantic search, verification and troubleshooting.
 | [CLI reference](docs/cli-reference.md) | Commands, query actions, authentication, environment variables |
 | [Central agent memory](docs/central-agent-memory.md) | Cross-repository Claude Code memory: sync, session hook, recall, rollback |
 | [Deployment and security](docs/deployment.md) | Deployment models, security model, scale-out, operations, enterprise limits |
-| [Performance](docs/performance.md) | Measured A/B results, benchmark harness, how to read them |
+| [Performance](docs/performance.md) | Measured figures and how to read them |
 | [Languages](docs/languages.md) | The 40 profiles and extraction tiers |
 | [Embeddings](docs/embedding.md) | Providers, EmbeddingGemma 2, bulk embedding, model stamps |
 | [MCP tool contract](docs/mcp-tool-contract.md) | Tools, arguments, stability tiers and deprecation policy |

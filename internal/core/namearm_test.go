@@ -15,7 +15,7 @@ import (
 // nor the keyword arm ranks it.
 //
 // The measurement that motivated it, on this repository's own store with the
-// 30 labelled questions in docs/retrieval-label-set.md: 18 of the 30 questions
+// 30 labelled questions of an earlier label set: 18 of the 30 questions
 // contain a token that appears in the answer's symbol name — "take the
 // single-flight LOCK for embedding" contains `lock`, "compose the model STAMP
 // for a provider" contains `stamp`, "cut a string to n RUNES" contains `runes`.

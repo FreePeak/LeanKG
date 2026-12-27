@@ -364,7 +364,7 @@ func (s *Store) DeleteOrphanRelationships(ctx context.Context, relTypes ...strin
 // nameTokens extracts the tokens of a query worth searching for in a SYMBOL
 // NAME. It is the gate that keeps the name arm from being a noise machine, and
 // it is deliberately NOT a shape test: measured against the labelled questions
-// in docs/retrieval-label-set.md, a capital/underscore/digit test let the arm
+// of an earlier label set, a capital/underscore/digit test let the arm
 // fire on 0 of 84 questions, because agents ask in PROSE ("take the
 // single-flight lock for embedding") and the informative token is a plain
 // lowercase word (`lock`, `stamp`, `runes`).
@@ -422,7 +422,7 @@ const (
 // is worse, so the bound went back to /5000 on both engines. PostgreSQL recall
 // was NOT measured, so its change from /500 to /5000 is unscored.
 //
-// Scored on the 84 labelled questions in docs/retrieval-label-set.md, with the
+// Scored on an earlier set of 84 labelled questions (git history), with the
 // keyword and name arms only (no query vector, no embedder), at 12,413 elements
 // (elements/5000 is the floor 2 for any corpus under 10,000 elements):
 //
@@ -448,7 +448,7 @@ const (
 //
 // OPEN (decision D2): the production L3 fusion includes the vector arm, which
 // was not in this measurement. Re-sweep with a live embedding provider
-// (scripts/retrieval-bench.py --sweep) before choosing a different divisor.
+// before choosing a different divisor.
 // Until then the bound stays at /5000 on both engines.
 //
 // LEANKG_NAME_ARM_BOUND overrides it, because the threshold is a corpus

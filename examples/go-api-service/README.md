@@ -51,38 +51,6 @@ This example demonstrates LeanKG's token optimization for AI-assisted developmen
 ../../target/release/leankg impact internal/services/user_service.go --depth 2
 ```
 
-## Benchmark Results
-
-Measured token savings using the LeanKG Go engine (v4.7.0, benchmark_results.json regenerated):
-
-<!-- savings-table:start -->
-| Scenario | Without LeanKG | With LeanKG | Savings |
-|----------|----------------|-------------|---------|
-| **Impact Analysis** (read the blast radius vs the compressed answer) | 65,626 tokens | 682 tokens | **99.0%** |
-| **Code Review** (base file + raw affected files vs base + impact answer) | 10,124 tokens | 1,526 tokens | **84.9%** |
-| **Full Feature Testing** (12-file context vs `status` payload) | 9,596 tokens | 132 tokens | **98.6%** |
-<!-- savings-table:end -->
-
-### Before LeanKG (Traditional Approach)
-```go
-// AI must scan entire codebase to understand impact
-// user_service.go imports repository, models, logger
-// order_service.go imports repository, models, user_service
-// handler.go imports services, middleware, logger
-// Total: 9,601 tokens to understand dependencies
-```
-
-### After LeanKG (Graph-Based Approach)
-```json
-// LeanKG provides targeted subgraph
-{
-  "impact_radius": ["internal/services/user_service.go"],
-  "dependencies": ["internal/repository/user_repository.go", "internal/models/user.go"],
-  "callers": ["internal/services/order_service.go", "internal/api/handler.go"],
-  "summary_tokens": 42
-}
-```
-
 ## Key Features Verified
 
 | Feature | Status | Description |
@@ -97,20 +65,13 @@ Measured token savings using the LeanKG Go engine (v4.7.0, benchmark_results.jso
 ```bash
 # Index the codebase
 ../../target/release/leankg index ./internal --lang go
-
-# Run benchmark
-python3 benchmark.py
-
-# View results
-cat benchmark_results.json
 ```
 
 ## LeanKG Benefits
 
 1. **Targeted Context**: Only the relevant subgraph is provided to AI
 2. **Dependency Awareness**: Instant understanding of impact radius
-3. **Token Efficiency**: ~98% reduction when assembling multi-file feature context; single-file impact returns the compressed blast radius (45-55 nodes) instead of re-reading dependents
-4. **Graph Intelligence**: Relationships and call chains are pre-computed
+3. **Graph Intelligence**: Relationships and call chains are pre-computed
 
 ## Files Indexed
 
