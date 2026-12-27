@@ -297,7 +297,7 @@ func (m *Memory) SessionRetain(ctx context.Context, scope Scope, cwd, bank, sess
 // nothing to rank on, so it returns the banks' newest rows, the same cold read
 // FirstTurnMemories does.
 func (m *Memory) SessionRecall(ctx context.Context, scope Scope, cwd, bank, query string, limit int) (banks []string, entries []Entry, err error) {
-	banks = m.sessionReadBanks(scope, cwd, bank)
+	banks = m.SessionReadBanks(scope, cwd, bank)
 	if query == "" {
 		if err := ctx.Err(); err != nil {
 			return banks, nil, err
@@ -328,11 +328,11 @@ func (m *Memory) WriteBank(scope Scope, cwd, bank string) string {
 	return scope.WriteBank(BankName(m.scopeCwd(cwd)))
 }
 
-// sessionReadBanks resolves the read-bank list for the (scope, cwd, bank)
+// SessionReadBanks resolves the read-bank list for the (scope, cwd, bank)
 // triple: a non-empty bank names one bank exactly (bank-name mode — the
 // REST /banks/{bank} contract); otherwise the scope matrix maps the cwd's
 // mnemopi bank.
-func (m *Memory) sessionReadBanks(scope Scope, cwd, bank string) []string {
+func (m *Memory) SessionReadBanks(scope Scope, cwd, bank string) []string {
 	if bank != "" {
 		return []string{bank}
 	}

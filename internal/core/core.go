@@ -1166,6 +1166,9 @@ func (e *Engine) MemoryRead(ctx context.Context, command, path, query string, li
 	if !ok {
 		return nil, fmt.Errorf("unknown memory read command %q (valid: view, snapshot, search)", command)
 	}
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir); err != nil {
+		return nil, err
+	}
 	return h(e, ctx, path, query, limit)
 }
 
@@ -1942,6 +1945,9 @@ func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, l
 	}
 	if cwd == "" {
 		cwd = e.projectDir
+	}
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir, e.mem.SessionReadBanks(scope, cwd, bank)...); err != nil {
+		return nil, err
 	}
 	switch command {
 	case "session_recall":

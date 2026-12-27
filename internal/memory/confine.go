@@ -32,6 +32,10 @@ func repositoryOf(projectDir string, global bool) string {
 	return projectDir
 }
 
+// Shared reports whether this is one of the user's own trees, which holds the
+// banks of many repositories, rather than one repository's tree.
+func (m *Memory) Shared() bool { return m.repo == "" }
+
 // confineBelow refuses rel when it leaves root through a symlink, in the file
 // or in any folder above it. A missing file is not a refusal.
 func confineBelow(root, rel string) error {
