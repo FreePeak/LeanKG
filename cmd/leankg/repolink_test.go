@@ -35,7 +35,7 @@ func pushLink(t *testing.T, checkout, name, target string) {
 // A pushed link at .leankg, or at a file the index writes there, would carry a
 // hub's writes out of the checkout: the index refuses.
 func TestWebhookIndexWritesNothingThroughAPushedLink(t *testing.T) {
-	for _, name := range []string{".leankg", ".leankg/config.json", ".leankg/leankg.db"} {
+	for _, name := range []string{".leankg", ".leankg/config.json", ".leankg/leankg.db", ".leankg/summarize"} {
 		t.Run(name, func(t *testing.T) {
 			exe, checkout, push := hubCheckout(t)
 			outside := t.TempDir()

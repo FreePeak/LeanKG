@@ -32,7 +32,7 @@ const LockWait = 2 * time.Minute
 
 // leanKGWrites are what an index writes at .leankg: the directory itself ("")
 // and the files in it.
-var leanKGWrites = []string{"", "index.lock", "config.json", "embed.lock", "leankg.db", "leankg.db-wal", "leankg.db-shm", "leankg.db-journal"}
+var leanKGWrites = []string{"", "index.lock", "config.json", "embed.lock", "leankg.db", "leankg.db-wal", "leankg.db-shm", "leankg.db-journal", "summarize"}
 
 // LockPath is the lock file of the project at projectDir.
 func LockPath(projectDir string) string {
