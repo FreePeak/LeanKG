@@ -30,6 +30,9 @@ should know before adopting it. Setup steps are in
 | Password storage | PBKDF2-HMAC-SHA256 at 600,000 iterations (standard library) | [`internal/auth/accounts.go`](../internal/auth/accounts.go) |
 | Login throttling | After 5 consecutive failures for a username, `authenticate` locks that username for 60 seconds | [`internal/auth/login_throttle.go`](../internal/auth/login_throttle.go) |
 | Exposure guard | A non-loopback `--http`, `--rest` or `--rpc` bind exits unless a bearer token is configured | [`cmd/leankg/main.go`](../cmd/leankg/main.go), [`internal/servebind`](../internal/servebind) |
+| Secret files | No surface reads or imports a file that may hold secrets, also through a symlink or another letter case: `.env*` and `*.env` (the `.env.example`, `.sample`, `.template` and `.dist` templates stay readable), key and certificate files, credential files (`.netrc`, `.npmrc`, `.git-credentials`, `.mcp.json`, `secrets.*` and `credentials.*` data files), `.git/`, `.ssh/` and similar, and `.leankg/` except `ontology/` and `memory/`. Other dot files stay readable | [`internal/index/secretfile.go`](../internal/index/secretfile.go) |
+| File reads and project grants | A caller limited to some projects reads files only below the project it is served; the `LEANKG_PROJECT_DIRS` sibling lookup of `/api/file` is for unlimited callers | [`internal/web/api_file.go`](../internal/web/api_file.go) |
+| Shared memory | Under `--memory-global` a caller limited to some projects reaches only the bank named for the project it is served; other banks, the shared bank, and the memory files and search are refused | [`internal/core/memorybanks.go`](../internal/core/memorybanks.go) |
 | Read-only serving | `serve --read-only` opens the store read-only and skips migrations | [`cmd/leankg/main.go`](../cmd/leankg/main.go), [`internal/errs`](../internal/errs) |
 | Secret redaction | A shared redaction helper scrubs secrets from stored memory and session-link text | [`internal/telemetry`](../internal/telemetry) |
 
@@ -139,9 +142,14 @@ PostgreSQL, model keys only for the embed provider (and `LEANKG_LLM_*` with
 process that indexes this checkout: a `leankg writer`, a cron job, and a
 `leankg serve` with no webhook secret whose checkout other people can push to.
 
-Under the same three settings, and for every project of a server that serves
-several (`LEANKG_PROJECT_DIRS`, `--hosted`, registered projects) whether or not a
-webhook is on, the repository also does not choose where the store is: `db.standalone_db_path` and `db.url` in `leankg.yaml` are not used (set
+A server that serves several projects (`LEANKG_PROJECT_DIRS`, `--hosted`,
+registered projects) runs no repository tool either, with or without those
+settings. This covers queries as well as indexing: `query` with `action=lsp` is
+refused, and `action=pattern` answers with keyword search and says why instead of
+running `ast-grep`. A single-project `serve` and local CLI runs keep both.
+
+Under the same three settings, and for every project of such a server whether or
+not a webhook is on, the repository also does not choose where the store is: `db.standalone_db_path` and `db.url` in `leankg.yaml` are not used (set
 `LEANKG_DB_PATH` for one hub-wide file, `LEANKG_PG_URL` for PostgreSQL), and a
 `project.project_path` or `project.root` that leads outside the project is ignored, so a push cannot make one project
 answer with another project's rows. The process that ignores a value logs it
@@ -153,6 +161,14 @@ message that names the path, and a shared server refuses to open the project.
 The webhook then stops updating that checkout until someone removes the link
 there. A `leankg.yaml` or `.leankg/leankg.yaml` that leads out of the checkout is
 neither read nor rewritten. A local run follows its user's own `.leankg` link.
+
+The memory layer is stricter, on every server and local run: a repository's
+`.leankg/memory` never leads out of it. If `.leankg` or `.leankg/memory` links
+outside the project, the memory tree does not open; a linked file or folder
+inside the tree that leads out is neither read nor written. Your own
+`~/.leankg/memory` (and `$LEANKG_HOME/memory`) may be a link. A server that ran
+an earlier version on a checkout with such links should delete that tree's
+`index.db`, which is rebuilt from the files.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked

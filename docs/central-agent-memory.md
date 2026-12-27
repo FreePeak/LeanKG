@@ -107,6 +107,13 @@ Two stores are easy to confuse. The central root `~/.leankg/memory` holds the
 `leankg memory root` for that layer and `leankg central memory root` for the one
 `agent_recall` uses.
 
+A per-repository tree stays inside its repository: links that lead out of
+`.leankg/memory` are not followed. With `--memory-global` one tree holds every
+repository's banks, so a caller limited to some projects (a `project:` scope, an
+organization, or the anonymous caller) reaches only the bank named for the
+project it is served. Such a caller must name that bank or pass that project's
+directory as `cwd`.
+
 ### Why LeanKG is the authority
 
 Claude Code loads `MEMORY.md` natively and keeps writing its own files, so the
