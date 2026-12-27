@@ -644,6 +644,12 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 |----|-------|--------|----------|
 | FR-HUBFILE-01 | A shared server serves no secret file, keeps callers inside their project grants and memory banks, keeps a memory tree's links inside it, and runs no repository tool | **DONE** | `internal/index/secretfile.go`, `internal/memory/confine.go`, `internal/core/memorybanks.go`, `internal/setupcfg/setupcfg.go`. Tests `internal/core/{secretread,patternsecret,repoexec,repoexec_serve}_test.go`, `internal/memory/confine_test.go`, `internal/rest/shared_memory_test.go`, `internal/web/api_file_{secret,grant}_test.go`, `internal/docindex/secretfile_test.go`. PostgreSQL not verified. |
 
+## hub-auth - a hub token, account or web page gains nothing beyond what it was given (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-HUB-AUTH-01 | A token, account or web page cannot widen what it was given on a shared server, and a stalled body cannot hold a connection | **DONE** | `internal/auth`, `internal/httpx/browser.go`, `internal/httpx/deadline.go`, `cmd/leankg/auth.go`. Tests `internal/auth/hub_security_test.go`, `cmd/leankg/auth_hub_test.go`, `auth_browser_test.go`, `auth_body_test.go`, `auth_admin_test.go` |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |

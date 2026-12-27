@@ -222,6 +222,12 @@ missed delivery:
   `sqlite3 .backup` or a filesystem snapshot while the writer is stopped.
 - Run `leankg gc` to drop abandoned embedding collections and
   `leankg vacuum` to reclaim space.
+- Upgrading to the hub-auth rules: tokens, self-registered accounts and resource
+  claims made before this version stay valid. Review them (`leankg auth token
+  list`), revoke what you did not intend (`leankg auth token revoke --token-id
+  ID`), and on a hosted hub drop a wrong claim with `DELETE /api/v1/projects`.
+  Stop every server of the old version before you start the new one: an old
+  server can hold the index lock, and a server can exit during a mixed start.
 - After an upgrade, `leankg doctor` is the first check; `leankg status`
   reports freshness and embedding state.
 

@@ -10,6 +10,12 @@
 
 ## Changelog
 
+### hub-auth: a token, account or web page gains nothing beyond what it was given (FR-HUB-AUTH-01) (2026-12-27)
+
+**Trigger:** a review of commit 3591fab: a viewer could become a full admin through an org it created, any account could claim any project, and a web page could mint a token on an open server.
+
+**Acceptance:** (1) an org role never raises a token; a minted token keeps its minter's org and project scope and ends with it. (2) Only a server admin claims projects, or registers accounts on a gated hub; a scoped admin manages only its own scope. (3) An open server refuses cross-origin browser requests and, on loopback, foreign `Host` names. (4) `auth admin init` refuses a git-tracked env file and a password it did not generate. (5) An unauthenticated request body that stalls is cut after 30 seconds.
+
 ### hub-files: a shared server keeps files, memory and tools inside the caller's reach (FR-HUBFILE-01) (2026-12-27)
 
 **Trigger:** a review of commit 3591fab: a viewer could read a project's `.env`, which holds the admin password, and host files through pushed memory links.
