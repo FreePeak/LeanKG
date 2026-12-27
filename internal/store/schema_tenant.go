@@ -350,9 +350,10 @@ func applyTenantMigration(ctx context.Context, tx migrationConn) error {
 // migrationAppliers are migrations whose DDL runs through Go (migration 21
 // adapts to whichever tables a store actually has).
 var migrationAppliers = map[int]func(context.Context, migrationConn) error{
-	21: applyTenantMigration,
-	22: applyTypeIndex,
-	25: applyCompactGraph,
+	21:               applyTenantMigration,
+	22:               applyTypeIndex,
+	25:               applyCompactGraph,
+	relationsVersion: applyRelationsPerFile,
 }
 
 // applyTypeIndex indexes the element types of a project, so the Go type
@@ -374,4 +375,5 @@ func init() {
 	// 25: the compact graph (graph.go). 24 dropped indexes of the tables it
 	// replaces and was never released.
 	migrations = append(migrations, migration{version: 25, name: "compact-graph", ddl: ""})
+	migrations = append(migrations, migration{version: relationsVersion, name: "relations-per-file", ddl: ""})
 }

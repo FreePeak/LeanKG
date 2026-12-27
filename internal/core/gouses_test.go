@@ -63,7 +63,7 @@ func sameWithoutUses(t *testing.T, e *Engine) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if res, err := db.Exec(`DELETE FROM go_uses`); err != nil {
+	if res, err := db.Exec(`UPDATE rel_file SET hash = NULL WHERE hash IS NOT NULL`); err != nil {
 		t.Fatal(err)
 	} else if n, _ := res.RowsAffected(); n == 0 {
 		t.Fatal("the index stored no uses")

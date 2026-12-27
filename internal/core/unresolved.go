@@ -79,7 +79,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	if scriptTargets(targets) {
 		return e.scriptCallers(ctx, targets, keep)
 	}
-	reads := e.graphReads().lean()
+	reads := e.graphReads()
 	wanted := map[string]*wantedName{}
 	var foreign []string // names of targets no open-use check covers
 	for _, qn := range targets {
@@ -204,7 +204,7 @@ func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string,
 	out, concrete, spec := map[useKey]bool{}, map[useKey]bool{}, map[useKey]bool{}
 	embedded := map[string]bool{}
 	for name := range wanted {
-		els, err := e.st.FindExact(ctx, name)
+		els, err := reads.FindExact(ctx, name)
 		if err != nil {
 			return nil, err
 		}

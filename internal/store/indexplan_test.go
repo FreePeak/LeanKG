@@ -13,25 +13,22 @@ import (
 func TestIndexStatementsDoNotReadTheWholeProject(t *testing.T) {
 	ctx := context.Background()
 	st := planStore(t)
-	among, amongArgs, err := orphanEdgeAmongWhere("p", []string{"a"}, []string{"calls", "imports"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	names := symArgs("p", "f::a")
 	for name, q := range map[string]struct {
 		sql  string
 		args []any
 	}{
-		"edges of a file":             {deleteFileEdgesSQL, append([]any{"p", "f"}, names...)},
-		"call edges of a file":        {"DELETE FROM edge WHERE " + fileEdgesWhere(2), []any{"p", "f", "calls", "references"}},
-		"reading the edges of a file": {edgeSelectSQL + "src IN (" + fileElementsSQL + ") AND rel_type IN (?)", []any{"p", "d", "imports"}},
-		"edges from one element":      {outgoingSQL, names},
-		"edges to one element":        {incomingSQL, names},
-		"a name in any case":          {findExactSQL, []any{"n", "f", "::a", "p", "n", "n"}},
-		"elements of a name":          {goElementsNamedSQL, []any{"n", "n", "p"}},
-		"elements of a file":          {"SELECT " + elementCols + " FROM code_elements ce WHERE ce.file = " + fileByPathSQL, []any{"p", "f"}},
-		"one element by name":         {"SELECT qualified_name FROM code_elements WHERE id = " + symByNameSQL, names},
-		"orphan edges of some names":  {"DELETE FROM edge WHERE " + among, amongArgs},
+		"names of a file":            {fileSymsSQL, []any{"p", "f"}},
+		"one name":                   {symRefSQL, names},
+		"the edges of some files":    {blobsSQL, []any{"[1]"}},
+		"the names of some ids":      {namesSQL, []any{"[1]"}},
+		"the built list of a target": {revSQL, []any{1}},
+		"the new pairs of a target":  {revNew, []any{1}},
+		"orphans among some names":   {deadNamesSQL, []any{`["a"]`, "p", "p"}},
+		"a name in any case":         {findExactSQL, []any{"n", "f", "::a", "p", "n", "n"}},
+		"elements of a name":         {goElementsNamedSQL, []any{"n", "n", "p"}},
+		"elements of a file":         {fileSpansSQL, []any{"p", "f"}},
+		"one element by name":        {"SELECT qualified_name FROM code_elements WHERE id = " + symByNameSQL, names},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plan := explain(ctx, t, st, q.sql, q.args)

@@ -464,8 +464,7 @@ func TestRelationshipUpsertDedups(t *testing.T) {
 	if err := s.UpsertRelationships(context.Background(), rels); err != nil { // duplicate must overwrite, not duplicate
 		t.Fatal(err)
 	}
-	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM relationships`).Scan(&n); err != nil || n != 1 {
+	if n, err := s.RelationshipCount(context.Background()); err != nil || n != 1 {
 		t.Fatalf("relationship count = %d err %v, want 1", n, err)
 	}
 }

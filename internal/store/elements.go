@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -161,24 +160,7 @@ func (s *Store) UpsertRelationships(ctx context.Context, rels []Relationship) er
 	if len(rels) == 0 {
 		return nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	w, err := newGraphWriter(ctx, tx, s.project)
-	if err != nil {
-		return err
-	}
-	for _, r := range rels {
-		if err := w.edge(ctx, r); err != nil {
-			return fmt.Errorf("store: upsert relationship %s->%s: %w", r.Source, r.Target, err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	return s.BumpWatermark(context.WithoutCancel(ctx))
+	return s.write(ctx, func(w *graphWriter) error { return w.addEdges(ctx, rels) })
 }
 
 // UpsertFiles records per-file index state.
@@ -191,19 +173,26 @@ func (s *Store) UpsertFiles(ctx context.Context, files []FileRecord) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, f := range files {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO code_files (project_id, path, size, mtime_ns, content_hash, indexed_at)
-			VALUES (?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-			ON CONFLICT(project_id, path) DO UPDATE SET size=excluded.size, mtime_ns=excluded.mtime_ns,
-				content_hash=excluded.content_hash, indexed_at=excluded.indexed_at`,
-			s.project, f.Path, f.Size, f.MtimeNS, f.ContentHash); err != nil {
-			return fmt.Errorf("store: upsert file %s: %w", f.Path, err)
-		}
+	if err := putFiles(ctx, tx, s.project, files); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
+func putFiles(ctx context.Context, tx execer, project string, files []FileRecord) error {
+	for _, f := range files {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO code_files (project_id, path, size, mtime_ns, content_hash, indexed_at)
+			VALUES (?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+			ON CONFLICT(project_id, path) DO UPDATE SET size=excluded.size, mtime_ns=excluded.mtime_ns,
+				content_hash=excluded.content_hash, indexed_at=excluded.indexed_at`,
+			project, f.Path, f.Size, f.MtimeNS, f.ContentHash); err != nil {
+			return fmt.Errorf("store: upsert file %s: %w", f.Path, err)
+		}
+	}
+	return nil
 }
 
 // Files returns all indexed file records.
@@ -224,20 +213,6 @@ func (s *Store) Files(ctx context.Context) ([]FileRecord, error) {
 	return out, rows.Err()
 }
 
-// edgeSelectSQL reads whole edges; a condition follows it.
-const edgeSelectSQL = `SELECT source_qualified, target_qualified, rel_type, confidence, metadata
-	FROM relationships WHERE `
-
-// fileElementsSQL is the ids of the elements of one file; its arguments are
-// the project and the path.
-const fileElementsSQL = `SELECT id FROM elem WHERE file = ` + fileByPathSQL
-
-// fileEdgesWhere selects the edges of some types that the elements of one file
-// source. Its arguments are the project, the path and the types.
-func fileEdgesWhere(types int) string {
-	return `src IN (` + fileElementsSQL + `) AND rel IN (SELECT id FROM edge_rel WHERE rel_type IN (` + sqlPlaceholders(types, false) + `))`
-}
-
 // ReplaceFileRelationships swaps the relTypes edges sourced at file path for
 // rels (see IndexWriter). The compare and the write share one transaction.
 func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTypes []string, rels []Relationship) error {
@@ -246,77 +221,178 @@ func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTy
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	args := []any{s.project, path}
-	for _, t := range relTypes {
-		args = append(args, t)
-	}
-	rows, err := tx.QueryContext(ctx, edgeSelectSQL+`src IN (`+fileElementsSQL+`) AND rel_type IN (`+sqlPlaceholders(len(relTypes), false)+`)`, args...)
-	if err != nil {
-		return err
-	}
-	stored, err := scanRelationships(rows)
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	if sameRelationshipSet(stored, rels) {
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM edge WHERE `+fileEdgesWhere(len(relTypes)), args...); err != nil {
-		return err
-	}
 	w, err := newGraphWriter(ctx, tx, s.project)
 	if err != nil {
 		return err
+	}
+	syms, err := readRefs(ctx, tx.QueryContext, fileSymsSQL, s.project, path)
+	if err != nil {
+		return err
+	}
+	types, err := relationIDs(ctx, tx, relTypes)
+	if err != nil {
+		return err
+	}
+	ofFile := refSet(syms)
+	replaced := func(e packedEdge) bool { return ofFile[e.src] && types[e.rel] }
+	var stored []packedEdge
+	files, err := w.filesOf(ctx, syms)
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		for _, e := range f.edges {
+			if replaced(e) {
+				stored = append(stored, e)
+			}
+		}
+	}
+	old, err := relationships(ctx, tx.QueryContext, stored)
+	if err != nil {
+		return err
+	}
+	if sameRelationshipSet(old, rels) {
+		return nil
+	}
+	for _, f := range files {
+		f.drop(replaced)
 	}
 	for _, r := range rels {
 		if err := w.edge(ctx, r); err != nil {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commit(ctx, w); err != nil {
 		return err
 	}
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
-// deleteFileEdgesSQL deletes the edges a file owns: those its elements source
-// and those sourced by its path. Its arguments are the project and the path,
-// then the path as a name (symArgs).
-const deleteFileEdgesSQL = `DELETE FROM edge WHERE src IN (` + fileElementsSQL + ` UNION ALL SELECT ` + symByNameSQL + `)`
+// relationIDs is the numbers of the relation types the store knows.
+func relationIDs(ctx context.Context, tx *sql.Tx, relTypes []string) (map[int64]bool, error) {
+	args := make([]any, len(relTypes))
+	for i, t := range relTypes {
+		args[i] = t
+	}
+	ids, err := readIDs(ctx, tx.QueryContext, `SELECT id FROM edge_rel WHERE rel_type IN (`+sqlPlaceholders(len(relTypes), false)+`)`, args...)
+	out := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, err
+}
+
+func refSet(refs []symRef) map[int64]bool {
+	out := make(map[int64]bool, len(refs))
+	for _, r := range refs {
+		out[r.id] = true
+	}
+	return out
+}
+
+// filesOf loads the edges of the prefixes of syms.
+func (w *graphWriter) filesOf(ctx context.Context, syms []symRef) (map[int64]*fileEdges, error) {
+	out := map[int64]*fileEdges{}
+	for _, r := range syms {
+		f, err := w.fileEdges(ctx, r.pre)
+		if err != nil {
+			return nil, err
+		}
+		out[r.pre] = f
+	}
+	return out, nil
+}
 
 // DeleteByFile removes all elements and relationships belonging to a file and
 // their FTS rows. Used by incremental re-index before a file is re-inserted.
 // It is scoped to the store's project: the same path in another project is
 // never touched.
 func (s *Store) DeleteByFile(ctx context.Context, path string) error {
+	return s.write(ctx, func(w *graphWriter) error { return w.deleteFile(ctx, s.project, path) })
+}
+
+// write runs change in one transaction and bumps the watermark.
+func (s *Store) write(ctx context.Context, change func(*graphWriter) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid IN (`+fileElementsSQL+`)`, s.project, path); err != nil {
+	w, err := newGraphWriter(ctx, tx, s.project)
+	if err != nil {
+		return err
+	}
+	if err := change(w); err != nil {
+		return err
+	}
+	if err := s.commit(ctx, w); err != nil {
+		return err
+	}
+	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
+// ReplaceFile swaps everything stored for a file for what it now says, in one
+// transaction (see FileReplacer), so each row it changes is written once.
+func (s *Store) ReplaceFile(ctx context.Context, f FileWrite) error {
+	return s.write(ctx, func(w *graphWriter) error {
+		if err := w.deleteFile(ctx, s.project, f.Record.Path); err != nil {
+			return err
+		}
+		if err := w.elements(ctx, f.Elements); err != nil {
+			return err
+		}
+		if err := w.addEdges(ctx, f.Relationships); err != nil {
+			return err
+		}
+		if err := putFiles(ctx, w, s.project, []FileRecord{f.Record}); err != nil {
+			return err
+		}
+		if f.Uses == nil {
+			return nil
+		}
+		return w.putUses(ctx, *f.Uses)
+	})
+}
+
+// addEdges puts rels in the blobs of their sources' prefixes.
+func (w *graphWriter) addEdges(ctx context.Context, rels []Relationship) error {
+	for _, r := range rels {
+		if err := w.edge(ctx, r); err != nil {
+			return fmt.Errorf("store: upsert relationship %s->%s: %w", r.Source, r.Target, err)
+		}
+	}
+	return nil
+}
+
+func (w *graphWriter) deleteFile(ctx context.Context, project, path string) error {
+	if _, err := w.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid IN (SELECT id FROM elem WHERE file = `+fileByPathSQL+`)`, project, path); err != nil {
 		return err
 	}
 	// A file owns the edges its elements source and the edges sourced by its
 	// path (a Kotlin WorkManager request names its worker from the file, which
 	// has no element).
-	if _, err := tx.ExecContext(ctx, deleteFileEdgesSQL, append([]any{s.project, path}, symArgs(s.project, path)...)...); err != nil {
+	syms, err := readRefs(ctx, w.tx.QueryContext, fileSymsSQL+` UNION ALL `+symRefSQL,
+		append([]any{project, path}, symArgs(project, path)...)...)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM source_text WHERE file = `+fileByPathSQL, s.project, path); err != nil {
+	files, err := w.filesOf(ctx, syms)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM elem WHERE file = `+fileByPathSQL, s.project, path); err != nil {
-		return err
+	ofFile := refSet(syms)
+	for _, f := range files {
+		f.drop(func(e packedEdge) bool { return ofFile[e.src] })
 	}
-	if err := deleteGoUses(ctx, tx, s.project, path); err != nil && !errors.Is(err, errSharedID) {
-		return err
+	for _, del := range []string{
+		`DELETE FROM source_text WHERE file = ` + fileByPathSQL,
+		`DELETE FROM elem WHERE file = ` + fileByPathSQL,
+	} {
+		if _, err := w.ExecContext(ctx, del, project, path); err != nil {
+			return err
+		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	return s.BumpWatermark(context.WithoutCancel(ctx))
+	return w.dropUses(ctx, project, path)
 }
 
 // DeleteRows removes the named elements and edges (see RowDeleter).
@@ -336,17 +412,41 @@ func (s *Store) DeleteRows(ctx context.Context, qualifiedNames []string, edges [
 			}
 		}
 	}
+	w, err := newGraphWriter(ctx, tx, s.project)
+	if err != nil {
+		return err
+	}
 	for _, r := range edges {
-		args := append(symArgs(s.project, r.Source), symArgs(s.project, r.Target)...)
-		if _, err := tx.ExecContext(ctx, `DELETE FROM edge WHERE src = `+symByNameSQL+` AND dst = `+symByNameSQL+`
-			AND rel = (SELECT id FROM edge_rel WHERE rel_type = ?)`, append(args, r.RelType)...); err != nil {
+		if err := w.dropEdge(ctx, s.project, r); err != nil {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commit(ctx, w); err != nil {
 		return err
 	}
 	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
+// dropEdge removes the edge r names, if the store holds it.
+func (w *graphWriter) dropEdge(ctx context.Context, project string, r Relationship) error {
+	src, err := readRefs(ctx, w.tx.QueryContext, symRefSQL, symArgs(project, r.Source)...)
+	if err != nil || len(src) == 0 {
+		return err
+	}
+	dst, err := readRefs(ctx, w.tx.QueryContext, symRefSQL, symArgs(project, r.Target)...)
+	if err != nil || len(dst) == 0 {
+		return err
+	}
+	types, err := relationIDs(ctx, w.tx, []string{r.RelType})
+	if err != nil {
+		return err
+	}
+	f, err := w.fileEdges(ctx, src[0].pre)
+	if err != nil {
+		return err
+	}
+	f.drop(func(e packedEdge) bool { return e.src == src[0].id && e.dst == dst[0].id && types[e.rel] })
+	return nil
 }
 
 // DeleteFileRecord removes a file's row from code_files (file deleted from disk).
@@ -637,10 +737,20 @@ var findExactSQL = `SELECT ` + elementCols + ` FROM code_elements ce
 // qualified name, then path and qualified name ascending, so the order never
 // depends on the order the rows were written.
 func (s *Store) FindExact(ctx context.Context, name string) ([]Element, error) {
+	return s.findExact(ctx, findExactSQL, name)
+}
+
+// ElementHeadsNamed is FindExact for a walk: no content, and the metadata only
+// of an interface method.
+func (s *Store) ElementHeadsNamed(ctx context.Context, name string) ([]Element, error) {
+	return s.findExact(ctx, findExactHeadsSQL, name)
+}
+
+func (s *Store) findExact(ctx context.Context, query, name string) ([]Element, error) {
 	// The name index and the symbols pick the rows. The unary plus keeps the
 	// planner off the project, which would read every element of it.
 	pre, local := splitName(name)
-	rows, err := s.read(ctx, findExactSQL, name, pre, local, s.project, name, name)
+	rows, err := s.read(ctx, query, name, pre, local, s.project, name, name)
 	if err != nil {
 		return nil, err
 	}
@@ -650,8 +760,19 @@ func (s *Store) FindExact(ctx context.Context, name string) ([]Element, error) {
 
 const elementCols = `ce.qualified_name, ce.element_type, ce.name, ce.file_path, ce.line_start, ce.line_end, ce.language, COALESCE(ce.parent_qualified,''), ce.content, COALESCE(ce.metadata,'{}')`
 
-var elementHeadCols = strings.NewReplacer("ce.content", "''",
-	"COALESCE(ce.metadata,'{}')", `CASE WHEN instr(ce.metadata,'interface_spec') > 0 THEN ce.metadata ELSE '{}' END`).Replace(elementCols)
+var findExactHeadsSQL = strings.Replace(findExactSQL, elementCols, elementHeadCols, 1)
+
+// elementBareCols are elementCols without the content; elementHeadCols keep the
+// metadata of an interface method only, too.
+var elementBareCols = strings.Replace(elementCols, "ce.content", "''", 1)
+
+var elementHeadCols = strings.Replace(elementBareCols,
+	"COALESCE(ce.metadata,'{}')", `CASE WHEN instr(ce.metadata,'interface_spec') > 0 THEN ce.metadata ELSE '{}' END`, 1)
+
+// fileSpansSQL is the elements of one file without content, each with where its
+// text lies in the text of the file.
+var fileSpansSQL = `SELECT ` + elementBareCols + `, x.off, x.len FROM code_elements ce JOIN elem x ON x.id = ce.id
+	WHERE ce.file = ` + fileByPathSQL + ` ORDER BY ce.line_start, ce.qualified_name`
 
 // FuzzyMatch is one L2 hit with its bm25 relevance score (lower is better).
 type FuzzyMatch struct {
@@ -761,13 +882,6 @@ func (s *Store) ElementCount(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// RelationshipCount returns the total number of indexed relationships.
-func (s *Store) RelationshipCount(ctx context.Context) (int, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM edge WHERE pj = `+projectSQL, s.project).Scan(&n)
-	return n, err
-}
-
 // ElementsByType returns element counts grouped by element_type.
 func (s *Store) ElementsByType(ctx context.Context) (map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT k.element_type, COUNT(*) FROM elem e JOIN elem_kind k ON k.id = e.kind
@@ -800,40 +914,6 @@ func nullIfEmpty(s string) any {
 		return nil
 	}
 	return s
-}
-
-// Edges come by the name at their other end: ids follow the order of writing,
-// which an incremental index does not repeat.
-const (
-	outgoingSQL = edgeSelectSQL + `src = ` + symByNameSQL + ` ORDER BY target_qualified, rel_type`
-	incomingSQL = edgeSelectSQL + `dst = ` + symByNameSQL + ` ORDER BY source_qualified, rel_type`
-)
-
-// Outgoing returns relationships sourced at `source`.
-func (s *Store) Outgoing(ctx context.Context, source string) ([]Relationship, error) {
-	return s.edges(ctx, outgoingSQL, symArgs(s.project, source)...)
-}
-
-// Incoming returns relationships targeting `target`.
-func (s *Store) Incoming(ctx context.Context, target string) ([]Relationship, error) {
-	return s.edges(ctx, incomingSQL, symArgs(s.project, target)...)
-}
-
-// RelationshipsAll returns up to limit relationships, by source then target.
-func (s *Store) RelationshipsAll(ctx context.Context, limit int) ([]Relationship, error) {
-	if limit <= 0 {
-		limit = 1000
-	}
-	return s.edges(ctx, edgeSelectSQL+`project_id = ? ORDER BY src, dst LIMIT ?`, s.project, limit)
-}
-
-func (s *Store) edges(ctx context.Context, query string, args ...any) ([]Relationship, error) {
-	rows, err := s.read(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanRelationships(rows)
 }
 
 // KVSet writes a namespaced key (upsert).
