@@ -77,7 +77,8 @@ import (
 //     p as well as in the file's own package (addDotNames).
 //   - Testdata directories take no cross-package links: they are not packages of
 //     the module (goPackageDirs), so their declarations are left out of the
-//     name, declaration and import tables.
+//     name, declaration and import tables. Their own lookups of the module are
+//     recorded and linked again as for any other directory.
 //   - An upgrade that the time budget cuts short leaves the interface records of
 //     the directories not yet re-extracted empty until the upgrade finishes.
 const (
@@ -215,9 +216,11 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		}
 	}
 	// Testdata is no package of the module (goPackageDirs), so its directories
-	// are left out of every table here.
+	// are left out of every table here. They do look the module's packages up,
+	// so they are linked again like any other (all).
+	all := slices.Sorted(maps.Keys(dirCands))
 	var dirs []string
-	for _, d := range slices.Sorted(maps.Keys(dirCands)) {
+	for _, d := range all {
 		if !inTestdata(d) {
 			dirs = append(dirs, d)
 		}
@@ -311,7 +314,7 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 	}
 	// Only a directory this run does not read can miss a change. With none, as
 	// on a first index, the records go out one by one instead of being held.
-	depends := slices.ContainsFunc(dirs, func(d string) bool { return !cx.changed[d] })
+	depends := slices.ContainsFunc(all, func(d string) bool { return !cx.changed[d] })
 	for _, d := range read {
 		if err := parse(d); err != nil {
 			return nil, err
@@ -334,7 +337,7 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		differ.add(d, old, surfaces[d], stored[d], decls[d])
 	}
 	if len(differ.keys) > 0 || len(differ.moves) > 0 {
-		for _, d := range dirs {
+		for _, d := range all {
 			if cx.changed[d] {
 				continue
 			}

@@ -905,3 +905,20 @@ func TestPromotedMethodEdgesMatchAcrossIndexRuns(t *testing.T) {
 		t.Fatalf("cross-package promoted edges: incremental %v, full %v", incCross, fullCross)
 	}
 }
+
+// TestGoTestdataCallerIsRelinked: a testdata directory links to the module's
+// packages, so a change to what it looked up links it again, as for any other.
+func TestGoTestdataCallerIsRelinked(t *testing.T) {
+	const caller, target = "testdata/x/x.go::Use", "lib/lib.go::Helper"
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"lib/lib.go":      "package lib\n",
+		"testdata/x/x.go": "package x\n\nimport \"" + modPath + "/lib\"\n\nfunc Use() {\n\tlib.Helper()\n}\n",
+	})
+	indexTree(t, st, dir)
+	putFiles(t, dir, map[string]string{"lib/lib.go": "package lib\n\nfunc Helper() {}\n"})
+	indexTree(t, st, dir)
+	if _, ok := edgeTo(t, st, caller, target, "calls"); !ok {
+		t.Fatalf("incremental index lost the testdata caller; outgoing %v", targetsFrom(t, st, caller, "calls"))
+	}
+}
