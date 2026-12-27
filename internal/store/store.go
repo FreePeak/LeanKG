@@ -65,8 +65,14 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		if _, err := os.Stat(path); err != nil {
 			return nil, fmt.Errorf("store: read-only open of missing store %s: %w", path, err)
 		}
-	} else if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("store: create store dir: %w", err)
+	} else {
+		if err := os.MkdirAll(filepath.Dir(path), storeDirMode); err != nil {
+			return nil, fmt.Errorf("store: create store dir: %w", err)
+		}
+		if err := createStoreFile(path); err != nil {
+			return nil, err
+		}
+		tightenOwnStore(path)
 	}
 
 	dsn := "file:" + path + "?_pragma=busy_timeout(" + strconv.Itoa(int(busyTimeout/time.Millisecond)) + ")"
