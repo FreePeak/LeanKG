@@ -21,69 +21,173 @@ const (
 
 // A key names one lookup across directories.
 func qualKey(dir, name string) string { return "q\t" + dir + "\t" + name } // pkg.name
-func typeKey(dir, name string) string { return "t\t" + dir + "\t" + name } // methods of a type or interface
+func typeKey(dir, name string) string { return "t\t" + dir + "\t" + name } // a type's shape, an interface's methods
 func funcKey(dir, name string) string { return "f\t" + dir + "\t" + name } // result types of a function
-func dispatchKey(name string) string  { return "m\t" + name }              // every method of a name
 func importKey(base string) string    { return "b\t" + base }              // which directory an import is
 
-// changedKeys adds to keys every lookup in dir that can answer differently
-// between the old and new surface and declaration lines.
-func changedKeys(keys map[string]bool, dir string, oldSurface, newSurface, oldDecls, newDecls string) {
+// methodKey names the lookup of one method of one type.
+func methodKey(dir, owner, name string) string { return "o\t" + dir + "\t" + owner + "\t" + name }
+
+// dispatchUse is the key of a call of method name through an interface that
+// needs the methods need. capped says its candidates were over the cap, so that
+// losing one can bring them under it.
+func dispatchUse(name string, need []string, capped bool) string {
+	kind := "m"
+	if capped {
+		kind = "c"
+	}
+	return kind + "\t" + name + "\t" + strings.Join(slices.Compact(slices.Sorted(slices.Values(need))), ",")
+}
+
+// methodMove is a method that interface calls may link differently after a
+// change: the methods of its type before and after, and whether its own
+// declaration is new or gone.
+type methodMove struct {
+	added, removed bool
+	before, after  []string
+	open           bool // the type's methods are not recorded (a program of its own)
+}
+
+// relinks reports whether m can change the links of a call that needs the
+// methods need, capped when its candidates were over the cap.
+func (m methodMove) relinks(need []string, capped bool) bool {
+	lacks := func(have []string) bool {
+		return slices.ContainsFunc(need, func(n string) bool { return !slices.Contains(have, n) })
+	}
+	had, has := m.open || !lacks(m.before), m.open || !lacks(m.after)
+	switch {
+	case m.added && m.removed: // declared anew under the same name
+		return had || has
+	case m.added:
+		return has
+	case m.removed:
+		return had && capped // the link to it goes with it
+	}
+	return had != has
+}
+
+// changes are the lookups that can answer differently after a run's changes.
+type changes struct {
+	keys  map[string]bool
+	moves map[string][]methodMove // by method name
+}
+
+// touches reports whether the lookup a directory recorded as used can answer
+// differently.
+func (c changes) touches(used string) bool {
+	if used == usesAll || c.keys[used] {
+		return true
+	}
+	f := strings.Split(used, "\t")
+	if len(f) != 3 || f[0] != "m" && f[0] != "c" {
+		return false
+	}
+	var need []string
+	if f[2] != "" {
+		need = strings.Split(f[2], ",")
+	}
+	return slices.ContainsFunc(c.moves[f[1]], func(m methodMove) bool { return m.relinks(need, f[0] == "c") })
+}
+
+// add records what may answer differently between the old and new surface and
+// declaration lines of dir.
+func (c changes) add(dir, oldSurface, newSurface, oldDecls, newDecls string) {
 	if (oldSurface == "") != (newSurface == "") && dir != "." {
-		keys[importKey(baseOf(dir))] = true
+		c.keys[importKey(baseOf(dir))] = true
 	}
-	types := map[string]bool{} // types whose method set may differ
-	for _, line := range differingLines(oldSurface, newSurface) {
-		f := strings.Split(line, "\t")
-		if len(f) != 3 {
-			continue
+	before, after := parseDeclLines(oldDecls), parseDeclLines(newDecls)
+	shapes := map[string]bool{}          // types whose lookups may all differ
+	sets := map[string]bool{}            // types whose method set may differ
+	moved := map[[2]string]*methodMove{} // by name and qualified name
+	surface := func(lines []string, gone bool) {
+		for _, line := range lines {
+			f := strings.Split(line, "\t")
+			if len(f) != 3 {
+				continue
+			}
+			name, etype := f[0], f[2]
+			if etype != "method" {
+				// A call of pkg.name links to every declaration of it, so one
+				// that goes only takes its own links with it.
+				if !gone {
+					c.keys[qualKey(dir, name)] = true
+				}
+				c.keys[typeKey(dir, name)] = true
+				continue
+			}
+			qn, facts, _ := strings.Cut(f[1], "\x01")
+			t := ownerOf(qn)
+			sets[t] = true
+			// One that goes can uncover another an embedded type has.
+			c.keys[methodKey(dir, t, name)] = true
+			if strings.Contains(facts, "solo") {
+				shapes[t] = true // no record holds its methods
+			}
+			m := moved[[2]string{name, qn}]
+			if m == nil {
+				m = &methodMove{before: before.methods[t], after: after.methods[t]}
+				moved[[2]string{name, qn}] = m
+			}
+			m.open = m.open || strings.Contains(facts, "solo")
+			m.removed = m.removed || gone
+			m.added = m.added || !gone
 		}
-		name, qn, etype := f[0], f[1], f[2]
-		if etype == "method" {
-			types[ownerOf(qn)] = true
-			keys[dispatchKey(name)] = true
-			continue
-		}
-		keys[qualKey(dir, name)] = true
-		keys[typeKey(dir, name)] = true
 	}
-	for _, line := range differingLines(oldDecls, newDecls) {
+	surface(linesOnlyIn(oldSurface, newSurface), true)
+	surface(linesOnlyIn(newSurface, oldSurface), false)
+	for k, m := range moved {
+		c.moves[k[0]] = append(c.moves[k[0]], *m)
+	}
+	for _, line := range slices.Concat(linesOnlyIn(oldDecls, newDecls), linesOnlyIn(newDecls, oldDecls)) {
 		f := strings.Split(line, "\t")
 		switch {
 		case len(f) == 5 && f[1] == "r":
-			keys[funcKey(dir, f[0])] = true
+			c.keys[funcKey(dir, f[0])] = true
+		case len(f) == 3 && f[1] == "k":
+			sets[f[0]] = true
+			c.keys[methodKey(dir, f[0], f[2])] = true
 		case len(f) > 1:
-			types[f[0]] = true
+			shapes[f[0]] = true
 		}
 	}
 	// A type that gained or lost a method may now satisfy, or stop satisfying,
-	// an interface called through any of its methods.
-	before, after := parseDeclLines(oldDecls), parseDeclLines(newDecls)
-	for t := range types {
-		keys[typeKey(dir, t)] = true
-		for _, m := range slices.Concat(before.methods[t], after.methods[t], before.ifaces[t].methods, after.ifaces[t].methods) {
-			keys[dispatchKey(m)] = true
+	// an interface called through one of the methods it keeps. A change to an
+	// interface itself shows under its type key, which every call through it used.
+	for t := range shapes {
+		c.keys[typeKey(dir, t)] = true
+	}
+	for t := range sets {
+		was, is := before.methods[t], after.methods[t]
+		if (len(was) == 0) != (len(is) == 0) {
+			c.keys[typeKey(dir, t)] = true // it became, or stopped being, a type with methods
+		}
+		if slices.Equal(slices.Sorted(slices.Values(was)), slices.Sorted(slices.Values(is))) {
+			continue
+		}
+		for _, name := range is {
+			if slices.Contains(was, name) {
+				c.moves[name] = append(c.moves[name], methodMove{before: was, after: is})
+			}
 		}
 	}
 }
 
-// differingLines are the lines in exactly one of a and b.
-func differingLines(a, b string) []string {
+// linesOnlyIn are the lines of a that b lacks, each as often as a has more.
+func linesOnlyIn(a, b string) []string {
 	if a == b {
 		return nil
 	}
 	count := map[string]int{}
-	for _, l := range splitLines(a) {
+	for _, l := range splitLines(b) {
 		count[l]++
 	}
-	for _, l := range splitLines(b) {
-		count[l]--
-	}
 	var out []string
-	for l, n := range count {
-		if n != 0 {
-			out = append(out, l)
+	for _, l := range splitLines(a) {
+		if count[l] > 0 {
+			count[l]--
+			continue
 		}
+		out = append(out, l)
 	}
 	return out
 }

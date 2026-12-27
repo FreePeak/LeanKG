@@ -53,6 +53,9 @@ type Result struct {
 	Elements      int
 	Relationships int
 	Skipped       int
+	// Relinked counts directories with no changed file of their own whose calls
+	// were linked again, because of a change elsewhere or a file they lost.
+	Relinked int `json:"relinked,omitempty"`
 	// ParseFallbacks counts changed files their parser rejected or did not
 	// read to their end, and each was logged: a Go or script file is read in
 	// part (goPartial, jsts), another by the regex tier. Zero is omitted from
@@ -383,8 +386,9 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // make and conversions; names of dot imports resolve.
 // 32: Java, Kotlin, Swift, Objective-C and Dart calls come from the parse tree,
 // each with its line; a name that is only written makes no call of a function.
+// 33: a lookup through an interface records the methods it needs.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "32" + extractorTier
+const extractorVersion = "33" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
@@ -649,6 +653,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	for _, d := range slices.Sorted(maps.Keys(cx.relink)) {
 		if !changedDirs[d] {
 			dirOrder = append(dirOrder, d)
+			res.Relinked++
 		}
 	}
 
