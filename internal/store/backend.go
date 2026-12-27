@@ -36,7 +36,7 @@ type Backend interface {
 	EmbedRuns
 	Inventories
 	Maintainer
-	KV
+	KVLister
 	Audit
 	Tokens
 	Identity

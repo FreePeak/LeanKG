@@ -9,8 +9,9 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// partialKVKey lists the Go files the index holds only in part: the parser
-// rejected them, so a partial tree and the regex tier stand in.
+// partialKVKey lists the files the index holds only in part (readInPart): a Go
+// file the parser rejected, where a partial tree and the regex tier stand in, or
+// a script file not parsed to its end. The key keeps its first name.
 const partialKVKey = "partial_go"
 
 type partialReader interface {

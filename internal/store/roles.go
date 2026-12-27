@@ -224,6 +224,14 @@ type KV interface {
 	KVGet(ctx context.Context, namespace, key string) (string, bool, error)
 }
 
+// KVLister is a KV that can name the keys it holds, for a list kept one row an
+// entry instead of one value rewritten for every change.
+type KVLister interface {
+	KV
+	// KVKeys is the keys of namespace that hold a value other than "", sorted.
+	KVKeys(ctx context.Context, namespace string) ([]string, error)
+}
+
 // Audit is the hash-chained audit ledger (FR parity with the Rust audit/mod.rs).
 type Audit interface {
 	AppendAudit(ctx context.Context, e *AuditEntry) error

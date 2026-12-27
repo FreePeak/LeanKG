@@ -146,7 +146,9 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 		if cerr := ctx.Err(); cerr != nil {
 			return fileElements{}, cerr
 		}
-		if err == nil && len(defs) > 0 {
+		if err != nil {
+			fallbackErr = fmt.Errorf("not parsed, regex tier used: %w", err)
+		} else if len(defs) > 0 {
 			return finishDefinitions(ctx, rel, src, lines, lang, defs, nil, nil)
 		}
 	}
@@ -253,8 +255,8 @@ type fileElements struct {
 	uses []GoUse
 	// decls are the Go type declarations receiver typing reads (goast.go).
 	decls goDecls
-	// fallbackErr is the Go parser's error when a Go file fell back to the regex
-	// tier; nil otherwise.
+	// fallbackErr is the parser's error when a file fell back to the regex tier;
+	// nil otherwise.
 	fallbackErr error
 	// rels is a script file's edges (tsProject.link).
 	rels []store.Relationship

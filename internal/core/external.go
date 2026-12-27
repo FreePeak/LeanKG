@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -246,8 +248,65 @@ func (e *Engine) unsearched(ctx context.Context, names []string, keep func(strin
 		return "", nil
 	}
 	large, err := index.Oversize(e.projectDir)
-	if err != nil || len(large) == 0 {
+	if err != nil {
 		return "", err
+	}
+	return e.holding(ctx, "not searched, too large to index: ", large, names, keep)
+}
+
+// unreliable are the stored lists of indexed files whose links an answer cannot
+// rely on.
+var unreliable = []struct {
+	label string
+	files func(context.Context, store.KVLister) ([]string, error)
+}{
+	{"not searched, not parsed: ", index.Unparsed},
+	{"not searched, links cut at the edge cap: ", index.Cut},
+}
+
+// notSearched is unsearched and the listed unreliable files that hold one of
+// names, one line each.
+func (e *Engine) notSearched(ctx context.Context, names []string, keep func(string) bool) (string, error) {
+	large, err := e.unsearched(ctx, names, keep)
+	if err != nil || e.projectDir == "" {
+		return large, err
+	}
+	lines := []string{large}
+	for _, u := range unreliable {
+		files, err := u.files(ctx, e.st)
+		if err != nil {
+			return "", err
+		}
+		line, err := e.holding(ctx, u.label, files, names, keep)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, line)
+	}
+	return joinLines(lines), nil
+}
+
+// listedUnreliable names the unreliable files that keep accepts, "" for none.
+func (e *Engine) listedUnreliable(ctx context.Context, keep func(string) bool) (string, error) {
+	var lines []string
+	for _, u := range unreliable {
+		files, err := u.files(ctx, e.st)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, someFiles(u.label, slices.DeleteFunc(files, func(f string) bool { return !keep(f) })))
+	}
+	return joinLines(lines), nil
+}
+
+func joinLines(lines []string) string {
+	return strings.Join(slices.DeleteFunc(lines, func(l string) bool { return l == "" }), "\n")
+}
+
+// holding names, after label, the files keep accepts that hold one of names.
+func (e *Engine) holding(ctx context.Context, label string, files, names []string, keep func(string) bool) (string, error) {
+	if len(files) == 0 {
+		return "", nil
 	}
 	quoted := make([]string, len(names))
 	for i, name := range names {
@@ -256,32 +315,40 @@ func (e *Engine) unsearched(ctx context.Context, names []string, keep func(strin
 	word := regexp.MustCompile(`\b(?:` + strings.Join(quoted, "|") + `)\b`)
 	// A project may have thousands of pages, so they are read side by side and
 	// only one that spells a name is matched.
-	spelt := make([]bool, len(large))
-	failed := make([]error, len(large))
-	sideBySide(ctx, len(large), func(i int) {
-		if !keep(large[i]) {
+	spelt := make([]bool, len(files))
+	failed := make([]error, len(files))
+	sideBySide(ctx, len(files), func(i int) {
+		if !keep(files[i]) {
 			return
 		}
-		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(large[i])))
+		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(files[i])))
+		if errors.Is(err, fs.ErrNotExist) {
+			return // gone since it was listed
+		}
 		failed[i] = err
 		has := func(name string) bool { return bytes.Contains(src, []byte(name)) }
-		spelt[i] = slices.ContainsFunc(names, has) && word.Match(src) && runsCode(large[i], src)
+		spelt[i] = slices.ContainsFunc(names, has) && word.Match(src) && runsCode(files[i], src)
 	})
 	if err := cmp.Or(ctx.Err(), cmp.Or(failed...)); err != nil {
 		return "", err
 	}
 	var hit []string
-	for i, rel := range large {
+	for i, rel := range files {
 		if spelt[i] {
 			hit = append(hit, rel)
 		}
 	}
-	if len(hit) == 0 {
-		return "", nil
+	return someFiles(label, hit), nil
+}
+
+// someFiles is label and the first files, with a count of the others.
+func someFiles(label string, files []string) string {
+	if len(files) == 0 {
+		return ""
 	}
-	s := "not searched, too large to index: " + strings.Join(hit[:min(len(hit), externalShown)], ", ")
-	if len(hit) > externalShown {
-		s += fmt.Sprintf(" +%d more", len(hit)-externalShown)
+	s := label + strings.Join(files[:min(len(files), externalShown)], ", ")
+	if len(files) > externalShown {
+		s += fmt.Sprintf(" +%d more", len(files)-externalShown)
 	}
-	return s, nil
+	return s
 }

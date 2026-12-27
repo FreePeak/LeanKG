@@ -18,13 +18,16 @@ import (
 // from the vendored grammars in this directory (smacker ships none of them);
 // markdown has no definition-kind grammar and must stay on the regex tier.
 func TestGrammarCoverage(t *testing.T) {
-	for _, lang := range []string{"go", "rust", "ts", "tsx", "js", "jsx", "py", "java", "kotlin", "swift", "objc", "dart", "perl"} {
+	for _, lang := range []string{"go", "rust", "py", "java", "kotlin", "swift", "objc", "dart", "perl"} {
 		if Grammar(lang) == nil {
 			t.Errorf("no grammar bundled for %s", lang)
 		}
 	}
-	if Grammar("md") != nil {
-		t.Error("markdown must not claim a tree-sitter grammar")
+	// internal/jsts reads the script languages, so no grammar is linked for them.
+	for _, lang := range []string{"md", "ts", "tsx", "js", "jsx"} {
+		if Grammar(lang) != nil {
+			t.Errorf("%s must not claim a tree-sitter grammar", lang)
+		}
 	}
 }
 
