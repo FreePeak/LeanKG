@@ -102,7 +102,7 @@ func TestQueryCompactRelations(t *testing.T) {
 	}
 
 	stdout, stderr, code := compact("IndexDri", "callers")
-	if code == 0 || stdout != "" || !strings.HasPrefix(stderr, "unknown symbol IndexDri; did you mean ") || strings.Count(stderr, "\n") != 1 {
+	if code != 0 || stderr != "" || !strings.HasPrefix(stdout, "-- not found: IndexDri; did you mean ") || strings.Count(stdout, "\n") != 1 {
 		t.Errorf("unknown: exit %d stdout %q stderr %q", code, stdout, stderr)
 	}
 

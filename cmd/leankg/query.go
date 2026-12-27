@@ -205,6 +205,10 @@ func cmdQuery(ctx context.Context, args []string) error {
 	switch *kind {
 	case "impact":
 		hits, truncated, err := engine.ImpactHits(ctx, q, *depth)
+		var unknown *core.UnknownSymbolError
+		if errors.As(err, &unknown) || errors.Is(err, core.ErrFileNotIndexed) {
+			return printNotFound(q, unknown, *compressOut)
+		}
 		if err != nil {
 			return fatalJSON(err)
 		}
@@ -277,14 +281,27 @@ func compactRelations(ctx context.Context, dir string, req core.QueryRequest) er
 	engine := core.New(st, core.Options{ProjectDir: dir})
 	defer engine.Close()
 	text, _, err := engine.Compact(ctx, req)
-	var unknown *core.UnknownSymbolError
-	if errors.As(err, &unknown) {
-		fmt.Fprintln(os.Stderr, unknown.Error())
-		return cliexit.Code(1)
-	}
 	if err != nil {
 		return fatalJSON(err)
 	}
 	fmt.Print(text)
+	return nil
+}
+
+// printNotFound answers a name `--kind impact` does not hold: a result, not an
+// error. The JSON form stays a list, with the notice beside it.
+func printNotFound(name string, unknown *core.UnknownSymbolError, compact bool) error {
+	line := "-- not found: " + name
+	if unknown == nil {
+		line += " is not in the index"
+	} else if len(unknown.Suggestions) > 0 {
+		line += "; did you mean " + strings.Join(unknown.Suggestions, ", ") + "?"
+	}
+	if compact {
+		fmt.Println(line)
+		return nil
+	}
+	fmt.Fprintln(os.Stderr, line)
+	fmt.Println("[]")
 	return nil
 }

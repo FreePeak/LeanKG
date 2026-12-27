@@ -94,11 +94,9 @@ func TestServerAdvertisesAgentProtocol(t *testing.T) {
 	for _, want := range []string{
 		"query before bash/grep",
 		"project fixed",
-		"does not create vectors",
 		"session_recall",
 		"session_retain",
 		"exactly 4 tools",
-		"leankg-embed",
 		"per-project",
 		"callers",
 		"did_you_mean",

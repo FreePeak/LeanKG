@@ -97,3 +97,17 @@ func TestQueryAnswersCompactByDefault(t *testing.T) {
 		}
 	}
 }
+
+// Embedding advice is for a server that has an embedder.
+func TestNoEmbeddingAdviceWithoutAnEmbedder(t *testing.T) {
+	session := indexedSession(t)
+	texts := []string{session.InitializeResult().Instructions}
+	for _, args := range []map[string]any{{"query": "Qqqzzz"}, {"query": "Qqqzzz", "format": "json"}, {"query": "Qqqzzz", "action": "exact", "format": "json"}} {
+		texts = append(texts, callText(t, session, "query", args))
+	}
+	for _, text := range texts {
+		if strings.Contains(text, "leankg-embed") {
+			t.Errorf("advises embedding: %s", text)
+		}
+	}
+}

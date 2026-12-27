@@ -315,7 +315,7 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 	// Identifier-shaped queries keep L1 → L2 → L3.
 	if e.embedder != nil && isProse(req.Query) {
 		delete(resp, "guidance")
-		return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
+		return e.withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
 	}
 	// pin=true: the rung knows which keyword arm served the hits, so it owns
 	// the reason (an L2 miss is overwritten by L3 below, which always sets one).
@@ -327,7 +327,7 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 	// The empty L2 pass above left "No keyword match…" guidance; L3 sets its
 	// own (an outage reads as an outage, not as a phrasing problem — RS-15).
 	delete(resp, "guidance")
-	return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
+	return e.withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
 }
 
 // graphArgs are the args of the connection verbs: depth (impact and path) and
@@ -448,7 +448,12 @@ func graphDone(resp map[string]any, req QueryRequest) (map[string]any, error) {
 // reached the agent as a failed tool call reading `graph: unknown node`,
 // naming neither the verb nor the seed nor a next step, and it made the same
 // typo look like a broken verb.
-func graphUnresolved(resp map[string]any, req QueryRequest, what, value string) (map[string]any, error) {
+func (e *Engine) graphUnresolved(ctx context.Context, resp map[string]any, req QueryRequest, what, value string) (map[string]any, error) {
+	names, err := e.didYouMean(ctx, value)
+	if err != nil {
+		return nil, err
+	}
+	resp["did_you_mean"] = names
 	resp["hits"] = []any{}
 	resp["reachable"] = false
 	resp["guidance"] = fmt.Sprintf(
@@ -474,19 +479,14 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	hits, bounds, err := graph.ImpactFrom(ctx, e.graphReads(), seeds, depth, nil)
 	if errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(req.Query) {
 		resp["hits"], resp["resolved"], resp["reachable"] = []any{}, false, false
-		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", errFileNotIndexed, req.Query)
+		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", ErrFileNotIndexed, req.Query)
 		return graphDone(resp, req)
 	}
 	if errors.Is(err, graph.ErrUnknownNode) && e.answeredFromChanges(ctx, resp, seed, "impact") {
 		return graphDone(resp, req)
 	}
 	if errors.Is(err, graph.ErrUnknownNode) {
-		candidates, derr := e.didYouMean(ctx, seed)
-		if derr != nil {
-			return nil, derr
-		}
-		resp["did_you_mean"] = candidates
-		return graphUnresolved(resp, req, "seed", req.Query)
+		return e.graphUnresolved(ctx, resp, req, "seed", req.Query)
 	}
 	if err != nil {
 		return nil, err
@@ -578,7 +578,7 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 				return nil, ferr
 			}
 			if len(els) == 0 {
-				return graphUnresolved(resp, req, end.label, end.qn)
+				return e.graphUnresolved(ctx, resp, req, end.label, end.qn)
 			}
 		}
 	}
@@ -1001,7 +1001,7 @@ func siteSeeds(walk []string, bySeed map[string][]graph.Site) map[graph.Site]str
 func (e *Engine) graphContext(ctx context.Context, req QueryRequest, _ graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	out, err := graph.Context(ctx, e.st, seed, req.Limit)
 	if errors.Is(err, graph.ErrUnknownNode) {
-		return graphUnresolved(resp, req, "seed", req.Query)
+		return e.graphUnresolved(ctx, resp, req, "seed", req.Query)
 	}
 	if err != nil {
 		return nil, err
@@ -1015,7 +1015,7 @@ func (e *Engine) graphContext(ctx context.Context, req QueryRequest, _ graphArgs
 func (e *Engine) graphExplain(ctx context.Context, req QueryRequest, _ graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	out, err := graph.Explain(ctx, e.st, seed)
 	if errors.Is(err, graph.ErrUnknownNode) {
-		return graphUnresolved(resp, req, "seed", req.Query)
+		return e.graphUnresolved(ctx, resp, req, "seed", req.Query)
 	}
 	if err != nil {
 		return nil, err

@@ -248,7 +248,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 				}
 			}
 			if verb == "impact" && e.looksLikeFile(symbol) {
-				return out, fmt.Errorf("%w: %s", errFileNotIndexed, symbol)
+				return out, fmt.Errorf("%w: %s", ErrFileNotIndexed, symbol)
 			}
 			names, err := e.didYouMean(ctx, symbol)
 			if err != nil {

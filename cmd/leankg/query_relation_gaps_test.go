@@ -37,7 +37,7 @@ func TestCompactCallersNeverCompleteWithUnresolvedSites(t *testing.T) {
 		t.Fatalf("file impact exit %d: %s %s", code, out, stderr)
 	}
 	_, stderr, code = runCLI(t, "query", "a/nope.go", "--kind", "impact", "--project", dir)
-	if code == 0 || !strings.Contains(stderr, "file not in the index") {
+	if code != 0 || !strings.Contains(stderr, "not found: a/nope.go is not in the index") {
 		t.Fatalf("unknown file exit %d: %s", code, stderr)
 	}
 }

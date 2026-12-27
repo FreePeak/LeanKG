@@ -113,10 +113,17 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	}
 	res, err := e.Relations(ctx, req.Action, req.Query, depth, req.Limit, a.Scope, a.RelType)
 	var unknown *UnknownSymbolError
-	if errors.As(err, &unknown) && !req.Style.CLI {
+	if errors.As(err, &unknown) || errors.Is(err, ErrFileNotIndexed) {
+		var names []string
+		what := req.Query
+		if unknown != nil {
+			names = unknown.Suggestions
+		} else {
+			what += " is not in the index"
+		}
 		raw := map[string]any{"hits": []any{}}
 		e.stampAccess(ctx, raw, false)
-		return "-- " + unknown.Error() + "\n", raw, nil
+		return notFound(what, names, e.missIndex(ctx), req.Style), raw, nil
 	}
 	if err != nil {
 		return "", nil, err
@@ -187,11 +194,10 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 		return "", resp, err
 	}
 	lines := hitLines(els, hits)
-	var tail string
 	if len(els) == 0 {
-		guidance, _ := resp["guidance"].(string)
-		tail = strings.TrimSpace("-- no hits. "+guidance) + "\n"
+		return notFound(req.Query, Strings(resp["did_you_mean"]), answerIndex(resp), req.Style) + emptyIndexNote(resp, req.Style), resp, nil
 	}
+	var tail string
 	// The budget is taken from the hits first, then said.
 	kept, dropped := fitLines(lines, len(tail)+stateRoom, req.Style.maxBytes)
 	if dropped {
@@ -268,8 +274,7 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	}
 	el, found := resp["element"].(store.Element)
 	if !found {
-		guidance, _ := resp["guidance"].(string)
-		return strings.TrimSpace("-- no hits. "+guidance) + "\n", resp, nil
+		return notFound(req.Query, Strings(resp["did_you_mean"]), answerIndex(resp), req.Style) + emptyIndexNote(resp, req.Style), resp, nil
 	}
 	head := fmt.Sprintf("%s:%d %s %s", el.FilePath, el.LineStart, el.QualifiedName, el.ElementType)
 	if src := SourceLine(el, el.LineStart); src != "" {
@@ -373,6 +378,41 @@ func answerIndex(resp map[string]any) string {
 		return indexDirty
 	}
 	return indexBehind
+}
+
+// notFound is the answer for a name the index does not hold.
+func notFound(what string, suggestions []string, index string, style CompactStyle) string {
+	line := "-- not found: " + what
+	if len(suggestions) > 0 {
+		line += "; did you mean " + strings.Join(suggestions, ", ") + "?"
+	}
+	if index == indexBehind {
+		index += ", " + style.reindex()
+	}
+	return line + "; index " + index + "\n"
+}
+
+// emptyIndexNote says that there was nothing to search.
+func emptyIndexNote(resp map[string]any, style CompactStyle) string {
+	if r, _ := resp["retrieval"].(map[string]any); r["rung"] != "L0" {
+		return ""
+	}
+	if style.CLI {
+		return "-- nothing is indexed, run: leankg index .\n"
+	}
+	return "-- nothing is indexed, run import action=repo\n"
+}
+
+// missIndex is the index state beside a name that was not found: any
+// uncommitted file may hold it.
+func (e *Engine) missIndex(ctx context.Context) string {
+	switch {
+	case store.HeadSync(ctx, e.st) == store.HeadSyncStale:
+		return indexBehind
+	case len(e.changedFiles(ctx)) > 0:
+		return indexDirty
+	}
+	return indexFresh
 }
 
 // searchState is the state line of a search, "" for a whole answer from a

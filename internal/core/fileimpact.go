@@ -11,8 +11,8 @@ import (
 	"github.com/FreePeak/LeanKG/internal/graph"
 )
 
-// errFileNotIndexed answers an impact question about a file the index lacks.
-var errFileNotIndexed = errors.New("file not in the index")
+// ErrFileNotIndexed answers an impact question about a file the index lacks.
+var ErrFileNotIndexed = errors.New("file not in the index")
 
 // fileSeeds is the elements defined in the indexed file query names, by
 // repo-relative or absolute path. file is "" when query names no such file.
@@ -99,9 +99,13 @@ func (e *Engine) ImpactHits(ctx context.Context, query string, depth int) (hits 
 	hits, bounds, err := graph.ImpactFrom(ctx, e.graphReads(), seeds, depth, nil)
 	switch {
 	case errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(query):
-		return nil, false, fmt.Errorf("%w: %s", errFileNotIndexed, query)
+		return nil, false, fmt.Errorf("%w: %s", ErrFileNotIndexed, query)
 	case errors.Is(err, graph.ErrUnknownNode):
-		return nil, false, fmt.Errorf("graph: unknown node %q (not an element QN or indexed file)", query)
+		names, derr := e.didYouMean(ctx, query)
+		if derr != nil {
+			return nil, false, derr
+		}
+		return nil, false, &UnknownSymbolError{Symbol: query, Suggestions: names}
 	}
 	return hits, bounds.Truncated, err
 }

@@ -861,7 +861,17 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 		}
 	}
 	if search && out != nil && err == nil {
-		if hits := hitsOf(out); len(hits) > 0 {
+		hits := hitsOf(out)
+		if r, _ := out["retrieval"].(map[string]any); len(hits) == 0 && r["rung"] != "L0" {
+			names, derr := e.didYouMean(ctx, req.Query)
+			if derr != nil {
+				return nil, derr
+			}
+			if len(names) > 0 {
+				out["did_you_mean"] = names
+			}
+		}
+		if len(hits) > 0 {
 			if len(hits) > limit {
 				out["truncated"] = true
 			}
@@ -951,7 +961,7 @@ func hitsOf(resp map[string]any) []map[string]any {
 
 // withEmptyHint attaches a next-step guidance string when a pinned or final
 // rung returned zero hits (FR-HEA-02). Existing guidance is left alone.
-func withEmptyHint(resp map[string]any, err error) (map[string]any, error) {
+func (e *Engine) withEmptyHint(resp map[string]any, err error) (map[string]any, error) {
 	if err != nil || resp == nil {
 		return resp, err
 	}
@@ -966,22 +976,27 @@ func withEmptyHint(resp map[string]any, err error) (map[string]any, error) {
 		rung, _ = retr["rung"].(string)
 		reason, _ = retr["reason"].(string)
 	}
-	switch rung {
-	case "L1":
+	// Embedding advice only helps where an embedder is configured.
+	degraded := strings.Contains(reason, "degraded from L3") || strings.Contains(reason, "no embedding") || strings.Contains(reason, "no vector") || strings.Contains(reason, "stamp mismatch")
+	switch {
+	case rung == "L1":
 		resp["guidance"] = "No exact identifier match. Retry with action empty (ladder) or action=fuzzy; prefer a short symbol name over a sentence."
-	case "L2":
-		if strings.Contains(reason, "degraded from L3") || strings.Contains(reason, "no embedding") || strings.Contains(reason, "no vector") || strings.Contains(reason, "stamp mismatch") {
-			resp["guidance"] = "Keyword rung empty after L3 degrade (" + reason + "). Run `leankg-embed run` (or `leankg-embed full` on stamp drift), then retry; or rephrase as a short identifier."
-		} else {
-			resp["guidance"] = "No keyword match. Rephrase as a short identifier, try action=semantic after `leankg-embed run`, or status to confirm the store is fresh and non-empty."
-		}
-	case "L3":
+	case rung == "L2" && e.embedder != nil && degraded:
+		resp["guidance"] = "Keyword rung empty after L3 degrade (" + reason + "). Run `leankg-embed run` (or `leankg-embed full` on stamp drift), then retry; or rephrase as a short identifier."
+	case rung == "L2" && e.embedder != nil:
+		resp["guidance"] = "No keyword match. Rephrase as a short identifier, try action=semantic after `leankg-embed run`, or status to confirm the store is fresh and non-empty."
+	case rung == "L2":
+		resp["guidance"] = "No keyword match. Rephrase as a short identifier, or status to confirm the store is fresh and non-empty."
+	case rung == "L3" && e.embedder != nil:
 		resp["guidance"] = "Semantic rung returned no hits. Try a shorter identifier (action empty or exact/fuzzy), or run `leankg-embed run` if embeddings are stale/missing (see status.embeddings)."
 	default:
-		resp["guidance"] = "No hits. Try a shorter identifier, leave action empty for the ladder, or call status to check freshness and embedding coverage."
+		resp["guidance"] = "No hits. Try a shorter identifier, leave action empty for the ladder, or call status to check freshness."
 	}
 	return resp, nil
 }
+
+// EmbedderConfigured reports whether a query embedder is wired.
+func (e *Engine) EmbedderConfigured() bool { return e != nil && e.embedder != nil }
 
 // graphEmptyGuidance steers agents when a graph verb returns an empty list —
 // usually an unresolved seed QN rather than a true leaf.
@@ -1004,7 +1019,7 @@ func (e *Engine) rungExact(ctx context.Context, q string, limit int, resp map[st
 	els = admit(els, identityElement, keep, limit)
 	resp["hits"] = shapeElements(els, limit)
 	if pin {
-		return withEmptyHint(resp, nil)
+		return e.withEmptyHint(resp, nil)
 	}
 	return resp, nil
 }
@@ -1053,7 +1068,7 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 	}
 	resp["hits"] = hits
 	if pin {
-		return withEmptyHint(resp, nil)
+		return e.withEmptyHint(resp, nil)
 	}
 	return resp, nil
 }
@@ -1077,7 +1092,7 @@ func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map
 		}
 		// pin=false so rungFuzzy does not overwrite the L3-degrade reason;
 		// withEmptyHint still attaches next-step guidance on a zero-hit result.
-		return withEmptyHint(e.rungFuzzy(ctx, q, limit, resp, false, keep, commit))
+		return e.withEmptyHint(e.rungFuzzy(ctx, q, limit, resp, false, keep, commit))
 	}
 	if e.embedder == nil {
 		return degrade("no embedding provider wired; degraded from L3")
@@ -1156,7 +1171,7 @@ func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map
 			}
 		}
 		e.annotateConfidence(ctx, resp, *stamp, best, seen)
-		return withEmptyHint(resp, nil)
+		return e.withEmptyHint(resp, nil)
 	}
 	hits, err := e.st.SearchVectors(ctx, store.VectorQuery{ModelID: modelID, Vec: qvec, K: limit, Filter: keep})
 	if err != nil {
@@ -1173,7 +1188,7 @@ func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map
 	if len(hits) > 0 {
 		e.annotateConfidence(ctx, resp, *stamp, hits[0].Similarity, true)
 	}
-	return withEmptyHint(resp, nil)
+	return e.withEmptyHint(resp, nil)
 }
 
 // fusionArms names the arms that contributed to the fused hits, in fusion order,
@@ -1471,7 +1486,7 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, tr
 }
 
 // didYouMeanLimit caps the candidate names an unknown seed is offered.
-const didYouMeanLimit = 5
+const didYouMeanLimit = 3
 
 // didYouMean offers qualified names for a seed that did not resolve. Exact
 // name matches come first (shortest qualified name first, as FindExact ranks
