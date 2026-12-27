@@ -36,7 +36,7 @@ export function KnowledgePage({ view }: { view: View }) {
             </div>
             <div className="filters">
               <Seg label="Show" value={filter} options={KINDS} onPick={setFilter} />
-              {k.command ? <Copy primary text={k.command} /> : null}
+              {k.command ? <Copy primary text={view.url.hide ? k.command.replace(/--source \S+/g, '--source <project>') : k.command} /> : null}
             </div>
             <section className="plate scroll">
               <table className="stack">
