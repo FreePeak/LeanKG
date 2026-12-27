@@ -353,6 +353,12 @@ jobs:
       - name: Dashboard unit tests (vitest)
         run: npm ci --silent && npm test
         working-directory: ui-dashboard
+      # The six dashboard tasks, the accessibility check and the every-metric
+      # check, on the production build with the contract fixtures. Uses the
+      # runner's installed Chrome, so no browser download.
+      - name: Dashboard end-to-end tests (Playwright)
+        run: npx vite build && npm run test:e2e
+        working-directory: ui-dashboard
       # The Makefile calls this "(CI gate)", but no workflow invoked it — so a
       # dashboard source change could land without its embed, and
       # `leankg dashboard` would keep serving the previous SPA while the

@@ -15,8 +15,10 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/harnesssource"
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/sessionlink"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
@@ -43,6 +45,12 @@ type Options struct {
 	AllowRemote bool             // require the bearer token on every request
 	Now         func() time.Time // nil = time.Now
 
+	// Dirs lists the project directories this server serves code for, and
+	// Open leases the index of one; both nil without code.
+	Dirs    func() []string
+	Open    func(ctx context.Context, dir string) (Code, func(), error)
+	Harness *harnesssource.Options // nil = no knowledge page; Sources is filled per request
+
 	openStore func(ctx context.Context, home string, readOnly bool) (telemetry.Store, error) // test seam
 }
 
@@ -52,6 +60,9 @@ type Server struct {
 	led  *ledger
 	csrf string
 	h    http.Handler
+
+	mu       sync.Mutex
+	compared map[string]bool // call id -> the comparison found missed places
 }
 
 // New validates opts and builds the handler. The ledger is not touched here.
@@ -158,25 +169,45 @@ func (s *Server) adapter(client string) sessionlink.Adapter {
 }
 
 func (s *Server) routes() http.Handler {
-	const p = "/api/dashboard/v1/"
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+p+"overview", s.overview)
-	mux.HandleFunc("GET "+p+"sessions", s.sessions)
-	mux.HandleFunc("GET "+p+"sessions/{id}", s.session)
-	mux.HandleFunc("GET "+p+"sessions/{id}/transcript", s.transcript)
-	mux.HandleFunc("GET "+p+"calls/{id}", s.call)
-	mux.HandleFunc("GET "+p+"failures", s.failures)
-	mux.HandleFunc("GET "+p+"tools", s.tools)
-	mux.HandleFunc("GET "+p+"memory", s.memory)
-	mux.HandleFunc("GET "+p+"evidence", s.evidence)
-	mux.HandleFunc("GET "+p+"consent", s.consentGet)
-	mux.HandleFunc("POST "+p+"consent", s.consentPost)
+	mux.Handle(apiPrefix, s.usageRoutes())
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteMessage(w, http.StatusNotFound, "not found")
 	})
 	mux.Handle("/", spaHandler())
 	return s.secure(httpx.Guard(mux))
 }
+
+const apiPrefix = "/api/dashboard/v1/"
+
+func (s *Server) usageRoutes() http.Handler {
+	const p = apiPrefix
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+p+"capabilities", s.capabilities)
+	mux.HandleFunc("GET "+p+"overview", s.overview)
+	mux.HandleFunc("GET "+p+"sessions", s.sessions)
+	mux.HandleFunc("GET "+p+"sessions/{id}", s.session)
+	mux.HandleFunc("GET "+p+"sessions/{id}/transcript", s.transcript)
+	mux.HandleFunc("GET "+p+"failures", s.failures)
+	mux.HandleFunc("GET "+p+"knowledge", s.knowledge)
+	mux.HandleFunc("GET "+p+"calls/{id}/compare", s.compare)
+	mux.HandleFunc("GET "+p+"memory", s.memory)
+	mux.HandleFunc("GET "+p+"consent", s.consentGet)
+	mux.HandleFunc("POST "+p+"consent", s.consentPost)
+	mux.HandleFunc(p, func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteMessage(w, http.StatusNotFound, "not found")
+	})
+	return mux
+}
+
+// API is the usage API alone, for a listener that brings its own gate.
+func (s *Server) API() http.Handler { return s.secure(httpx.Guard(s.usageRoutes())) }
+
+// Wrap adds the security headers and, in remote mode, the bearer check to h.
+func (s *Server) Wrap(h http.Handler) http.Handler { return s.secure(h) }
+
+// Shell is the embedded app, which holds no data of its own.
+func Shell() http.Handler { return (&Server{}).secure(spaHandler()) }
 
 // secure sets the response headers and, in remote mode, requires the bearer
 // token on every request (constant-time compare).

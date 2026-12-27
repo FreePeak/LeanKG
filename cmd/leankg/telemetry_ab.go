@@ -43,6 +43,11 @@ func importABDir(ctx context.Context, dir string, st telemetry.Store, now time.T
 			return err
 		}
 	}
+	if len(imp.Rules) > 0 {
+		if err := st.InsertABRules(ctx, imp.Rules); err != nil {
+			return err
+		}
+	}
 	valid := 0
 	for _, r := range imp.Runs {
 		if r.Valid {
@@ -54,5 +59,8 @@ func importABDir(ctx context.Context, dir string, st telemetry.Store, now time.T
 	}
 	fmt.Fprintf(w, "imported %d runs from %d files (%d valid, %d invalid)\n",
 		len(imp.Runs), imp.Files, valid, len(imp.Runs)-valid)
+	if len(imp.Rules) > 0 {
+		fmt.Fprintf(w, "imported %d pass rule results\n", len(imp.Rules))
+	}
 	return nil
 }

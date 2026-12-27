@@ -1,0 +1,24 @@
+{
+  "capture": "bodies",
+  "sessions_on": true,
+  "clients": [
+    {
+      "client": "claude-code",
+      "found": true,
+      "roots": [
+        "~/.claude/projects"
+      ],
+      "granted": true
+    }
+  ],
+  "retention_days": 30,
+  "max_body_bytes": 16384,
+  "granted_at": "2026-01-15T09:00:00Z",
+  "granted_by": "dashboard",
+  "consent_current": true,
+  "config_path": "~/.leankg/telemetry.yaml",
+  "db_path": "~/.leankg/telemetry.db",
+  "db_size_bytes": 40960,
+  "dropped_events": 0,
+  "csrf_token": "synthetic-csrf-token"
+}

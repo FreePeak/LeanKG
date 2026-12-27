@@ -297,3 +297,10 @@ implemented.
 
 Technical limits of the indexer and graph (call resolution, heuristic guards,
 repository scope) are in [Architecture § Known limits](architecture.md#known-limits).
+
+## Who can read dashboard usage data
+
+Usage data holds prompts and code. With the auth gate on, every
+`/api/dashboard/v1/` route needs an admin token with no org scope and no
+`project:` scope. With the gate off, those routes are served on a loopback bind
+only; a public `serve --ui` bind answers 403 for them.

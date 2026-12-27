@@ -7,7 +7,6 @@ package metrics
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"sort"
 	"time"
 
@@ -40,7 +39,7 @@ func (o Options) filter() telemetry.CallFilter {
 	return telemetry.CallFilter{Since: o.Since, Client: o.Client, Project: o.Project}
 }
 
-// dataset is everything the window-level reports read.
+// dataset is everything the session reports read.
 type dataset struct {
 	calls    []telemetry.CallEvent
 	sessions []telemetry.Session
@@ -76,105 +75,6 @@ func load(ctx context.Context, st telemetry.Store, o Options) (dataset, error) {
 		return ds, err
 	}
 	return ds, nil
-}
-
-// Overview is GET /overview: KPI tiles, the local-time daily series, the top
-// failures, the client and outcome mixes, and the capture state.
-func Overview(ctx context.Context, st telemetry.Store, cfg telemetry.Config, o Options) (report.Overview, error) {
-	ds, err := load(ctx, st, o)
-	if err != nil {
-		return report.Overview{}, err
-	}
-	calls := ds.calls
-	recalls := 0
-	for _, m := range ds.mem {
-		if m.Verb == "recall" {
-			recalls++
-		}
-	}
-	failures := []string{}
-	for _, c := range calls {
-		if isFailure(c.Outcome) {
-			failures = append(failures, c.Outcome)
-		}
-	}
-	clients := make([]string, 0, len(calls))
-	for _, c := range calls {
-		clients = append(clients, c.ClientName)
-	}
-	top := countBy(failures)
-	if len(top) > 5 {
-		top = top[:5]
-	}
-	return report.Overview{
-		Since: o.Since,
-		KPIs: []report.KPI{
-			kpi("calls", "Calls", float64(len(calls)), ""),
-			kpi("success_rate", "Success rate", successRate(calls)*100, "%"),
-			kpi("errors", "Errors", float64(countErrors(calls)), ""),
-			kpi("sessions", "Sessions", float64(len(ds.sessions)), ""),
-			kpi("memory_recalls", "Memory recalls", float64(recalls), ""),
-			kpi("tokens_delivered", "Tokens delivered", float64(sumDelivered(calls)), "tokens"),
-			tokensSavedKPI(sumSaved(calls)),
-		},
-		Series:       dailySeries(calls, o),
-		TopFailures:  top,
-		ByClient:     countBy(clients),
-		OutcomeMix:   countBy(outcomesOf(calls)),
-		CaptureLevel: string(telemetry.EffectiveLevel(cfg, os.Getenv("LEANKG_TELEMETRY"))),
-		SessionsOn:   cfg.Sessions.Enabled && len(cfg.Sessions.Clients) > 0,
-	}, nil
-}
-
-// dailySeries buckets calls by local day. With a Since bound the series runs
-// from that day to today (or the last call), zero-filled, so the chart has no
-// gaps. Without one it runs from the first call day to the last.
-func dailySeries(calls []telemetry.CallEvent, o Options) []report.DayPoint {
-	out := []report.DayPoint{}
-	if len(calls) == 0 && o.Since.IsZero() {
-		return out
-	}
-	var first, last time.Time
-	if !o.Since.IsZero() {
-		first = dayStart(o.Since)
-		last = dayStart(o.now())
-	}
-	for _, c := range calls {
-		d := dayStart(c.TS)
-		if first.IsZero() || d.Before(first) {
-			first = d
-		}
-		if last.IsZero() || d.After(last) {
-			last = d
-		}
-	}
-	index := map[string]int{}
-	for d := first; !d.After(last); d = d.AddDate(0, 0, 1) {
-		k := d.Format("2006-01-02")
-		index[k] = len(out)
-		out = append(out, report.DayPoint{Day: k})
-	}
-	sessions := make([]map[string]bool, len(out))
-	for i := range sessions {
-		sessions[i] = map[string]bool{}
-	}
-	for _, c := range calls {
-		i, ok := index[dayKey(c.TS)]
-		if !ok {
-			continue
-		}
-		p := &out[i]
-		p.Calls++
-		if isError(c.Outcome) {
-			p.Errors++
-		}
-		p.TokensSaved += c.TokensSaved
-		sessions[i][c.SessionID] = true
-	}
-	for i := range out {
-		out[i].Sessions = int64(len(sessions[i]))
-	}
-	return out
 }
 
 // SessionList is GET /sessions: sessions in the window that match outcome
@@ -440,17 +340,4 @@ func memoryRow(m telemetry.MemoryEvent) report.MemoryRow {
 		LatencyMS: m.LatencyMS,
 		Error:     m.Error,
 	}
-}
-
-// CallDetail is GET /calls/{id}. ok is false when the call is unknown.
-func CallDetail(ctx context.Context, st telemetry.Store, id string) (report.CallRow, bool, error) {
-	c, ok, err := st.Call(ctx, id)
-	if err != nil || !ok {
-		return report.CallRow{}, false, err
-	}
-	links, err := st.Links(ctx, c.SessionID)
-	if err != nil {
-		return report.CallRow{}, false, err
-	}
-	return rowWithSignals(c, linksByCall(links)), true, nil
 }

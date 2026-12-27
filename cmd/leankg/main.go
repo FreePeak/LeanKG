@@ -34,6 +34,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/dashboard"
 	"github.com/FreePeak/LeanKG/internal/doctor"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/flock"
@@ -351,12 +352,12 @@ func centralMemoryWired(gateOn bool, binds []string) bool {
 // so the file reader would serve any file under the project root to the LAN.
 // The gate is read per request, so a token revoked while serving closes the
 // route at once. An unknown gate state counts as off (fail closed).
-func uiFileGate(st auth.Store, addr string, next http.Handler) http.Handler {
+func uiOpenGate(st auth.Store, addr, what string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gated, err := auth.GateEnabled(r.Context(), st)
 		if servebind.Exposed(addr, err == nil && gated) {
 			httpx.WriteError(w, errs.NewError(errs.PermissionDenied,
-				"the dashboard file viewer is refused on a non-loopback --ui bind while no auth token is configured",
+				what+" is refused on a non-loopback bind while no auth token is configured",
 				"bind 127.0.0.1 (--ui 127.0.0.1:PORT), or configure a token (leankg auth token create, or LEANKG_TOKEN_VIEWER)"))
 			return
 		}
@@ -402,7 +403,7 @@ func rpcHandler(st auth.Store, router *projects.Router, engine *core.Engine, rec
 // decision REST routing makes (unknown selectors still refuse). It never opens a
 // store or starts language servers, so asking the UI about a path has no side
 // effect.
-func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory) http.Handler {
+func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory, usage *dashboard.Server) http.Handler {
 	switcher := func(ctx context.Context, path string) (string, error) {
 		if router == nil {
 			return "", errors.New("no project registry")
@@ -420,11 +421,15 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 		}
 		return dir, err
 	}
-	dash := routeByProject(router, st, nil,
-		web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),
-		func(p *projects.Project) http.Handler {
-			return web.APIHandler(p.Engine, p.Memory, web.WithProjectDir(p.Dir), web.WithProjectSwitcher(switcher))
-		})
+	// A directory that was never indexed has no code to serve.
+	var dash http.Handler
+	if router != nil {
+		dash = routeByProject(router, st, nil,
+			web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),
+			func(p *projects.Project) http.Handler {
+				return web.APIHandler(p.Engine, p.Memory, web.WithProjectDir(p.Dir), web.WithProjectSwitcher(switcher))
+			})
+	}
 	uiMux := http.NewServeMux()
 	// Liveness for container/orchestrator probes on this listener: the
 	// SPA fallback would answer 200 for /health anyway, but with HTML,
@@ -437,14 +442,24 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 	// D1: /api/file serves any file under the project root. It needs the
 	// bearer token (Viewer minimum) whenever the gate is on. With the gate off
 	// it is served only on a loopback --ui bind; any other bind refuses it
-	// (uiFileGate), because the middleware resolves every caller to Admin when
+	// (uiOpenGate), because the middleware resolves every caller to Admin when
 	// no token exists. The Render demo therefore needs a token for the viewer.
-	uiMux.Handle("GET /api/file", auth.Public(uiFileGate(st, addr, auth.MiddlewareWithStore(st, auth.Require(auth.Viewer, dash)))))
-	// The data routes are gated like REST: the gate resolves the caller (401 on
-	// no or unknown token while it is on) and the grant rides the request
-	// context into the router. The static shell below stays public.
-	uiMux.Handle("/api/", auth.Public(auth.MiddlewareWithStore(st, dash)))
-	uiMux.Handle("/", auth.Public(web.Handler()))
+	if engine != nil {
+		uiMux.Handle("GET /api/file", auth.Public(uiOpenGate(st, addr, "the dashboard file viewer", auth.MiddlewareWithStore(st, auth.Require(auth.Viewer, dash)))))
+		// The data routes are gated like REST: the gate resolves the caller (401 on
+		// no or unknown token while it is on) and the grant rides the request
+		// context into the router. The static shell below stays public.
+		uiMux.Handle("/api/", auth.Public(auth.MiddlewareWithStore(st, dash)))
+	} else {
+		uiMux.Handle("/api/", auth.Public(http.NotFoundHandler()))
+	}
+	// Usage data holds prompts and code: an unscoped server admin when the gate
+	// is on, loopback only when it is off.
+	if usage != nil {
+		uiMux.Handle("/api/dashboard/v1/", auth.Public(uiOpenGate(st, addr, "usage data",
+			auth.MiddlewareWithStore(st, auth.RequireServerAdmin(usage.API())))))
+	}
+	uiMux.Handle("/", auth.Public(dashboard.Shell()))
 	return uiMux
 }
 
@@ -873,7 +888,18 @@ afterSidecars:
 		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec), open: openGate(st)})
 	}
 	if *uiAddr != "" {
-		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem)
+		usage, err := newUsageServer(router, dashboard.Options{})
+		if err != nil {
+			return err
+		}
+		lctx, stopLinking := context.WithCancel(ctx)
+		linkDone := make(chan struct{})
+		go func() {
+			defer close(linkDone)
+			usage.Run(lctx)
+		}()
+		defer func() { stopLinking(); <-linkDone }()
+		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem, usage)
 		log.Printf("leankg serve (UI) on %s", *uiAddr)
 		// The UI listener is deliberately NOT gated by the exposure rule: the
 		// dashboard is public by design (the Render demo serves

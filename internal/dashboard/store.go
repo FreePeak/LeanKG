@@ -149,6 +149,8 @@ func (emptyStore) Links(context.Context, string) ([]telemetry.SessionLink, error
 func (emptyStore) UnlinkedCalls(context.Context, time.Time, int) ([]telemetry.CallEvent, error) {
 	return []telemetry.CallEvent{}, nil
 }
+func (emptyStore) InsertABRules(context.Context, []telemetry.ABRule) error { return nil }
+func (emptyStore) ABRules(context.Context) ([]telemetry.ABRule, error)     { return nil, nil }
 func (emptyStore) ABRuns(context.Context) ([]telemetry.ABRun, error) {
 	return []telemetry.ABRun{}, nil
 }
