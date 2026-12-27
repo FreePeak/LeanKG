@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/pathguard"
@@ -54,6 +55,9 @@ const (
 	WebhookSecretEnv = "LEANKG_WEBHOOK_SECRET"
 	// ServeSetupEnv makes serve clone and index repositories after it binds.
 	ServeSetupEnv = "LEANKG_SETUP"
+	// TrustRepoEnv set to "1" gives a server that others can reach the trust
+	// of a local run back. The settings above override it.
+	TrustRepoEnv = "LEANKG_TRUST_REPO"
 )
 
 // RepoExecForbidden names the setting that forbids running executables the
@@ -86,15 +90,48 @@ func canonical(dir string) string {
 	return dir
 }
 
+// reach is how the running server is reached; see Serving.
+type reach struct {
+	exposed string
+	gated   func() bool
+}
+
+var serving atomic.Pointer[reach]
+
+// Serving records how a long-running server is reached, until stop is called.
+// exposed says why others can reach it from the start, "" when only this machine
+// can. gated reports whether it authenticates callers, which means others are
+// meant to reach it; it is asked on every decision, because the gate can turn on
+// while the server runs. gated is nil until the store that holds the accounts is
+// open.
+func Serving(exposed string, gated func() bool) (stop func()) {
+	serving.Store(&reach{exposed: exposed, gated: gated})
+	return func() { serving.Store(nil) }
+}
+
 // Distrust says why the files of the project at dir may not reach outside it,
 // by naming an executable, a store or a link, or "" for a local run, where they
 // are the user's own.
 func Distrust(dir string) string {
+	if why := distrustAtStart(dir); why != "" {
+		return why
+	}
+	if r := serving.Load(); r != nil && r.gated != nil && os.Getenv(TrustRepoEnv) != "1" && r.gated() {
+		return "the server requires authentication, so others can reach it"
+	}
+	return ""
+}
+
+// distrustAtStart is Distrust as far as it is known before a store is opened.
+func distrustAtStart(dir string) string {
 	if why := RepoExecForbidden(); why != "" {
 		return why + " is set"
 	}
 	if _, shared := sharedProjects.Load(canonical(dir)); shared {
 		return "the server serves several projects"
+	}
+	if r := serving.Load(); r != nil && os.Getenv(TrustRepoEnv) != "1" {
+		return r.exposed
 	}
 	return ""
 }
@@ -121,8 +158,12 @@ func ReadRepoFile(dir, path string) ([]byte, error) {
 // IgnoreRepoStoreSetting reports whether a leankg.yaml setting of the project
 // at dir that chooses the store is to be ignored: content other people control
 // never chooses it. It logs once per project and key, and never the value.
+//
+// The auth gate does not count here: the accounts that turn it on live in the
+// store this setting chooses, so judging it again would swap a gated server's
+// store for one that gates nobody.
 func IgnoreRepoStoreSetting(dir, key string) bool {
-	why := Distrust(dir)
+	why := distrustAtStart(dir)
 	if why == "" {
 		return false
 	}

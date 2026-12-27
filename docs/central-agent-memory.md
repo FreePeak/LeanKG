@@ -109,7 +109,10 @@ Two stores are easy to confuse. The central root `~/.leankg/memory` holds the
 
 In a per-repository tree, links that lead out of `.leankg/memory` are not
 followed (for where the folder itself may link, see
-[deployment](deployment.md#updating-a-hub-from-git-webhook)). With `--memory-global` one tree holds every
+[deployment](deployment.md#updating-a-hub-from-git-webhook)). That holds while
+a server runs: a tree swapped for a link is refused on the next read or write,
+and a link inside a tree must be relative. A repository tree whose `index.db` is
+replaced under a server is refused until the server restarts. With `--memory-global` one tree holds every
 repository's banks, so a caller limited to some projects (a `project:` scope, an
 organization, or the anonymous caller) reaches only the bank named for the
 project it is served. Such a caller must name that bank or pass that project's

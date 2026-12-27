@@ -325,3 +325,35 @@ func TestInteractiveMatchesTerminals(t *testing.T) {
 		t.Fatal("Interactive() must be false under the test harness")
 	}
 }
+
+// A listener beyond loopback also decides the store setting; an auth gate does
+// not, because the accounts live in the store that setting chooses.
+func TestServingDecidesRepositoryTrust(t *testing.T) {
+	for _, k := range []string{NoRepoExecEnv, WebhookSecretEnv, ServeSetupEnv, TrustRepoEnv} {
+		t.Setenv(k, "")
+	}
+	dir := t.TempDir()
+	stop := Serving("", func() bool { return true })
+	t.Cleanup(stop)
+	if Distrust(dir) == "" || IgnoreRepoStoreSetting(dir, "db.url") {
+		t.Errorf("gated: Distrust = %q, store setting ignored = %v", Distrust(dir), IgnoreRepoStoreSetting(dir, "db.url"))
+	}
+	Serving("beyond loopback", nil)
+	if Distrust(dir) != "beyond loopback" || !IgnoreRepoStoreSetting(dir, "db.url") {
+		t.Errorf("exposed: Distrust = %q", Distrust(dir))
+	}
+	t.Setenv(TrustRepoEnv, "1")
+	if why := Distrust(dir); why != "" {
+		t.Errorf("operator trusts: %q", why)
+	}
+	t.Setenv(NoRepoExecEnv, "1")
+	if Distrust(dir) == "" {
+		t.Error("the operator switch must not override LEANKG_NO_REPO_EXEC")
+	}
+	stop()
+	t.Setenv(NoRepoExecEnv, "")
+	t.Setenv(TrustRepoEnv, "")
+	if why := Distrust(dir); why != "" {
+		t.Errorf("after serving: %q", why)
+	}
+}

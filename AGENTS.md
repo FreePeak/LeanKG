@@ -207,6 +207,8 @@ The same gate covers REST and ConnectRPC. Those surfaces have no login tool, so 
 
 stdio (`leankg serve --stdio`) is not gated. It runs as Admin because it is a local subprocess started by the user.
 
+**Repository trust.** `setupcfg.Distrust` is the one decision on whether a project's own files may name an executable or lead a read or write outside it. A serve that others can reach (gate on, including turned on while it runs, or a listener beyond loopback) distrusts them; `LEANKG_TRUST_REPO=1` overrides that reason only and is ignored with a webhook secret. CLI, stdio and an open one-project loopback server stay trusted. The store setting follows only what is known before a store is opened, so the gate does not count for it. Memory files are opened through `os.Root` (`internal/memory/confine.go`), never checked and then opened.
+
 **What a token can mint.** An org role never raises a token above its own role; it can only lower it, and owning an org raises nothing. `POST /api/v1/auth/token` never mints above the caller's role; an org-scoped or project-scoped caller's new token keeps that scope; below admin, `org_id` needs the caller's account to be a member of the org (403). A token minted by a stored token expires no later than it and is refused once that token, or any above it, is revoked or expired, so a long-lived token comes from `leankg auth token create`, not from a 24h `authenticate` session. The parent is recorded as a `parent:<id>` scope, which grants nothing.
 
 **Server admin actions.** `POST /api/v1/auth/register` (with the gate on), `POST /api/v1/auth/resource/claim` and the hosted `/api/v1/projects` need an admin token with no org scope and no `project:` scope. With the gate off, registration stays open.

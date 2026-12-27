@@ -142,8 +142,8 @@ says so. The child also gets a reduced environment: `LEANKG_*` settings without
 the webhook secret, tokens and admin credentials, database variables only for
 PostgreSQL, model keys only for the embed provider (and `LEANKG_LLM_*` with
 `LEANKG_SUMMARIZE_AFTER_INDEX`). Set `LEANKG_NO_REPO_EXEC=1` on every other
-process that indexes this checkout: a `leankg writer`, a cron job, and a
-`leankg serve` with no webhook secret whose checkout other people can push to.
+process that indexes this checkout and takes no requests: a `leankg writer` and
+a cron job.
 
 A server that serves several projects (`LEANKG_PROJECT_DIRS`, `--hosted`,
 registered projects) runs no repository tool either, with or without those
@@ -174,9 +174,20 @@ neither read nor written, on any run. Your own `~/.leankg/memory` (and
 checkout with such links should delete that tree's `index.db`, which is rebuilt
 from the files.
 
-A single-project server that other people can reach, and that has no webhook
-secret, should set `LEANKG_NO_REPO_EXEC=1`, because without a marker the server
-trusts the repository's own settings and folder links.
+**A server others can reach trusts no repository setting.** `leankg serve` needs
+no marker for this: it applies when the auth gate is on (an env token, a token or
+a site admin exists, also one created while it runs) and when any listener is
+beyond loopback, with one project or many. Such a server starts no language
+server from `leankg.yaml` and refuses repository links that lead out of the
+project; the start log says which state applies. The exception is the choice of
+store (`db.url`, `db.standalone_db_path`, `project.project_path`): a listener
+beyond loopback ignores it, but a gate on loopback keeps it, because the accounts
+live in the store it chooses. Set `LEANKG_PG_URL` or `--db` to fix the store
+yourself. CLI commands, `serve --stdio`, and an open server on loopback with one
+project trust the repository as before. To get that trust back on a server,
+for example when only you can push to the checkout, set `LEANKG_TRUST_REPO=1`;
+it is ignored when `LEANKG_WEBHOOK_SECRET` is set, and it overrides neither
+`LEANKG_NO_REPO_EXEC`, `LEANKG_SETUP` nor the several-projects rule.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked
