@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/httpx"
+	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -139,6 +142,10 @@ func (c *CaptureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ev.Outcome = cls.Outcome
 	ev.OutcomeReason = cls.Reason
 	ev.ErrorCode = cls.ErrorCode
+	// A call the client left has no body to take a reason from.
+	if step := cw.Header().Get(stoppedAtHeader); step != "" {
+		ev.OutcomeReason = "recall stopped while " + step
+	}
 	ev.Rung = cls.Rung
 	ev.Confidence = cls.Confidence
 	ev.Freshness = cls.Freshness
@@ -153,6 +160,20 @@ func (c *CaptureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rec.RecordCall(ev)
+}
+
+// stoppedAtHeader carries the step of a recall that stopped early from its
+// route to the capture row. The client that gave up never reads it.
+const stoppedAtHeader = "X-Leankg-Stopped-At"
+
+// writeRecallError is httpx.WriteError that also names the step a recall
+// stopped at.
+func writeRecallError(w http.ResponseWriter, err error) {
+	var stopped *memory.StoppedError
+	if errors.As(err, &stopped) {
+		w.Header().Set(stoppedAtHeader, stopped.Step)
+	}
+	httpx.WriteError(w, err)
 }
 
 // captureBody is the subset of a request body the row records.

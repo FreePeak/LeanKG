@@ -2,6 +2,8 @@ package rest
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -9,6 +11,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/FreePeak/LeanKG/internal/embed"
+	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
@@ -322,5 +326,45 @@ func TestCaptureRecorderSwapIsRaceFree(t *testing.T) {
 	cb, _ := b.snapshot()
 	if got := len(ca) + len(cb); got != n {
 		t.Fatalf("recorded %d calls (a=%d b=%d), want %d: one row per request", got, len(ca), len(cb), n)
+	}
+}
+
+// leavingProvider is a caller that gives up while recall is on the embedding
+// provider: the probe ends the request's context.
+type leavingProvider struct {
+	embed.Provider
+	leave context.CancelFunc
+}
+
+func (p leavingProvider) Probe(context.Context) error {
+	p.leave()
+	return errors.New("not ready")
+}
+
+// TestCaptureNamesTheStepOfARecallTheClientLeft pins that a recall the caller
+// gave up on says in its row what it was doing, on both recall routes.
+func TestCaptureNamesTheStepOfARecallTheClientLeft(t *testing.T) {
+	rec := &captureRecorder{level: telemetry.Metadata}
+	e, mem := newEngine(t)
+	h := Capture(gatedHandler(e, mem, WithHindsightCompat()), rec, telemetry.TransportREST)
+	for _, path := range []string{"/v1/default/banks/hb/memories/recall", "/api/v1/memory/banks/hb/recall"} {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		mem.SetProvider(leavingProvider{embed.Deterministic(8), cancel}, func(context.Context) (float64, bool) { return 0, true })
+		req := httptest.NewRequest("POST", path, strings.NewReader(`{"query":"which database holds vectors"}`)).WithContext(ctx)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != httpx.StatusClientClosedRequest {
+			t.Fatalf("%s: status %d %s, want 499", path, w.Code, w.Body)
+		}
+	}
+	calls, _ := rec.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("calls = %d, want 2", len(calls))
+	}
+	for _, c := range calls {
+		if c.ErrorCode != "HTTP_499" || c.OutcomeReason != "recall stopped while waiting for the embedding provider" {
+			t.Errorf("%s: code %q reason %q, want HTTP_499 and the step", c.Method, c.ErrorCode, c.OutcomeReason)
+		}
 	}
 }

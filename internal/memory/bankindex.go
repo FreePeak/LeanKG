@@ -227,7 +227,7 @@ func (m *Memory) cursor(ctx context.Context, kind, key string) (int, bool) {
 // (nil when it did not contribute).
 func (m *Memory) recallIndexed(ctx context.Context, banks []string, query string, limit int, keep func(Entry) bool) (out []Entry, denseIDs map[string]bool, err error) {
 	if err := m.ready(ctx); err != nil {
-		return nil, nil, err
+		return nil, nil, stoppedRecall(ctx, "waiting for the index", err)
 	}
 	terms := matchTerms(query)
 	if len(terms) == 0 || len(banks) == 0 {
@@ -236,16 +236,19 @@ func (m *Memory) recallIndexed(ctx context.Context, banks []string, query string
 	var dense []Entry
 	if v := m.vectorizer(); v != nil {
 		dense = m.denseWithin(ctx, v, banks, query)
+		if err := ctx.Err(); err != nil {
+			return nil, nil, stoppedRecall(ctx, "waiting for the embedding provider", err)
+		}
 	}
 	// One snapshot, so a write between two passes cannot mix two indexes.
 	tx, err := m.readDB().BeginTx(ctx, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("memory: recall: %w", err)
+		return nil, nil, stoppedRecall(ctx, "ranking", fmt.Errorf("memory: recall: %w", err))
 	}
 	defer func() { _ = tx.Rollback() }()
 	hits, err := rankBankRows(ctx, tx, banks, terms)
 	if err != nil {
-		return nil, nil, fmt.Errorf("memory: recall: %w", err)
+		return nil, nil, stoppedRecall(ctx, "ranking", fmt.Errorf("memory: recall: %w", err))
 	}
 	// admit keeps the rows the filter accepts, until the page is full.
 	admit := func(e Entry) bool {
@@ -274,9 +277,29 @@ func (m *Memory) recallIndexed(ctx context.Context, banks []string, query string
 		}
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("memory: recall: %w", err)
+		return nil, nil, stoppedRecall(ctx, "reading rows", fmt.Errorf("memory: recall: %w", err))
 	}
 	return redactEntries(out), denseIDs, nil
+}
+
+// StoppedError is a recall the caller gave up on; Step is what it was doing.
+type StoppedError struct {
+	Step string
+	Err  error // the context's error
+}
+
+func (e *StoppedError) Error() string {
+	return "memory: recall stopped while " + e.Step + ": " + e.Err.Error()
+}
+
+func (e *StoppedError) Unwrap() error { return e.Err }
+
+// stoppedRecall returns err, or, when ctx is done, the step it ended at.
+func stoppedRecall(ctx context.Context, step string, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return &StoppedError{Step: step, Err: cerr}
+	}
+	return err
 }
 
 // recallTermsPerPass is how many query terms one bm25 pass ranks. FTS5 ranks a

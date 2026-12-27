@@ -861,7 +861,7 @@ func (m *Memory) RecallBanks(ctx context.Context, banks []string, query string, 
 // A cancelled ctx returns ctx.Err() and records nothing.
 func (m *Memory) RecallFiltered(ctx context.Context, banks []string, query string, limit int, keep func(Entry) bool) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, stoppedRecall(ctx, "starting", err)
 	}
 	if limit <= 0 {
 		limit = 8
@@ -874,10 +874,10 @@ func (m *Memory) RecallFiltered(ctx context.Context, banks []string, query strin
 	if err != nil {
 		return nil, err
 	}
-	// The dense arm swallows its own errors, so a cancel that landed during
-	// it is re-checked here: no partial result is returned or recorded.
+	// A cancel that landed after the last read is re-checked here: no result
+	// the caller cannot receive is returned or recorded.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, stoppedRecall(ctx, "answering", err)
 	}
 	recordRecall(ctx, banks, query, limit, rows, denseIDs, start)
 	return rows, nil
