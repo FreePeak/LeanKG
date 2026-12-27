@@ -112,6 +112,9 @@ func IndexDocsUnder(ctx context.Context, st store.IndexWriter, root, dir string)
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if index.SecretPath(rel) {
+			return nil // not on disk as far as the store goes: earlier rows go
+		}
 		onDisk[rel] = true
 		cands = append(cands, rel)
 		return nil
