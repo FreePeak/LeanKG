@@ -29,3 +29,25 @@ func TestDecodeQueryRefusesUnknownKeys(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// limit is the canonical name and args.limit its alias, for every action; the
+// top-level value wins.
+func TestDecodeQueryLiftsArgsLimit(t *testing.T) {
+	for _, tc := range []struct {
+		in   map[string]any
+		want int
+	}{
+		{map[string]any{"args": map[string]any{"limit": float64(5)}}, 5},
+		{map[string]any{"args": map[string]string{"limit": "7"}}, 7},
+		{map[string]any{"limit": float64(2), "args": map[string]any{"limit": float64(9)}}, 2},
+		{map[string]any{"args": map[string]any{"limit": ""}}, 0},
+	} {
+		got, err := DecodeQuery(tc.in)
+		if err != nil || got.Limit != tc.want || got.Args["limit"] != nil {
+			t.Errorf("%v: limit %d args %v err %v, want %d", tc.in, got.Limit, got.Args, err, tc.want)
+		}
+	}
+	if _, err := DecodeQuery(map[string]any{"args": map[string]any{"limit": "many"}}); err == nil {
+		t.Error("args.limit \"many\" was accepted")
+	}
+}

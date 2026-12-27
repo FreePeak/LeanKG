@@ -38,15 +38,8 @@ func DecodeQuery(fields map[string]any) (QueryRequest, error) {
 	if q.Format, err = stringField(fields, "format"); err != nil {
 		return QueryRequest{}, err
 	}
-	// The proto wire has no format field: args.format is its alias.
-	if _, ok := q.Args["format"]; ok {
-		if q.Format == "" {
-			if q.Format, err = stringField(q.Args, "format"); err != nil {
-				return QueryRequest{}, err
-			}
-		}
-		q.Args = maps.Clone(q.Args)
-		delete(q.Args, "format")
+	if err = liftAliases(&q); err != nil {
+		return QueryRequest{}, err
 	}
 	switch q.Format {
 	case "", FormatJSON:
@@ -58,6 +51,38 @@ func DecodeQuery(fields map[string]any) (QueryRequest, error) {
 		return QueryRequest{}, errs.NewError(errs.InvalidParam, fmt.Sprintf("unknown format %q", q.Format), "send format=compact or format=json")
 	}
 	return q, nil
+}
+
+// liftAliases moves a value sent under an older name to its canonical field,
+// which wins when both are set. args.format is also how the proto wire, which
+// has no format field, asks for one. (args.cmd, the older args.command, is
+// read by subCommandKey.)
+func liftAliases(q *QueryRequest) error {
+	format, hasFormat := q.Args["format"]
+	limit, hasLimit := q.Args["limit"]
+	if !hasFormat && !hasLimit {
+		return nil
+	}
+	q.Args = maps.Clone(q.Args) // the caller's map is not ours to change
+	delete(q.Args, "format")
+	delete(q.Args, "limit")
+	if q.Format == "" && format != nil {
+		s, ok := format.(string)
+		if !ok {
+			return invalidParam("args.format", "a string")
+		}
+		q.Format = s
+	}
+	if limit != nil && limit != "" {
+		n, ok := wholeArg(limit)
+		if !ok {
+			return argTypeError("limit", "a whole number")
+		}
+		if q.Limit == 0 {
+			q.Limit = int(n)
+		}
+	}
+	return nil
 }
 
 // queryKeys are the top-level keys of a query request. project selects the
