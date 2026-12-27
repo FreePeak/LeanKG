@@ -39,6 +39,70 @@ func dispatchUse(name string, need []string, capped bool) string {
 	return kind + "\t" + name + "\t" + strings.Join(slices.Compact(slices.Sorted(slices.Values(need))), ",")
 }
 
+// parseDispatchUse reads a key of dispatchUse back.
+func parseDispatchUse(used string) (name string, need []string, capped, ok bool) {
+	f := strings.Split(used, "\t")
+	if len(f) != 3 || f[0] != "m" && f[0] != "c" {
+		return "", nil, false, false
+	}
+	if f[2] != "" {
+		need = strings.Split(f[2], ",")
+	}
+	return f[1], need, f[0] == "c", true
+}
+
+// answersMayDiffer reports whether a lookup dir recorded (used) can answer
+// differently after the run's changes.
+func (cx *crossIndex) answersMayDiffer(ctx context.Context, st Store, differ changes, dir string, used []string) (bool, error) {
+	for _, key := range used {
+		if !differ.touches(key) {
+			continue
+		}
+		over, err := cx.staysOverCap(ctx, st, dir, key)
+		if err != nil || !over {
+			return err == nil, err
+		}
+	}
+	return false, nil
+}
+
+// staysOverCap reports that the capped dispatch key of dir is over the cap after
+// the change too, whoever in dir makes the call: it linked nothing and links
+// nothing. Only the implementers that every caller reaches are counted: no test
+// file, no build restriction and no program of its own.
+func (cx *crossIndex) staysOverCap(ctx context.Context, st Store, dir, key string) (bool, error) {
+	name, need, capped, ok := parseDispatchUse(key)
+	if !ok || !capped {
+		return false, nil
+	}
+	counts, known := cx.sure[key]
+	if !known {
+		stored, _, err := cx.storedRefs(ctx, st, name)
+		if err != nil {
+			return false, err
+		}
+		counts = map[string]int{}
+		for _, r := range slices.Concat(cx.byName[name], stored) {
+			d := dirOf(r.rel)
+			decls := cx.decls[d]
+			if r.etype == "method" && !isTestFile(r.rel) && !decls.solo[r.rel] &&
+				decls.builds[r.rel] == "" && nameTags(r.rel) == nil && cx.typeHas(r, need) {
+				counts[d]++
+				counts[""]++ // all of them: no directory is named ""
+			}
+		}
+		if cx.sure == nil {
+			cx.sure = map[string]map[string]int{}
+		}
+		cx.sure[key] = counts
+	}
+	n := counts[""]
+	if len(cx.decls[dir].solo) > 0 {
+		n -= counts[dir] // a program of its own reaches nothing beside it
+	}
+	return n > maxDispatchCandidates, nil
+}
+
 // methodMove is a method that interface calls may link differently after a
 // change: the methods of its type before and after, and whether its own
 // declaration is new or gone.
@@ -78,15 +142,8 @@ func (c changes) touches(used string) bool {
 	if used == usesAll || c.keys[used] {
 		return true
 	}
-	f := strings.Split(used, "\t")
-	if len(f) != 3 || f[0] != "m" && f[0] != "c" {
-		return false
-	}
-	var need []string
-	if f[2] != "" {
-		need = strings.Split(f[2], ",")
-	}
-	return slices.ContainsFunc(c.moves[f[1]], func(m methodMove) bool { return m.relinks(need, f[0] == "c") })
+	name, need, capped, ok := parseDispatchUse(used)
+	return ok && slices.ContainsFunc(c.moves[name], func(m methodMove) bool { return m.relinks(need, capped) })
 }
 
 // add records what may answer differently between the old and new surface and

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 func TestReadSkipsOnlyWhatCannotSpell(t *testing.T) {
 	t.Setenv("LEANKG_HOME", t.TempDir())
+	settleAtOnce(t) // a file's change time cannot be set into the past
 	root := t.TempDir()
 	old := time.Now().Add(-time.Hour)
 	write := func(rel, src string, at time.Time) {
@@ -50,7 +52,8 @@ func TestReadSkipsOnlyWhatCannotSpell(t *testing.T) {
 	if skipped(c, "a.ts", "absent") {
 		t.Fatal("a changed file must be read")
 	}
-	write("new.ts", "b()", time.Now())
+	settled = time.Minute
+	write("new.ts", "b()", old) // an old time of change, changed just now
 	skipped(c, "new.ts", "absent")
 	if skipped(c, "new.ts", "absent") {
 		t.Fatal("a file changed just now is not recorded")
@@ -79,7 +82,7 @@ func TestSetHoldsEveryWordAndFewOthers(t *testing.T) {
 
 func TestDamagedSetsAreLeftOut(t *testing.T) {
 	c := &Cache{files: map[string]entry{}}
-	c.files["a"] = entry{size: -1, mtime: -5, mode: 0o644, bits: make([]byte, leastBytes)}
+	c.files["a"] = entry{stamp: stamp{size: -1, mtime: -5, ctime: -7, mode: 0o644}, bits: make([]byte, leastBytes)}
 	data := c.encode()
 	for n := range len(data) {
 		got := &Cache{files: map[string]entry{}}
@@ -90,7 +93,7 @@ func TestDamagedSetsAreLeftOut(t *testing.T) {
 	}
 	got := &Cache{files: map[string]entry{}}
 	got.decode(data)
-	if e := got.files["a"]; e.size != -1 || e.mtime != -5 || e.mode != 0o644 {
+	if e := got.files["a"]; e.size != -1 || e.mtime != -5 || e.ctime != -7 || e.mode != 0o644 {
 		t.Errorf("read back %+v", e)
 	}
 }
@@ -131,4 +134,56 @@ func TestDirFollowsChanges(t *testing.T) {
 	if got := list(); got != "a b sub/" {
 		t.Fatalf("after a new file %q", got)
 	}
+}
+
+// A replacement can keep the size, the mode and the time of change of a file, as
+// an unpacked archive or a copy that preserves times does. The time the file
+// system itself last changed it (ctime) cannot be set back.
+func TestReplacedFileWithTheSameSizeModeAndTimeIsRead(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("no change time on this platform")
+	}
+	t.Setenv("LEANKG_HOME", t.TempDir())
+	settleAtOnce(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "a.ts")
+	old := time.Now().Add(-time.Hour)
+	write := func(to, src string) {
+		t.Helper()
+		if err := os.WriteFile(to, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(to, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skipped := func(c *Cache) bool {
+		t.Helper()
+		_, skip, err := c.Read("a.ts", []string{"wanted"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return skip
+	}
+	write(path, "unused()")
+	c := Open(root)
+	skipped(c)
+	if !skipped(c) {
+		t.Fatal("a recorded file without the name is not skipped")
+	}
+	time.Sleep(20 * time.Millisecond) // past the step of the file system's clock
+	write(path+".new", "wanted()")
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	if skipped(c) {
+		t.Fatal("a replaced file was skipped")
+	}
+}
+
+// settleAtOnce records a file however lately it changed.
+func settleAtOnce(t *testing.T) {
+	was := settled
+	settled = 0
+	t.Cleanup(func() { settled = was })
 }
