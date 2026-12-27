@@ -49,6 +49,9 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 const server = new McpServer({})
 createTool(server, {}, { name: 'search' })
 createTool(server, {}, { name: 'fetch' })
+declare const items: any[]
+items.forEach((item) => createTool(server, {}, item))
+export function more(one: any) { createTool(server, {}, one.spec) }
 `).files)
 	rows, _ := entryLines(t, e, "", nil)
 	wantRows(t, rows, []string{
@@ -59,5 +62,7 @@ createTool(server, {}, { name: 'fetch' })
 		"queue {this.topic} lone.ts:2 unresolved: p (unresolved)",
 		"message tool search use.ts:4 inline in tools.ts::createTool",
 		"message tool fetch use.ts:5 inline in tools.ts::createTool",
+		// One row stands for the callers whose name is not proven.
+		"message tool {config.name} tools.ts:4 callback (unresolved)",
 	})
 }

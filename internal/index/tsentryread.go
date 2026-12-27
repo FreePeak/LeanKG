@@ -128,10 +128,25 @@ func ReadEntryPoints(ctx context.Context, kv store.KV, have map[string]bool, rea
 		records[file] = r
 	}
 	// A registrar that is called somewhere has its calls as its entries.
-	called := map[string]bool{}
+	// A caller whose name is not proven is no entry of its own: the row of the
+	// registrar stays for all of them.
+	unproven := func(f entryFact) (open bool) {
+		if f.Via == "" || f.Registrar != "" {
+			return false
+		}
+		for _, part := range f.Parts {
+			render(part, lookup, &open)
+		}
+		return open
+	}
+	called, loose := map[string]bool{}, map[string]bool{}
 	for file, r := range records {
 		for _, f := range r.Entries {
-			if f.Via != "" && !isTest(file) {
+			switch {
+			case f.Via == "" || isTest(file):
+			case unproven(f):
+				loose[f.Via] = true
+			default:
 				called[f.Via] = true
 			}
 		}
@@ -147,7 +162,7 @@ func ReadEntryPoints(ctx context.Context, kv store.KV, have map[string]bool, rea
 	}
 	for _, file := range keys {
 		for _, f := range records[file].Entries {
-			if f.Registrar != "" && called[f.Registrar] {
+			if f.Registrar != "" && called[f.Registrar] && !loose[f.Registrar] || unproven(f) {
 				continue
 			}
 			// A declaration without a handler repeats the command of the map.
