@@ -34,6 +34,7 @@ type unresolvedSites struct {
 	Total      int
 	InTests    int // sites of Total in test files
 	Unverified bool
+	Note       string // the calls that leave the repository, on one line
 }
 
 func (u unresolvedSites) note() string {
@@ -196,8 +197,8 @@ func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string,
 	return out, nil
 }
 
-// possibleCallees is the x.Name calls inside qn, named like an indexed method,
-// that no edge from qn accounts for.
+// possibleCallees is the calls inside qn that may stay in the repository and
+// that no edge from qn accounts for, with a note of those that leave it.
 func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSites, error) {
 	var out unresolvedSites
 	reads := e.graphReads()
@@ -220,16 +221,13 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	if err != nil {
 		return out, err
 	}
-	methods := map[string]bool{}
-	for _, el := range all {
-		if el.ElementType == "method" {
-			methods[el.Name] = true
-		}
+	calls, err := e.newOutbound(seed, all, attributed)
+	if err != nil {
+		return out, err
 	}
-	return e.scanUses(ctx, []string{seed.FilePath}, nil, func(file string, u index.GoUse) bool {
-		return u.Method && u.Call && methods[u.Name] && u.Line >= seed.LineStart && u.Line <= seed.LineEnd &&
-			!attributed[useKey{file, u.Line, u.Name}]
-	})
+	out, err = e.scanUses(ctx, []string{seed.FilePath}, nil, calls.classify)
+	out.Note = calls.note()
+	return out, err
 }
 
 // eachSite visits the call and reference sites of qns.

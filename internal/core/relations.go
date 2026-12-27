@@ -32,8 +32,9 @@ type Relations struct {
 
 	Possible      []string // "<file>:<line> | <source>" sites no edge explains, capped
 	PossibleTotal int
-	PossibleTests int  // sites of PossibleTotal in test files
-	Unverified    bool // unresolved sites could not be checked
+	PossibleTests int    // sites of PossibleTotal in test files
+	Unverified    bool   // unresolved sites could not be checked
+	Note          string // calls that leave the repository, or callers outside it
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
@@ -234,6 +235,12 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
 	out.Possible, out.PossibleTotal, out.Unverified = missed.lines(), missed.Total, missed.Unverified
 	out.PossibleTests = missed.InTests
+	out.Note = missed.Note
+	if verb != "callees" && file == "" {
+		if out.Note, err = e.outsideNote(ctx, reads, out.Seed); err != nil {
+			return out, err
+		}
+	}
 
 	changed := <-dirty
 	slices.SortFunc(rows, func(a, b Relation) int {

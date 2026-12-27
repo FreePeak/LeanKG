@@ -417,6 +417,9 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 
 // addPossible reports the unresolved sites of an answer, when there are any.
 func addPossible(resp map[string]any, key string, missed unresolvedSites) {
+	if missed.Note != "" {
+		resp["external"] = missed.Note
+	}
 	if missed.Total == 0 {
 		return
 	}
@@ -486,6 +489,11 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	missed, err := e.impactPossible(ctx, hits, bounds.Depth, keep)
 	if err != nil {
 		return nil, err
+	}
+	if file == "" {
+		if missed.Note, err = e.outsideNote(ctx, e.graphReads(), seed); err != nil {
+			return nil, err
+		}
 	}
 	addPossible(resp, "possible_callers", missed)
 	if file != "" {
@@ -769,6 +777,11 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	if expandTruncated {
 		g, _ := resp["guidance"].(string)
 		resp["guidance"] = strings.TrimSpace("Some implementers of this interface spec were not expanded (seeds_truncated is true), so the answer covers the expanded seeds only. " + g)
+	}
+	if incoming && len(seeds) == 1 {
+		if missed.Note, err = e.outsideNote(ctx, e.graphReads(), seeds[0]); err != nil {
+			return nil, err
+		}
 	}
 	addPossible(resp, "possible_"+key, missed)
 	return graphDone(resp, req)

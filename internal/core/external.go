@@ -1,0 +1,220 @@
+package core
+
+import (
+	"context"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"maps"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// A callee answer may be called complete only when each call site is an edge or
+// is named. The calls that leave the repository are named here: third-party
+// ones by import path, the standard library's as a count, and calls through
+// values by line.
+
+// externalShown caps the third-party calls and the value call lines of a note.
+const externalShown = 3
+
+type outbound struct {
+	seed       store.Element
+	attributed map[useKey]bool
+	methods    map[string]bool // names of indexed methods
+	types      map[string]bool // names of indexed types: T(x) is a conversion
+	functions  map[string]bool // "dir name" of indexed functions
+	inRepo     func(string) bool
+
+	external      []string
+	stdlib, value map[string]bool
+}
+
+func (e *Engine) newOutbound(seed store.Element, all []store.Element, attributed map[useKey]bool) (*outbound, error) {
+	o := &outbound{seed: seed, attributed: attributed, methods: map[string]bool{}, types: map[string]bool{},
+		functions: map[string]bool{}, stdlib: map[string]bool{}, value: map[string]bool{}}
+	dirs := map[string]bool{}
+	for _, el := range all {
+		if el.Language != "go" {
+			continue
+		}
+		dirs[path.Dir(el.FilePath)] = true
+		switch el.ElementType {
+		case "method":
+			o.methods[el.Name] = true
+		case "type":
+			o.types[el.Name] = true
+		case "function":
+			o.functions[path.Dir(el.FilePath)+" "+el.Name] = true
+		}
+	}
+	var err error
+	o.inRepo, err = index.RepoImports(e.projectDir, dirs)
+	return o, err
+}
+
+// classify takes one use of the seed's file and reports whether it is a call
+// that may stay inside the repository but has no edge; a call that leaves is
+// recorded for the note.
+func (o *outbound) classify(file string, u index.GoUse) bool {
+	if !u.Call || u.Line < o.seed.LineStart || u.Line > o.seed.LineEnd || o.attributed[useKey{file, u.Line, u.Name}] {
+		return false
+	}
+	site := path.Base(file) + ":" + strconv.Itoa(u.Line)
+	leaves := func(imp, name string) {
+		if first, _, _ := strings.Cut(imp, "/"); !strings.Contains(first, ".") {
+			o.stdlib[site+" "+name] = true
+			return
+		}
+		if entry := imp + "." + name + " (" + site + ")"; !slices.Contains(o.external, entry) {
+			o.external = append(o.external, entry)
+		}
+	}
+	switch {
+	case u.Dynamic:
+		o.value[site] = true
+	case u.Import != "":
+		if o.inRepo(u.Import) {
+			return !o.types[u.Name]
+		}
+		leaves(u.Import, u.Name)
+	case u.Method:
+		if u.RecvImport != "" && !o.inRepo(u.RecvImport) {
+			name := u.Name
+			if u.RecvType != "" {
+				name = u.RecvType + "." + name
+			}
+			leaves(u.RecvImport, name)
+			return false
+		}
+		if o.methods[u.Name] {
+			return true
+		}
+		// No method of the repository has the name: a function field, or a
+		// method of a type the source does not state.
+		o.value[site] = true
+	default:
+		if types.Universe.Lookup(u.Name) != nil || o.types[u.Name] {
+			return false
+		}
+		if o.functions[path.Dir(file)+" "+u.Name] {
+			return true
+		}
+		o.value[site] = true
+	}
+	return false
+}
+
+// note is the one line that names what left the repository, "" for nothing.
+func (o *outbound) note() string {
+	var parts []string
+	if n := len(o.external); n > 0 {
+		s := "external: " + strings.Join(o.external[:min(n, externalShown)], ", ")
+		if n > externalShown {
+			s += fmt.Sprintf(" +%d more", n-externalShown)
+		}
+		parts = append(parts, s)
+	}
+	if n := len(o.stdlib); n > 0 {
+		parts = append(parts, plural(n, "stdlib call"))
+	}
+	if n := len(o.value); n > 0 {
+		sites := slices.SortedFunc(maps.Keys(o.value), func(a, b string) int {
+			_, la := splitSite(a)
+			_, lb := splitSite(b)
+			return la - lb
+		})
+		parts = append(parts, fmt.Sprintf("%s through a value (%s)", plural(n, "call"), strings.Join(sites[:min(n, externalShown)], ", ")))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func plural(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
+}
+
+// outsideInterfaces are the standard library interfaces whose methods code
+// outside the repository calls: the method, its signature, the interface and,
+// when one method is not enough, the others the type must have.
+var outsideInterfaces = map[string]struct {
+	sig, iface string
+	with       []string
+}{
+	"ServeHTTP":     {"(http.ResponseWriter,*http.Request)", "http.Handler", nil},
+	"String":        {"()string", "fmt.Stringer", nil},
+	"Error":         {"()string", "error", nil},
+	"Format":        {"(fmt.State,rune)", "fmt.Formatter", nil},
+	"Read":          {"([]byte)int,error", "io.Reader", nil},
+	"Write":         {"([]byte)int,error", "io.Writer", nil},
+	"Close":         {"()error", "io.Closer", nil},
+	"MarshalJSON":   {"()[]byte,error", "json.Marshaler", nil},
+	"UnmarshalJSON": {"([]byte)error", "json.Unmarshaler", nil},
+	"MarshalText":   {"()[]byte,error", "encoding.TextMarshaler", nil},
+	"UnmarshalText": {"([]byte)error", "encoding.TextUnmarshaler", nil},
+	"Len":           {"()int", "sort.Interface", []string{"Less", "Swap"}},
+	"Less":          {"(int,int)bool", "sort.Interface", []string{"Len", "Swap"}},
+	"Swap":          {"(int,int)", "sort.Interface", []string{"Len", "Less"}},
+}
+
+// outsideNote says that seed may be called from outside the repository through
+// a standard library interface, or "" when the source does not show it.
+func (e *Engine) outsideNote(ctx context.Context, reads qnReads, qn string) (string, error) {
+	el, ok, err := elementByQN(ctx, reads, qn)
+	if err != nil || !ok || el.Language != "go" || el.ElementType != "method" || graph.IsInterfaceSpec(el) {
+		return "", err
+	}
+	want, ok := outsideInterfaces[el.Name]
+	if !ok || signatureOf(el.Content) != want.sig {
+		return "", nil
+	}
+	dir, owner, _ := receiverOf(qn)
+	for _, other := range want.with {
+		els, err := e.st.FindExact(ctx, other)
+		if err != nil {
+			return "", err
+		}
+		if !slices.ContainsFunc(els, func(m store.Element) bool {
+			d, o, ok := receiverOf(m.QualifiedName)
+			return ok && d == dir && o == owner && m.Name == other
+		}) {
+			return "", nil
+		}
+	}
+	return "may be called from outside the repository: " + want.iface, nil
+}
+
+// signatureOf is the parameter and result types of the function src declares,
+// without names: "([]byte)int,error".
+func signatureOf(src string) string {
+	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+src, parser.SkipObjectResolution)
+	if err != nil || len(f.Decls) == 0 {
+		return ""
+	}
+	fn, ok := f.Decls[0].(*ast.FuncDecl)
+	if !ok {
+		return ""
+	}
+	list := func(fl *ast.FieldList) string {
+		var out []string
+		if fl != nil {
+			for _, field := range fl.List {
+				for range max(1, len(field.Names)) {
+					out = append(out, types.ExprString(field.Type))
+				}
+			}
+		}
+		return strings.Join(out, ",")
+	}
+	return "(" + list(fn.Type.Params) + ")" + list(fn.Type.Results)
+}

@@ -12,7 +12,7 @@ func TestCompactCallersNeverCompleteWithUnresolvedSites(t *testing.T) {
 	dir := t.TempDir()
 	for name, src := range map[string]string{
 		"go.mod": "module ex\n",
-		"a/a.go": "package a\n\ntype Engine struct{}\n\nfunc (e *Engine) Answer() int { return 1 }\n\nfunc typed(e *Engine) { e.Answer() }\n\nfunc untyped(m []*Engine) {\n\tfor _, v := range m {\n\t\tv.Answer()\n\t}\n}\n",
+		"a/a.go": "package a\n\ntype Engine struct{}\n\nfunc (e *Engine) Answer() int { return 1 }\n\nfunc typed(e *Engine) { e.Answer() }\n\nfunc untyped(m []*Engine) {\n\tfor _, v := range wrap(m) {\n\t\tv.Answer()\n\t}\n}\n",
 	} {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

@@ -190,6 +190,7 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 		}
 	}
 	maps.Copy(decls.ifaces, w.lits)
+	bare.dynamic = w.dynamic
 	return defs, seeds, imports, bare, decls, f.Name.Name, nil
 }
 
@@ -323,6 +324,8 @@ type bareImports struct {
 	blank []string // import _ "p": the package's init runs for its side effects
 	dot   []string // import . "p": its exported names are in scope unqualified
 	uses  []goSeed // the uses in blank declarations, which no element owns
+	// dynamic is the calls through values, which no seed can name.
+	dynamic []goSeed
 }
 
 // collectBareImports returns the blank and dot imports of f, by import path.
@@ -388,6 +391,7 @@ type seedWalker struct {
 	tparams map[string]bool    // type parameter names, which shadow package types
 	lits    map[string]goIface // inline interface literals read so far, by literalName
 	out     []goSeed
+	dynamic []goSeed // calls through values, over every declaration
 }
 
 // seeds returns the seeds of one declaration root (a FuncDecl, TypeSpec or
@@ -784,9 +788,17 @@ func (w *seedWalker) callee(e ast.Expr) {
 		for _, ix := range f.Indices {
 			w.walk(ix)
 		}
+	case *ast.FuncLit, *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.FuncType,
+		*ast.InterfaceType, *ast.StructType, *ast.StarExpr:
+		w.walk(e) // a literal called in place, or a conversion
 	default:
+		w.dynamicCall(e.Pos())
 		w.walk(e)
 	}
+}
+
+func (w *seedWalker) dynamicCall(p token.Pos) {
+	w.dynamic = append(w.dynamic, goSeed{Kind: dynamicSeed, Line: w.line(p), Call: true})
 }
 
 // value walks an expression passed or stored as a value: a call argument, an
@@ -868,6 +880,9 @@ func (w *seedWalker) qualifiedAlias(sel *ast.SelectorExpr) (string, bool) {
 // ident records a bare identifier use unless the declaration declares it.
 func (w *seedWalker) ident(id *ast.Ident, call bool) {
 	if _, declared := w.env[id.Name]; id.Name == "_" || declared {
+		if call && declared && !w.tparams[id.Name] {
+			w.dynamicCall(id.Pos())
+		}
 		return
 	}
 	w.add(goSeed{Kind: "ident", Name: id.Name, Line: w.line(id.Pos()), Call: call})
