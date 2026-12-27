@@ -13,7 +13,9 @@ import (
 func harnessBanks(t *testing.T, root string) map[string]string {
 	t.Helper()
 	out := snapshotTree(t, root)
-	maps.DeleteFunc(out, func(path, _ string) bool { return !strings.Contains(path, "cci-h-") && !strings.HasPrefix(path, "harness"+string(filepath.Separator)) })
+	maps.DeleteFunc(out, func(path, _ string) bool {
+		return !strings.Contains(path, "cci-h-") && !strings.HasPrefix(path, "harness"+string(filepath.Separator))
+	})
 	return out
 }
 
