@@ -442,13 +442,17 @@ func resultText(res mcp.Result) string {
 	return b.String()
 }
 
-// tokenEstimate is len(json)/4, the budget package's estimate.
+// tokenEstimate is the budget package's estimate, a quarter of the bytes the
+// client gets: a text answer as it is, any other value as JSON.
 func tokenEstimate(v any) int64 {
+	if text, ok := v.(string); ok {
+		return int64(len(text) / budget.TokenCharsPerToken)
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return 0
 	}
-	return int64(len(raw) / 4)
+	return int64(len(raw) / budget.TokenCharsPerToken)
 }
 
 func firstNonEmptyStr(vals ...string) string {

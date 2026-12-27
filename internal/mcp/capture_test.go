@@ -553,3 +553,11 @@ func benchCapture(b *testing.B, rec telemetry.Recorder) {
 		}
 	}
 }
+
+// A text answer is measured as the text the client gets, not as its JSON form.
+func TestTokenEstimateOfATextAnswer(t *testing.T) {
+	text := strings.Repeat("a.go:1 f | x := \"<y>\"\n", 8)
+	if got, want := tokenEstimate(text), int64(len(text)/4); got != want {
+		t.Errorf("tokenEstimate = %d, want %d", got, want)
+	}
+}
