@@ -44,6 +44,7 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 - A tool that waits to be called is not used. The agent's own rules sent code search to rg, so LeanKG stayed idle however good it was. Check the routing rules before improving the engine.
 - Fixed overhead is multiplied by every model request. Measure it before answer quality.
 - Several processes indexing one store dropped correct edges while status still said fresh. Concurrency needs a comparison with a single run, not only the absence of errors.
+- A concurrent run can look right while the single run it is compared with is wrong: a first start alone indexed nothing, six together indexed all. Check the single run against a known count.
 - A flag can carry a value nobody chose: old releases wrote `"embed": false` on every index. Look at who writes a setting before giving it an effect.
 - Importing the ontology silently turned semantic search off (39 of 40 questions to 0 of 40 in English). A feature that feeds a gate needs a test of the gate.
 - Questions that every arm answers perfectly measure cost only. Check difficulty before spending on a round.
