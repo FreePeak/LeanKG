@@ -366,7 +366,9 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 26: the uses of each Go file are stored by name (go_uses).
 // 27: newer Go syntax is parsed, a rejected Go file keeps its partial tree, and
 // both are listed.
-const extractorVersion = "27"
+// 28: Go names link only inside one program and one build; tracked source under
+// build and dist is indexed.
+const extractorVersion = "28"
 
 const extractorKVKey = "extractor_version"
 

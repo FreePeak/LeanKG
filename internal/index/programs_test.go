@@ -120,3 +120,23 @@ func writeInto(t *testing.T, dir, rel, body string) {
 		t.Fatal(err)
 	}
 }
+
+// Git tracks source, so a tracked directory named build or dist holds it: only
+// JavaScript there is build output.
+func TestTrackedBuildDirectoriesHoldSource(t *testing.T) {
+	for path, want := range map[string]bool{
+		"src/go/build/read.go":  true,
+		"src/cmd/dist/main.go":  true,
+		"build/lib/task.ts":     true,
+		"web/dist/index.js":     false,
+		"web/dist/index.d.ts":   false,
+		"build/app.min.css":     false,
+		"web/node_modules/a.go": false,
+		"vendor/x/y.go":         false,
+		"target/debug/main.go":  false,
+	} {
+		if got := Indexable(path, 10); got != want {
+			t.Errorf("Indexable(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

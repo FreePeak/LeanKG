@@ -35,7 +35,7 @@ func (c candidate) content(rd *gitobj.Reader) ([]byte, error) {
 func gitCandidates(blobs []gitobj.Blob, owner extOwnerFunc, res *Result) []candidate {
 	var cands []candidate
 	for _, b := range blobs {
-		if inSkippedDir(b.Path) {
+		if inSkippedDir(b.Path) && !trackedSource(b.Path) {
 			continue
 		}
 		if dotFile(b.Path) || SecretPath(b.Path) {
@@ -161,6 +161,23 @@ func inSkippedDir(rel string) bool {
 		}
 	}
 	return false
+}
+
+// trackedSource reports whether a file git tracks under a build or dist
+// directory is source (src/go/build, src/cmd/dist): only JavaScript, its type
+// declarations and style sheets there are build output.
+func trackedSource(rel string) bool {
+	parts := strings.Split(rel, "/")
+	for _, name := range parts[:len(parts)-1] {
+		if name != "build" && name != "dist" && skippedDir(name) {
+			return false
+		}
+	}
+	switch filepath.Ext(rel) {
+	case ".js", ".jsx", ".mjs", ".cjs", ".css":
+		return false
+	}
+	return !strings.HasSuffix(rel, ".d.ts")
 }
 
 // fileLang is the language a repo-relative file is indexed as, and whether it
