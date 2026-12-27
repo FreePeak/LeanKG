@@ -111,3 +111,24 @@ func TestNoEmbeddingAdviceWithoutAnEmbedder(t *testing.T) {
 		}
 	}
 }
+
+// status and the query tool's schema name the version of the input and output
+// contract.
+func TestContractVersionIsStated(t *testing.T) {
+	session := newTestServer(t)
+	var status map[string]any
+	if err := json.Unmarshal([]byte(callText(t, session, "status", map[string]any{})), &status); err != nil || status["contract"] != float64(core.ContractVersion) {
+		t.Errorf("status contract = %v (%v)", status["contract"], err)
+	}
+	res, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range res.Tools {
+		if tool.Name == core.ToolQuery {
+			if schema, _ := tool.InputSchema.(map[string]any); schema["x-contract"] != float64(core.ContractVersion) {
+				t.Errorf("query schema x-contract = %v", schema["x-contract"])
+			}
+		}
+	}
+}

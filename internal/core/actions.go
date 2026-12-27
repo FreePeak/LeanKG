@@ -1504,6 +1504,7 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 	if res.ParseFallbacks > 0 {
 		indexed["parse_fallbacks"] = res.ParseFallbacks
 	}
+	delete(status, "contract") // stated by status itself, not by each answer
 	out := map[string]any{"indexed": indexed, "status": status}
 	if serr != nil {
 		// Named, not dropped: the index is already written, only the status

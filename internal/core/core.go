@@ -597,6 +597,7 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 	// coverage is taken over the embeddable elements.
 	emb, embErr := e.embeddingsState(ctx, els-byType["package"])
 	out := map[string]any{
+		"contract":         ContractVersion,
 		"backend":          e.st.Engine(),
 		"healthy":          embErr == nil,
 		"store":            e.st.Path(),

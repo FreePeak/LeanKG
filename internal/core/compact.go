@@ -21,6 +21,10 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
+// ContractVersion is the version of the input and output contract, stated by
+// status and the query tool's schema.
+const ContractVersion = 1
+
 // The answer forms a query request may ask for.
 const (
 	FormatCompact = "compact"
