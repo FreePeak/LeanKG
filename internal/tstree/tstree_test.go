@@ -399,7 +399,7 @@ func TestExtractCallsObjC(t *testing.T) {
 // walk produce calls; everything else returns nil so the caller keeps its
 // non-grammar behavior.
 func TestExtractCallsOtherLanguages(t *testing.T) {
-	for _, lang := range []string{"go", "dart", "swift", "py"} {
+	for _, lang := range []string{"go", "rust", "py"} {
 		calls, err := ExtractCalls(context.Background(), []byte("func main() { helper() }\n"), lang)
 		if err != nil {
 			t.Fatalf("%s: %v", lang, err)
