@@ -50,6 +50,26 @@ func Lock(ctx context.Context, projectDir string) (func(), error) {
 	return acquire(projectDir, func(path string) (func(), error) { return flock.LockContext(ctx, path) })
 }
 
+// LockToUpdate is Lock for whoever moves the checkout itself. A pushed link that
+// Lock refuses must not stop the push that removes it, so the project's lock
+// file is then left alone and the one under the LeanKG home guards alone.
+// Nothing may be indexed under it: an index takes Lock and is refused.
+func LockToUpdate(ctx context.Context, projectDir string) (func(), error) {
+	unlock, err := Lock(ctx, projectDir)
+	var link refusedLink
+	if !errors.As(err, &link) {
+		return unlock, err
+	}
+	path, err := homeLockPath(projectDir)
+	if err != nil {
+		return nil, err
+	}
+	return flock.LockContext(ctx, path)
+}
+
+// refusedLink is the refusal of a lock that would write through a link.
+type refusedLink struct{ error }
+
 // acquire takes the two files of the lock, always in this order:
 //
 //  1. <LeanKG home>/locks/<hash of the resolved project path>.lock, which every
@@ -88,7 +108,7 @@ func takeProject(projectDir string, take func(string) (func(), error)) (func(), 
 	// pushed link.
 	for _, name := range leanKGWrites {
 		if err := setupcfg.ConfineRepoFile(projectDir, filepath.Join(projectDir, ".leankg", name)); err != nil {
-			return nil, err
+			return nil, refusedLink{err}
 		}
 	}
 	path := LockPath(projectDir)

@@ -138,9 +138,10 @@ func webhookChildEnv(server []string) []string {
 }
 
 // fastForwardLocked moves the checkout under the index lock, so no index run
-// sees it move. The child takes the lock again itself.
+// sees it move. The child takes the lock again itself, and refuses there when
+// the checkout holds a link out of it.
 func fastForwardLocked(ctx context.Context, dir string) (string, error) {
-	unlock, err := index.Lock(ctx, dir)
+	unlock, err := index.LockToUpdate(ctx, dir)
 	if err != nil {
 		return "", fmt.Errorf("index lock: %w", err)
 	}
