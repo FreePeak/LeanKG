@@ -9,8 +9,8 @@ package jsts
 //     "constant"; a "method" has its class or object in Owner, and that
 //     definition spans it.
 //   - Ref.Def is the innermost definition around the use, -1 at module level.
-//     Ref.Bind is what a bare name is, Ref.Recv what the receiver of a member
-//     is; for Field and Typed, Recv.Type is the class as written.
+//     Ref.Bind is what a bare name is, or what the receiver of a member is;
+//     for Field and Typed, Bind.Type is the class as written.
 //   - Exports keys are the exported names, with "default" for the default
 //     export and "=" for "module.exports =" and "export =".
 //   - What cannot be told is said so (Unbound, Loose, Unknown), never guessed.
@@ -50,8 +50,8 @@ type RecvKind uint8
 const (
 	Bare    RecvKind = iota // no receiver
 	This                    // this.Name, or super.Name with Super set
-	Named                   // x.Name, x bound as Ref.Recv
-	Field                   // this.x.Name, x typed Ref.Recv.Type
+	Named                   // x.Name, x bound as Ref.Bind
+	Field                   // this.x.Name, x typed Ref.Bind.Type
 	Typed                   // new T().Name
 	Unknown                 // any other expression
 )
@@ -63,19 +63,18 @@ type Stored struct {
 	Ref  int // index into File.Refs; -1: Exports[Name], which is no use
 }
 
-// Ref is one use of a name.
+// Ref is one use of a name. A run holds one per use of a whole file, so a field
+// that only one RecvKind reads is shared with another.
 type Ref struct {
 	Line     int
 	Def      int // innermost definition holding the use, -1 at module level
 	Name     string
 	Call     bool // a call, a "new" or a JSX element
 	Write    bool // a property that is assigned to, not read
-	RecvKind RecvKind
-	Recv     Binding // Named, Field, Typed: what the receiver is
-	Via      string  // Named: the middle name of x.Via.Name
-	Class    string  // This: the enclosing class or object
 	Super    bool
-	Bind     Binding // Bare: what Name is
+	RecvKind RecvKind
+	Bind     Binding // Bare: what Name is; Named, Field, Typed: what the receiver is
+	Via      string  // Named: the middle name of x.Via.Name; This: the enclosing class or object
 }
 
 // Handed is a use whose value is given on: to the call or element Refs[Into] as

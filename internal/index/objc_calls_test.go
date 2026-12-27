@@ -9,10 +9,10 @@ import "testing"
 // selector yields nothing.
 func TestRelationshipsGrammarCallSeeds(t *testing.T) {
 	els := []indexedElem{
-		{qn: "Greeter.m::Greeter.sayHello", etype: "method", name: "sayHello", parent: -1,
-			start: 2, end: 5, content: "[self setup];", calls: []string{"setup", "log:level:", "missing"}},
-		{qn: "Greeter.m::Greeter.setup", etype: "method", name: "setup", start: 6, end: 6, parent: -1},
-		{qn: "Greeter.m::Greeter.log:level:", etype: "method", name: "log:level:", start: 7, end: 7, parent: -1},
+		{qn: "Greeter.m::Greeter.sayHello", etype: "method", lang: "objc", name: "sayHello", parent: -1,
+			start: 2, end: 5, content: "[self setup];", calls: []elemCall{{"setup", []int32{3}}, {"log:level:", []int32{4}}, {"missing", []int32{4}}}},
+		{qn: "Greeter.m::Greeter.setup", etype: "method", lang: "objc", name: "setup", start: 6, end: 6, parent: -1},
+		{qn: "Greeter.m::Greeter.log:level:", etype: "method", lang: "objc", name: "log:level:", start: 7, end: 7, parent: -1},
 		{qn: "Greeter.m::Greeter", etype: "type", name: "Greeter", start: 1, end: 8, parent: -1},
 	}
 	rels := relationships(els, nameTableOf(els).all)
@@ -44,9 +44,9 @@ func TestRelationshipsGrammarCallSeeds(t *testing.T) {
 // even though the word heuristic would drop a 4-character identifier.
 func TestRelationshipsCallSeedShortNames(t *testing.T) {
 	els := []indexedElem{
-		{qn: "f.m::Box.build", etype: "method", name: "build", start: 2, end: 4, parent: -1,
-			calls: []string{"init:"}},
-		{qn: "f.m::Box.init:", etype: "method", name: "init:", start: 5, end: 5, parent: -1},
+		{qn: "f.m::Box.build", etype: "method", lang: "objc", name: "build", start: 2, end: 4, parent: -1,
+			calls: []elemCall{{name: "init:", lines: []int32{3}}}},
+		{qn: "f.m::Box.init:", etype: "method", lang: "objc", name: "init:", start: 5, end: 5, parent: -1},
 	}
 	names := nameTable{all: map[string][]string{"init:": {"f.m::Box.init:"}}}
 	rels := relationships(els, names)
@@ -71,8 +71,8 @@ func TestRelationshipsCallSeedShortNames(t *testing.T) {
 func TestCallOwner(t *testing.T) {
 	els := []indexedElem{
 		{qn: "g.m::Greeter", etype: "type", name: "Greeter", start: 1, end: 8, parent: -1},
-		{qn: "g.m::Greeter.sayHello", etype: "method", name: "sayHello", start: 2, end: 5},
-		{qn: "g.m::Greeter.setup", etype: "method", name: "setup", start: 6, end: 6, parent: -1},
+		{qn: "g.m::Greeter.sayHello", etype: "method", lang: "objc", name: "sayHello", start: 2, end: 5},
+		{qn: "g.m::Greeter.setup", etype: "method", lang: "objc", name: "setup", start: 6, end: 6, parent: -1},
 	}
 	if got := callOwner(els, 3, "sayHello"); got != 1 {
 		t.Errorf("callOwner(line 3, sayHello) = %d, want 1", got)

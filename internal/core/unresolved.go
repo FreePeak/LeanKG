@@ -81,11 +81,16 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	}
 	reads := e.graphReads()
 	wanted := map[string]*wantedName{}
-	var foreign []string // names of targets no open-use check covers
+	var foreign []string      // names of targets no open-use check covers
+	var named []store.Element // targets whose calls are found by name
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
 		if err != nil {
 			return out, err
+		}
+		if ok && index.NameFamily(el.FilePath) != "" && runs(el.ElementType) {
+			named = append(named, el)
+			continue
 		}
 		if !ok || el.ElementType != "function" && el.ElementType != "method" {
 			continue
@@ -109,15 +114,22 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 			w.renamed = w.renamed || e.renamedPackage(el.FilePath)
 		}
 	}
-	if len(foreign) > 0 || len(wanted) == 0 {
-		out.Unverified = true
+	if len(named) > 0 || len(foreign) > 0 || len(wanted) == 0 {
 		var err error
+		if len(named) > 0 {
+			if out, err = e.nameCallers(ctx, targets, named, keep); err != nil {
+				return out, err
+			}
+		}
+		out.Unverified = true
 		if len(foreign) > 0 {
 			// Go has its own check, and a script source is no caller of these.
 			other := func(f string) bool {
 				return !strings.HasSuffix(f, ".go") && !index.IsScriptSource(f) && keep(f)
 			}
-			out.Unsearched, err = e.notSearched(ctx, foreign, other)
+			var listed string
+			listed, err = e.notSearched(ctx, foreign, other)
+			out.Unsearched = joinLines([]string{out.Unsearched, listed})
 		}
 		return out, err
 	}

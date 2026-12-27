@@ -3,8 +3,12 @@
 package tstree
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"slices"
 	"strings"
+	"sync"
 
 	sitter "github.com/smacker/go-tree-sitter"
 )
@@ -23,53 +27,101 @@ type Call struct {
 	Line int
 }
 
-// ExtractCalls returns the call sites of the languages whose grammar exposes
-// a call node. objective-c message sends ([recv sel:arg]) yield one call per
-// selector; languages without a call walk return nil, nil so the caller keeps
-// its non-grammar behavior.
+// ExtractCalls returns the call sites of a Java, Kotlin, Swift, Objective-C or
+// Dart source, nil for another language.
 func ExtractCalls(ctx context.Context, src []byte, lang string) ([]Call, error) {
-	if lang != "objc" {
-		return nil, nil
-	}
 	tree, err := parse(ctx, src, lang)
 	if err != nil || tree == nil {
 		return nil, err
 	}
-	return objcMessageCalls(tree.RootNode(), src), nil
+	defer tree.Close()
+	return calls(tree.RootNode(), src, lang), nil
 }
 
-// objcMessageCalls walks a parsed objc tree in source order and returns one
-// call per message_expression, attributed to the enclosing method_definition
-// selector (Rust reference: indexer/objc.rs extract_objc_message_calls).
-func objcMessageCalls(root *sitter.Node, src []byte) []Call {
+// callPatterns matches, per language, the names that are called (@name) and the
+// objective-c messages (@message). Dart writes a call as a name followed by its
+// arguments, as siblings.
+var callPatterns = map[string]string{
+	"java": `(method_invocation name: (identifier) @name)
+		(object_creation_expression type: (type_identifier) @name)
+		(object_creation_expression type: (generic_type (type_identifier) @name))
+		(object_creation_expression type: (scoped_type_identifier (type_identifier) @name .))
+		(method_reference (_) (identifier) @name .)`,
+	"kotlin": `(call_expression . (simple_identifier) @name)
+		(call_expression . (navigation_expression (navigation_suffix (simple_identifier) @name) .))
+		(callable_reference (simple_identifier) @name .)`,
+	"swift": `(call_expression . (simple_identifier) @name)
+		(call_expression . (navigation_expression (navigation_suffix (simple_identifier) @name) .))`,
+	"objc": `(message_expression) @message
+		(call_expression function: (identifier) @name)`,
+	"dart": `(_ (identifier) @name . (selector (argument_part)))
+		(_ (selector (unconditional_assignable_selector (identifier) @name)) . (selector (argument_part)))
+		(_ (selector (conditional_assignable_selector (identifier) @name)) . (selector (argument_part)))
+		(cascade_section (cascade_selector (identifier) @name) . (argument_part))
+		(const_object_expression (type_identifier) @name)
+		(const_object_expression (identifier) @name)
+		(new_expression (type_identifier) @name)
+		(new_expression (identifier) @name)`,
+}
+
+var callQueries sync.Map // language -> *sitter.Query
+
+// calls is the call sites under root, in source order. A query matches them in
+// the C tree, so only the nodes it names are copied to Go.
+func calls(root *sitter.Node, src []byte, lang string) []Call {
+	pattern, ok := callPatterns[lang]
+	if !ok {
+		return nil
+	}
+	q, ok := callQueries.Load(lang)
+	if !ok {
+		compiled, err := sitter.NewQuery([]byte(pattern), Grammar(lang))
+		if err != nil {
+			panic("tstree: " + lang + " call pattern: " + err.Error()) // a fixed string
+		}
+		q, _ = callQueries.LoadOrStore(lang, compiled)
+	}
+	query := q.(*sitter.Query)
+	cursor := sitter.NewQueryCursor()
+	defer cursor.Close()
+	cursor.Exec(query, root)
 	var out []Call
-	var walk func(n *sitter.Node, caller string)
-	walk = func(n *sitter.Node, caller string) {
-		if n == nil {
-			return
-		}
-		if n.Type() == "method_definition" {
-			// Reuses the element-naming path, so callers and elements spell a
-			// selector identically ("setName:age:").
-			if sel := firstIdentifierLike(n, src); sel != "" {
-				caller = sel
-			}
-		}
-		if n.Type() == "message_expression" {
-			if sel := objcMessageSelector(n, src); sel != "" {
-				out = append(out, Call{
-					Caller: caller,
-					Callee: sel,
-					Line:   int(n.StartPoint().Row) + 1,
-				})
-			}
-		}
-		for i := 0; i < int(n.ChildCount()); i++ {
-			walk(n.Child(i), caller)
+	add := func(n *sitter.Node, caller, callee string) {
+		if callee != "" {
+			out = append(out, Call{Caller: caller, Callee: callee, Line: int(n.StartPoint().Row) + 1})
 		}
 	}
-	walk(root, "")
+	for {
+		m, ok := cursor.NextMatch()
+		if !ok {
+			break
+		}
+		for _, c := range m.Captures {
+			switch n := c.Node; query.CaptureNameForId(c.Index) {
+			case "name":
+				// A super call runs the parent's method: by name it would be
+				// linked to every override beside this one.
+				if !bytes.HasSuffix(bytes.TrimRight(src[:n.StartByte()], " \t\r\n"), []byte("super.")) {
+					add(n, "", n.Content(src))
+				}
+			case "message":
+				add(n, methodAround(n, src), objcMessageSelector(n, src))
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Call) int { return cmp.Compare(a.Line, b.Line) })
 	return out
+}
+
+// methodAround is the selector of the objective-c method that holds n, spelled
+// as its element is.
+func methodAround(n *sitter.Node, src []byte) string {
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if p.Type() == "method_definition" {
+			return firstIdentifierLike(p, src)
+		}
+	}
+	return ""
 }
 
 // objcMessageSelector joins the selector parts of a message_expression:

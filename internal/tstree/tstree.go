@@ -215,7 +215,24 @@ func Extract(ctx context.Context, src []byte, lang string) ([]Def, error) {
 	if err != nil || tree == nil {
 		return nil, err
 	}
+	// The C tree is freed now, not when the collector gets to its finalizer.
+	defer tree.Close()
+	return definitions(tree.RootNode(), src, lang), nil
+}
+
+// ExtractAll is Extract and ExtractCalls from one parse.
+func ExtractAll(ctx context.Context, src []byte, lang string) ([]Def, []Call, error) {
+	tree, err := parse(ctx, src, lang)
+	if err != nil || tree == nil {
+		return nil, nil, err
+	}
+	defer tree.Close()
 	root := tree.RootNode()
+	return definitions(root, src, lang), calls(root, src, lang), nil
+}
+
+// definitions is the definitions under root.
+func definitions(root *sitter.Node, src []byte, lang string) []Def {
 	var out []Def
 	var walk func(n *sitter.Node, parentType, parentName string, depth int)
 	const limit = 64
@@ -259,7 +276,7 @@ func Extract(ctx context.Context, src []byte, lang string) ([]Def, error) {
 	switch lang {
 	case "java", "kotlin", "swift":
 		// Same-named members are overloads, each a definition of its own.
-		return out, nil
+		return out
 	}
 	// Dedupe by kind+OWNER+name, keeping the widest span: objc and dart declare
 	// a member in one place (@interface, abstract member) and define it in
@@ -281,7 +298,7 @@ func Extract(ctx context.Context, src []byte, lang string) ([]Def, error) {
 			uniq[i] = d
 		}
 	}
-	return uniq, nil
+	return uniq
 }
 
 // suppressed hides node kinds a grammar reuses for a non-definition: in the

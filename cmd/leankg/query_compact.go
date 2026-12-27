@@ -135,6 +135,10 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 		b.WriteString("partial (traversal budget)")
 	case res.PossibleTotal > 0:
 		fmt.Fprintf(&b, "%s%d possible%s, receiver not resolved", atLeast(res.PossibleAtLeast), res.PossibleTotal, core.InTests(res.PossibleTests))
+		// The possible sites may not be all of them either.
+		if res.Unverified {
+			b.WriteString(", not verified")
+		}
 	case res.UncommittedTotal > 0:
 		fmt.Fprintf(&b, "%d uncommitted lines not resolved", res.UncommittedTotal)
 	case res.Unverified:

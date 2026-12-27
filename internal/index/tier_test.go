@@ -13,7 +13,7 @@ func TestTheOtherBuildsStoreIsExtractedAgain(t *testing.T) {
 	st, dir := openIndexStore(t), t.TempDir()
 	putFiles(t, dir, map[string]string{"A.java": "class A {\n    void f() {\n    }\n}\n"})
 	indexTree(t, st, dir)
-	defs, err := tsExtract(ctx, []byte("class A {}"), "java")
+	defs, _, err := tsExtract(ctx, []byte("class A {}"), "java")
 	if err != nil {
 		t.Fatal(err)
 	}
