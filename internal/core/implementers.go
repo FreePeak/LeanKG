@@ -95,6 +95,14 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (goImplemen
 		return out, g.err
 	}
 	keys := slices.Sorted(maps.Keys(set.methods))
+	// A struct that embeds a type outside the index may hold the methods, unless
+	// a signature names what no outside type can.
+	var types <-chan typesRead
+	if len(keys) > 0 && !slices.ContainsFunc(keys, func(key string) bool {
+		return set.methods[key].local || methodName(key) != key
+	}) {
+		types = g.readTypes()
+	}
 	holders := make([]map[string]*promoted, len(keys))
 	partial := map[string]bool{}
 	for i, key := range keys {
@@ -110,10 +118,11 @@ candidates:
 		verdict := 1
 		for i, key := range keys {
 			p := holders[i][k]
-			if p == nil || p.iface || p.ambiguous || len(p.decls) == 0 && key != "Error" {
+			if p == nil || p.iface || p.ambiguous {
 				continue candidates
 			}
-			// Two builds may declare a method twice: the best one counts.
+			// Two builds may declare a method twice: the best one counts. What
+			// comes from the predeclared error is Error() string.
 			best := -1
 			if len(p.decls) == 0 {
 				best = set.methods[key].compare(goSig{text: "()(string,)"})
@@ -165,21 +174,19 @@ candidates:
 	}
 	var why []string
 	why = append(why, set.open...)
+	if g.unread != "" {
+		out.open = true
+		why = append(why, g.unread)
+	}
 	if len(set.open) > 0 {
 		out.open = true
 		if len(set.methods) == 0 {
 			out.note = name + " cannot be read: " + strings.Join(set.open, "; ")
 		}
 	}
-	// A struct that embeds a type outside the index may hold the methods, unless
-	// a signature names what no outside type can.
-	outsideCan := !slices.ContainsFunc(keys, func(key string) bool {
-		return set.methods[key].local || methodName(key) != key
-	})
-	if outsideCan && len(keys) > 0 {
-		g.scanTypes()
+	if types != nil {
 		var unread []string
-		for _, k := range slices.Compact(slices.Sorted(slices.Values(g.external))) {
+		for _, k := range g.outsideEmbedders(types) {
 			if !listed[k] {
 				unread = append(unread, strings.Replace(k, " ", "::", 1))
 			}

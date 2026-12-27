@@ -37,14 +37,12 @@ type goSet struct {
 	imports  map[string]map[string]string
 	aliases  map[string]string // "unit name" to what the name stands for
 
-	types      []store.Element // every Go type with its content, read once
-	structs    map[string][]store.Element
-	ifaces     map[string][]store.Element
-	defined    map[string][]store.Element // types defined from another, by its name
-	external   []string                   // structs that embed a type that is not indexed
-	stored     store.GoUseStore
-	embedCache map[string][]goEmbedder
-	err        error
+	stored store.GoUseStore // nil unless it holds the uses of every Go file
+	byQN   map[string]store.Element
+	users  map[string][]goType // the types whose declaration names a type
+	// unread says what of the embedding could not be followed.
+	unread string
+	err    error
 }
 
 func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
@@ -65,7 +63,7 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 	g := &goSet{e: e, ctx: ctx, programs: index.ProgramsOf(ctx, e.st), dirOf: dirOf,
 		named: map[string][]store.Element{}, texts: map[string][]store.Element{},
 		imports: map[string]map[string]string{}, aliases: map[string]string{},
-		embedCache: map[string][]goEmbedder{}}
+		byQN: map[string]store.Element{}, users: map[string][]goType{}}
 	if st, ok := e.st.(store.GoUseStore); ok {
 		all, err := e.allRecorded(ctx, st)
 		if err != nil {
@@ -587,96 +585,6 @@ func receiverTypeParams(x ast.Expr) map[string]bool {
 	return out
 }
 
-// goEmbedder is a type that embeds another: a struct, or an interface.
-type goEmbedder struct {
-	key   string // "unit name"
-	iface bool
-}
-
-// qualifiedEmbed is a line that may embed a type of another package.
-var qualifiedEmbed = regexp.MustCompile(`(?m)(^|[{;])\s*\*?[\pL_][\pL\pN_]*\.[\pL_][\pL\pN_]*(\[[^\]]*\])?[ \t]*($|[;}]|//|\x60|")`)
-
-// definedType is a line that may define a type from another.
-var definedType = regexp.MustCompile(`(?m)^(type[ \t]+)?[\pL_][\pL\pN_]*[ \t]+([\pL_][\pL\pN_]*\.)?[\pL_][\pL\pN_]*[ \t]*($|//)`)
-
-// definedFrom is the types defined from the type of key. They have what its
-// underlying type gives, so what it embeds, and none of its declared methods.
-func (g *goSet) definedFrom(key string) []string {
-	g.scanTypes()
-	_, name, _ := strings.Cut(key, " ")
-	var out []string
-	for _, el := range g.defined[name] {
-		if ts, ok := g.spec(el); ok && g.target(ts.Type, el.FilePath) == key {
-			out = append(out, g.unit(el.FilePath)+" "+el.Name)
-		}
-	}
-	return out
-}
-
-// scanTypes reads every Go type once: which interfaces embed which names, which
-// structs embed a type the index does not hold and, when the store does not
-// keep them, which structs embed which names.
-func (g *goSet) scanTypes() {
-	if g.ifaces != nil || g.err != nil {
-		return
-	}
-	g.ifaces, g.structs = map[string][]store.Element{}, map[string][]store.Element{}
-	g.defined = map[string][]store.Element{}
-	if g.types, g.err = g.e.st.GoTypes(g.ctx); g.err != nil {
-		return
-	}
-	for _, el := range g.types {
-		src := el.Content
-		iface := strings.Contains(src, "interface")
-		st := strings.Contains(src, "struct") && (g.stored == nil || qualifiedEmbed.MatchString(src))
-		if !iface && !st && !definedType.MatchString(src) {
-			continue
-		}
-		f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+src, parser.SkipObjectResolution)
-		if err != nil {
-			f, err = parser.ParseFile(token.NewFileSet(), "", "package p\ntype (\n"+src+"\n)", parser.SkipObjectResolution)
-		}
-		if err != nil {
-			continue
-		}
-		ts := typeSpecNamed(f, el.Name)
-		if ts == nil {
-			continue
-		}
-		switch t := ts.Type.(type) {
-		case *ast.Ident, *ast.SelectorExpr:
-			if name := embeddedName(ts.Type); !ts.Assign.IsValid() && types.Universe.Lookup(name) == nil {
-				g.defined[name] = append(g.defined[name], el)
-			}
-		case *ast.InterfaceType:
-			for _, m := range t.Methods.List {
-				if len(m.Names) == 0 {
-					if name := embeddedName(m.Type); name != "" {
-						g.ifaces[name] = append(g.ifaces[name], el)
-					}
-				}
-			}
-		case *ast.StructType:
-			for _, x := range embeddedFields(t) {
-				name := embeddedName(x)
-				if name == "" {
-					continue
-				}
-				g.structs[name] = append(g.structs[name], el)
-				if sel, ok := x.(*ast.SelectorExpr); ok {
-					if pkg, ok := sel.X.(*ast.Ident); ok {
-						if p, ok := g.importPath(el.FilePath, pkg.Name); ok {
-							if _, in := g.importDir(el.FilePath, p); !in && !isTestdata(el.FilePath) {
-								g.external = append(g.external, g.unit(el.FilePath)+" "+el.Name)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
 // isTestdata reports a file the go tool builds no package from.
 func isTestdata(file string) bool { return strings.Contains("/"+file, "/testdata/") }
 
@@ -753,64 +661,214 @@ func (g *goSet) target(x ast.Expr, file string) string {
 	return g.unit(el.FilePath) + " " + name
 }
 
-const builtinError = "builtin error"
+// goType is a declared type as another one names it.
+type goType struct {
+	el   store.Element
+	spec *ast.TypeSpec
+}
 
-// embedders is the types that embed the type of key, a "unit name".
-func (g *goSet) embedders(key string) []goEmbedder {
-	if out, ok := g.embedCache[key]; ok {
+// namedBy is the types whose declaration names the type of key, a "unit name",
+// read from the references the index holds.
+func (g *goSet) namedBy(key string) []goType {
+	if out, ok := g.users[key]; ok || g.err != nil {
 		return out
 	}
-	_, name, _ := strings.Cut(key, " ")
-	g.scanTypes()
-	var structs []store.Element
-	if g.stored != nil && g.err == nil {
-		var found []store.GoEmbedding
-		found, g.err = g.stored.GoEmbeddings(g.ctx, name)
-		for _, f := range found {
-			for _, el := range g.find(f.Struct) {
-				if el.Name == f.Struct && el.ElementType == "type" && el.FilePath == f.File {
-					structs = append(structs, el)
+	unit, name, _ := strings.Cut(key, " ")
+	var out []goType
+	if el, ok := g.lookup(unit, name); ok {
+		var rels []store.Relationship
+		rels, g.err = g.e.st.Incoming(g.ctx, el.QualifiedName)
+		for _, r := range rels {
+			if from, ok := g.typeByQN(r.Source); ok {
+				if ts, ok := g.spec(from); ok {
+					out = append(out, goType{el: from, spec: ts})
 				}
 			}
 		}
-	} else {
-		structs = g.structs[name]
+	}
+	slices.SortFunc(out, func(a, b goType) int { return strings.Compare(a.el.QualifiedName, b.el.QualifiedName) })
+	out = slices.CompactFunc(out, func(a, b goType) bool { return a.el.QualifiedName == b.el.QualifiedName })
+	g.users[key] = out
+	return out
+}
+
+// typeByQN is the Go type element called qn.
+func (g *goSet) typeByQN(qn string) (store.Element, bool) {
+	el, ok := g.byQN[qn]
+	if !ok && g.err == nil {
+		el, _, g.err = elementByQN(g.ctx, g.e.st, qn)
+		g.byQN[qn] = el
+	}
+	return el, el.ElementType == "type" && el.Language == "go"
+}
+
+// goEmbedder is a type that embeds another: a struct, or an interface.
+type goEmbedder struct {
+	key   string // "unit name"
+	iface bool
+}
+
+const builtinError = "builtin error"
+
+// storedEmbeds is the structs that the stored Go uses say embed a type called
+// name, false when they are not all stored.
+func (g *goSet) storedEmbeds(name string) ([]goType, []string, bool) {
+	if g.stored == nil || g.err != nil {
+		return nil, nil, false
+	}
+	var found []store.GoEmbedding
+	found, g.err = g.stored.GoEmbeddings(g.ctx, name)
+	var out []goType
+	var bare []string // those that embed the name without a package
+	for _, f := range found {
+		for _, el := range g.find(f.Struct) {
+			if el.Name != f.Struct || el.ElementType != "type" || el.FilePath != f.File {
+				continue
+			}
+			if f.Qualifier == "" {
+				bare = append(bare, g.unit(el.FilePath)+" "+el.Name)
+			}
+			if ts, ok := g.spec(el); ok {
+				out = append(out, goType{el: el, spec: ts})
+			}
+		}
+	}
+	return out, bare, true
+}
+
+// embedders is the types that embed the type of key, a "unit name": the structs
+// and, of an interface, the interfaces and the definitions from it too.
+func (g *goSet) embedders(key string, iface bool) []goEmbedder {
+	_, name, _ := strings.Cut(key, " ")
+	structs, bare, stored := g.storedEmbeds(name)
+	// The predeclared error has no element to be referred to.
+	if key == builtinError {
+		if !stored {
+			g.unread = "the structs that embed error are not all known"
+		}
+		slices.Sort(bare)
+		var out []goEmbedder
+		for _, k := range slices.Compact(bare) {
+			out = append(out, goEmbedder{key: k})
+		}
+		return out
+	}
+	types := structs
+	if iface || !stored {
+		types = append(types, g.namedBy(key)...)
 	}
 	seen := map[string]bool{}
 	var out []goEmbedder
-	add := func(el store.Element, iface bool) {
-		ts, ok := g.spec(el)
-		if !ok {
-			return
-		}
+	for _, t := range types {
 		var embedded []ast.Expr
-		switch t := ts.Type.(type) {
+		from := goEmbedder{key: g.unit(t.el.FilePath) + " " + t.el.Name}
+		switch x := t.spec.Type.(type) {
 		case *ast.StructType:
-			embedded = embeddedFields(t)
+			embedded = embeddedFields(x)
 		case *ast.InterfaceType:
-			for _, m := range t.Methods.List {
+			from.iface = true
+			for _, m := range x.Methods.List {
 				if len(m.Names) == 0 {
 					embedded = append(embedded, m.Type)
 				}
 			}
+		case *ast.Ident, *ast.SelectorExpr:
+			if from.iface = true; iface && !t.spec.Assign.IsValid() {
+				embedded = []ast.Expr{t.spec.Type}
+			}
 		}
-		from := g.unit(el.FilePath) + " " + el.Name
-		for _, x := range embedded {
-			if !seen[from] && g.target(x, el.FilePath) == key {
-				seen[from] = true
-				out = append(out, goEmbedder{key: from, iface: iface})
+		if !seen[from.key] && slices.ContainsFunc(embedded, func(x ast.Expr) bool { return g.target(x, t.el.FilePath) == key }) {
+			seen[from.key] = true
+			out = append(out, from)
+		}
+	}
+	slices.SortFunc(out, func(a, b goEmbedder) int { return strings.Compare(a.key, b.key) })
+	return out
+}
+
+// definedFrom is the types defined from the type of key. They have what its
+// underlying type gives, so what it embeds, and none of its declared methods.
+func (g *goSet) definedFrom(key string) []string {
+	var out []string
+	for _, t := range g.namedBy(key) {
+		switch t.spec.Type.(type) {
+		case *ast.Ident, *ast.SelectorExpr:
+			if !t.spec.Assign.IsValid() && g.target(t.spec.Type, t.el.FilePath) == key {
+				out = append(out, g.unit(t.el.FilePath)+" "+t.el.Name)
 			}
 		}
 	}
-	for _, el := range structs {
-		add(el, false)
-	}
-	for _, el := range g.ifaces[name] {
-		add(el, true)
-	}
-	slices.SortFunc(out, func(a, b goEmbedder) int { return strings.Compare(a.key, b.key) })
-	g.embedCache[key] = out
 	return out
+}
+
+// qualifiedEmbed is a line that may embed a type of another package.
+var qualifiedEmbed = regexp.MustCompile(`(?m)(^|[{;])\s*\*?[\pL_][\pL\pN_]*\.[\pL_][\pL\pN_]*(\[[^\]]*\])?[ \t]*($|[;}]|//|\x60|")`)
+
+// typesRead is one read of every Go type.
+type typesRead struct {
+	types []store.Element
+	err   error
+}
+
+// readTypes starts reading every Go type: the read takes as long as the rest of
+// an answer, so it runs beside it.
+func (g *goSet) readTypes() <-chan typesRead {
+	read := g.e.st.GoTypes
+	if st, ok := g.e.st.(interface {
+		GoTypesByFile(context.Context) ([]store.Element, error)
+	}); ok {
+		read = st.GoTypesByFile
+	}
+	out := make(chan typesRead, 1)
+	go func() {
+		types, err := read(g.ctx)
+		out <- typesRead{types, err}
+	}()
+	return out
+}
+
+// outsideEmbedders is the structs of read that embed a type the index does not
+// hold, by "unit name". No reference names one, so every type is read.
+func (g *goSet) outsideEmbedders(read <-chan typesRead) []string {
+	all := <-read
+	if all.err != nil {
+		g.err = all.err
+		return nil
+	}
+	var out []string
+	for _, el := range all.types {
+		if isTestdata(el.FilePath) || !strings.Contains(el.Content, "struct") || !qualifiedEmbed.MatchString(el.Content) {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+el.Content, parser.SkipObjectResolution)
+		if err != nil {
+			f, err = parser.ParseFile(token.NewFileSet(), "", "package p\ntype (\n"+el.Content+"\n)", parser.SkipObjectResolution)
+		}
+		if err != nil {
+			continue
+		}
+		ts := typeSpecNamed(f, el.Name)
+		if ts == nil {
+			continue
+		}
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok {
+			continue
+		}
+		for _, x := range embeddedFields(st) {
+			if sel, ok := x.(*ast.SelectorExpr); ok {
+				if pkg, ok := sel.X.(*ast.Ident); ok {
+					if p, ok := g.importPath(el.FilePath, pkg.Name); ok {
+						if _, in := g.importDir(el.FilePath, p); !in {
+							out = append(out, g.unit(el.FilePath)+" "+el.Name)
+						}
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // promoted is how a type gets a method: declared, or from what it embeds at
@@ -862,7 +920,7 @@ func (g *goSet) holders(key string) map[string]*promoted {
 			if from.ambiguous {
 				continue
 			}
-			for _, t := range g.embedders(k) {
+			for _, t := range g.embedders(k, from.iface) {
 				have := out[t.key]
 				switch {
 				case have == nil:

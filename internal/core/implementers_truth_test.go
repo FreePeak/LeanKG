@@ -162,3 +162,13 @@ func TestImplementersOfAliasesDefinedTypesAndTestMethods(t *testing.T) {
 	})
 	wantImplementers(t, e, "a/a.go::S", "Base Def Token Wrap", ": 4, complete;")
 }
+
+// A struct that embeds the predeclared error has its method.
+func TestImplementersThroughAnEmbeddedError(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype Timeout interface {\n\terror\n\tTimeout() bool\n}\n",
+		"b/b.go": "package b\n\ntype Wrap struct{ error }\n\nfunc (Wrap) Timeout() bool { return true }\n",
+	})
+	wantImplementers(t, e, "a/a.go::Timeout", "Wrap", ": 1, complete;")
+}

@@ -1031,3 +1031,28 @@ func unpackValue(v any) (string, error) {
 	s, _ := v.(string)
 	return s, nil
 }
+
+// The outer table of a CROSS JOIN is read first, so the contents are read file
+// by file and each file's text is inflated once.
+const goTypesByFileSQL = `WITH t AS MATERIALIZED (SELECT id FROM code_elements
+		WHERE project_id = ? AND element_type = 'type' AND language = 'go' ORDER BY file)
+	SELECT c.qualified_name, c.name, c.file_path, c.content FROM t CROSS JOIN code_elements c ON c.id = t.id`
+
+// GoTypesByFile is GoTypes in the order of their files, which reads a large
+// index several times faster.
+func (s *Store) GoTypesByFile(ctx context.Context) ([]Element, error) {
+	rows, err := s.read(ctx, goTypesByFileSQL, s.project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Element
+	for rows.Next() {
+		e := Element{ElementType: "type", Language: "go"}
+		if err := rows.Scan(&e.QualifiedName, &e.Name, &e.FilePath, &e.Content); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
