@@ -79,7 +79,8 @@ func (s *Server) transcriptSource(cfg telemetry.Config) metrics.TranscriptSource
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !telemetry.SessionsGranted(cfg, sess.ClientName) || sess.TranscriptPath == "" {
+		// Read again: a grant withdrawn during this request ends the reading.
+		if !telemetry.SessionsGranted(s.configFn()(), sess.ClientName) || sess.TranscriptPath == "" {
 			return nil, nil
 		}
 		a := s.adapter(sess.ClientName)

@@ -515,9 +515,9 @@ func serve(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	// SIGHUP re-reads consent: an operator who grants or withdraws telemetry
-	// mid-session must not have to restart the server (plan v4.15 §8).
-	watchConsentReload(ctx)
+	// Consent is read on every recorded call, so there is nothing to reload.
+	// SIGHUP stays ignored: a script that still sends it must not end serve.
+	signal.Ignore(syscall.SIGHUP)
 
 	dir := *project
 	if dir == "" {
@@ -606,13 +606,6 @@ afterSidecars:
 	// ConnectRPC call rows all go to it.
 	rec := telemetryRecorder(ctx)
 	defer closeTelemetry()
-	// The sinks are registered so a SIGHUP consent reload can re-point them at
-	// a recorder built after startup (capture was off then). Every consumer
-	// holds the value it was given, so a level change reaches nobody until this
-	// list is replayed.
-	AddTelemetrySink(memory.SetRecorder)
-	AddTelemetrySink(session.SetRecorder)
-
 	memory.SetRecorder(rec)
 	session.SetRecorder(rec)
 
@@ -800,7 +793,6 @@ afterSidecars:
 		srv := newScopedMCPServer(engine, router)
 		srv.SetAuthStore(st) // authenticate logs in against the store serve opened
 		srv.SetRecorder(rec) // plan v4.15 DS-04: capture tools/call and identity
-		registerMCPSink(srv)
 		log.Printf("leankg serve (stdio) project=%s engine=%s", dir, st.Engine())
 		if err := srv.RunStdio(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			return fmt.Errorf("stdio: %w", err)
@@ -816,13 +808,11 @@ afterSidecars:
 		mcpSrv.SetProjectRouter(router)
 		mcpSrv.SetAuthStore(st)
 		mcpSrv.SetRecorder(rec) // plan v4.15 DS-04/DS-05: HTTP capture and headers
-		registerMCPSink(mcpSrv)
 		h := httpMux(mcpSrv.HTTPHandler())
 		h = routeByProject(router, st, resolveCaller(st), h, func(p *projects.Project) http.Handler {
 			pSrv := newScopedMCPServer(p.Engine, router)
 			pSrv.SetAuthStore(st)
 			pSrv.SetRecorder(rec)
-			registerMCPSink(pSrv)
 			return httpMux(pSrv.HTTPHandler())
 		})
 		// RegisterAutoConfig RETURNS the wrapped mux; the endpoint lives in
@@ -846,11 +836,8 @@ afterSidecars:
 		})
 		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
 			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr), embedPolicy(embedCfg, embedCfgErr)))
-		// The REST capture handler is built explicitly so a consent reload can
-		// re-point its sink (a level raise that reached nobody was the bug).
 		cap := rest.NewCaptureHandler(rec, telemetry.TransportREST)
 		h = cap.Wrap(h)
-		AddTelemetrySink(cap.SetRecorder)
 		// /api/v1/auth/* is public by design: register/login/token are the
 		// bootstrap (the handlers enforce their own caller/account checks), and
 		// Rust registered them outside the auth middleware for the same reason.

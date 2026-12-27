@@ -46,6 +46,32 @@ func TestTranscriptReadStopsOnCancelledContext(t *testing.T) {
 	}
 }
 
+// A grant withdrawn while a report reads transcripts stops the next read.
+func TestTranscriptReadStopsWhenTheGrantIsWithdrawn(t *testing.T) {
+	reads := 0
+	home := t.TempDir()
+	srv := testServer(t, home, func(o *Options) {
+		o.Adapters = []sessionlink.Adapter{countingAdapter{
+			fakeAdapter: fakeAdapter{client: "claude-code", detect: true}, reads: &reads,
+		}}
+	})
+	cfg := telemetry.Config{Sessions: telemetry.SessionsConfig{Enabled: true, Clients: []string{"claude-code"}}}
+	if err := telemetry.SaveConfig(home, cfg); err != nil {
+		t.Fatal(err)
+	}
+	read := srv.transcriptSource(cfg)
+	sess := telemetry.Session{ClientName: "claude-code", ClientSessionID: "s1", TranscriptPath: "/tmp/x.jsonl"}
+	if _, err := read(t.Context(), sess); err != nil || reads != 1 {
+		t.Fatalf("granted: reads = %d, err = %v", reads, err)
+	}
+	if err := telemetry.SaveConfig(home, telemetry.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(t.Context(), sess); err != nil || reads != 1 {
+		t.Fatalf("withdrawn: reads = %d, err = %v; want no further read", reads, err)
+	}
+}
+
 func TestRespondCancelledIsNotInternalError(t *testing.T) {
 	var s Server
 	rec := httptest.NewRecorder()

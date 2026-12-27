@@ -1,105 +1,186 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"os"
+	"sync"
 )
 
-// openedRecorder is the recorder Open returns. Close stops the retention
-// sweep before the recorder closes the store under it.
-type openedRecorder struct {
-	Recorder
+// liveRecorder is the recorder Open returns. It follows telemetry.yaml: every
+// call is recorded at the level the file grants now, so a consent change (the
+// dashboard, the CLI, a hand edit) reaches a running process without a signal.
+// A missing, unreadable or damaged file grants nothing.
+//
+// The ledger and its writer are built on the first call that needs them, so
+// capture off creates no file. A ledger that already exists is swept for
+// expired rows even while capture is off (DS-02).
+type liveRecorder struct {
+	ctx  context.Context
+	home string
+
+	cmu sync.Mutex // guards the parsed consent file
+	raw []byte
+	cfg Config
+
+	mu            sync.Mutex // guards everything below
+	ceiling       Level      // SetLevel can only lower what consent grants
+	rec           Recorder   // nil until the level first rises above Off
 	stopRetention func()
-	// swept is closed when the first retention sweep has finished.
-	swept <-chan struct{}
+	swept         <-chan struct{} // closed when the first sweep has finished
+	closed        bool
 }
 
-func (o *openedRecorder) Close() error {
-	o.stopRetention()
-	return o.Recorder.Close()
+// consent is the consent file as of this call. The bytes are read each time and
+// parsed only when they differ: a stat would miss a file made unreadable.
+func (l *liveRecorder) consent() Config {
+	b, err := os.ReadFile(ConfigPath(l.home))
+	if err != nil {
+		return DefaultConfig()
+	}
+	l.cmu.Lock()
+	defer l.cmu.Unlock()
+	if l.raw == nil || !bytes.Equal(b, l.raw) {
+		cfg, err := parseConfig(b)
+		if err != nil {
+			log.Printf("telemetry: capture off: parse %s: %v", ConfigPath(l.home), err)
+		}
+		l.raw, l.cfg = b, cfg
+	}
+	return l.cfg
 }
 
-// sweptSignal returns the channel that is closed when the first retention
-// sweep has finished.
-func (o *openedRecorder) sweptSignal() <-chan struct{} { return o.swept }
-
-// retentionOnly is the recorder for a ledger that exists while capture is
-// off. It records nothing and owns the retention sweeper: without it the
-// rows the ledger already holds are never reclaimed, because the window
-// only means something if something enforces it.
-type retentionOnly struct {
-	stop func()
-	// swept is closed when the first retention sweep has finished.
-	swept <-chan struct{}
+// granted is the level the consent file and the environment allow now.
+func (l *liveRecorder) granted() Level {
+	return EffectiveLevel(l.consent(), os.Getenv("LEANKG_TELEMETRY"))
 }
 
-func (r *retentionOnly) Level() Level { return Off }
+// Level reports the level the next call is recorded at.
+func (l *liveRecorder) Level() Level {
+	lvl := l.granted()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ceiling.Rank() < lvl.Rank() {
+		return l.ceiling
+	}
+	return lvl
+}
 
-// SetLevel refuses to raise the level: capture off means off. A consent
-// reload builds a recorder of its own (cmd/leankg's ReloadTelemetry), so
-// refusing here keeps "off means off" true for this recorder.
-func (r *retentionOnly) SetLevel(level Level) error {
-	if level == Off {
+// SetLevel lowers the level of this process. It never raises it above what the
+// consent file grants.
+func (l *liveRecorder) SetLevel(level Level) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return errors.New("telemetry: recorder is closed")
+	}
+	if validLevel(level) == "" {
+		level = Off
+	}
+	l.ceiling = level
+	return nil
+}
+
+func (l *liveRecorder) RecordCall(ev CallEvent) {
+	if rec := l.writer(); rec != nil {
+		rec.RecordCall(ev)
+	}
+}
+
+func (l *liveRecorder) RecordMemory(ev MemoryEvent) {
+	if rec := l.writer(); rec != nil {
+		rec.RecordMemory(ev)
+	}
+}
+
+// writer is the ledger writer, or nil when this call must not be recorded.
+func (l *liveRecorder) writer() Recorder {
+	if l.Level() == Off {
 		return nil
 	}
-	return errors.New("telemetry: capture is off; a consent reload builds a new recorder")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil
+	}
+	if l.rec == nil {
+		if err := l.build(); err != nil {
+			log.Printf("telemetry: capture disabled: %v", err)
+			return nil
+		}
+	}
+	return l.rec
 }
 
-func (r *retentionOnly) RecordCall(CallEvent)     {}
-func (r *retentionOnly) RecordMemory(MemoryEvent) {}
+// build opens the ledger and starts its writer and sweeper. l.mu is held, or l
+// is not shared yet.
+func (l *liveRecorder) build() error {
+	cfg := l.consent()
+	maxBody := cfg.MaxBodyBytes
+	if maxBody <= 0 {
+		maxBody = DefaultMaxBodyBytes
+	}
+	st, err := OpenSQLite(l.ctx, DBPath(l.home), false)
+	if err != nil {
+		return err
+	}
+	if l.stopRetention != nil {
+		l.stopRetention()
+	}
+	l.rec = newRecorder(l.ctx, st, Bodies, maxBody, l.Level)
+	h := startRetention(l.ctx, st, cfg.RetentionDays)
+	l.stopRetention, l.swept = h.stop, h.swept
+	return nil
+}
 
-// Close stops the retention sweeper.
-func (r *retentionOnly) Close() error {
-	r.stop()
+// Close stops the retention sweep, then flushes and closes the ledger.
+func (l *liveRecorder) Close() error {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return nil
+	}
+	l.closed = true
+	stop, rec := l.stopRetention, l.rec
+	l.mu.Unlock() // the flush asks Level, which takes mu
+	if stop != nil {
+		stop()
+	}
+	if rec != nil {
+		return rec.Close()
+	}
 	return nil
 }
 
 // sweptSignal returns the channel that is closed when the first retention
 // sweep has finished.
-func (r *retentionOnly) sweptSignal() <-chan struct{} { return r.swept }
-
-// Open returns the process Recorder for home: Nop (and no file) unless the
-// effective level is above Off. A ledger that opens is swept for expired
-// rows at once and then daily (DS-02).
-//
-// Capture off does not create a ledger, but a ledger that already exists
-// still gets its retention sweeper: the sweeper is what reclaims the rows
-// the window covers, and it must not depend on whether the server captures
-// anything today.
-func Open(ctx context.Context, home string) (Recorder, error) {
-	cfg, err := LoadConfig(home)
-	if err != nil {
-		return Nop{}, err
-	}
-	lvl := EffectiveLevel(cfg, os.Getenv("LEANKG_TELEMETRY"))
-	if lvl == Off {
-		return openRetentionOnly(ctx, home, cfg.RetentionDays)
-	}
-	maxBody := cfg.MaxBodyBytes
-	if maxBody <= 0 {
-		maxBody = DefaultMaxBodyBytes
-	}
-	st, err := OpenSQLite(ctx, DBPath(home), false)
-	if err != nil {
-		return Nop{}, err
-	}
-	rec := NewRecorder(ctx, st, lvl, maxBody)
-	h := startRetention(ctx, st, cfg.RetentionDays)
-	return &openedRecorder{Recorder: rec, stopRetention: h.stop, swept: h.swept}, nil
+func (l *liveRecorder) sweptSignal() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.swept
 }
 
-// openRetentionOnly returns the recorder for a home whose capture is off.
-// With no ledger on disk there is nothing to sweep and nothing to open, so
-// it is the plain Nop. With a ledger on disk the sweeper runs: it opens the
-// ledger itself, so nothing is written while capture is off.
-func openRetentionOnly(ctx context.Context, home string, days int) (Recorder, error) {
-	path := DBPath(home)
-	if _, err := os.Stat(path); err != nil {
-		return Nop{}, nil
+// Open returns the process Recorder for home. It records nothing, and creates
+// no file, until the consent file grants a level above Off; a ledger that
+// opens is swept for expired rows at once and then daily (DS-02). On an error
+// the recorder is still returned and still follows the consent file.
+func Open(ctx context.Context, home string) (Recorder, error) {
+	l := &liveRecorder{ctx: ctx, home: home, ceiling: Bodies}
+	cfg, err := LoadConfig(home)
+	if err != nil {
+		return l, err
 	}
-	h := startPathRetention(ctx, path, days)
-	return &retentionOnly{stop: h.stop, swept: h.swept}, nil
+	if EffectiveLevel(cfg, os.Getenv("LEANKG_TELEMETRY")) != Off {
+		return l, l.build()
+	}
+	if _, err := os.Stat(DBPath(home)); err == nil {
+		// The sweeper opens the ledger itself, so nothing is written here.
+		h := startPathRetention(ctx, DBPath(home), cfg.RetentionDays)
+		l.stopRetention, l.swept = h.stop, h.swept
+	}
+	return l, nil
 }
 
 // OpenStore opens DBPath(home). readOnly never creates the file and returns

@@ -15,6 +15,8 @@ Consent is stored in `$LEANKG_HOME/telemetry.yaml`, and `$LEANKG_HOME` defaults 
 
 The environment variable `LEANKG_TELEMETRY=off|metadata` can lower the level for one process. It can never raise the level above what you granted.
 
+Every process that records reads this file again on each call, so a change from the dashboard, the CLI or an editor applies to the next call, with no restart and no signal. A file that is missing, unreadable or damaged records nothing. A withdrawn transcript grant ends the reading of that client's transcripts at once.
+
 ## Levels
 
 | Level | What each call records |

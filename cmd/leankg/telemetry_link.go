@@ -37,8 +37,7 @@ func cmdTelemetryLink(ctx context.Context, args []string) error {
 		printJSON(sessionlink.LinkStats{})
 		return nil
 	}
-	cfg, err := telemetry.LoadConfig(home)
-	if err != nil {
+	if _, err := telemetry.LoadConfig(home); err != nil {
 		return fatalJSON(err)
 	}
 	st, err := telemetry.OpenStore(ctx, home, false)
@@ -47,7 +46,14 @@ func cmdTelemetryLink(ctx context.Context, args []string) error {
 	}
 	defer st.Close()
 	// The agent stores live under the real user home, never LEANKG_HOME.
-	stats, err := sessionlink.Link(ctx, st, cfg, userHome, all.Adapters(), time.Now(), olderThan)
+	current := func() telemetry.Config {
+		cfg, err := telemetry.LoadConfig(home)
+		if err != nil {
+			return telemetry.Config{Capture: telemetry.Off}
+		}
+		return cfg
+	}
+	stats, err := sessionlink.LinkLive(ctx, st, current, userHome, all.Adapters(), time.Now(), olderThan)
 	if err != nil {
 		return fatalJSON(err)
 	}
