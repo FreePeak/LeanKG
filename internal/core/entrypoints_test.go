@@ -533,3 +533,81 @@ int main(void) { return 0; }
 		t.Errorf("state %q", state)
 	}
 }
+
+// Listeners count on an object that a known library made, and on what its
+// connection hands over; the same calls on another object count for nothing.
+func TestEntryPointsListeners(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- mcp.ts --
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+function list() {}
+const server = new McpServer({ name: 'x' })
+server.setRequestHandler(ListToolsRequestSchema, list)
+server.registerTool('echo', {}, list)
+-- sock.ts --
+import { WebSocketServer } from 'ws'
+import { EventEmitter } from 'events'
+import type { Socket } from 'socket.io'
+const wss = new WebSocketServer({ port: 1 })
+wss.on('connection', (ws) => {
+  ws.on('message', () => {})
+})
+export function join(s: Socket) { s.on('join', () => {}) }
+export class Bus { private readonly events = new EventEmitter()
+  start() { this.events.on('saved', () => {}) } }
+const other = { on(n: string, f: any) {} }
+other.on('nothing', () => {})
+-- gate.ts --
+import { WebSocketGateway } from '@nestjs/websockets'
+@WebSocketGateway()
+export class Gate {
+  handleConnection() {}
+  handleDisconnect() {}
+}
+export class Plain { handleConnection() {} }
+-- timers.ts --
+import { Effect, Schedule } from 'effect'
+setInterval(() => {}, 1000)
+export function poll() { const t = setInterval(() => {}, 5) }
+export const loop = Effect.repeat(Effect.void, Schedule.spaced('1 minute'))
+export const again = Effect.retry(Effect.void, Schedule.spaced('1 minute'))
+-- cli/index.ts --
+import { Runtime } from './runtime'
+import { lazy } from './lazy'
+Runtime.handlers({}, {
+  up: () => import('./up'),
+  auth: { login: () => import('./login') },
+})
+lazy({ a: () => import('./up'), b: () => import('./login') })
+-- cli/runtime.ts --
+import { Command } from 'effect/cli'
+export * as Runtime from './runtime'
+export function handlers(a: any, b: any) {}
+-- cli/lazy.ts --
+export function lazy(a: any) {}
+-- cli/up.ts --
+export default function up() {}
+-- cli/login.ts --
+import { Runtime } from './runtime'
+export default Runtime.handlers({}, {})
+`).files)
+	rows, state := entryLines(t, e, "", nil)
+	wantRows(t, rows, []string{
+		"message ListToolsRequestSchema mcp.ts:5 list",
+		"message tool echo mcp.ts:6 list",
+		"websocket connection sock.ts:5 inline",
+		"websocket message sock.ts:6 inline",
+		"websocket join sock.ts:8 inline in join",
+		"event saved sock.ts:10 inline in Bus.start",
+		"websocket connection gate.ts:4 Gate.handleConnection",
+		"websocket disconnect gate.ts:5 Gate.handleDisconnect",
+		"schedule interval 1000ms timers.ts:2 inline",
+		"schedule repeat Schedule.spaced('1 minute') timers.ts:4 inline",
+		"command up cli/index.ts:4 cli/up.ts::up",
+		"command auth login cli/index.ts:5 cli/login.ts",
+	})
+	if !strings.Contains(state, "1 timer not proven to last as long as the process") {
+		t.Errorf("state %q", state)
+	}
+}

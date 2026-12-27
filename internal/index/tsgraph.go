@@ -59,7 +59,8 @@ func scriptFlags(lang string) (jsx, typed bool) { return lang != "ts", lang == "
 func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 	var unread []string
 	jsx, typed := scriptFlags(lang)
-	file := jsts.ParseSites(src, jsx, typed, entryWant(&unread))
+	var cli bool
+	file := jsts.ParseSites(src, jsx, typed, entryWant(&unread, src, &cli))
 	defs := make([]indexDef, len(file.Defs))
 	for i, d := range file.Defs {
 		defs[i] = indexDef{Kind: d.Kind, Name: d.Name, StartLine: d.Start, EndLine: d.End, Owner: d.Owner}
@@ -89,7 +90,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 			}
 		}
 	}
-	fe.script, fe.unread = file, unread
+	fe.script, fe.unread, fe.cli = file, unread, cli
 	if file.Incomplete {
 		fe.fallbackErr = errors.New("not parsed to its end, so no answer about a name in it is complete")
 	}
@@ -107,6 +108,7 @@ type tsModule struct {
 	members map[tsMember]int
 	named   map[string][]int
 	wraps   map[int]registrar // see wrappers
+	cli     bool              // imports a command line library
 }
 
 // A member is told apart by its owner's definition, at: two objects of one
@@ -189,7 +191,7 @@ func scriptFiles(dirCands map[string][]candidate) map[string]string {
 }
 
 func (p *tsProject) add(rel string, fe fileElements) *tsModule {
-	m := &tsModule{rel: rel, file: fe.script}
+	m := &tsModule{rel: rel, file: fe.script, cli: fe.cli}
 	for i := range fe.elements {
 		if fe.elements[i].etype == tsModuleKind {
 			m.top = fe.elements[i].qn

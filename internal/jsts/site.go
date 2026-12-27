@@ -67,6 +67,7 @@ type Arg struct {
 	Module bool    // ArgName: the first name is declared at module level
 	Scope  int     // ArgName: as Chain.Scope
 	First  string  // ArgFunc: the name of the first parameter of the function
+	Lazy   string  // ArgFunc: the module that "() => import(…)" imports
 	Ref    int     // ArgName: the use of its last name in File.Refs, -1
 	Param  int     // ArgName: its place, from 1, among the parameters of the definition around
 	Fields []Prop  // ArgObject
@@ -76,6 +77,7 @@ type Arg struct {
 // Prop is one property of an object argument.
 type Prop struct {
 	Name  string
+	Line  int
 	Value Arg
 }
 
@@ -135,6 +137,34 @@ func (p *parser) siteAt(i int) {
 	case str && strings.HasPrefix(first, "/") && slices.Contains(p.sites.anywhere, name):
 		p.sites.calls = append(p.sites.calls, i)
 	}
+}
+
+// LazyImports, asked for every file, records each call that takes an object
+// with a lazy import in it.
+const LazyImports = "=> import"
+
+// lazyCalls are the callees of such calls, found in one walk.
+func (p *parser) lazyCalls() (out []int) {
+	var open []int
+	last := -1
+	for i, t := range p.t {
+		switch {
+		case t.kind == tPunct && (t.text == "(" || t.text == "[" || t.text == "{"):
+			open = append(open, i)
+		case t.kind == tPunct && (t.text == ")" || t.text == "]" || t.text == "}"):
+			open = open[:max(len(open)-1, 0)]
+		case t.text == "import" && p.is(i-1, "=>"):
+			k := len(open) - 1
+			for k >= 0 && p.is(open[k], "{") {
+				k--
+			}
+			if k >= 0 && k < len(open)-1 && p.is(open[k], "(") && p.ident(open[k]-1) && open[k] != last {
+				last = open[k]
+				out = append(out, last-1)
+			}
+		}
+	}
+	return out
 }
 
 // allCalls is what ParseSites asks a Want for in every file: nothing from one
@@ -422,6 +452,9 @@ func (p *parser) arg(from, to, depth int) Arg {
 	}
 	if p.fnValue(from, to) || p.is(from, "function") || p.is(from, "async") {
 		a.Kind, a.First = ArgFunc, p.firstParam(from, to)
+		if to == from+6 && p.is(from, "(") && p.is(from+2, "=>") && p.is(from+3, "import") {
+			a.Lazy, _ = p.str(from + 5)
+		}
 		return a
 	}
 	end := to // "x.bind(this)" is x
@@ -550,7 +583,7 @@ func (p *parser) property(from, to, depth int) Prop {
 	if k > to {
 		return f
 	}
-	f.Name = p.t[k].text
+	f.Name, f.Line = p.t[k].text, p.line(k)
 	switch {
 	case p.is(k+1, ":"):
 		if k+2 <= to {
@@ -608,6 +641,13 @@ func (p *parser) collect() {
 			p.f.Sites = append(p.f.Sites, Site{Def: d.def, Decorator: true, Chain: c, Seg: slices.IndexFunc(c.Segs, func(g Seg) bool { return g.Call })})
 		}
 	}
+	if s.wanted[LazyImports] {
+		for _, i := range p.lazyCalls() {
+			if !slices.Contains(s.calls, i) {
+				s.calls = append(s.calls, i)
+			}
+		}
+	}
 	for _, i := range s.calls {
 		start := p.root(i)
 		if start < 0 {
@@ -663,7 +703,7 @@ func (c *Chain) own() {
 }
 
 func (a *Arg) own() {
-	a.Text, a.First = strings.Clone(a.Text), strings.Clone(a.First)
+	a.Text, a.First, a.Lazy = strings.Clone(a.Text), strings.Clone(a.First), strings.Clone(a.Lazy)
 	ownBinding(&a.Bind)
 	for i := range a.Fields {
 		a.Fields[i].Name = strings.Clone(a.Fields[i].Name)

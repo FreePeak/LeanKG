@@ -8,6 +8,7 @@ package index
 // of a file changes only when the file or an export that it imports does.
 
 import (
+	"bytes"
 	"encoding/json"
 	"log"
 	"slices"
@@ -50,6 +51,8 @@ var (
 	lifecycleHooks = map[string]bool{"onModuleInit": true, "onModuleDestroy": true, "onApplicationBootstrap": true, "onApplicationShutdown": true, "beforeApplicationShutdown": true, "afterInit": true, "handleConnection": true, "handleDisconnect": true}
 )
 
+var gatewayHooks = map[string]string{"handleConnection": "connection", "handleDisconnect": "disconnect", "afterInit": "init"}
+
 // nestPackages hold the decorators that register; the ones that only describe,
 // such as @nestjs/swagger, are not read.
 var nestPackages = []string{"@nestjs/common", "@nestjs/core", "@nestjs/schedule", "@nestjs/microservices", "@nestjs/event-emitter", "@nestjs/websockets", "@nestjs/bull", "@nestjs/bullmq"}
@@ -69,6 +72,16 @@ const (
 	objGroup    = "group"
 	objBuilder  = "builder"
 	objCLI      = "cli"
+	objMCP      = "mcp"
+	objSocket   = "socket"
+	objEmitter  = "emitter"
+	objEffect   = "effect"
+)
+
+// What the file text decides to record, besides its imports.
+const (
+	timerCall = "setInterval"
+	clearCall = "clearInterval"
 )
 
 // moduleObject is the framework that the import spec belongs to, "" for none.
@@ -92,6 +105,17 @@ func moduleObject(spec string) string {
 		return objEndpoint
 	case "effect/cli", "effect/unstable/cli", "@effect/cli":
 		return objCLI
+	case "@modelcontextprotocol/server":
+		return objMCP
+	case "ws", "socket.io":
+		return objSocket
+	case "events", "node:events", "eventemitter3", "eventemitter2", "@nestjs/event-emitter", "mitt":
+		return objEmitter
+	case "effect":
+		return objEffect
+	}
+	if strings.HasPrefix(spec, "@modelcontextprotocol/sdk/server") {
+		return objMCP
 	}
 	return ""
 }
@@ -106,11 +130,22 @@ var moduleMembers = map[string][]string{
 	objBullMQ:   {"new"},
 	objEndpoint: append([]string{"make", "group", "handle", "handleRaw"}, routeVerbs...),
 	objCLI:      {"make"},
+	objMCP:      {"new", "setRequestHandler", "setNotificationHandler", "tool", "registerTool", "prompt", "registerPrompt", "resource", "registerResource"},
+	objSocket:   {"on", "once"},
+	objEmitter:  {"on", "once", "addListener", "subscribe", "listen"},
+	objEffect:   {"repeat", "schedule"},
+}
+
+// listenerClasses are the classes of a library whose objects take listeners.
+var listenerClasses = map[string][]string{
+	objMCP:     {"Server", "McpServer"},
+	objSocket:  {"Server", "Socket", "WebSocket", "WebSocketServer"},
+	objEmitter: {"EventEmitter", "EventEmitter2", "Emitter"},
 }
 
 // notRead is the frameworks that register handlers and are not read.
 func notRead(spec string) string {
-	for _, p := range []string{"koa", "@koa/router", "next/server", "@nestjs/graphql", "@trpc/server", "vscode-languageserver", "@modelcontextprotocol/sdk/server", "@modelcontextprotocol/server", "node-cron", "cron", "agenda", "bull", "kafkajs", "amqplib", "sqs-consumer", "socket.io", "effect/rpc", "@effect/rpc"} {
+	for _, p := range []string{"koa", "@koa/router", "next/server", "@nestjs/graphql", "@trpc/server", "vscode-languageserver", "node-cron", "cron", "agenda", "bull", "kafkajs", "amqplib", "sqs-consumer", "effect/rpc", "@effect/rpc"} {
 		if spec == p || strings.HasPrefix(spec, p+"/") {
 			return p
 		}
@@ -120,8 +155,22 @@ func notRead(spec string) string {
 
 // entryWant tells the parser what to record, and notes in unread the
 // frameworks of the file that are not read.
-func entryWant(unread *[]string) jsts.Want {
+func entryWant(unread *[]string, src []byte, cli *bool) jsts.Want {
 	return func(spec string) []string {
+		if spec == "*" {
+			var names []string
+			if bytes.Contains(src, []byte(timerCall)) {
+				names = append(names, timerCall, clearCall)
+			}
+			if bytes.Contains(src, []byte("=> import(")) {
+				names = append(names, jsts.LazyImports)
+			}
+			return names
+		}
+		switch moduleObject(spec) {
+		case objCLI, objCommand, objYargs:
+			*cli = true
+		}
 		if spec == "" {
 			return routeVerbs
 		}
@@ -181,10 +230,14 @@ type entryRecord struct {
 	Mounted  bool `json:"m,omitempty"`
 	// Failed: the registrations of the file were not read to their end.
 	Failed bool `json:"x,omitempty"`
+	// Timers counts intervals not proven to last as long as the process,
+	// Unheard listeners on objects that no import proves.
+	Timers  int `json:"t,omitempty"`
+	Unheard int `json:"l,omitempty"`
 }
 
 func (r entryRecord) encode() string {
-	if len(r.Entries)+len(r.Handles)+len(r.Unread)+r.Unproven == 0 && !r.Mounted && !r.Failed {
+	if len(r.Entries)+len(r.Handles)+len(r.Unread)+r.Unproven+r.Timers+r.Unheard == 0 && !r.Mounted && !r.Failed {
 		return ""
 	}
 	b, err := json.Marshal(r)
@@ -227,7 +280,8 @@ func (e *entryReader) origin(m *tsModule, c *jsts.Chain, upto, depth int) proven
 		case obj == objExpress && (name == "Express" || name == "Application" || name == "Router" || name == "IRouter"),
 			obj == objHono && (name == "Hono" || name == "OpenAPIHono"),
 			obj == objFastify && name == "FastifyInstance",
-			obj == objCommand && name == "Command":
+			obj == objCommand && name == "Command",
+			slices.Contains(listenerClasses[obj], name):
 			return obj
 		}
 		return ""
@@ -294,6 +348,17 @@ func (e *entryReader) origin(m *tsModule, c *jsts.Chain, upto, depth int) proven
 		case objCLI:
 			if name == "Command" {
 				out.obj = objCLI
+			}
+		case objMCP, objSocket, objEmitter:
+			switch {
+			case c.New && (slices.Contains(listenerClasses[obj], name) || module):
+				out.obj, out.rest = obj, out.rest+1
+			case called && c.Root.Spec == "mitt":
+				out.obj, out.rest = obj, 1
+			}
+		case objEffect:
+			if name == "Effect" {
+				out.obj = obj
 			}
 		}
 	} else if c.Made != nil {
@@ -544,6 +609,14 @@ func (e *entryReader) nest(sites []jsts.Site) {
 		}
 		e.add(f)
 	}
+	// A gateway is told of its clients by the names of its methods.
+	for i, d := range defs {
+		if event, ok := gatewayHooks[d.Name]; ok && d.Kind == "method" {
+			if _, gateway := class(d)["WebSocketGateway"]; gateway {
+				e.add(entryFact{Kind: EntryWebsocket, Line: d.Start, Handler: e.m.definition(i), Parts: []entryPart{text(event)}})
+			}
+		}
+	}
 	// A BullMQ processor class is called at its method "process".
 	for i, d := range defs {
 		if d.Kind != "method" || d.Name != "process" {
@@ -632,6 +705,8 @@ func around(spans []groupSpan, line int) (groupSpan, bool) {
 // calls reads the registrations made by a call.
 func (e *entryReader) calls(sites []jsts.Site) {
 	var groups, builders []groupSpan
+	var clients []groupSpan // callbacks of "connection": their first parameter
+	cleared := slices.ContainsFunc(sites, func(s jsts.Site) bool { return !s.Decorator && s.Chain.Name == clearCall })
 	type routed struct {
 		at       int
 		receiver declared
@@ -655,6 +730,8 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			return jsts.Arg{}
 		}
 		switch {
+		case o.obj == objSocket && seg.Name == "on" && len(seg.Args) > 1 && seg.Args[0].Text == "connection":
+			clients = append(clients, groupSpan{from: seg.Line, to: seg.End, receiver: seg.Args[1].First})
 		case o.obj == objGroup && seg.Name == "make":
 			g := groupSpan{from: seg.Line, to: c.Segs[len(c.Segs)-1].End, name: name().Text}
 			for _, x := range c.Segs[s.Seg+1:] {
@@ -671,6 +748,13 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			builders = append(builders, g)
 		}
 	}
+	heard := slices.ContainsFunc(sites, func(s jsts.Site) bool {
+		switch e.origin(e.m, s.Chain, s.Seg, 0).obj {
+		case objSocket, objEmitter:
+			return true
+		}
+		return false
+	})
 	for _, s := range sites {
 		if s.Decorator {
 			continue
@@ -698,7 +782,52 @@ func (e *entryReader) calls(sites []jsts.Site) {
 				e.add(e.handled(f, handler, s.Def))
 			}
 		}
+		if client, ok := around(clients, seg.Line); ok && o.obj == "" && receives(c, client.receiver) {
+			o.obj = objSocket
+		}
 		switch {
+		case c.Name == timerCall && seg.Name == "" && c.Root.Kind == jsts.Unbound && len(args) > 0:
+			if s.Def >= 0 || cleared {
+				e.rec.Timers++
+				continue
+			}
+			ms := e.part(e.m, at(1))
+			ms.Suf = "ms"
+			f.Kind, f.Parts = EntrySchedule, []entryPart{text("interval"), ms}
+			e.add(e.handled(f, at(0), s.Def))
+		case o.obj == objEffect && (seg.Name == "repeat" || seg.Name == "schedule"):
+			// Only what is made by Schedule of the same library is a schedule.
+			every := last
+			if v, ok := property(every, "schedule"); ok {
+				every = v
+			}
+			if every.Kind == jsts.ArgCall && every.Bind.Kind == jsts.Imported && every.Bind.Name == "Schedule" {
+				f.Kind, f.Parts, f.Handler, f.Inline = EntrySchedule, []entryPart{text(seg.Name), text(every.Text)}, e.m.definition(s.Def), true
+				e.add(f)
+			}
+		case (o.obj == objSocket && (seg.Name == "on" || seg.Name == "once") || o.obj == objEmitter && slices.Contains(moduleMembers[objEmitter], seg.Name)) && len(args) > 1:
+			if at(0).Kind != jsts.ArgString && at(0).Kind != jsts.ArgName {
+				continue
+			}
+			f.Kind = EntryEvent
+			if o.obj == objSocket {
+				f.Kind = EntryWebsocket
+			}
+			f.Parts = []entryPart{e.part(e.m, at(0))}
+			e.add(e.handled(f, at(1), s.Def))
+		case o.obj == objMCP && len(args) > 1:
+			f.Kind = EntryMessage
+			switch seg.Name {
+			case "setRequestHandler", "setNotificationHandler":
+				f.Parts = []entryPart{text(at(0).Text)}
+			default:
+				kind := strings.ToLower(strings.TrimPrefix(seg.Name, "register"))
+				f.Parts = []entryPart{text(kind), e.part(e.m, at(0))}
+			}
+			e.add(e.handled(f, last, s.Def))
+		case o.obj == "" && heard && (seg.Name == "on" || seg.Name == "once") && len(args) > 1 && at(0).Kind == jsts.ArgString && (last.Kind == jsts.ArgFunc || last.Kind == jsts.ArgName):
+			e.rec.Unheard++
+		case e.lazy(s, args):
 		case web && slices.Contains(routeVerbs, seg.Name):
 			chained := o.obj == objExpress && slices.ContainsFunc(c.Segs[o.rest:s.Seg], func(x jsts.Seg) bool { return x.Name == "route" })
 			if chained && len(args) > 0 {
@@ -847,6 +976,58 @@ func (e *entryReader) dropGroups() {
 			return o.Kind == EntryCommand && len(o.Parts) > len(g.Parts) && slices.EqualFunc(o.Parts[:len(g.Parts)], g.Parts, same)
 		})
 	})
+}
+
+// lazy reads commands written as an object of lazy imports, passed to a
+// function of a module that uses a command line library: the keys are the words
+// of the command, the default export of the imported module handles it.
+func (e *entryReader) lazy(s jsts.Site, args []jsts.Arg) bool {
+	i := slices.IndexFunc(args, func(a jsts.Arg) bool { return a.Kind == jsts.ArgObject && len(a.Fields) > 0 })
+	if i < 0 {
+		return false
+	}
+	var found []entryFact
+	var walk func(a jsts.Arg, words []entryPart) bool
+	walk = func(a jsts.Arg, words []entryPart) bool {
+		for _, f := range a.Fields {
+			at := append(slices.Clip(words), text(f.Name))
+			switch {
+			case f.Value.Kind == jsts.ArgObject:
+				if !walk(f.Value, at) {
+					return false
+				}
+			case f.Value.Lazy != "":
+				target, _ := e.p.resolve(e.m.rel, f.Value.Lazy)
+				if target == nil {
+					return false
+				}
+				out, ok := target.file.Exports["default"]
+				if !ok {
+					return false
+				}
+				fact := entryFact{Kind: EntryCommand, Line: f.Line, Parts: at, Handler: target.rel}
+				if v := e.p.value(target, out, 0); v.isDef() {
+					fact.Handler = v.qn()
+				}
+				found = append(found, fact)
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if !walk(args[i], nil) || len(found) < 2 {
+		return false
+	}
+	owner := e.m
+	if root := s.Chain.Root; root.Kind == jsts.Imported {
+		owner, _ = e.declaring(e.m, root, s.Chain.Name)
+	}
+	if owner == nil || !owner.cli {
+		return false
+	}
+	e.rec.Entries = append(e.rec.Entries, found...)
+	return true
 }
 
 // declared is one declaration of a name: the name and the scope that has it.
