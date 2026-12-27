@@ -754,15 +754,28 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		b.line("-- %s of %s: %s", verb, symbol, state(append(words, stateUnverified), "", res.indexState(), style))
 		return b.String()
 	}
+	// An impact row is short: it leaves out the path of the row before it (a row
+	// with no line writes its own), the relation calls and depth 1. A cut drops
+	// rows from the end, so a short row keeps the row that names its path.
+	short, path := verb == "impact", ""
 	for _, r := range res.Rows {
 		var row strings.Builder
-		row.WriteString(r.File)
+		if !short || r.File != path || len(r.Lines) == 0 {
+			row.WriteString(r.File)
+		}
+		path = r.File
 		sep := ":"
 		for _, line := range r.Lines {
 			row.WriteString(sep + strconv.Itoa(line))
 			sep = ","
 		}
-		fmt.Fprintf(&row, " %s %s d%d", strings.TrimPrefix(r.Symbol, r.File+"::"), r.Rel, r.Depth)
+		row.WriteString(" " + strings.TrimPrefix(r.Symbol, r.File+"::"))
+		if !short || r.Rel != "calls" {
+			row.WriteString(" " + r.Rel)
+		}
+		if !short || r.Depth != 1 {
+			row.WriteString(" d" + strconv.Itoa(r.Depth))
+		}
 		if r.Doubt != "" {
 			row.WriteString(" ?" + r.Doubt)
 		}

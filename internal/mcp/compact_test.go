@@ -77,7 +77,7 @@ func TestQueryAnswersCompactByDefault(t *testing.T) {
 		{map[string]any{"query": "Engine.IndexDir", "action": "callers"},
 			[]string{"b/b.go:6 useEngine calls d1 | e.IndexDir()\n", "-- callers of a/a.go::Engine.IndexDir: 1, complete; index fresh\n"}},
 		{map[string]any{"query": "b.useEngine", "action": "callees"}, []string{"a/a.go:6 Engine.IndexDir calls d1\n"}},
-		{map[string]any{"query": "Engine.IndexDir", "action": "impact"}, []string{"b/b.go:5 useEngine calls d1\n"}},
+		{map[string]any{"query": "Engine.IndexDir", "action": "impact"}, []string{"b/b.go:5 useEngine\n"}},
 		{map[string]any{"query": "Engine.IndexDir", "action": "context"},
 			[]string{"a/a.go:6 a/a.go::Engine.IndexDir method", "<- calls: b/b.go::useEngine\n"}},
 	} {

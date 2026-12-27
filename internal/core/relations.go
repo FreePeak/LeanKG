@@ -348,11 +348,14 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	} else if _, ok := slices.BinarySearch(changed, fileOfQN(out.Seed)); !ok && file == "" {
 		changed = nil
 	}
+	// Implementers lead a callers list. Impact rows of one file stay together,
+	// as a row leaves out the path of the row before it.
+	after := func(r Relation) bool { return verb != "impact" && r.Rel != relImplements }
 	slices.SortFunc(rows, func(a, b Relation) int {
 		return cmp.Or(
 			boolCompare(isTestPath(a.File), isTestPath(b.File)),
 			cmp.Compare(a.Depth, b.Depth),
-			boolCompare(a.Rel != relImplements, b.Rel != relImplements),
+			boolCompare(after(a), after(b)),
 			cmp.Compare(a.File, b.File),
 			slices.Compare(a.Lines, b.Lines),
 			cmp.Compare(a.Symbol, b.Symbol),

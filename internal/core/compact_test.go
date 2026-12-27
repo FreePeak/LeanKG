@@ -30,3 +30,18 @@ func TestRenderRelationsOfAFrameworkMethod(t *testing.T) {
 		t.Errorf("rendered %q", out)
 	}
 }
+
+// A row with no line writes its path, so that it cannot read as a short row.
+func TestRenderImpactRows(t *testing.T) {
+	res := Relations{Seed: "s", Total: 5, Rows: []Relation{
+		{File: "a/a.go", Lines: []int{3}, Symbol: "a/a.go::one", Rel: "calls", Depth: 1},
+		{File: "a/a.go", Lines: []int{9}, Symbol: "a/a.go::two", Rel: "references", Depth: 1},
+		{File: "a/a.go", Symbol: "a/a.go::unplaced", Rel: "calls", Depth: 1},
+		{File: "a/a.go", Lines: []int{12}, Symbol: "a/a.go::far", Rel: "calls", Depth: 2},
+		{File: "b/b.go", Lines: []int{4}, Symbol: "b/b.go::x", Rel: "calls", Depth: 2, Doubt: "name"},
+	}}
+	want := "a/a.go:3 one\n:9 two references\na/a.go unplaced\n:12 far d2\nb/b.go:4 x d2 ?name\n"
+	if out := renderRelations("impact", "s", CompactStyle{}, res); !strings.HasPrefix(out, want) {
+		t.Errorf("rendered:\n%s", out)
+	}
+}

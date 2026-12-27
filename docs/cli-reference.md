@@ -40,6 +40,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - `--depth N` (up to 5): transitive callers, level `dN`. `impact` is transitive
   (default 2) and also takes a file. `--scope prod` leaves tests out.
 - `path A --to B` follows calls from A to B and says if only B reaches A.
+- `impact` rows are short: a row that starts with `:12` is in the file of the
+  row before it, no relation means `calls` and no `dN` means depth 1.
+  `internal/x/a.go:12 Engine.run` then `:40 Engine.stop references d2`. Search,
+  callers and callees rows are whole.
 - `?iface`, `?name`: the call may reach something else. `implements` rows are
   implementers (by method name); `calls-impl` calls one directly.
 - State line: `complete` (nothing cut, no open use), `cut ...`, `possible=N`
