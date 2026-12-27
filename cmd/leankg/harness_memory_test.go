@@ -93,3 +93,37 @@ func TestHarnessBanksSurviveMemoryMaintenanceAndWrites(t *testing.T) {
 		}
 	}
 }
+
+// The user keeps one deny-list, under the central memory root. LEANKG_HOME moves
+// the harness banks but not that list, so they are still masked by it.
+func TestHarnessSyncMasksWithTheCentralDenyListUnderLeanKGHome(t *testing.T) {
+	home, project := harnessVerbEnv(t)
+	moved := t.TempDir()
+	t.Setenv("LEANKG_HOME", moved)
+	central := filepath.Join(home, ".leankg", "memory")
+	if err := os.MkdirAll(central, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(central, "scrub.txt"), []byte("zzdeniedword\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "CLAUDE.md"), []byte("the zzdeniedword note\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runHarness(t, "sync"); code != 0 {
+		t.Fatalf("sync: %s", out)
+	}
+	banks := harnessBanks(t, filepath.Join(moved, "memory"))
+	if len(banks) == 0 {
+		t.Fatal("harness sync wrote no bank under LEANKG_HOME")
+	}
+	for path, body := range banks {
+		if strings.Contains(body, "zzdeniedword") {
+			t.Errorf("%s holds a denied word", path)
+		}
+	}
+	code, out := runHarness(t, "search", "note")
+	if code != 0 || !strings.Contains(out, "CLAUDE") || strings.Contains(out, "zzdeniedword") {
+		t.Errorf("search: exit %d: %s", code, out)
+	}
+}

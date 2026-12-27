@@ -89,10 +89,12 @@ and Antigravity
 
 - Rows are stored in the reserved banks `cci-h-global-<0-f>` (user level) and
   `cci-h-p-<hash>` (one per checkout) under the memory root: `~/.leankg/memory`,
-  or `$LEANKG_HOME/memory` when that is set. No bank verb can address a reserved
+  or `$LEANKG_HOME/memory` when that is set (agent memory stays under
+  `~/.leankg/memory`, so the two then live in separate trees). No bank verb can address a reserved
   bank, and `memory sync`, `migrate`, `restore` and `agent_recall` ignore them.
 - A project's rows are visible only from that project.
-- Text is masked with the same rules and `scrub.txt` as agent memory.
+- Text is masked with the same rules and `scrub.txt` as agent memory:
+  `~/.leankg/memory/scrub.txt`, also when `LEANKG_HOME` is set.
 - The memory exclude list applies: an excluded project is not indexed and its
   rows are deleted. A user-level link into an excluded or an isolated project is
   left out.

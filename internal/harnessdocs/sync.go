@@ -131,7 +131,9 @@ func Sync(ctx context.Context, opts SyncOptions) (SyncResult, error) {
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	if err := ccmemory.InstallDenyList(root); err != nil {
+	// The deny-list and the exclude registry are the central ones, wherever
+	// LEANKG_HOME puts the harness banks.
+	if err := ccmemory.InstallDenyList(memory.GlobalRoot(opts.Home)); err != nil {
 		return res, err
 	}
 	x, err := ccmemory.LoadExclusions(memory.GlobalRoot(opts.Home))

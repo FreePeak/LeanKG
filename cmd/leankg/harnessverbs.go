@@ -137,7 +137,7 @@ func harnessRead(ctx context.Context, verb string, args []string, search bool) e
 		return verbFatal(err)
 	}
 	// The deny-list masks what was stored before a pattern was added, as recall does.
-	if err := ccmemory.InstallDenyList(harnessdocs.Root(req.Home)); err != nil {
+	if err := ccmemory.InstallDenyList(memory.GlobalRoot(req.Home)); err != nil {
 		fmt.Fprintf(os.Stderr, "deny-list not loaded, reading without it: %v\n", err)
 	}
 	mem, err := harnessdocs.Open(ctx, req.Home)
