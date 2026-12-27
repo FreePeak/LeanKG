@@ -38,12 +38,21 @@ type parser struct {
 	loaded map[int]*Binding
 	// under holds, by the token of a use, the property name it is stored under.
 	under map[int]string
+	// passed holds, by the token of a name, where its value is handed to.
+	passed map[int]handed
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	budget
 }
 
 type field struct{ class, name, typ string }
+
+// handed is where a value goes: an argument of the call whose callee is at into,
+// or the attribute prop of the element named there. into -1: a returned array.
+type handed struct {
+	into int
+	prop string
+}
 
 // handedOver marks a pending name that is given to a call whose result is exported.
 const handedOver = -2
@@ -68,7 +77,7 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 			f.Incomplete = true
 		}
 	}()
-	toks, lost := lex(string(src), jsx)
+	toks, attrs, lost := lex(string(src), jsx)
 	n := len(toks)
 	p := &parser{t: toks, typed: typed, f: empty(), budget: budget{baseSteps + parseStepsPerWord*n}}
 	p.f.Incomplete = lost
@@ -76,10 +85,18 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 	p.brackets()
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
+	p.passed = map[int]handed{}
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
 	p.defs = nest(p.spans, n)
+	for _, a := range attrs {
+		from := a.group + 1
+		if a.name == "..." {
+			from++
+		}
+		p.hand(from, p.end(a.group)-1, handed{a.tag, a.name})
+	}
 	for i := 0; i < n; i++ {
 		p.use(i)
 	}
@@ -437,7 +454,13 @@ func (p *parser) declare(i int) {
 			return
 		}
 		p.variables(i)
+	case "exports":
+		p.commonJS(i, i)
 	case "interface", "enum", "namespace", "module":
+		if t.text == "module" && p.is(i+1, ".") && p.is(i+2, "exports") {
+			p.commonJS(i, i+2)
+			return
+		}
 		// The name is on the keyword's line: "return namespace" ends there.
 		if p.ident(i+1) && (!p.t[i+1].nl || t.text == "interface" || t.text == "enum") {
 			p.typeBody(i)
@@ -475,6 +498,46 @@ func (p *parser) declare(i int) {
 				b = *from
 			}
 			p.add(p.body(i, i+2), t.text, b)
+		}
+	}
+}
+
+// commonJS defines the functions that "exports.x = …" and "module.exports = …",
+// starting at i with "exports" at token at, declare.
+func (p *parser) commonJS(i, at int) {
+	define := func(name, as string, from, value, end int) {
+		if p.fnValue(value, end) {
+			p.f.Exports[as] = Binding{Kind: Defined, Def: p.define("function", name, "", from, end)}
+		}
+	}
+	switch {
+	case p.is(at+1, ".") && p.ident(at+2) && p.is(at+3, "="):
+		define(p.t[at+2].text, p.t[at+2].text, i, at+4, p.exprEnd(at+4))
+	case at == i || !p.is(at+1, "="): // "exports = …" exports nothing
+	case p.is(at+2, "{"):
+		p.properties(at+2, func(from, name, after, end int) {
+			switch {
+			case !p.ident(name):
+			case p.is(after, "("):
+				p.f.Exports[p.t[name].text] = Binding{Kind: Defined, Def: p.define("function", p.t[name].text, "", from, end)}
+			case p.is(after, ":"):
+				define(p.t[name].text, p.t[name].text, from, after+1, end)
+			}
+		})
+	default:
+		// A named function expression is what "require" returns.
+		v := at + 2
+		for p.is(v, "async") {
+			v++
+		}
+		n := v + 1
+		if p.is(n, "*") {
+			n++
+		}
+		if p.is(v, "function") && p.ident(n) {
+			end := p.exprEnd(at + 2)
+			d := p.define("function", p.t[n].text, "", i, end)
+			p.add(p.module(), p.t[n].text, Binding{Kind: Defined, Def: d})
 		}
 	}
 }
@@ -1055,6 +1118,10 @@ func (p *parser) alias(i, end int) (*Binding, int) {
 	if p.is(i, "React") && p.is(i+1, ".") {
 		i += 2
 	}
+	// "Object.assign(Root, parts)" is Root.
+	if p.is(i, "Object") && p.is(i+1, ".") && p.is(i+2, "assign") && p.is(i+3, "(") && p.ident(i+4) && p.is(i+5, ",") {
+		return &Binding{Kind: Unbound, Name: p.t[i+4].text}, i + 4
+	}
 	// Effect.fn takes a name or a schema first, not the function it returns.
 	if p.ident(i) && wrappers[p.t[i].text] && !strings.HasPrefix(p.t[i].text, "fn") &&
 		p.is(i+1, "(") && p.ident(i+2) && (p.is(i+3, ")") || p.is(i+3, ",")) {
@@ -1329,6 +1396,9 @@ func (p *parser) exportDecl(i int) {
 
 // exportValue records "export default X" and "module.exports = X".
 func (p *parser) exportValue(k int, as string) {
+	if p.f.Exports[as].Kind == Defined {
+		return // commonJS defined it
+	}
 	for p.is(k, "async") || p.is(k, "abstract") {
 		k++
 	}
@@ -1439,6 +1509,10 @@ func (p *parser) ref(r Ref, at int, recvName string) {
 	r.Def = p.enclosing(at)
 	if name, ok := p.under[at]; ok {
 		p.f.Stored = append(p.f.Stored, Stored{Name: name, Ref: len(p.f.Refs)})
+	}
+	if h, ok := p.passed[at]; ok && !r.Call {
+		// Into is the callee's token until every use is read.
+		p.f.Handed = append(p.f.Handed, Handed{Ref: len(p.f.Refs), Into: h.into, Prop: h.prop})
 	}
 	p.pend = append(p.pend, pending{at: at, ref: len(p.f.Refs), name: r.Name, recvName: recvName})
 	p.f.Refs = append(p.f.Refs, r)
@@ -1556,6 +1630,15 @@ func (p *parser) use(i int) {
 		p.exportValue(i+4, p.t[i+2].text)
 		return
 	}
+	// "require('./job')()" calls what the module exports.
+	if t.text == "require" && p.is(i+1, "(") && i+2 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ")") && p.is(i+4, "(") {
+		b := Binding{Kind: Imported, Spec: p.t[i+2].text, Name: "*"}
+		p.f.Refs = append(p.f.Refs, Ref{Line: t.line, Def: p.enclosing(i), Name: t.text, Call: true, Bind: b})
+		return
+	}
+	if t.text == "return" && p.is(i+1, "[") {
+		p.list(i+1, handed{into: -1})
+	}
 	// A label is on the line of its "break" or "continue".
 	if reserved[t.text] || !t.nl && (p.is(i-1, "break") || p.is(i-1, "continue")) {
 		return
@@ -1567,6 +1650,52 @@ func (p *parser) use(i int) {
 		return
 	}
 	p.ref(Ref{Line: t.line, Name: t.text, Call: call}, i, "")
+	p.arguments(i, call)
+}
+
+// hand records that the value from i to end goes to h, when it is a name, a
+// member chain or one bound with "bind".
+func (p *parser) hand(i, end int, h handed) {
+	if p.is(end, ")") && end < len(p.t) && p.match[end] >= 2 && p.is(p.match[end]-1, "bind") && p.is(p.match[end]-2, ".") {
+		end = p.match[end] - 3
+	}
+	for k := i; p.ident(k) && k <= end; k += 2 {
+		if k == end {
+			p.passed[end] = h
+		} else if !p.is(k+1, ".") {
+			return
+		}
+	}
+}
+
+// list hands each element of the brackets at open to h.
+func (p *parser) list(open int, h handed) {
+	from, last := open+1, p.end(open)
+	for k := from; k <= last; k++ {
+		switch {
+		case k == last || p.is(k, ","):
+			p.hand(from, k-1, h)
+			from = k + 1
+		case p.is(k, "(") || p.is(k, "[") || p.is(k, "{"):
+			k = p.end(k)
+		}
+	}
+}
+
+// arguments hands the arguments of the call of the name at i to it.
+func (p *parser) arguments(i int, call bool) {
+	j := i + 1
+	if p.is(j, "?.") {
+		j++
+	}
+	if p.is(j, "<") {
+		if c := p.typeArgs(j); c >= 0 {
+			j = c + 1
+		}
+	}
+	if call && p.is(j, "(") && !p.t[i].tag {
+		p.list(j, handed{into: i})
+	}
 }
 
 func (p *parser) member(i int) {
@@ -1600,6 +1729,11 @@ func (p *parser) member(i int) {
 		}
 	}
 	p.ref(r, i, recv)
+	p.arguments(i, r.Call)
+	// Fastify: "app.decorate('name', fn)" is read back as "app.name".
+	if strings.HasPrefix(t.text, "decorate") && p.is(i+1, "(") && i+3 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ",") {
+		p.store(i+4, p.exprEnd(i+4), p.t[i+2].text)
+	}
 	if r.Write { // "Card.Header = CardHeader"
 		p.store(i+2, p.exprEnd(i+2), t.text)
 	}
@@ -1679,4 +1813,32 @@ func (p *parser) bind() {
 			p.f.Extends[q.recvName] = b
 		}
 	}
+	p.handedOn()
+}
+
+// handedOn turns the callee tokens of f.Handed into uses, and drops the values
+// that are a global or a name nothing declares.
+func (p *parser) handedOn() {
+	kept := p.f.Handed[:0]
+	for _, h := range p.f.Handed {
+		if r := &p.f.Refs[h.Ref]; r.RecvKind == Bare && r.Bind.Kind == Unbound {
+			continue
+		}
+		if h.Into >= 0 {
+			// pend is in token order.
+			i, _ := slices.BinarySearchFunc(p.pend, h.Into, func(q pending, at int) int { return q.at - at })
+			callee := -1
+			for ; i < len(p.pend) && p.pend[i].at == h.Into; i++ {
+				if q := p.pend[i]; q.ref >= 0 && p.f.Refs[q.ref].Call {
+					callee = q.ref
+				}
+			}
+			if callee < 0 {
+				continue
+			}
+			h.Into = callee
+		}
+		kept = append(kept, h)
+	}
+	p.f.Handed = slices.Clip(kept)
 }

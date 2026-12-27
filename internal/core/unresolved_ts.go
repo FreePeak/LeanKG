@@ -104,6 +104,8 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	}
 	found := map[string]string{}
 	unread := map[string]bool{} // files that hold a name and were not parsed
+	given := map[handedTo]bool{}
+	positional := "" // the first site that returns a target in an array
 	for _, file := range holds {
 		ok := uses[file] != nil
 		if !ok || scan.Partial(file) {
@@ -120,11 +122,24 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 			if hit && !attributed[useKey{file: file, line: u.Line}] {
 				sites = append(sites, u.Line)
 			}
+			if wanted[u.Target] && u.Into != "" {
+				given[handedTo{u.Into, u.Prop}] = true
+			}
+			if wanted[u.Target] && u.Positional && positional == "" {
+				positional = fmt.Sprintf("%s:%d", file, u.Line)
+			}
 		}
 		addSites(found, file, sites)
 	}
+	if err := e.handedCalls(ctx, scan, given, keep, attributed, found); err != nil {
+		return out, err
+	}
 	out = e.listSites(out, found)
 	out.Unsearched = unreadNote(unread)
+	if positional != "" {
+		out.Unverified = true
+		out.Unsearched = strings.TrimPrefix(out.Unsearched+"\nreturned in an array at "+positional+": calls under the reader's names are not listed", "\n")
+	}
 	if out.Total > 0 {
 		return out, nil
 	}
@@ -140,6 +155,75 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	out.Unsearched = strings.TrimSuffix(out.Unsearched, "\n")
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
+}
+
+// handedTo is a definition a value is handed to, and the JSX attribute it is
+// handed as, "" for a call argument.
+type handedTo struct{ into, prop string }
+
+// handedLimit bounds how many definitions a handed value is followed through.
+const handedLimit = 32
+
+// handedCalls adds the sites inside each definition a target is handed to that
+// may run it: for an argument the calls of a parameter or local value, for an
+// attribute the uses of its name, the calls before the reads. A value handed on
+// from there is followed too.
+func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[handedTo]bool,
+	keep func(string) bool, attributed map[useKey]bool, found map[string]string,
+) error {
+	reads := e.graphReads()
+	queue := slices.SortedFunc(maps.Keys(given), func(a, b handedTo) int {
+		return cmp.Or(cmp.Compare(a.into, b.into), cmp.Compare(a.prop, b.prop))
+	})
+	follow := func(to handedTo) {
+		if !given[to] {
+			given[to] = true
+			queue = append(queue, to)
+		}
+	}
+	for i := 0; i < len(queue) && i < handedLimit; i++ {
+		to := queue[i]
+		el, ok, err := elementByQN(ctx, reads, to.into)
+		if err != nil {
+			return err
+		}
+		if !ok || !keep(el.FilePath) {
+			continue
+		}
+		uses, _ := scan.Uses(el.FilePath)
+		var calls, others []int
+		for _, u := range uses {
+			if u.Line < el.LineStart || u.Line > el.LineEnd {
+				continue
+			}
+			named := to.prop != "" && u.Name == to.prop
+			if u.Into != "" && u.Target == "" {
+				switch {
+				case u.Prop == "..." && to.prop != "":
+					follow(handedTo{u.Into, to.prop})
+				case named || to.prop == "" && u.Local:
+					follow(handedTo{u.Into, u.Prop})
+				}
+			}
+			switch {
+			case attributed[useKey{file: el.FilePath, line: u.Line}]:
+			// "saved.current()" runs what a ref was last given, "this.worker()"
+			// what a constructor was.
+			case to.prop == "" && u.Call && (u.Value || u.Open && (u.Name == "current" || u.On == to.into)):
+				calls = append(calls, u.Line)
+			case !named || !u.Open && !u.Value:
+			case u.Call:
+				calls = append(calls, u.Line)
+			default:
+				others = append(others, u.Line)
+			}
+		}
+		if len(calls) == 0 {
+			calls = others
+		}
+		addSites(found, el.FilePath, calls)
+	}
+	return nil
 }
 
 // storeRounds bounds how often a function is followed from one property name to
@@ -164,6 +248,7 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 	for round := 0; len(search) > 0 && round < storeRounds; round++ {
 		// Reading and parsing are most of the time, so those run side by side.
 		parsed := make([]*index.ParsedScript, len(files)) // the files to read
+		templates := make([][]index.TSUse, len(files))
 		sideBySide(ctx, len(files), func(i int) {
 			if read[files[i]] || !keep(files[i]) {
 				return
@@ -171,15 +256,17 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 			// A file that cannot be read is kept: the scan reports it.
 			if src, ok := e.readProjectFile(files[i]); !ok || bound[files[i]] && round == 0 || spells(src, search) {
 				p := scan.Parse(files[i], []byte(src))
-				parsed[i] = &p
+				parsed[i], templates[i] = &p, templateUses(src, search)
 			}
 		})
 		var added []string
+		inTemplate := map[string][]index.TSUse{}
 		for i, file := range files {
 			if parsed[i] != nil {
 				added = append(added, file)
 				read[file] = true
 				scan.Add(*parsed[i])
+				inTemplate[file] = templates[i]
 			}
 		}
 		holds = append(holds, added...)
@@ -188,7 +275,7 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 				return nil, nil, nil, err
 			}
 			if found, ok := scan.Uses(file); ok {
-				uses[file] = append(make([]index.TSUse, 0, len(found)), found...)
+				uses[file] = append(append(make([]index.TSUse, 0, len(found)), found...), inTemplate[file]...)
 			}
 		}
 		next := map[string]bool{}
@@ -219,6 +306,35 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 	}
 	slices.Sort(holds)
 	return holds, uses, stored, nil
+}
+
+// templateUses is the lines of an Angular component's inline template that spell
+// one of names. The template is a string to the parser, so each may be a call.
+func templateUses(src string, names map[string]bool) (out []index.TSUse) {
+	if !strings.Contains(src, "@Component") {
+		return nil
+	}
+	const key = "template:"
+	for at := 0; ; {
+		i := strings.Index(src[at:], key)
+		if i < 0 {
+			return out
+		}
+		at += i + len(key)
+		text := strings.TrimLeft(src[at:], " \t\r\n")
+		if text == "" || !strings.ContainsRune("'\"`", rune(text[0])) {
+			continue
+		}
+		body, _, _ := strings.Cut(text[1:], text[:1])
+		line := 1 + strings.Count(src[:len(src)-len(text)], "\n")
+		for n, row := range strings.Split(body, "\n") {
+			for name := range names {
+				if hasWord(row, name) {
+					out = append(out, index.TSUse{Line: line + n, Name: name, Open: true, Call: true, Member: true})
+				}
+			}
+		}
+	}
 }
 
 // unreadNote names the files that were not parsed to their end.

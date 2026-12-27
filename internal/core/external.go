@@ -359,3 +359,32 @@ func someFiles(label string, files []string) string {
 	}
 	return s
 }
+
+// seedNote is what an answer about callers of qn has to add: that code outside
+// the repository may call it, or that other builds declare it elsewhere.
+func (e *Engine) seedNote(ctx context.Context, reads qnReads, qn string) (string, error) {
+	note, err := e.outsideNote(ctx, reads, qn)
+	if err != nil {
+		return "", err
+	}
+	el, ok, err := elementByQN(ctx, reads, qn)
+	if err != nil || !ok || el.Language != "go" || graph.IsInterfaceSpec(el) {
+		return note, err
+	}
+	same, err := e.st.FindExact(ctx, el.Name)
+	if err != nil {
+		return "", err
+	}
+	_, owner, _ := receiverOf(qn)
+	programs, variants := index.ProgramsOf(ctx, e.st), 1
+	for _, other := range same {
+		if _, o, _ := receiverOf(other.QualifiedName); o == owner && other.Name == el.Name &&
+			other.ElementType == el.ElementType && programs.Variant(el.FilePath, other.FilePath) {
+			variants++
+		}
+	}
+	if variants > 1 {
+		note = strings.TrimPrefix(note+fmt.Sprintf("\none of %d build variants of %s", variants, el.Name), "\n")
+	}
+	return note, nil
+}

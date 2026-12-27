@@ -78,11 +78,19 @@ type Ref struct {
 	Bind     Binding // Bare: what Name is
 }
 
+// Handed is a use whose value is given on: to the call or element Refs[Into] as
+// an argument, or as the attribute Prop; Into -1: in a returned array.
+type Handed struct {
+	Ref, Into int
+	Prop      string
+}
+
 // File is what one source file declares and uses.
 type File struct {
 	Defs    []Def
 	Refs    []Ref
 	Stored  []Stored
+	Handed  []Handed           // only of uses that may be of a definition
 	Exports map[string]Binding // exported name -> what it is
 	Stars   []string           // "export * from" specifiers
 	Extends map[string]Binding // class -> its base class
