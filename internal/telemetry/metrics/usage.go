@@ -112,6 +112,9 @@ func (v View) judge(c telemetry.CallEvent, w *sessionlink.Window, later []teleme
 	action, query := CallArgs(c)
 	res := report.Result{Count: max(a.count, 0), Unit: a.unit}
 	res.Summary = fmt.Sprintf("%d %s", res.Count, res.Unit)
+	if res.Count == 1 {
+		res.Summary = "1 " + strings.TrimSuffix(res.Unit, "s")
+	}
 	if !a.known && c.Hits == 0 {
 		res.Summary = "not recorded"
 	}

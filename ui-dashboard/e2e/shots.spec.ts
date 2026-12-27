@@ -15,6 +15,19 @@ function full() {
   o.causes = [['stale', 37], ['not_found', 25], ['no_project', 16], ['truncated', 10]].map(([key, count]) => ({ key, count }));
   o.clients = [{ client: 'claude-code', lookups: 600 }, { client: 'opencode', lookups: 261 }, { client: 'agy', lookups: 107 }];
   o.daily_metrics = o.daily.map((d: { date: string }, i: number) => ({ date: d.date, p50_ms: i % 9 ? 30 + (i % 7) * 4 : null, p95_ms: i % 9 ? 90 + (i % 5) * 20 : null, out_tokens: 900 + i * 40, tokens_saved: 4000 + i * 90, sessions: 1 + (i % 6) }));
+  // Every other count follows the totals, as in a real answer.
+  const set: Record<string, number> = { lookups: 968, full: 745, partial: 135, none: 88, unknown: 0, searched_again: 135,
+    out_tokens: o.daily_metrics.reduce((n: number, d: { out_tokens: number }) => n + d.out_tokens, 0),
+    tokens_saved: o.daily_metrics.reduce((n: number, d: { tokens_saved: number }) => n + d.tokens_saved, 0) };
+  for (const m of o.metrics) if (m.key in set) m.value = m.n = set[m.key];
+  const [a, b] = o.actions;
+  Object.assign(a, { lookups: 600, full: 480, partial: 80, none: 40, unknown: 0, out_tokens: set.out_tokens - 9000, tokens_saved: set.tokens_saved - 30000 });
+  Object.assign(b, { lookups: 368, full: 265, partial: 55, none: 48, unknown: 0, out_tokens: 9000, tokens_saved: 30000 });
+  const share = (key: string, count: number) => ({ key, label: key, count, share: count / 968 });
+  Object.assign(o.breakdowns, { by_client: o.clients.map((c: { client: string; lookups: number }) => share(c.client, c.lookups)),
+    by_action: [share(a.action, a.lookups), share(b.action, b.lookups)], by_project: [share('demo-shop', 968)], by_transport: [share('stdio', 968)],
+    rung: [share('exact', 700), share('keyword', 268)], confidence: [share('high', 968)], freshness: [share('fresh', 968)],
+    correlation: [share('exact', 968)], link_status: [share('linked', 640), share('none', 328)] });
   const f = contract('failures');
   f.total = 88;
   f.causes = o.causes.map((c: { key: string; count: number }, i: number) => ({ ...f.causes[0], key: c.key, count: c.count, title: ['The index was out of date', 'No symbol had that name', 'No project was given', 'The answer was cut short'][i] }));
