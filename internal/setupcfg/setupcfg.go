@@ -29,10 +29,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
@@ -41,8 +43,9 @@ import (
 const ConfigName = "config.json"
 
 // The settings that stop an index from running anything the indexed repository
-// names. A process that takes pushes over the git webhook, or clones on its own
-// (the serve setup), indexes content other people control.
+// names, and from letting it choose the store. A process that takes pushes over
+// the git webhook, or clones on its own (the serve setup), indexes content
+// other people control.
 const (
 	// NoRepoExecEnv is the explicit switch.
 	NoRepoExecEnv = "LEANKG_NO_REPO_EXEC"
@@ -64,6 +67,22 @@ func RepoExecForbidden() string {
 		return ServeSetupEnv
 	}
 	return ""
+}
+
+var ignoredStoreSettings sync.Map
+
+// IgnoreRepoStoreSetting reports whether a leankg.yaml setting of the project
+// at dir that chooses the store is to be ignored: content other people control
+// never chooses it. It logs once per project and key, and never the value.
+func IgnoreRepoStoreSetting(dir, key string) bool {
+	why := RepoExecForbidden()
+	if why == "" {
+		return false
+	}
+	if _, logged := ignoredStoreSettings.LoadOrStore(dir+"\x00"+key, true); !logged {
+		log.Printf("config: %q: %s in leankg.yaml ignored: %s is set", dir, key, why)
+	}
+	return true
 }
 
 // SetupMode is the chosen first-run setup mode.

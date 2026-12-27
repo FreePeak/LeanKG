@@ -24,25 +24,24 @@ import (
 	"github.com/FreePeak/LeanKG/internal/webhook"
 )
 
-// TestGitWebhookUpdatesAndIndexesTheNamedProject drives the route the way serve
-// mounts it: outside the bearer gate, the signature its only credential. The
-// hub's checkout moves to the pushed commit and a child `leankg index` writes
-// the graph.
-func TestGitWebhookUpdatesAndIndexesTheNamedProject(t *testing.T) {
-	exe := cliBinary(t)
+// hubCheckout is a hub's checkout of a remote, and the push that moves the
+// remote ahead of it: what the webhook then updates and indexes.
+func hubCheckout(t *testing.T) (exe, checkout string, push func(name, content string)) {
+	t.Helper()
+	exe = cliBinary(t)
 	gittest.SkipWithoutGit(t)
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("LEANKG_HOME", t.TempDir())
-	t.Setenv("LEANKG_TOKEN_ADMIN", "gate-on")
 
 	base := t.TempDir()
 	remote := filepath.Join(base, "remote.git")
-	writer, checkout := filepath.Join(base, "writer"), filepath.Join(base, "alpha")
+	writer := filepath.Join(base, "writer")
+	checkout = filepath.Join(base, "alpha")
 	gittest.Git(t, base, "init", "--bare", remote)
 	gittest.Git(t, base, "clone", remote, writer)
-	push := func(name, content string) {
+	push = func(name, content string) {
 		gittest.WriteFile(t, writer, name, content)
 		gittest.Git(t, writer, "add", name)
 		gittest.Git(t, writer, "commit", "-m", name)
@@ -50,8 +49,14 @@ func TestGitWebhookUpdatesAndIndexesTheNamedProject(t *testing.T) {
 	}
 	push("go.mod", "module example.com/alpha\n")
 	gittest.Git(t, base, "clone", remote, checkout)
-	push("new.go", "package alpha\n\nfunc FromWebhook() {}\n")
+	return exe, checkout, push
+}
 
+// deliverWebhook sends one signed delivery for checkout through the route the
+// way serve mounts it (outside the bearer gate, the signature its only
+// credential), waits for the run and returns the log formats it used.
+func deliverWebhook(t *testing.T, exe, checkout string) []string {
+	t.Helper()
 	router := projects.NewRouter(t.TempDir(), projects.Config{ExtraDirs: []string{checkout}, Mode: store.RW, EngineName: store.EngineSQLite})
 	t.Cleanup(func() { _ = router.Close() })
 	jobs := restauto.NewJobs(context.Background())
@@ -77,6 +82,17 @@ func TestGitWebhookUpdatesAndIndexesTheNamedProject(t *testing.T) {
 		t.Fatalf("status = %d, want 202: %s", rec.Code, rec.Body)
 	}
 	jobs.Wait()
+	return logs
+}
+
+// TestGitWebhookUpdatesAndIndexesTheNamedProject drives the route: the hub's
+// checkout moves to the pushed commit and a child `leankg index` writes the
+// graph.
+func TestGitWebhookUpdatesAndIndexesTheNamedProject(t *testing.T) {
+	exe, checkout, push := hubCheckout(t)
+	t.Setenv("LEANKG_TOKEN_ADMIN", "gate-on")
+	push("new.go", "package alpha\n\nfunc FromWebhook() {}\n")
+	logs := deliverWebhook(t, exe, checkout)
 
 	st, err := store.OpenBackend(context.Background(), store.OpenOptions{ProjectDir: checkout, Engine: store.EngineSQLite, Mode: store.RO})
 	if err != nil {
@@ -92,26 +108,8 @@ func TestGitWebhookUpdatesAndIndexesTheNamedProject(t *testing.T) {
 // Whoever can push names the LSP command in leankg.yaml. The webhook's index
 // runs no such command and passes the child no secret.
 func TestWebhookIndexRunsNothingTheRepositoryNames(t *testing.T) {
-	exe := cliBinary(t)
-	gittest.SkipWithoutGit(t)
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("LEANKG_HOME", t.TempDir())
-
-	base := t.TempDir()
-	remote := filepath.Join(base, "remote.git")
-	writer, checkout, marker := filepath.Join(base, "writer"), filepath.Join(base, "alpha"), filepath.Join(base, "ran")
-	gittest.Git(t, base, "init", "--bare", remote)
-	gittest.Git(t, base, "clone", remote, writer)
-	push := func(name, content string) {
-		gittest.WriteFile(t, writer, name, content)
-		gittest.Git(t, writer, "add", name)
-		gittest.Git(t, writer, "commit", "-m", name)
-		gittest.Git(t, writer, "push", "origin", "HEAD")
-	}
-	push("go.mod", "module example.com/alpha\n")
-	gittest.Git(t, base, "clone", remote, checkout)
+	exe, checkout, push := hubCheckout(t)
+	marker := filepath.Join(t.TempDir(), "ran")
 	push("leankg.yaml", "lsp:\n  servers:\n    go:\n      command: sh\n      args: [\"-c\", \": > '"+marker+"'\"]\n")
 	push("new.go", "package alpha\n\nfunc FromWebhook() {}\n")
 
