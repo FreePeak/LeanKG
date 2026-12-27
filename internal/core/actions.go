@@ -440,7 +440,7 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 }
 
 // addPossible reports the unresolved sites of an answer, when there are any.
-func addPossible(resp map[string]any, key string, missed unresolvedSites) {
+func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedSites, limit, rows int) {
 	if missed.Note != "" {
 		resp["external"] = missed.Note
 	}
@@ -450,11 +450,16 @@ func addPossible(resp map[string]any, key string, missed unresolvedSites) {
 	if missed.Total == 0 {
 		return
 	}
-	resp[key], resp["possible_total"] = missed.lines(), missed.Total
+	sites := e.listed(&missed, limit, rows)
+	resp[key], resp["possible_total"] = sites, missed.Total
+	note := missed.note()
+	if len(sites) < missed.Total {
+		note += fmt.Sprintf(" %d listed; limit=%d lists all.", len(sites), rows+missed.Total)
+	}
 	if missed.AtLeast {
 		resp["truncated"] = true // possible_total is a lower bound
 	}
-	withGuidance(resp, []string{missed.note()})
+	withGuidance(resp, []string{note})
 }
 
 // graphDone stamps the verb name on a finished graph answer.
@@ -542,7 +547,11 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 		}
 		uncommittedAnswer(resp, p, have, keep, stale)
 	}
-	addPossible(resp, "possible_callers", missed)
+	rows := req.Limit
+	if rows <= 0 {
+		rows = graphCallerLimit
+	}
+	e.addPossible(resp, "possible_callers", missed, rows, min(rows, len(hits)))
 	if file != "" {
 		// The count stands for the seeds: listing them would spend the budget
 		// on the file the caller already named.
@@ -866,7 +875,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		}
 		uncommittedAnswer(resp, p, have, keep, stale)
 	}
-	addPossible(resp, "possible_"+key, missed)
+	e.addPossible(resp, "possible_"+key, missed, limit, len(shown))
 	return graphDone(resp, req)
 }
 

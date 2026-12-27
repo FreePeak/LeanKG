@@ -24,16 +24,17 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// possibleShown caps the unresolved sites an answer lists; the total counts all.
-const possibleShown = 10
+// possibleFloor is the unresolved sites an answer lists even when its rows fill
+// the limit; below that they take the lines the rows leave.
+const possibleFloor = 10
 
 // unresolvedSites are the Go use sites that may belong to a relation answer but
 // that no edge attributes, because the receiver or package was not resolved.
 // Unverified means the question could not be checked (not Go, not callable, or
 // the sources are not readable), so the answer must not be called complete.
 type unresolvedSites struct {
-	Sites      []string // "<file>:<line>", production files first, capped
-	Text       []string // the source line of each site
+	Sites      []string          // "<file>:<line>", all, in the order they are listed
+	found      map[string]string // the source line of a site, "" until it is read
 	Total      int
 	AtLeast    bool // not every target was checked: Total is a lower bound
 	InTests    int  // sites of Total in test files
@@ -73,8 +74,64 @@ type useKey struct {
 	name string
 }
 
-// possibleCallers is the sites that may call one of targets.
+// possibleCallers is the sites that may call one of targets, production files
+// first and, within them, those nearest a target: its own package, then the
+// packages and files that import it.
 func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
+	out, err := e.findCallers(ctx, targets, keep)
+	if err == nil {
+		err = e.nearestFirst(ctx, targets, out.Sites)
+	}
+	return out, err
+}
+
+// nearestFirst moves the sites near a target ahead of the rest, keeping each
+// file's sites together: a call of a shared name is likeliest there.
+func (e *Engine) nearestFirst(ctx context.Context, targets []string, sites []string) error {
+	if len(sites) < 2 {
+		return nil
+	}
+	own, importers := map[string]bool{}, map[string]bool{}
+	seen := map[string]bool{}
+	for _, qn := range targets {
+		file := fileOfQN(qn)
+		own[path.Dir(file)] = true
+		for _, end := range []string{path.Dir(file), file} {
+			if seen[end] {
+				continue
+			}
+			seen[end] = true
+			rels, err := e.st.Incoming(ctx, end)
+			if err != nil {
+				return err
+			}
+			for _, r := range rels {
+				if r.RelType == "imports" {
+					importers[r.Source] = true
+				}
+			}
+		}
+	}
+	tier := func(site string) int {
+		file, _ := splitSite(site)
+		switch dir := path.Dir(file); {
+		case own[dir]:
+			return 0
+		case importers[dir] || importers[file]:
+			return 1
+		}
+		return 2
+	}
+	slices.SortStableFunc(sites, func(a, b string) int {
+		x, _ := splitSite(a)
+		y, _ := splitSite(b)
+		return cmp.Or(boolCompare(isTestPath(x), isTestPath(y)), cmp.Compare(tier(a), tier(b)))
+	})
+	return nil
+}
+
+// findCallers is possibleCallers in no order but that of the files.
+func (e *Engine) findCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	if scriptTargets(targets) {
 		return e.scriptCallers(ctx, targets, keep)
@@ -410,7 +467,7 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 }
 
 // listSites orders found (site -> source line, "" to read it if the site is
-// listed), production files first, and caps what is listed.
+// listed), production files first, and counts them.
 func (e *Engine) listSites(out unresolvedSites, found map[string]string) unresolvedSites {
 	type placed struct {
 		site, file string
@@ -431,17 +488,27 @@ func (e *Engine) listSites(out unresolvedSites, found map[string]string) unresol
 			out.InTests++
 		}
 	}
-	out.Total = len(out.Sites)
-	out.Sites = out.Sites[:min(out.Total, possibleShown)]
+	out.Total, out.found = len(out.Sites), found
+	return out
+}
+
+// listed is the sites an answer of limit lines names beside rows lines of rows,
+// each with its source line. A site whose file cannot be read leaves u
+// unverified.
+func (e *Engine) listed(u *unresolvedSites, limit, rows int) []string {
+	n := min(u.Total, max(limit-rows, possibleFloor))
+	out := make([]string, 0, n)
 	text := e.sourceLines()
-	var err error
-	for _, site := range out.Sites {
-		if file, line := splitSite(site); found[site] == "" {
-			if found[site], err = text(file, line); err != nil {
-				out.Unverified = true
+	for _, site := range u.Sites[:n] {
+		src := u.found[site]
+		if src == "" {
+			file, line := splitSite(site)
+			var err error
+			if src, err = text(file, line); err != nil {
+				u.Unverified = true
 			}
 		}
-		out.Text = append(out.Text, found[site])
+		out = append(out, site+" | "+src)
 	}
 	return out
 }
@@ -450,15 +517,6 @@ func splitSite(site string) (file string, line int) {
 	i := strings.LastIndexByte(site, ':')
 	_, _ = fmt.Sscan(site[i+1:], &line)
 	return site[:i], line
-}
-
-// lines is the listed sites, each with its source line.
-func (u unresolvedSites) lines() []string {
-	out := make([]string, len(u.Sites))
-	for i, site := range u.Sites {
-		out[i] = site + " | " + u.Text[i]
-	}
-	return out
 }
 
 // InTests says how many of a printed count are in test files, so that a mixed

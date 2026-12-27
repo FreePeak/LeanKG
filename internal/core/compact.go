@@ -223,12 +223,21 @@ func fitRelations(verb, symbol string, style CompactStyle, res Relations) string
 // full is what the answer takes uncut.
 func cutRows(verb, symbol string, style CompactStyle, res Relations, full int) Relations {
 	listed, limited := len(res.Rows), res.Cut
+	res.possibleListed = len(res.Possible)
 	for {
 		text := renderRelations(verb, symbol, style, res)
-		if len(text) <= style.maxBytes || len(res.Rows) == 0 {
+		if len(text) <= style.maxBytes || len(res.Rows)+len(res.Possible) == 0 {
 			return res
 		}
 		res.fullBytes, res.listed, res.limited = full, listed, limited
+		// Possible sites go first: a certain row outranks them.
+		if n := len(res.Possible); n > 0 {
+			for over := len(text) - style.maxBytes; over > 0 && n > 0; n-- {
+				over -= len(res.Possible[n-1])
+			}
+			res.Possible = res.Possible[:n]
+			continue
+		}
 		keep := len(res.Rows) * style.maxBytes / len(text)
 		res.Rows, res.Cut = res.Rows[:min(keep, len(res.Rows)-1)], true
 	}
@@ -824,12 +833,28 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			}
 		}
 	}
+	previous := ""
 	for _, site := range res.Possible {
 		at, src, _ := strings.Cut(site, " | ")
+		if file, line := splitSite(at); file == previous {
+			at, pathLeftOut = ":"+strconv.Itoa(line), true
+		} else {
+			previous = file
+		}
 		b.line("%s possible | %s", at, src)
 	}
+	// every is the limit that lists all rows and all possible sites.
+	every := res.LineTotal + res.PossibleTotal
 	if n := res.PossibleTotal - len(res.Possible); n > 0 {
-		b.line("(%d more possible sites not listed)", n)
+		how := style.limit(every) + " lists all"
+		switch {
+		case res.fullBytes == 0 || len(res.Possible) == res.possibleListed:
+		case res.possibleListed < res.PossibleTotal:
+			how = fmt.Sprintf("%s lists %d, %s all", style.tokenBudget(res.fullBytes), res.possibleListed, style.limit(every))
+		default:
+			how = style.tokenBudget(res.fullBytes) + " lists all"
+		}
+		b.line("(%d more possible sites not listed; %s)", n, how)
 	}
 	if res.Note != "" {
 		for note := range strings.SplitSeq(res.Note, "\n") {
@@ -872,7 +897,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	var words []string
 	switch {
 	case len(res.Rows) < res.Total || res.Cut:
-		next := style.limit(res.LineTotal) + " for all"
+		next := style.limit(every) + " for all"
 		switch {
 		case res.fullBytes > 0 && res.limited:
 			next = fmt.Sprintf("%s for %d, %s", style.tokenBudget(res.fullBytes), res.listed, next)

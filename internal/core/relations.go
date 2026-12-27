@@ -34,7 +34,7 @@ type Relations struct {
 	Depth      int         // levels of callers walked, when more than one
 	ProdOnly   bool        // the scope left test files out
 
-	Possible      []string // "<file>:<line> | <source>" sites no edge explains, capped
+	Possible      []string // "<file>:<line> | <source>" sites no edge explains, to the limit
 	PossibleTotal int
 	PossibleTests int  // sites of PossibleTotal in test files
 	Unverified    bool // unresolved sites could not be checked
@@ -58,6 +58,8 @@ type Relations struct {
 	// limit had cut already.
 	fullBytes, listed int
 	limited           bool
+	// possibleListed is the sites listed before the budget dropped some.
+	possibleListed int
 	// doubt is why each symbol that no certain row names is doubtful, over all
 	// rows, listed or not.
 	doubt   map[string]string
@@ -311,7 +313,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 	}
 	rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
-	out.Possible, out.PossibleTotal, out.Unverified = missed.lines(), missed.Total, missed.Unverified
+	out.PossibleTotal = missed.Total
 	out.PossibleTests, out.PossibleAtLeast = missed.InTests, missed.AtLeast
 	out.Note = missed.Note
 	if verb != "callees" && file == "" {
@@ -383,6 +385,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		limit = graphSiteLimit
 	}
 	out.Rows, out.LineTotal, out.Cut = limitLines(rows, limit)
+	// The possible sites take the lines of the limit that the rows leave.
+	out.Possible = e.listed(&missed, limit, min(limit, out.LineTotal))
+	out.Unverified = missed.Unverified
 	if verb == "callers" {
 		for i, r := range out.Rows {
 			if r.Source != nil {

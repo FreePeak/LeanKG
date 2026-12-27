@@ -86,7 +86,11 @@ func TestCallersReadOnlyListedFiles(t *testing.T) {
 	if _, err := os.ReadFile(quiet); err == nil {
 		t.Skip("running with access to unreadable files")
 	}
-	res := pingCallers(t, e)
+	// A limit of one row leaves the floor of ten sites, not c/c.go's.
+	res, err := e.Relations(context.Background(), "callers", pingSeed, 0, 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if res.PossibleTotal != 12 || res.Unverified || len(res.Possible) != 10 {
 		t.Fatalf("possible = %d of %d listed, unverified %v; want 12 sites from the index", len(res.Possible), res.PossibleTotal, res.Unverified)
 	}
