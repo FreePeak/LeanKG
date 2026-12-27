@@ -59,13 +59,14 @@ func parityStore(t *testing.T) store.Backend {
 
 // freshParity keeps one store up to date with dir and returns the check that it
 // holds, after a run, what a first index of the same tree holds.
-func freshParity(t *testing.T, dir string) func(step string) {
+func freshParity(t *testing.T, dir string) func(step string) Result {
 	t.Helper()
 	ctx := context.Background()
 	st := parityStore(t)
-	return func(step string) {
+	return func(step string) Result {
 		t.Helper()
-		if _, err := IndexDir(ctx, st, dir); err != nil {
+		res, err := IndexDir(ctx, st, dir)
+		if err != nil {
 			t.Fatal(err)
 		}
 		fresh := parityStore(t)
@@ -87,6 +88,7 @@ func freshParity(t *testing.T, dir string) func(step string) {
 		if len(diff) > 0 {
 			t.Errorf("%s: incremental differs from fresh:\n%s", step, strings.Join(diff[:min(len(diff), 8)], "\n"))
 		}
+		return res
 	}
 }
 
@@ -243,4 +245,59 @@ func TestIncrementalScriptRunMatchesAFreshIndex(t *testing.T) {
 		s.apply()
 		check(s.name)
 	}
+}
+
+// A method that goes, comes or moves links the callers of its name through an
+// interface again only where that can change a link.
+func TestAMethodChangeRelinksOnlyCallsItCanChange(t *testing.T) {
+	dir := t.TempDir()
+	write := func(files map[string]string) { putFiles(t, dir, files) }
+	remove := func(rel string) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(dir, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(map[string]string{
+		"go.mod":     "module example.com/m\n\ngo 1.24\n",
+		"shape/s.go": "package shape\n\ntype Namer interface {\n\tLabel() string\n}\n\ntype Pinger interface {\n\tPing()\n}\n",
+		"impl/a.go":  "package impl\n\ntype A struct{}\n\nfunc (A) Label() string { return \"\" }\n",
+		"impl/b.go":  "package impl\n\nfunc (A) Extra() {}\n\nfunc Helper() {}\n",
+		"use/use.go": "package use\n\nimport (\n\t\"example.com/m/impl\"\n\t\"example.com/m/shape\"\n)\n\n" +
+			"func Call(n shape.Namer) { n.Label() }\n\nfunc Typed(a impl.A) { a.Label() }\n\nfunc Help() { impl.Helper() }\n",
+		// S shadows the Run2 it embeds, and N has no method yet.
+		"emb/t.go":      "package emb\n\ntype T struct{}\n\nfunc (T) Run2() {}\n\ntype S struct{ T }\n",
+		"emb/own.go":    "package emb\n\nfunc (S) Run2() {}\n",
+		"embuse/u.go":   "package embuse\n\nimport \"example.com/m/emb\"\n\nfunc F(s emb.S) { s.Run2() }\n",
+		"named/n.go":    "package named\n\ntype N int\n",
+		"nameduse/u.go": "package nameduse\n\nimport \"example.com/m/named\"\n\nfunc G() {\n\tx := named.N(1)\n\tx.Mark()\n}\n",
+		"ping/use.go":   "package ping\n\nimport \"example.com/m/shape\"\n\nfunc Call(p shape.Pinger) { p.Ping() }\n",
+	})
+	// One more implementer than a call links to.
+	for i := range maxDispatchCandidates + 1 {
+		write(map[string]string{fmt.Sprintf("many/t%d.go", i): fmt.Sprintf("package many\n\ntype T%d struct{}\n\nfunc (T%d) Ping() {}\n", i, i)})
+	}
+	check := freshParity(t, dir)
+	check("first run")
+
+	// A still has all Namer needs and its Label, and the links to Helper go with
+	// it, so no call elsewhere can change.
+	remove("impl/b.go")
+	if got := check("unrelated method and function deleted").Relinked; got != 1 {
+		t.Errorf("directories linked again = %d, want 1: impl, which lost the file", got)
+	}
+	// Under the cap now, so the call links to all that are left.
+	remove("many/t0.go")
+	if got := check("implementer over the cap deleted").Relinked; got != 2 {
+		t.Errorf("directories linked again = %d, want 2: many and the caller of Ping", got)
+	}
+	remove("impl/a.go")
+	write(map[string]string{"impl/c.go": "package impl\n\ntype A struct{}\n\nfunc (A) Label() string { return \"\" }\n"})
+	check("method moved to another file")
+	remove("impl/c.go")
+	check("implementer deleted")
+	remove("emb/own.go")
+	check("shadowing method deleted")
+	write(map[string]string{"named/m.go": "package named\n\nfunc (N) Mark() {}\n"})
+	check("first method of a type added")
 }

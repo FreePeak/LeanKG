@@ -233,7 +233,7 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 			read = append(read, d)
 		}
 	}
-	keys := map[string]bool{}
+	differ := changes{keys: map[string]bool{}, moves: map[string][]methodMove{}}
 	surfaces, decls := map[string]string{}, map[string]string{}
 	parse := func(d string) error {
 		if inTestdata(d) {
@@ -320,9 +320,9 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		if err != nil {
 			return nil, err
 		}
-		changedKeys(keys, d, old, surfaces[d], stored[d], decls[d])
+		differ.add(d, old, surfaces[d], stored[d], decls[d])
 	}
-	if len(keys) > 0 {
+	if len(differ.keys) > 0 || len(differ.moves) > 0 {
 		for _, d := range dirs {
 			if cx.changed[d] {
 				continue
@@ -331,7 +331,7 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 			if err != nil {
 				return nil, err
 			}
-			if used == usesAll || slices.ContainsFunc(splitLines(used), func(k string) bool { return keys[k] }) {
+			if slices.ContainsFunc(splitLines(used), differ.touches) {
 				cx.relink[d], cx.changed[d] = true, true
 				if err := parse(d); err != nil {
 					return nil, err
@@ -627,6 +627,7 @@ func (cx *crossIndex) isType(dir, name string) bool {
 // methodResult is result index of method name of type t, written in dir.
 func (cx *crossIndex) methodResult(dir string, t typeRef, name string, index int) (typeRef, bool) {
 	return cx.promoted(dir, t, func(tdir, owner string) (typeRef, bool) {
+		cx.use(methodKey(tdir, owner, name))
 		d := cx.decls[tdir]
 		if !slices.Contains(d.methods[owner], name) && !slices.Contains(d.ifaces[owner].methods, name) {
 			return typeRef{}, false
@@ -765,7 +766,7 @@ func (cx *crossIndex) hasMethods(dir, owner string, need []string) bool {
 // can be built with.
 func (cx *crossIndex) methodsOf(file, dir, owner, name string) []string {
 	cx.refsScanned++
-	cx.use(typeKey(dir, owner))
+	cx.use(methodKey(dir, owner, name))
 	var out []string
 	for _, r := range cx.all[name].owners[[2]string{dir, owner}] {
 		if cx.linkable(file, r.rel) {
@@ -779,7 +780,6 @@ func (cx *crossIndex) methodsOf(file, dir, owner, name string) []string {
 // method set of interface iface (of dir) that a call through it may reach, or nil
 // when the call is not linked (see the package comment).
 func (cx *crossIndex) implementers(name, file, dir, iface string) []string {
-	cx.use(dispatchKey(name))
 	hits := cx.all[name]
 	need := cx.ifaceMethods(dir, iface, 0)
 	callerTest := isTestFile(file)
@@ -791,10 +791,12 @@ func (cx *crossIndex) implementers(name, file, dir, iface string) []string {
 		}
 		out = append(out, r.qn)
 		if len(out) > maxDispatchCandidates {
-			return nil // over the cap, so the rest of the scan cannot change the answer
+			break // over the cap, so the rest of the scan cannot change the answer
 		}
 	}
-	if hits.capped || len(out) == 0 {
+	capped := hits.capped || len(out) > maxDispatchCandidates
+	cx.use(dispatchUse(name, need, capped))
+	if capped || len(out) == 0 {
 		return nil
 	}
 	return out
