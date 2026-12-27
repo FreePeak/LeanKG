@@ -866,7 +866,7 @@ export async function routes(app: any) {
   app.get('/me', { onRequest: [app.authenticate] }, async () => ({})) //@authenticate
   app.post('/token', async () => app.sign('1')) //@signToken
 }
-`, ask: []string{"plugins/auth.ts::authenticate", "plugins/auth.ts::signToken"}, open: []string{"plugins/auth.ts::authenticate", "plugins/auth.ts::signToken"}},
+`, ask: []string{"plugins/auth.ts::authenticate", "plugins/auth.ts::signToken"}},
 
 	{name: "fastify/schema-handlers", src: `
 -- handlers.ts --

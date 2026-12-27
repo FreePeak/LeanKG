@@ -1655,6 +1655,10 @@ func (p *parser) member(i int) {
 		}
 	}
 	p.ref(r, i, recv)
+	// Fastify: "app.decorate('name', fn)" is read back as "app.name".
+	if strings.HasPrefix(t.text, "decorate") && p.is(i+1, "(") && i+3 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ",") {
+		p.store(i+4, p.exprEnd(i+4), p.t[i+2].text)
+	}
 	if r.Write { // "Card.Header = CardHeader"
 		p.store(i+2, p.exprEnd(i+2), t.text)
 	}
