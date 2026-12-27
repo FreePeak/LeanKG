@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -292,7 +293,7 @@ func (s *Store) DeleteByFile(ctx context.Context, path string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM code_elements WHERE project_id = ? AND file_path = ?`, s.project, path); err != nil {
 		return err
 	}
-	if err := deleteGoUses(ctx, tx, s.project, path); err != nil {
+	if err := deleteGoUses(ctx, tx, s.project, path); err != nil && !errors.Is(err, errSharedID) {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
