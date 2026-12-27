@@ -611,6 +611,12 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 | FR-HUB-MERGE-01 | The embed stage runs outside the index lock; a received push and its commit run inside it | **DONE** (unmerged) | `cmd/leankg/main.go`, `internal/federation/server.go`. Tests `TestIndexReleasesIndexLockBeforeEmbed`, `TestFederationWritesTakeTheIndexLock`, `TestWebhookUpdateWaitsForTheIndexLock` |
 | FR-HUB-MERGE-02 | A held bank lock cannot hang a session start; harness rows are masked by the central deny-list under `LEANKG_HOME`; memory commands leave harness banks alone | **DONE** (unmerged) | `internal/memory/banklock.go`, `internal/harnessdocs/sync.go`. Tests `TestBankWritersGiveUpOnAHeldLock`, `TestHarnessSyncMasksWithTheCentralDenyListUnderLeanKGHome`, `TestHarnessBanksSurviveMemoryMaintenanceAndWrites` |
 
+## search-quality - compact, trustworthy relation answers (2026-12-27, branch loop/search-quality)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-SEARCH-QUALITY-01 | A sentence with a path or call reaches semantic search; a weak ontology match disables no stage; callers resolve by receiver and list every implementer; `query --compress` for callers, callees, impact; smaller MCP surface and answers; imports leave the index fresh; lock errors reported as they are | **DONE** (unmerged) | `internal/core/relations.go`, `cmd/leankg/query_compact.go`, `internal/mcp/trim.go`. Tests `TestIsProse`, `TestWeakOntologyMatchKeepsSemantic`, `TestCallersResolveByReceiver`, `TestCallersListEveryImplementer`, `TestQueryCompactRelations`, `TestToolListStaysSmall`, `TestImportLeavesTheIndexFresh` |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |

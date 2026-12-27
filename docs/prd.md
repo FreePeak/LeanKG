@@ -3453,6 +3453,15 @@ Order: M1 → M2 → M3 → M4 → M5 → M6 → M7 → M8, with M8's T1 tier (e
 
 ---
 
+### Search quality and compact relation answers (2026-12-27)
+
+Acceptance:
+
+- A question of two or more plain words takes the hybrid rung even when it names a path or a call; no ontology score switches a rung off.
+- `query --action callers|callees|impact --compress` answers without a server in under 150 ms, one line per result, never merges same-named symbols, and marks uncertain edges.
+- MCP `tools/list` stays within 5,000 bytes; a default MCP query answer drops the echoed request, default values and empty fields, and keeps every field that signals a doubt.
+- A vector or ontology import leaves a clean project `fresh`.
+
 ## 6. Non-Functional Requirements
 
 | Metric | Target |
