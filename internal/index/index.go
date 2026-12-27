@@ -746,15 +746,13 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
 		}
-		edges := make([][]store.Relationship, len(pending))
-		for i, p := range pending {
-			edges[i] = fileRelationships(p.fe, names.forFile(cx, p.fe))
-		}
-		if err := cx.saveUses(wctx, st, d); err != nil {
+		// Until the lookups are saved below, the directory counts as using
+		// everything: a stop in between links it again on the next change.
+		if err := putChanged(wctx, st, usesKVNamespace, d, usesAll); err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
 		err := func() error {
-			for i, p := range pending {
+			for _, p := range pending {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
@@ -766,7 +764,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				if err := st.UpsertElements(wctx, p.fe.toStore()); err != nil {
 					return err
 				}
-				rels := edges[i]
+				rels := fileRelationships(p.fe, names.forFile(cx, p.fe))
 				if err := st.UpsertRelationships(wctx, rels); err != nil {
 					return err
 				}
@@ -789,6 +787,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		}()
 		if err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
+		}
+		if err := cx.saveUses(wctx, st, d); err != nil {
+			return res, err
 		}
 		if reextract && d > cursor {
 			cursor = d

@@ -16,6 +16,7 @@ const (
 	surfaceKVNamespace = "go-surface" // directory -> "name\tqualified\ttype" lines
 	usesKVNamespace    = "go-lookups" // directory -> the keys below it looked up
 	relinkKVKey        = "go_relink_dirs"
+	usesAll            = "*" // lookups not saved yet: any change may matter
 )
 
 // A key names one lookup across directories.
@@ -105,9 +106,7 @@ func (cx *crossIndex) use(key string) {
 	}
 }
 
-// saveUses writes what dir looked up since startUses. It goes before the
-// records of the directory's files, so a stopped run looks the directory up
-// again.
+// saveUses writes what dir looked up since startUses.
 func (cx *crossIndex) saveUses(ctx context.Context, st Store, dir string) error {
 	return putChanged(ctx, st, usesKVNamespace, dir, joinSorted(cx.used))
 }

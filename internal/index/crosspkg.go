@@ -262,11 +262,28 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		surfaces[d], decls[d] = strings.Join(surface, "\n"), found.declLines()
 		return nil
 	}
+	record := func(d string) error {
+		if err := putChanged(ctx, st, surfaceKVNamespace, d, surfaces[d]); err != nil {
+			return err
+		}
+		return putChanged(ctx, st, declKVNamespace, d, decls[d])
+	}
+	// Only a directory this run does not read can miss a change. With none, as
+	// on a first index, the records go out one by one instead of being held.
+	depends := slices.ContainsFunc(dirs, func(d string) bool { return !cx.changed[d] })
 	for _, d := range read {
 		if err := parse(d); err != nil {
 			return nil, err
 		}
 		if inTestdata(d) {
+			continue
+		}
+		if !depends {
+			if err := record(d); err != nil {
+				return nil, err
+			}
+			delete(surfaces, d)
+			delete(decls, d)
 			continue
 		}
 		old, _, err := st.KVGet(ctx, surfaceKVNamespace, d)
@@ -284,7 +301,7 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 			if err != nil {
 				return nil, err
 			}
-			if slices.ContainsFunc(splitLines(used), func(k string) bool { return keys[k] }) {
+			if used == usesAll || slices.ContainsFunc(splitLines(used), func(k string) bool { return keys[k] }) {
 				cx.relink[d], cx.changed[d] = true, true
 				if err := parse(d); err != nil {
 					return nil, err
@@ -298,10 +315,7 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		return nil, err
 	}
 	for _, d := range slices.Sorted(maps.Keys(surfaces)) {
-		if err := putChanged(ctx, st, surfaceKVNamespace, d, surfaces[d]); err != nil {
-			return nil, err
-		}
-		if err := putChanged(ctx, st, declKVNamespace, d, decls[d]); err != nil {
+		if err := record(d); err != nil {
 			return nil, err
 		}
 	}
