@@ -16,7 +16,14 @@ type GoUse = store.GoUse
 // GoUses reads a Go file's uses as the indexer seeds them, so a reader can tell
 // which of them made no edge.
 func GoUses(src []byte) ([]GoUse, error) {
-	_, seeds, imports, bare, _, _, err := goDefinitions(src)
+	var seeds [][]goSeed
+	var imports map[string]string
+	var bare bareImports
+	var err error
+	// The walk of a rejected file's partial tree must not take the server down.
+	if perr := recoverExtract(func() { _, seeds, imports, bare, _, _, err = goDefinitions(src) }); perr != nil {
+		return nil, perr
+	}
 	if err != nil {
 		return nil, err
 	}

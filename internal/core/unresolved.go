@@ -268,6 +268,11 @@ func eachSite(ctx context.Context, reads qnReads, qns []string, incoming bool, v
 // file opens; match runs one call at a time.
 func (e *Engine) scanUses(ctx context.Context, files, names []string, stored storedFiles, match func(string, index.GoUse) bool) (unresolvedSites, error) {
 	var out unresolvedSites
+	// A file indexed in part may miss an edge even when its text parses now.
+	part, err := index.PartialSet(ctx, e.st)
+	if err != nil {
+		return out, err
+	}
 	found := map[string]string{}
 	read := 0
 	var mu sync.Mutex // guards out, found, read and match
@@ -294,6 +299,9 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 		if names != nil && !slices.ContainsFunc(names, func(n string) bool { return bytes.Contains(src, []byte(n)) }) {
 			return
 		}
+		if part[file] {
+			unverified()
+		}
 		uses, err := index.GoUses(src)
 		if err != nil {
 			unverified()
@@ -318,7 +326,7 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 		})
 	}
 	wg.Wait()
-	err := ctx.Err()
+	err = ctx.Err()
 	if err != nil {
 		return out, err
 	}
