@@ -137,7 +137,7 @@ func New(st store.Backend, opts Options) *Engine {
 	e := &Engine{
 		st: st, mem: opts.Memory, agentMem: opts.AgentMemory, embedder: opts.Embedder, langsReg: opts.Langs,
 		projectDir: projectDir, compressor: compress.New(), hosted: opts.Hosted,
-		worktree: worktreeCache{ttl: worktreeTTL},
+		worktree: worktreeCache{check: indexableChanges, ttl: worktreeTTL, backoff: worktreeBackoff},
 	}
 	if e.embedder != nil {
 		e.wireMemoryVectors()

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
 	"github.com/FreePeak/LeanKG/internal/index"
@@ -167,4 +168,25 @@ func TestWorktreeNonGitProjectIsUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	gittest.WriteFile(t, dir, "main.go", "package main\n\nfunc Main() {}\n")
 	assertNoWorktree(t, indexedEngine(t, dir))
+}
+
+// A check that times out or fails is not retried on the next cache window, so
+// a repository where git status is too slow costs one query the wait, not all.
+func TestWorktreeFailedCheckBacksOff(t *testing.T) {
+	e, _ := worktreeFixture(t)
+	calls := 0
+	e.worktree.check = func(context.Context, string) ([]string, error) {
+		calls++
+		return nil, context.DeadlineExceeded
+	}
+	assertNoWorktree(t, e)
+	assertNoWorktree(t, e)
+	if calls != 1 {
+		t.Fatalf("check ran %d times; want 1 until the backoff passes", calls)
+	}
+	e.worktree.backoff, e.worktree.next = 0, time.Time{}
+	assertNoWorktree(t, e)
+	if calls < 2 {
+		t.Fatal("check was not retried after the backoff")
+	}
 }

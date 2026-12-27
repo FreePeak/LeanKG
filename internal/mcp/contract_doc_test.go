@@ -48,7 +48,7 @@ func renderContract(t *testing.T) string {
 	b.WriteString("- `files` is the total; `sample` holds up to 5 repo-relative paths.\n")
 	b.WriteString("- A search hit (`hits[].file_path`) in a changed file has `file_changed: true`: its line numbers may be wrong. Graph verb answers carry the block only.\n")
 	b.WriteString("- The index's file rules apply, so ignored files, build output directories and other unindexed files do not count.\n")
-	b.WriteString("- The field is absent on a clean tree, on a non-git project, and when git is missing, fails or takes over 1 s. One `git status` answers for 3 s per project, without taking the index lock.\n\n")
+	b.WriteString("- The field is absent on a clean tree, on a non-git project, and when git is missing, fails or takes over 1 s. One `git status` answers for 3 s per project, without taking the index lock; after a failed or timed-out run the next one waits 60 s.\n\n")
 	b.WriteString("## The `project` property\n\n")
 	b.WriteString("Optional on a server that serves ONE project: a single-project server, a stdio session, or a `?project=` handler.\n")
 	b.WriteString("REQUIRED on a multi-project server (`LEANKG_PROJECT_DIRS`): that server serves several repositories and refuses a call that does not name one.\n")
