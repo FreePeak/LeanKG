@@ -28,6 +28,8 @@ type parser struct {
 	fields []field // class field types
 	f      *File
 	pend   []pending // names read before every declaration is known
+	// typed is set for TypeScript, the only one with type argument lists.
+	typed bool
 	// nsEnd is where the namespaces opened so far end: what is exported before
 	// it is a namespace's member and no export of the file.
 	nsEnd int
@@ -55,8 +57,9 @@ type pending struct {
 	recvName string
 }
 
-// Parse reads one file. jsx is set for tsx, jsx and js sources.
-func Parse(src []byte, jsx bool) (f *File) {
+// Parse reads one file. jsx is set for tsx, jsx and js sources, typed for ts and
+// tsx ones.
+func Parse(src []byte, jsx, typed bool) (f *File) {
 	empty := func() *File { return &File{Exports: map[string]Binding{}, Extends: map[string]Binding{}} }
 	// A spent budget, and any fault of the parser on odd input, gives the file up.
 	defer func() {
@@ -67,7 +70,7 @@ func Parse(src []byte, jsx bool) (f *File) {
 	}()
 	toks, lost := lex(string(src), jsx)
 	n := len(toks)
-	p := &parser{t: toks, f: empty(), budget: budget{baseSteps + parseStepsPerWord*n}}
+	p := &parser{t: toks, typed: typed, f: empty(), budget: budget{baseSteps + parseStepsPerWord*n}}
 	p.f.Incomplete = lost
 	p.match, p.skip = make([]int, n), make([]bool, n)
 	p.brackets()
@@ -152,8 +155,11 @@ func (p *parser) line(i int) int {
 }
 
 // typeArgs returns the ">" that closes the type argument list opened at i, or -1
-// when the "<" there is a comparison.
+// when the "<" there is a comparison, as every one in JavaScript is.
 func (p *parser) typeArgs(i int) int {
+	if !p.typed {
+		return -1
+	}
 	depth := 0
 	for j := i; j < len(p.t); j++ {
 		p.spend(1)

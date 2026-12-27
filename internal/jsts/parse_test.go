@@ -10,6 +10,7 @@ func FuzzParse(f *testing.F) {
 	f.Add([]byte("<a><b c=<d/> {...e}></a> ( { [ ` ${ /* <"), true)
 	f.Add([]byte("as"), false)
 	f.Fuzz(func(_ *testing.T, src []byte, jsx bool) {
-		Parse(src, jsx)
+		Parse(src, jsx, true)
+		Parse(src, jsx, false)
 	})
 }

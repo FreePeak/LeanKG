@@ -357,3 +357,19 @@ func TestScriptTemplatesAreNamed(t *testing.T) {
 		{"a template without the name", "a.ts::Form.save", nil, map[string]string{"a.ts": a, "x.component.html": "<p (click)=\"go()\">x</p>\n"}},
 	})
 }
+
+// JavaScript has no type arguments: "<" and ">" there compare.
+func TestScriptPlainScriptHasNoTypeArguments(t *testing.T) {
+	lib := "export function limit() {}\n"
+	checkUses(t, []syntaxCase{
+		{"js", "lib.ts::limit", []string{"a.js:3"}, map[string]string{
+			"lib.ts": lib, "a.js": "import { limit } from './lib'\nexport function f(i, j, k) {\n  check(i < limit, j > (k))\n}\n",
+		}},
+		{"jsx", "lib.ts::limit", []string{"a.jsx:3"}, map[string]string{
+			"lib.ts": lib, "a.jsx": "import { limit } from './lib'\nexport function f(i, j, k) {\n  check(i < limit, j > (k))\n}\n",
+		}},
+		{"tsx keeps them", "lib.ts::limit", nil, map[string]string{
+			"lib.ts": lib, "a.tsx": "import { limit } from './lib'\nexport function f(i) {\n  check<limit, number>(i)\n}\n",
+		}},
+	})
+}

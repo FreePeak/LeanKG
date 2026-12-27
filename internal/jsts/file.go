@@ -1,7 +1,7 @@
 package jsts
 
 // This file is the whole interface between a parser and the resolver
-// (internal/index/tsgraph.go): Parse(src, jsx) returns a File, and the resolver
+// (internal/index/tsgraph.go): Parse(src, jsx, typed) returns a File, and the resolver
 // reads nothing else of the source. A parser that replaces this one fills the
 // same fields and keeps these promises:
 //

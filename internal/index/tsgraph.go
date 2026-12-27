@@ -54,7 +54,7 @@ func isScriptLang(lang string) bool {
 // every build. Without lines, a read for resolution only, no element has its
 // text.
 func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
-	file := jsts.Parse(src, lang != "ts")
+	file := jsts.Parse(src, lang != "ts", lang == "ts" || lang == "tsx")
 	defs := make([]indexDef, len(file.Defs))
 	for i, d := range file.Defs {
 		defs[i] = indexDef{Kind: d.Kind, Name: d.Name, StartLine: d.Start, EndLine: d.End, Owner: d.Owner}

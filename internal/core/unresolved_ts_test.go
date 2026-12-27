@@ -117,7 +117,12 @@ func TestScriptUnreadCodeIsNotComplete(t *testing.T) {
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now()
-			e := engineOver(t, map[string]string{"pot.ts": "export function brew() {}\n", "bad.js": src})
+			// Only TypeScript has type arguments.
+			bad := "bad.js"
+			if name == "type arguments" {
+				bad = "bad.ts"
+			}
+			e := engineOver(t, map[string]string{"pot.ts": "export function brew() {}\n", bad: src})
 			got, err := e.Relations(context.Background(), "callers", "pot.ts::brew", 0, 0, "")
 			if err != nil {
 				t.Fatal(err)
@@ -125,8 +130,8 @@ func TestScriptUnreadCodeIsNotComplete(t *testing.T) {
 			if !got.Unverified && got.PossibleTotal == 0 && len(got.Rows) == 0 {
 				t.Errorf("answered complete and empty: note %q", got.Note)
 			}
-			if !got.Unverified || !strings.Contains(got.Note, "bad.js") {
-				t.Errorf("unverified %v note %q, want bad.js named", got.Unverified, got.Note)
+			if !got.Unverified || !strings.Contains(got.Note, bad) {
+				t.Errorf("unverified %v note %q, want %s named", got.Unverified, got.Note, bad)
 			}
 			if d := time.Since(start); d > 10*time.Second {
 				t.Errorf("took %v", d)
