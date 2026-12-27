@@ -538,7 +538,7 @@ func (cx *crossIndex) methodTargets(file string, s goSeed) []methodTarget {
 		return nil
 	}
 	targets := cx.typedTargets(file, dir, t, s.Name)
-	if s.Recv.Var {
+	if s.Recv.Var && len(cx.decls[cx.typeDir(s.Recv.Type, dir)].vars[s.Recv.Type.Name]) > 0 {
 		// A folder of programs has one method name in several package clauses:
 		// a variable's type is of its own.
 		targets = slices.DeleteFunc(targets, func(m methodTarget) bool {

@@ -276,11 +276,16 @@ func TestGoPackageVariableStaysInItsPackageClause(t *testing.T) {
 		"prog/one.go":   program("one", "var shared S\n"),
 		"prog/two.go":   program("two", "func use() { shared.Local() }\n"),
 		"prog/three.go": program("three", "var mine S\n\nfunc use() { mine.Local() }\n"),
+		// A method expression reads no variable: it links as it did, here
+		// through the dot import of a package in the same folder.
+		"dot/lib.go":  "package lib\n\ntype T struct{}\n\nfunc (T) Sum() {}\n",
+		"dot/main.go": "package main\n\nimport . \"./lib\"\n\nfunc use(v T) { T.Sum(v) }\n",
 	})
 	indexTree(t, st, dir)
 
 	for src, want := range map[string][]string{
 		"prog/two.go::use":   nil,
+		"dot/main.go::use":   {"dot/lib.go::T.Sum"},
 		"prog/three.go::use": {"prog/three.go::S.Local"},
 	} {
 		if got := targetsFrom(t, st, src, "calls"); !slices.Equal(got, want) {
