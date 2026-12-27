@@ -96,3 +96,83 @@ func TestHarnessUndoVerbRestoresAnAdoptedFile(t *testing.T) {
 		t.Errorf("target after undo = %q, %v", data, err)
 	}
 }
+
+const mcpManifest = `version: 1
+entries:
+  - {kind: mcp, name: docs, command: [docs-server, --stdio], env: [DOCS_TOKEN], to: [claude-code, opencode, antigravity]}
+  - {kind: mcp, name: hub, url: "https://example.invalid/mcp", token_env: HUB_TOKEN, to: [opencode]}
+`
+
+func TestHarnessMCPEntriesAndCanarySecrets(t *testing.T) {
+	const canary = "CANARYsecretVALUE0123456789"
+	home, src := harnessSourceEnv(t, mcpManifest)
+	claude := filepath.Join(home, ".claude.json")
+	original := `{"oauthAccount":{"token":"` + canary + `"},"mcpServers":{"other":{"command":"x","env":{"K":"` + canary + `"}}}}`
+	if err := os.WriteFile(claude, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opencode := filepath.Join(home, ".config", "opencode", "opencode.json")
+	var all strings.Builder
+	run := func(want int, args ...string) string {
+		t.Helper()
+		code, out := runHarness(t, args...)
+		all.WriteString(out)
+		if code != want {
+			t.Fatalf("%v: exit %d, want %d: %s", args, code, want, out)
+		}
+		return out
+	}
+	if out := run(1, "status", "--source", src); !strings.Contains(out, "unsupported  antigravity") {
+		t.Errorf("status: %s", out)
+	}
+	run(1, "status", "--source", src, "--json")
+	run(1, "apply", "--source", src)
+	run(0, "apply", "--source", src, "--yes")
+	run(0, "status", "--source", src)
+	for path, want := range map[string][]string{
+		claude:   {`"docs"`, `"${DOCS_TOKEN}"`, `"other"`, canary},
+		opencode: {`"{env:DOCS_TOKEN}"`, `"Bearer {env:HUB_TOKEN}"`, `"docs-server"`},
+	} {
+		data, err := os.ReadFile(path)
+		for _, w := range want {
+			if err != nil || !strings.Contains(string(data), w) {
+				t.Errorf("%s lacks %s: %v", path, w, err)
+			}
+		}
+	}
+	// The records and journals never hold what a config file holds.
+	_ = filepath.WalkDir(filepath.Join(home, ".leankg"), func(path string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			data, _ := os.ReadFile(path)
+			all.Write(data)
+		}
+		return nil
+	})
+
+	run(0, "undo")
+	if data, err := os.ReadFile(claude); err != nil || strings.Contains(string(data), `"docs"`) || !strings.Contains(string(data), `"other"`) {
+		t.Errorf("claude config after undo: %v", err)
+	}
+	if _, err := os.Lstat(opencode); err == nil {
+		t.Error("undo left the config file it created")
+	}
+
+	// A foreign entry of the same name is never replaced, and a broken config
+	// is reported without its content.
+	if err := os.WriteFile(claude, []byte(`{"mcpServers":{"docs":{"command":"`+canary+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(1, "apply", "--source", src, "--yes", "--harness", "claude-code"); !strings.Contains(out, "refused") && !strings.Contains(out, "needs --adopt") {
+		t.Errorf("foreign entry: %s", out)
+	}
+	if data, _ := os.ReadFile(claude); !strings.Contains(string(data), canary) {
+		t.Error("a foreign MCP entry was replaced")
+	}
+	if err := os.WriteFile(claude, []byte(`{"x":"`+canary), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(2, "status", "--source", src, "--harness", "claude-code")
+	if strings.Contains(all.String(), canary) {
+		t.Errorf("a canary secret reached the output or the state folder")
+	}
+}

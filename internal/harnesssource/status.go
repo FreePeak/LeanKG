@@ -41,7 +41,9 @@ type MCPConfig interface {
 	// Hash is what Read returns once e is written.
 	Hash(harness string, e Entry) (string, error)
 	Write(harness string, e Entry) error
-	Remove(harness, name string) error
+	// Remove takes the entry out, and the file too when dropFile is set and
+	// nothing else is left in it.
+	Remove(harness, name string, dropFile bool) error
 }
 
 // Options selects what a run reads.

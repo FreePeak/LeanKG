@@ -5,6 +5,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -281,7 +284,7 @@ func cmdHarnessUndo(_ context.Context, args []string) error {
 
 // harnessState is where the records and backups of the source verbs are.
 func harnessState(home string) harnesssource.Options {
-	return harnesssource.Options{Home: home, StateDir: filepath.Join(leankghome.Dir(), "harness-source")}
+	return harnesssource.Options{Home: home, StateDir: filepath.Join(leankghome.Dir(), "harness-source"), MCP: harnessMCP{home}}
 }
 
 func printHarnessPlan(plan harnesssource.Plan) {
@@ -311,6 +314,107 @@ func printHarnessNotes(notes []string) {
 	for _, n := range notes {
 		fmt.Println("note: " + n)
 	}
+}
+
+// harnessMCPClients are the harnesses `leankg connect` can write an MCP entry
+// for, as its client names.
+var harnessMCPClients = map[string]string{
+	harnessdocs.HarnessClaude:   ClientClaudeCode,
+	harnessdocs.HarnessOpenCode: ClientOpencode,
+}
+
+// harnessMCP puts manifest MCP entries through the writers of `leankg connect`.
+type harnessMCP struct{ home string }
+
+func (m harnessMCP) Path(harness string) (string, bool) {
+	path, err := clientConfigPath(m.home, harnessMCPClients[harness])
+	return path, err == nil
+}
+
+// entry is the value written for e: the shape connect writes for this client,
+// with the command of the manifest and references to environment variables.
+func (m harnessMCP) entry(harness string, e harnesssource.Entry) map[string]any {
+	client := harnessMCPClients[harness]
+	if e.URL != "" {
+		return jsonEntry(client, Config{Mode: "http", URL: e.URL, TokenEnv: e.TokenEnv})
+	}
+	entry := jsonEntry(client, Config{Mode: "stdio"})
+	envKey, reference := "env", "${%s}"
+	if client == ClientOpencode {
+		envKey, reference = "environment", "{env:%s}"
+		entry["command"] = e.Command
+	} else {
+		entry["command"], entry["args"] = e.Command[0], e.Command[1:]
+	}
+	if len(e.Env) > 0 {
+		env := map[string]any{}
+		for _, name := range e.Env {
+			env[name] = fmt.Sprintf(reference, name)
+		}
+		entry[envKey] = env
+	}
+	return entry
+}
+
+// servers reads the config file of harness and its MCP server map.
+func (m harnessMCP) servers(harness string) (path string, root, servers map[string]any, err error) {
+	client := harnessMCPClients[harness]
+	if path, err = clientConfigPath(m.home, client); err != nil {
+		return
+	}
+	if root, err = readJSONConfig(path); err != nil {
+		return
+	}
+	container := jsonContainer(client)
+	servers, ok := root[container].(map[string]any)
+	if !ok {
+		if root[container] != nil {
+			return path, nil, nil, fmt.Errorf("%q in %s is not a JSON object", container, path)
+		}
+		servers = map[string]any{}
+		root[container] = servers
+	}
+	return
+}
+
+func entryHash(entry any) (string, error) {
+	data, err := json.Marshal(entry)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), err
+}
+
+func (m harnessMCP) Hash(harness string, e harnesssource.Entry) (string, error) {
+	return entryHash(m.entry(harness, e))
+}
+
+func (m harnessMCP) Read(harness, name string) (string, bool, error) {
+	_, _, servers, err := m.servers(harness)
+	if err != nil || servers[name] == nil {
+		return "", false, err
+	}
+	hash, err := entryHash(servers[name])
+	return hash, true, err
+}
+
+func (m harnessMCP) Write(harness string, e harnesssource.Entry) error {
+	path, root, servers, err := m.servers(harness)
+	if err != nil {
+		return err
+	}
+	servers[e.Name] = m.entry(harness, e)
+	return writeJSONFile(path, root)
+}
+
+func (m harnessMCP) Remove(harness, name string, dropFile bool) error {
+	path, root, servers, err := m.servers(harness)
+	if err != nil {
+		return err
+	}
+	delete(servers, name)
+	if dropFile && len(servers) == 0 && len(root) == 1 {
+		return os.Remove(path)
+	}
+	return writeJSONFile(path, root)
 }
 
 // harnessHookBudget bounds the index refresh of a session start, the same

@@ -20,6 +20,7 @@ const (
 	priorLink = "link"
 	priorFile = "file"
 	priorDir  = "dir"
+	priorMCP  = "entry"
 )
 
 // op is one change, written to the journal before it is made.
