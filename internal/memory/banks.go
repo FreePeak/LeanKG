@@ -577,7 +577,10 @@ func rowKey(e Entry) string {
 // Lines that fail to parse are kept verbatim: a rewrite must never be the
 // thing that loses data. Callers hold lockBanks.
 func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(Entry) bool) (int, error) {
-	path := m.bankPath(bank)
+	path, err := m.file(bankRel(bank))
+	if err != nil {
+		return 0, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -626,7 +629,7 @@ func writeBankFile(path, content string) error {
 // with prefix (every bank when prefix is empty) with its duplicate rows
 // collapsed. Callers hold no lock: each bank is compacted under bankMu.
 func (m *Memory) compactBanks(ctx context.Context, prefix string) error {
-	banks, err := os.ReadDir(filepath.Join(m.root, "banks"))
+	banks, err := m.readDir("banks")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -674,7 +677,10 @@ func (m *Memory) compactBanks(ctx context.Context, prefix string) error {
 // crash-safe (temp file + rename) and the index is re-derived from the
 // rewritten file. Callers hold bankMu.
 func (m *Memory) compactBankLocked(ctx context.Context, bank string) (int, error) {
-	path := m.bankPath(bank)
+	path, err := m.file(bankRel(bank))
+	if err != nil {
+		return 0, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -772,7 +778,11 @@ func (m *Memory) appendBankLocked(ctx context.Context, bank string, entries []En
 	if err := m.dedupeBankLocked(ctx, bank, entries); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(m.bankPath(bank), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	path, err := m.file(bankRel(bank))
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("memory: open bank %s: %w", bank, err)
 	}
@@ -889,7 +899,7 @@ func (m *Memory) recentBanksCounting(banks []string, limit int, keep func(Entry)
 	var rows []Entry
 	seenIDs := map[string]bool{}
 	for _, bank := range banks {
-		data, err := os.ReadFile(m.bankPath(bank))
+		data, err := m.readFile(bankRel(bank))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
