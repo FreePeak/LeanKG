@@ -396,11 +396,11 @@ export function Body() {
 import { Card } from './Card'
 export const View = () => (
   <Card> //@Root
-    <Card.Header /> //@Header
-    <Card.Body /> //@Body
+    <Card.Header /> //@Header,?Root
+    <Card.Body /> //@Body,?Root
   </Card> //@?Root
 )
-`, ask: []string{"parts.tsx::Header", "parts.tsx::Body", "Card.tsx::Root"}, open: []string{"Card.tsx::Root"}},
+`, ask: []string{"parts.tsx::Header", "parts.tsx::Body", "Card.tsx::Root"}},
 
 	{name: "react/props-callback", src: `
 -- Editor.tsx --

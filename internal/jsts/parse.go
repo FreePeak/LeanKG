@@ -1101,6 +1101,10 @@ func (p *parser) alias(i, end int) (*Binding, int) {
 	if p.is(i, "React") && p.is(i+1, ".") {
 		i += 2
 	}
+	// "Object.assign(Root, parts)" is Root.
+	if p.is(i, "Object") && p.is(i+1, ".") && p.is(i+2, "assign") && p.is(i+3, "(") && p.ident(i+4) && p.is(i+5, ",") {
+		return &Binding{Kind: Unbound, Name: p.t[i+4].text}, i + 4
+	}
 	// Effect.fn takes a name or a schema first, not the function it returns.
 	if p.ident(i) && wrappers[p.t[i].text] && !strings.HasPrefix(p.t[i].text, "fn") &&
 		p.is(i+1, "(") && p.ident(i+2) && (p.is(i+3, ")") || p.is(i+3, ",")) {
