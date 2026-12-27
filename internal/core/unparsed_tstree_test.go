@@ -10,8 +10,8 @@ import (
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
 )
 
-// A file no parser read may hold a call, so an answer about a name it holds
-// says so.
+// A file no parser read may hold a call: the search by name reads it too, and a
+// file left out of the index is named.
 func TestCallersNameTheFilesNotParsed(t *testing.T) {
 	dir := t.TempDir()
 	gittest.WriteFile(t, dir, "a/A.java", "class A { void target() {} }\n")
@@ -23,7 +23,8 @@ func TestCallersNameTheFilesNotParsed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Unverified || !strings.Contains(res.Note, "a/Deep.java") || !strings.Contains(res.Note, "a/Big.java") || strings.Contains(res.Note, "a/Other.java") {
-		t.Fatalf("unverified = %v, note = %q; want the files that hold the name", res.Unverified, res.Note)
+	possible := strings.Join(res.Possible, "\n")
+	if !res.Unverified || !strings.Contains(possible, "a/Deep.java:1 ") || !strings.Contains(res.Note, "a/Big.java") || strings.Contains(possible+res.Note, "a/Other.java") {
+		t.Fatalf("unverified = %v, possible = %q, note = %q; want the files that hold the name", res.Unverified, possible, res.Note)
 	}
 }
