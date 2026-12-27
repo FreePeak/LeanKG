@@ -230,22 +230,26 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 	for _, d := range dirs {
 		cx.dirSet[d] = true
 	}
+	// The directories to read, and those that are gone: both may answer a
+	// lookup differently than before.
+	read := slices.Sorted(maps.Keys(cx.changed))
+	var gone []string
+	for d := range lost {
+		if len(dirCands[d]) == 0 && !inTestdata(d) {
+			gone = append(gone, d)
+		}
+	}
+	read = append(read, gone...)
+	// What was declared before tells what a removed method satisfied, in a
+	// directory that is gone too.
 	stored := map[string]string{}
-	for _, d := range dirs {
+	for _, d := range slices.Concat(dirs, gone) {
 		v, _, err := st.KVGet(ctx, declKVNamespace, d)
 		if err != nil {
 			return nil, err
 		}
 		stored[d] = v
 		cx.decls[d] = parseDeclLines(v)
-	}
-	// The directories to read, and those that are gone: both may answer a
-	// lookup differently than before.
-	read := slices.Sorted(maps.Keys(cx.changed))
-	for d := range lost {
-		if len(dirCands[d]) == 0 && !inTestdata(d) {
-			read = append(read, d)
-		}
 	}
 	differ := changes{keys: map[string]bool{}, moves: map[string][]methodMove{}}
 	surfaces, decls := map[string]string{}, map[string]string{}

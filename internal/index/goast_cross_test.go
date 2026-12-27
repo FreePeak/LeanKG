@@ -922,3 +922,47 @@ func TestGoTestdataCallerIsRelinked(t *testing.T) {
 		t.Fatalf("incremental index lost the testdata caller; outgoing %v", targetsFrom(t, st, caller, "calls"))
 	}
 }
+
+// overTheCap is a tree whose one interface call has over more implementers than
+// maxDispatchCandidates, each in a directory of its own.
+func overTheCap(t *testing.T, over int) (store.Backend, string) {
+	t.Helper()
+	files := map[string]string{
+		"iface/iface.go": "package iface\n\ntype Talker interface {\n\tSpeak()\n}\n",
+		"use/use.go":     "package use\n\nimport \"" + modPath + "/iface\"\n\nfunc Talk(t iface.Talker) {\n\tt.Speak()\n}\n",
+	}
+	for i := range maxDispatchCandidates + over {
+		pkg := fmt.Sprintf("impl%d", i)
+		files[pkg+"/i.go"] = "package " + pkg + "\n\ntype T struct{}\n\nfunc (T) Speak() {}\n"
+	}
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, files)
+	indexTree(t, st, dir)
+	return st, dir
+}
+
+// removeAndIndex removes one directory and returns how many directories with no
+// changed file were linked again.
+func removeAndIndex(t *testing.T, st store.Backend, dir, pkg string) int {
+	t.Helper()
+	if err := os.RemoveAll(filepath.Join(dir, pkg)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := IndexDir(context.Background(), st, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Relinked
+}
+
+// TestGoRemovedDirectoryBringsACallUnderTheCap: a call over the cap links to
+// none; removing the directory of one implementer links it, as a first index does.
+func TestGoRemovedDirectoryBringsACallUnderTheCap(t *testing.T) {
+	const caller = "use/use.go::Talk"
+	st, dir := overTheCap(t, 1)
+	noEdgeTo(t, st, caller, "impl1/i.go::T.Speak")
+	removeAndIndex(t, st, dir, "impl0")
+	if _, ok := edgeTo(t, st, caller, "impl1/i.go::T.Speak", "calls"); !ok {
+		t.Fatalf("under the cap: no dispatch edge; outgoing %v", targetsFrom(t, st, caller, "calls"))
+	}
+}
