@@ -49,6 +49,9 @@ type Relations struct {
 	UncommittedTotal int
 	Stale            int
 	Added            bool // the symbol is declared only in an uncommitted file
+	// SelfCalls is where the seed calls itself, as "file:line": no row and no
+	// total holds it, and a change of its signature has to change it too.
+	SelfCalls []string
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
@@ -274,6 +277,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 				var walk []string
 				if walk, _, _, err = e.walkSites(ctx, append([]string{out.Seed}, expanded...), true, ""); err == nil {
 					missed, err = e.possibleCallers(ctx, walk, keep)
+				}
+				if err == nil {
+					out.SelfCalls, err = e.selfCallSites(ctx, reads, []string{out.Seed})
 				}
 			}
 		default:

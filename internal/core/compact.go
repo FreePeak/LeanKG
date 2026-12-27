@@ -572,6 +572,14 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	if res.Uncertain > 0 {
 		uncertain = fmt.Sprintf("; %d uncertain (?)", res.Uncertain)
 	}
+	if n := len(res.SelfCalls); n > 0 {
+		first := res.SelfCalls[0]
+		recursion := "; also calls itself at line " + first[strings.LastIndexByte(first, ':')+1:]
+		if n > 1 {
+			recursion += fmt.Sprintf(" (+%d more)", n-1)
+		}
+		uncertain = recursion + uncertain
+	}
 	b.WriteString(state(words, uncertain, index, style))
 	b.WriteByte('\n')
 	return b.String()

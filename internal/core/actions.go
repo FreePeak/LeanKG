@@ -777,6 +777,15 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	if len(shown) > limit {
 		shown = shown[:limit]
 	}
+	if incoming {
+		own, err := e.selfCallSites(ctx, e.graphReads(), seeds)
+		if err != nil {
+			return nil, err
+		}
+		if own != nil {
+			resp["self_calls"] = own
+		}
+	}
 	resp["seeds"] = walk
 	resp["resolved"] = true
 	resp["seed_counts"] = counts
