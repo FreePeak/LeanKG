@@ -220,6 +220,10 @@ func (p *parser) typeEnd(i int) int {
 		j += 2
 	case p.is(j, "typeof"), p.is(j, "keyof"), p.is(j, "readonly"), p.is(j, "unique"), p.is(j, "infer"), p.is(j, "asserts"), p.is(j, "new"), p.is(j, "abstract"):
 		return p.typeEnd(j + 1)
+	case p.template(j): // each ${} of a template type follows it in parentheses
+		for j++; p.is(j, "("); {
+			j = p.end(j) + 1
+		}
 	case j < len(p.t) && p.t[j].kind != tPunct:
 		j++
 		for p.is(j, ".") {
@@ -232,9 +236,6 @@ func (p *parser) typeEnd(i int) int {
 			if c := p.typeArgs(j); c >= 0 {
 				j = c + 1
 			}
-		}
-		if p.is(j, "`") {
-			j++
 		}
 	default:
 		return j
@@ -441,9 +442,13 @@ func (p *parser) declare(i int) {
 			p.params(i+1, c, span{i + 1, p.end(c + 1)}, "")
 		}
 	case "as", "satisfies":
-		if !t.nl && p.canEnd(i-1) && !p.is(i+1, "const") {
+		if !t.nl && p.canEnd(i-1) {
 			p.skip[i] = true
-			p.skipType(i + 1)
+			if p.is(i+1, "const") {
+				p.mark(i+1, i+1) // "as const" declares nothing
+			} else {
+				p.skipType(i + 1)
+			}
 		}
 	default:
 		if p.is(i+1, "=>") { // x => …
@@ -612,8 +617,9 @@ func (p *parser) pattern(open int, s span, from *Binding) {
 }
 
 // head reads "<T>(params): R {body}" at i and binds the parameters. It returns
-// the last token of the definition, or -1 when there is no body.
-func (p *parser) head(i, from int, class string) int {
+// the last token it read, and whether that ends a body: an overload has none,
+// and its return type is read here so that nothing takes it for code.
+func (p *parser) head(i, from int, class string) (int, bool) {
 	if p.is(i, "<") {
 		if c := p.typeArgs(i); c >= 0 {
 			p.mark(i, c)
@@ -621,7 +627,7 @@ func (p *parser) head(i, from int, class string) int {
 		}
 	}
 	if !p.is(i, "(") {
-		return -1
+		return i, false
 	}
 	c := p.end(i)
 	j := c + 1
@@ -631,11 +637,11 @@ func (p *parser) head(i, from int, class string) int {
 	if !p.is(j, "{") {
 		p.params(i, c, span{i, c}, class)
 		p.skip[i] = true
-		return -1
+		return max(j, c+1) - 1, false
 	}
 	p.skip[i] = true
 	p.params(i, c, span{from, p.end(j)}, class)
-	return p.end(j)
+	return p.end(j), true
 }
 
 func (p *parser) function(i int) {
@@ -650,10 +656,10 @@ func (p *parser) function(i int) {
 		j++
 	}
 	from := p.stmtStart(i)
-	end := p.head(j, i, "")
+	end, body := p.head(j, i, "")
 	// A named function expression is the value of a declaration or property,
 	// which defines it.
-	if name == "" || end < 0 || p.is(from-1, "=") || p.is(from-1, ":") || p.is(from-1, "(") {
+	if name == "" || !body || p.is(from-1, "=") || p.is(from-1, ":") || p.is(from-1, "(") {
 		return
 	}
 	d := p.define("function", name, "", from, end)
@@ -761,12 +767,11 @@ func (p *parser) members(open int, class string) {
 			j++
 		}
 		if p.is(j, "(") || p.is(j, "<") {
-			if end := p.head(j, j, class); end >= 0 {
+			end, body := p.head(j, j, class)
+			if body {
 				p.define("method", name, class, from, end)
-				i = end
-			} else {
-				i = p.end(j)
 			}
+			i = max(end, i)
 			continue
 		}
 		typ := ""
@@ -998,10 +1003,46 @@ func (p *parser) objectStart(i int) bool {
 		return t.text == "return" || t.text == "default" || t.text == "yield" || t.text == "await"
 	}
 	switch t.text {
-	case "=", "(", "[", ",", ":", "?", "||", "&&", "??", "...":
+	case "=", "(", "[", ",", "?", "||", "&&", "??", "...":
 		return true
+	case ":":
+		return p.entries(i)
 	}
 	return false
+}
+
+// entries reports that the braces at open, which follow a ":", start like an
+// object and not like the statements of a case or a label.
+func (p *parser) entries(open int) bool {
+	i := open + 1
+	if i >= len(p.t) || p.is(i, "}") || p.is(i, "...") || p.is(i, "[") || p.is(i, "*") {
+		return true
+	}
+	if p.t[i].kind == tPunct {
+		return false
+	}
+	if p.is(i+1, ":") || p.is(i+1, ",") || p.is(i+1, "}") {
+		return true
+	}
+	switch p.t[i].text {
+	case "if", "for", "while", "switch", "with":
+		return false
+	case "async", "get", "set":
+		if p.ident(i + 1) {
+			return true
+		}
+	}
+	j := i + 1
+	if p.is(j, "<") {
+		if c := p.typeArgs(j); c >= 0 {
+			j = c + 1
+		}
+	}
+	if !p.is(j, "(") {
+		return false
+	}
+	after := p.end(j) + 1
+	return p.is(after, "{") || p.is(after, ":")
 }
 
 // property is one entry of an object literal: its name token, the token after
@@ -1058,7 +1099,7 @@ func (p *parser) object(open int, owner string) {
 		switch {
 		case p.is(after, "(") || p.is(after, "<"):
 			p.skip[name] = true
-			if last := p.head(after, after, ""); last >= 0 && owner != "" {
+			if last, body := p.head(after, after, ""); body && owner != "" {
 				p.define("method", p.t[name].text, owner, from, last)
 			}
 		case p.is(after, ":"):
@@ -1326,17 +1367,60 @@ func (p *parser) called(i int) bool {
 		j++
 	}
 	if p.is(j, "<") {
-		if c := p.typeArgs(j); c >= 0 && p.is(c+1, "(") {
+		if c := p.typeArgs(j); c >= 0 && (p.is(c+1, "(") || p.template(c+1)) {
 			return true
 		}
 	}
-	return p.t[i].tag || p.is(j, "(") || p.is(j, "`") || p.is(i-1, "new")
+	return p.t[i].tag || p.is(j, "(") || p.template(j) || !p.is(j, ".") && p.constructed(i) || p.parenCallee(i+1)
+}
+
+// template reports a template literal at i: after a name, the name is its tag.
+func (p *parser) template(i int) bool {
+	return i < len(p.t) && p.t[i].kind == tString && p.t[i].text == "`"
+}
+
+// constructed reports that the chain of names ending at i follows "new".
+func (p *parser) constructed(i int) bool {
+	for p.is(i-1, ".") && p.ident(i-2) {
+		i -= 2
+	}
+	return p.is(i-1, "new")
+}
+
+// parenCallee reports that the parentheses closing after the name before j hold
+// what is called: "(a.b as T)(…)", "(a!)(…)".
+func (p *parser) parenCallee(j int) bool {
+	for {
+		switch {
+		case p.is(j, "!"):
+			j++
+			continue
+		case p.is(j, "as"), p.is(j, "satisfies"):
+			j = p.typeEnd(j + 1)
+			continue
+		}
+		break
+	}
+	if !p.is(j, ")") || !p.is(j+1, "(") || p.match[j] < 0 {
+		return false
+	}
+	// The "(" must group, not hold the arguments of another call or a condition.
+	k := p.match[j] - 1
+	if k < 0 {
+		return true
+	}
+	switch p.t[k].text {
+	case "(", ";", "{", "}", "=", "!", "new", ",", ":", "?", "||", "&&", "??", "=>", "[", "...", "return", "await", "yield", "void", "typeof", "throw", "case", "else", "do":
+		return true
+	}
+	return false
 }
 
 func (p *parser) use(i int) {
 	t := p.t[i]
 	if t.kind == tString && p.is(i-1, "[") && p.is(i+1, "]") && i >= 2 && (p.ident(i-2) || p.is(i-2, ")") || p.is(i-2, "]")) && !p.skip[i] {
-		p.ref(Ref{Line: t.line, Name: t.text, Call: p.is(i+2, "("), RecvKind: Unknown}, i, "")
+		call := p.is(i+2, "(") || p.is(i+2, "?.") && p.is(i+3, "(")
+		p.ref(Ref{Line: t.line, Name: t.text, Call: call, RecvKind: Unknown}, i, "")
 		return
 	}
 	if t.kind != tIdent || p.skip[i] {
@@ -1358,7 +1442,8 @@ func (p *parser) use(i int) {
 		p.exportValue(i+4, p.t[i+2].text)
 		return
 	}
-	if reserved[t.text] || p.is(i-1, "break") || p.is(i-1, "continue") {
+	// A label is on the line of its "break" or "continue".
+	if reserved[t.text] || !t.nl && (p.is(i-1, "break") || p.is(i-1, "continue")) {
 		return
 	}
 	call := p.called(i)
@@ -1450,8 +1535,10 @@ func (p *parser) bind() {
 			p.f.Exports[q.export] = b
 		case q.wraps:
 			// An unknown wrapper may run it for whoever imports the result, under
-			// any name: no answer over this file is complete.
-			if b := p.lookup(q.at, q.name); b.Kind == Defined || b.Kind == Imported {
+			// any name: no answer over this file is complete. It wraps a function
+			// or class of this file, or the one name that it is given.
+			b := p.lookup(q.at, q.name)
+			if b.Kind == Defined && p.f.Defs[b.Def].Kind != "constant" || b.Kind == Imported && p.is(q.at+1, ")") {
 				p.f.Incomplete = true
 			}
 		case q.impl:

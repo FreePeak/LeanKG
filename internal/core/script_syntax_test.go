@@ -203,3 +203,60 @@ func TestScriptDefaultExportOfACall(t *testing.T) {
 		})
 	}
 }
+
+// Forms of a call that a comparison with the TypeScript compiler found missing.
+func TestScriptFormsOfACall(t *testing.T) {
+	lib := "export function sql() {}\nexport function save() {}\n"
+	app := "import { sql, save } from './lib'\nimport * as lib from './lib'\nexport function f(db: any, x) {\n" +
+		"  sql`SELECT ${x}`\n  db.sql<string>`SELECT`\n  ;(save as (n: number) => void)(1)\n  ;(lib.save satisfies unknown)(2)\n  ;(lib.save)!(3)\n" +
+		"  type Id = `a-${string}-${typeof save}`\n  return x\n}\n"
+	files := map[string]string{"lib.ts": lib, "app.ts": app}
+	checkUses(t, []syntaxCase{
+		{"tagged template", "lib.ts::sql", []string{"app.ts:4", "app.ts:5"}, files},
+		{"a cast or a paren before the arguments", "lib.ts::save", []string{"app.ts:6", "app.ts:7", "app.ts:8"}, files},
+	})
+	// "new ns.Thing()" creates Thing: it names ns and does not call it.
+	got, err := engineOver(t, map[string]string{
+		"lib.ts": "export class Errors { static Missing = class {} }\n",
+		"a.ts":   "import type { Errors } from './lib'\nexport function f() { return new Errors.Missing() }\n",
+	}).Relations(context.Background(), "callers", "lib.ts::Errors", 0, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range got.Rows {
+		if r.Rel == "calls" {
+			t.Errorf("new of a member listed as a call: %v", r)
+		}
+	}
+}
+
+// Code that follows another construct is read as itself, not as part of it.
+func TestScriptCodeAfterAConstruct(t *testing.T) {
+	lib := "export function brew() {}\n"
+	head := "import { brew } from './lib'\n"
+	for name, c := range map[string]struct {
+		src   string
+		sites []string
+	}{
+		"as const, then a call":     {"export const a = [1] as const\nbrew()\n", []string{"a.ts:3"}},
+		"as const, then a function": {"const a = {} as const\nexport function f() {\n  brew()\n}\n", []string{"a.ts:4"}},
+		"a call after break":        {"export function f(x) {\n  for (;;) {\n    break\n    brew()\n  }\n}\n", []string{"a.ts:5"}},
+		"a block after a case":      {"export function f(x) {\n  switch (x.a) {\n    case x.b: {\n      if (brew()) return\n      brew()\n    }\n    default: {\n      brew()\n    }\n  }\n}\n", []string{"a.ts:5", "a.ts:6", "a.ts:9"}},
+		"an overload with a type":   {"class C {\n  select(): Builder<undefined>\n  select<T>(a?: T): Builder<T> {\n    return brew()\n  }\n  other() { brew() }\n}\n", []string{"a.ts:5", "a.ts:7"}},
+		"an object after a colon":   {"export const o = { a: { b() { brew() }, 'c': 1, ...d } }\n", []string{"a.ts:2"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sites, unverified, note := usesOf(t, map[string]string{"lib.ts": lib, "a.ts": head + c.src}, "lib.ts::brew")
+			if !slices.Equal(sites, c.sites) || unverified {
+				t.Errorf("sites %v unverified %v (%s), want %v complete", sites, unverified, note, c.sites)
+			}
+		})
+	}
+	// A method of a class is defined also after an overload, and of an object
+	// that follows a ":".
+	checkUses(t, []syntaxCase{
+		{"a method after an overload", "c.ts::C.other", []string{"c.ts:4"}, map[string]string{
+			"c.ts": "export class C {\n  select(): Builder<undefined>\n  other() {}\n  go() { this.other() }\n}\n",
+		}},
+	})
+}
