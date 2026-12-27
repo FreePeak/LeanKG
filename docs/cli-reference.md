@@ -630,7 +630,7 @@ leankg harness search <query...> [--kind K] [--harness H] [--limit N]
 | `LEANKG_DB_ENGINE` | `sqlite` (default) or `postgres` |
 | `LEANKG_PG_URL` | PostgreSQL URL when `LEANKG_DB_ENGINE=postgres` |
 | `LEANKG_PROJECT_DIRS` | Comma-separated repositories served by one process |
-| `LEANKG_TRUST_REPO` | `1` lets a server that others can reach trust the repository's own settings and links again; ignored with a webhook secret ([deployment](deployment.md#updating-a-hub-from-git-webhook)) |
+| `LEANKG_TRUST_REPO` | `1` lets a server that others can reach trust the repository's own settings and links again, and a listening serve start on a store or root the repository names; ignored with a webhook secret ([deployment](deployment.md#updating-a-hub-from-git-webhook)) |
 | `LEANKG_PROJECT` | Default project for `query` and `impact` |
 | `LEANKG_EMBED_PROVIDER` | `local` (default), `openai`, `deterministic` (tests) |
 | `LEANKG_EMBED_*` | Model, dimensions, endpoint, prefixes and timeouts |

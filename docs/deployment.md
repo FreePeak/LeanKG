@@ -179,11 +179,21 @@ no marker for this: it applies when the auth gate is on (an env token, a token o
 a site admin exists, also one created while it runs) and when any listener is
 beyond loopback, with one project or many. Such a server starts no language
 server from `leankg.yaml` and refuses repository links that lead out of the
-project; the start log says which state applies. The exception is the choice of
-store (`db.url`, `db.standalone_db_path`, `project.project_path`): a listener
-beyond loopback ignores it, but a gate on loopback keeps it, because the accounts
-live in the store it chooses. Set `LEANKG_PG_URL` or `--db` to fix the store
-yourself. CLI commands, `serve --stdio`, and an open server on loopback with one
+project; the start log says which state applies.
+
+**A listening server takes no store and no root from the repository.** `leankg
+serve` (not `--stdio`) refuses to start, on loopback and with no accounts too,
+when a `leankg.yaml` of the repository sets `db.standalone_db_path` (`db.url`
+with the PostgreSQL engine), when `.leankg/leankg.yaml` sets a
+`project.project_path` or `project.root` that leads out of the repository, or
+when git tracks the store file, its write-ahead log or a link on the way to it.
+It refuses rather than ignores, because the store it would fall back to may have
+no accounts. Decide with `--db`, `LEANKG_DB_PATH` or `LEANKG_PG_URL` (the root:
+`--project` or `LEANKG_DB_PATH`), or remove the setting. `leankg setup` writes a
+`project_path` of the project itself, which starts; a checkout copied or linked
+elsewhere whose config still names the old folder does not. A push that adds
+such a setting therefore stops the next restart until one of those is done.
+CLI commands, `serve --stdio`, and an open server on loopback with one
 project trust the repository as before. To get that trust back on a server,
 for example when only you can push to the checkout, set `LEANKG_TRUST_REPO=1`;
 it is ignored when `LEANKG_WEBHOOK_SECRET` is set, and it overrides neither
