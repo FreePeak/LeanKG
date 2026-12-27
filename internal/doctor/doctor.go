@@ -346,6 +346,14 @@ func (p *dbProbes) QualifiedNames(ctx context.Context) ([]string, error) {
 
 // RelationshipEdges samples the orphan-scan window.
 func (p *dbProbes) RelationshipEdges(ctx context.Context) ([]Edge, error) {
+	if p.engine == store.EngineSQLite { // packed, not rows
+		rels, err := store.SampleRelationships(ctx, p.db, orphanLimit)
+		out := make([]Edge, len(rels))
+		for i, r := range rels {
+			out[i] = Edge{Source: r.Source, Target: r.Target, RelType: r.RelType}
+		}
+		return out, err
+	}
 	rows, err := p.db.QueryContext(ctx,
 		`SELECT source_qualified, target_qualified, rel_type FROM relationships LIMIT ?`, orphanLimit)
 	if err != nil {

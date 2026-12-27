@@ -52,6 +52,9 @@ type typeRef struct {
 //
 // Field may also follow Ctor: a field of a constructed value.
 //
+// Then lists the further steps, applied last: " .f" is field f of the value,
+// " ()m" the first result of its method m (a chain such as n.X.Type()).
+//
 // Elem, when set, says the receiver is not that value but an element of it: a
 // range or index variable over a container ("[]" for the values of a slice,
 // array or map, "chan " for what a channel delivers).
@@ -63,6 +66,7 @@ type recvRef struct {
 	Qual   string
 	Method string
 	Index  int
+	Then   string
 }
 
 // goDecls are the type declarations of a Go package (or one file of it) that
@@ -75,6 +79,7 @@ type goDecls struct {
 	methods map[string][]string  // type name -> the method names declared on it (all its files)
 	builds  map[string]string    // file -> its //go:build expression
 	solo    map[string]bool      // files that are programs of their own (programs.go)
+	xtest   map[string]bool      // files of an external test package (p_test)
 	embeds  []store.GoEmbed      // what each top-level struct embeds, as written
 }
 
@@ -92,7 +97,7 @@ type goStruct struct {
 }
 
 func newGoDecls() goDecls {
-	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, builds: map[string]string{}, solo: map[string]bool{}}
+	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, builds: map[string]string{}, solo: map[string]bool{}, xtest: map[string]bool{}}
 }
 
 // merge adds the declarations of another file of the same package.
@@ -250,6 +255,14 @@ func (w *seedWalker) typeDecl(decls *goDecls, ts *ast.TypeSpec) {
 	switch t := ts.Type.(type) {
 	case *ast.InterfaceType:
 		decls.ifaces[ts.Name.Name] = w.ifaceOf(t)
+		// A call through the interface has the results its spec states.
+		for _, f := range t.Methods.List {
+			if ft, ok := f.Type.(*ast.FuncType); ok {
+				for _, n := range f.Names {
+					decls.ctors[ts.Name.Name+"."+n.Name] = w.resultTypes(ft)
+				}
+			}
+		}
 	case *ast.StructType:
 		s := goStruct{fields: map[string]typeRef{}}
 		for _, f := range t.Fields.List {
@@ -306,6 +319,26 @@ func qualifiedOf(els []indexedElem) []qualifiedSeed {
 		}
 	}
 	return out
+}
+
+// addDotNames lets each exported bare name of fe also name the member of a dot
+// import: the compiler rejects a name that both the package and a dot import
+// declare, so only one of the two lookups can find it.
+func (fe *fileElements) addDotNames(paths []string) {
+	for _, path := range paths {
+		alias := "." + path // no identifier starts with a dot
+		fe.imports[alias] = path
+		for i := range fe.elements {
+			e := &fe.elements[i]
+			for _, s := range e.seeds {
+				if s.Kind == "ident" && token.IsExported(s.Name) {
+					s.Kind, s.Alias = "qualified", alias
+					e.seeds = append(e.seeds, s)
+					fe.qualified = append(fe.qualified, qualifiedSeed{Source: e.qn, Alias: alias, Name: s.Name, Line: s.Line, Call: s.Call})
+				}
+			}
+		}
+	}
 }
 
 // importPaths maps each import name of a file to its import path: the explicit
@@ -400,10 +433,12 @@ func isMajorVersion(s string) bool {
 // cleanly (a documented ceiling).
 type seedWalker struct {
 	fset    *token.FileSet
-	imports map[string]string  // import name -> import path
-	env     map[string]recvRef // names the declaration declares -> their receiver type (zero when unknown)
-	tparams map[string]bool    // type parameter names, which shadow package types
-	lits    map[string]goIface // inline interface literals read so far, by literalName
+	imports map[string]string         // import name -> import path
+	env     map[string]recvRef        // names the declaration declares -> their receiver type (zero when unknown)
+	spans   map[string][][2]token.Pos // where each of those names is in scope
+	defs    map[token.Pos]bool        // the identifiers that declare them
+	tparams map[string]bool           // type parameter names, which shadow package types
+	lits    map[string]goIface        // inline interface literals read so far, by literalName
 	out     []goSeed
 	// declsOnly drops the seeds (goWalk).
 	declsOnly bool
@@ -414,7 +449,7 @@ type seedWalker struct {
 // ValueSpec), in source order. The declaration's own name is never a seed.
 func (w *seedWalker) seeds(root ast.Node) []goSeed {
 	w.tparams = tparamsOf(root)
-	w.env = map[string]recvRef{}
+	w.env, w.spans, w.defs = map[string]recvRef{}, map[string][][2]token.Pos{}, map[token.Pos]bool{}
 	w.scope(root)
 	w.out = nil
 	w.walk(root)
@@ -427,10 +462,13 @@ func (w *seedWalker) seeds(root ast.Node) []goSeed {
 // (typed when recvOf can tell), and range, type-switch, select and local type
 // binds (untyped). A name bound twice to different receivers becomes untyped.
 func (w *seedWalker) scope(root ast.Node) {
-	bind := func(name string, r recvRef) {
+	// ends is where the scope of each enclosing node ends, innermost last.
+	ends, nodes := []token.Pos{root.End()}, []bool(nil)
+	bind := func(name string, at token.Pos, r recvRef) {
 		if name == "_" {
 			return
 		}
+		w.spans[name] = append(w.spans[name], [2]token.Pos{at, ends[len(ends)-1]})
 		if old, seen := w.env[name]; seen && old != r {
 			r = recvRef{}
 		}
@@ -446,16 +484,32 @@ func (w *seedWalker) scope(root ast.Node) {
 				r = recvRef{Type: t}
 			}
 			for _, n := range f.Names {
-				bind(n.Name, r)
+				bind(n.Name, f.Pos(), r)
 			}
 		}
 	}
-	bindExpr := func(e ast.Expr, r recvRef) {
+	bindExpr := func(e ast.Expr, at token.Pos, r recvRef) {
 		if id, ok := e.(*ast.Ident); ok {
-			bind(id.Name, r)
+			w.defs[id.Pos()] = true
+			bind(id.Name, at, r)
 		}
 	}
 	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil {
+			if nodes[len(nodes)-1] {
+				ends = ends[:len(ends)-1]
+			}
+			nodes = nodes[:len(nodes)-1]
+			return true
+		}
+		scoped := false
+		switch n.(type) {
+		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause, *ast.IfStmt, *ast.ForStmt,
+			*ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.RangeStmt, *ast.FuncLit:
+			scoped = true
+			ends = append(ends, n.End())
+		}
+		nodes = append(nodes, scoped)
 		switch x := n.(type) {
 		case *ast.FuncDecl:
 			bindFields(x.Recv)
@@ -481,13 +535,14 @@ func (w *seedWalker) scope(root ast.Node) {
 				case len(x.Rhs) == 1:
 					r = w.callRef(x.Rhs[0], i)
 				}
-				bind(id.Name, r)
+				w.defs[id.Pos()] = true
+				bind(id.Name, x.End(), r)
 			}
 		case *ast.RangeStmt:
 			if x.Tok == token.DEFINE {
 				src := w.recvOf(x.X)
-				bindExpr(x.Key, elemOf(src, chanOf)) // a slice index or map key resolves to nothing
-				bindExpr(x.Value, elemOf(src, sliceOf))
+				bindExpr(x.Key, x.Body.Pos(), elemOf(src, chanOf)) // a slice index or map key resolves to nothing
+				bindExpr(x.Value, x.Body.Pos(), elemOf(src, sliceOf))
 			}
 		case *ast.DeclStmt:
 			gd, ok := x.Decl.(*ast.GenDecl)
@@ -507,10 +562,11 @@ func (w *seedWalker) scope(root ast.Node) {
 						case len(sp.Values) == len(sp.Names):
 							r = w.recvOf(sp.Values[i])
 						}
-						bind(id.Name, r)
+						w.defs[id.Pos()] = true
+						bind(id.Name, sp.End(), r)
 					}
 				case *ast.TypeSpec:
-					bind(sp.Name.Name, recvRef{})
+					bind(sp.Name.Name, sp.Name.Pos(), recvRef{})
 				}
 			}
 		}
@@ -539,11 +595,15 @@ func (w *seedWalker) recvOf(e ast.Expr) recvRef {
 	case *ast.Ident:
 		return w.env[x.Name]
 	case *ast.SelectorExpr:
-		if base, ok := x.X.(*ast.Ident); ok {
-			if r := w.env[base.Name]; r.Field == "" && r.Elem == "" && (r.Type.Name != "" || r.Ctor != "") {
-				r.Field = x.Sel.Name
-				return r
-			}
+		r := w.recvOf(x.X)
+		switch {
+		case r == (recvRef{}):
+		case r.Field == "" && r.Elem == "" && r.Method == "" && r.Then == "":
+			r.Field = x.Sel.Name
+			return r
+		default:
+			r.Then += " ." + x.Sel.Name
+			return r
 		}
 	case *ast.CallExpr, *ast.TypeAssertExpr:
 		return w.callRef(e, 0)
@@ -569,18 +629,30 @@ func (w *seedWalker) callRef(e ast.Expr, index int) recvRef {
 	case *ast.CallExpr:
 		switch fn := instantiated(x.Fun).(type) {
 		case *ast.Ident:
-			if _, declared := w.env[fn.Name]; !declared {
-				return recvRef{Ctor: fn.Name, Index: index}
+			if w.local(fn.Name, fn.Pos()) {
+				break
 			}
+			// make(T) is a T and new(T) a *T, with the methods of T.
+			if (fn.Name == "make" || fn.Name == "new") && len(x.Args) > 0 {
+				if t, ok := w.typeOf(x.Args[0]); ok {
+					return recvRef{Type: t}
+				}
+				break
+			}
+			return recvRef{Ctor: fn.Name, Index: index}
 		case *ast.SelectorExpr:
 			if alias, ok := w.qualifiedAlias(fn); ok {
 				return recvRef{Ctor: fn.Sel.Name, Qual: w.imports[alias], Index: index}
 			}
-			// A method of a value whose type the declaration states.
-			if base, ok := fn.X.(*ast.Ident); ok {
-				if r := w.env[base.Name]; r.Type.Name != "" && r.Field == "" && r.Method == "" && r.Elem == "" {
-					return recvRef{Type: r.Type, Method: fn.Sel.Name, Index: index}
-				}
+			// A method of a value the syntax can type.
+			r := w.recvOf(fn.X)
+			switch {
+			case r == (recvRef{}):
+			case r.Type.Name != "" && r.Field == "" && r.Method == "" && r.Elem == "" && r.Then == "":
+				return recvRef{Type: r.Type, Method: fn.Sel.Name, Index: index}
+			case index == 0:
+				r.Then += " ()" + fn.Sel.Name
+				return r
 			}
 		}
 	}
@@ -678,7 +750,7 @@ func (w *seedWalker) container(kind string, elem ast.Expr) (typeRef, bool) {
 // elemOf is the receiver an element of r has. An element of an element is not
 // followed.
 func elemOf(r recvRef, kind string) recvRef {
-	if r == (recvRef{}) || r.Elem != "" {
+	if r == (recvRef{}) || r.Elem != "" || r.Then != "" {
 		return recvRef{}
 	}
 	if r.Field == "" && r.Method == "" && r.Ctor == "" {
@@ -865,8 +937,7 @@ func (w *seedWalker) typeExpr(e ast.Expr) recvRef {
 	case *ast.StarExpr:
 		return w.typeExpr(x.X)
 	case *ast.Ident:
-		_, declared := w.env[x.Name]
-		if _, imported := w.imports[x.Name]; !declared && !imported {
+		if _, imported := w.imports[x.Name]; !w.local(x.Name, x.Pos()) && !imported {
 			return recvRef{Type: typeRef{Name: x.Name}}
 		}
 	case *ast.SelectorExpr:
@@ -887,15 +958,22 @@ func (w *seedWalker) qualifiedAlias(sel *ast.SelectorExpr) (string, bool) {
 	if _, imported := w.imports[id.Name]; !imported {
 		return "", false
 	}
-	if _, declared := w.env[id.Name]; declared {
+	if w.local(id.Name, id.Pos()) {
 		return "", false
 	}
 	return id.Name, true
 }
 
+// local reports whether name, used at pos, is one the declaration declares:
+// outside its scope the name still means what it means outside.
+func (w *seedWalker) local(name string, pos token.Pos) bool {
+	spans, declared := w.spans[name]
+	return declared && (w.defs[pos] || slices.ContainsFunc(spans, func(s [2]token.Pos) bool { return s[0] <= pos && pos < s[1] }))
+}
+
 // ident records a bare identifier use unless the declaration declares it.
 func (w *seedWalker) ident(id *ast.Ident, call bool) {
-	if _, declared := w.env[id.Name]; id.Name == "_" || declared {
+	if declared := w.local(id.Name, id.Pos()); id.Name == "_" || declared {
 		if call && declared && !w.tparams[id.Name] {
 			w.dynamicCall(id.Pos())
 		}

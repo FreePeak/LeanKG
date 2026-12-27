@@ -379,8 +379,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // protocol functions are elements. (A tree-sitter build also called this 28.)
 // 30: Go names link only inside one program and one build; tracked source under
 // build and dist is indexed.
+// 31: Go receivers are typed through method results, fields, embedded types,
+// make and conversions; names of dot imports resolve.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "30" + extractorTier
+const extractorVersion = "31" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
@@ -860,6 +862,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
 		partialChanged := false
+		var unkept []store.GoFileUses // the uses no file write has kept
 		err := func() error {
 			for _, p := range pending {
 				if err := ctx.Err(); err != nil {
@@ -867,26 +870,28 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				}
 				f := p.changedFile
 				touched = append(touched, f.rel)
-				if err := st.DeleteByFile(wctx, f.rel); err != nil {
-					return err
-				}
-				if err := st.UpsertElements(wctx, p.fe.toStore()); err != nil {
-					return err
-				}
 				rels, isCut := fileRelationships(p.fe, names.forFile(cx, p.fe))
 				if !isCut {
 					whole = append(whole, f.rel)
 				} else if err := cut.add(wctx, st, []string{f.rel}); err != nil {
 					return err
 				}
-				if err := st.UpsertRelationships(wctx, rels); err != nil {
+				write := store.FileWrite{
+					Record:   store.FileRecord{Path: f.rel, Size: f.size, MtimeNS: f.mtimeNS, ContentHash: f.hash},
+					Elements: p.fe.toStore(), Relationships: rels,
+				}
+				if uses != nil && f.lang == "go" {
+					write.Uses = &store.GoFileUses{
+						Path: f.rel, Hash: UsesMark(f.hash, p.fe.fallbackErr == nil),
+						Uses: p.fe.uses, Embeds: p.fe.decls.embeds,
+					}
+				}
+				done, err := writeFile(wctx, st, write)
+				if err != nil {
 					return err
 				}
-				if err := st.UpsertFiles(wctx, []store.FileRecord{{
-					Path: f.rel, Size: f.size, MtimeNS: f.mtimeNS,
-					ContentHash: f.hash,
-				}}); err != nil {
-					return err
+				if !done && write.Uses != nil {
+					unkept = append(unkept, *write.Uses)
 				}
 				linked[f.rel] = true
 				if rejected := readInPart(f.lang) && p.fe.fallbackErr != nil; rejected != partial[f.rel] {
@@ -910,16 +915,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				return nil
 			}
 			// After the file records, so a cut run leaves no mark that agrees.
-			var read []store.GoFileUses
-			for _, p := range pending {
-				if p.lang == "go" {
-					read = append(read, store.GoFileUses{
-						Path: p.rel, Hash: UsesMark(p.hash, p.fe.fallbackErr == nil),
-						Uses: p.fe.uses, Embeds: p.fe.decls.embeds,
-					})
-				}
-			}
-			return uses.ReplaceGoUses(wctx, read)
+			return uses.ReplaceGoUses(wctx, unkept)
 		}()
 		if err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)

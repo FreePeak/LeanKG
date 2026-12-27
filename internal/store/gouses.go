@@ -6,20 +6,19 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/binary"
-	"errors"
 	"go/types"
-	"hash/fnv"
+	"maps"
 	"slices"
 	"strings"
 )
 
-// goUsesDDL holds one row per (name, file), the file as a number of its path
-// (goFileID), which is a fifth of the size. The row of the empty name marks a
-// file as recorded: it keeps the file's content hash, its path and the names it
-// has rows for, so that the file's rows go without an index by file.
+// goUsesDDL is the table of migration 23; migration 26 moves its rows into
+// use_base, which holds the uses of each name by file, and use_new, which holds
+// the files read since (relations.go has the tables).
 const goUsesDDL = `CREATE TABLE IF NOT EXISTS go_uses (
 	project_id TEXT NOT NULL,
 	name       TEXT NOT NULL,
@@ -36,17 +35,6 @@ const embedPrefix = "embed:"
 // of a predeclared name (int, nil, len) are a seventh of the table and matter
 // only to a function that shadows it, whose callers are read from the sources.
 func StoresBareUses(name string) bool { return types.Universe.Lookup(name) == nil }
-
-// goFileID numbers a path in six bytes. A file whose number another path holds
-// is not recorded, so its uses are read from the source.
-var goFileID = func(path string) int64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(path))
-	return int64(h.Sum64() >> 17)
-}
-
-// errSharedID is the number of a path being held by another path.
-var errSharedID = errors.New("store: go_uses file number taken")
 
 // GoUse is one use of a name that needs resolving: a bare identifier, an
 // imported alias.Name (Import is its path) or an x.Name on a value (Method).
@@ -104,64 +92,123 @@ func (s *Store) ReplaceGoUses(ctx context.Context, files []GoFileUses) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	insert, err := tx.PrepareContext(ctx, `INSERT OR REPLACE INTO go_uses (project_id, name, file, data) VALUES (?,?,?,?)`)
+	w, err := newGraphWriter(ctx, tx, s.project)
 	if err != nil {
 		return err
 	}
-	defer insert.Close()
 	for _, f := range files {
-		if err := deleteGoUses(ctx, tx, s.project, f.Path); errors.Is(err, errSharedID) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		id := goFileID(f.Path)
-		rows := goUseRows(f)
-		names := make([]string, 0, len(rows))
-		for name := range rows {
-			names = append(names, name)
-		}
-		slices.Sort(names)
-		for _, name := range names {
-			if _, err := insert.ExecContext(ctx, s.project, name, id, rows[name]); err != nil {
-				return err
-			}
-		}
-		mark := strings.Join(append([]string{f.Hash, f.Path}, names...), "\n")
-		if _, err := insert.ExecContext(ctx, s.project, "", id, []byte(mark)); err != nil {
+		if err := w.putUses(ctx, f); err != nil {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commit(ctx, w); err != nil {
 		return err
 	}
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
-// deleteGoUses removes the rows of one file, found through its mark. It answers
-// errSharedID, and removes nothing, when the mark is another path's.
-func deleteGoUses(ctx context.Context, tx *sql.Tx, project, path string) error {
-	id := goFileID(path)
-	var mark []byte
-	err := tx.QueryRowContext(ctx, `SELECT data FROM go_uses WHERE project_id = ? AND name = '' AND file = ?`, project, id).Scan(&mark)
-	if err == sql.ErrNoRows {
-		return nil
-	}
+// putUses keeps what one file now uses, until a fold takes it into the lists by
+// name, and marks the content it was read from.
+func (w *graphWriter) putUses(ctx context.Context, f GoFileUses) error {
+	file, err := w.str(ctx, f.Path)
 	if err != nil {
 		return err
 	}
-	names := strings.Split(string(mark), "\n")
-	if len(names) < 2 || names[1] != path {
-		return errSharedID
+	data := encodeByName(goUseRows(f))
+	w.used += len(data)
+	if _, err := w.ExecContext(ctx, `INSERT INTO use_new (file, pj, data) VALUES (?,?,?)
+		ON CONFLICT(file) DO UPDATE SET data = excluded.data`, file, w.pj, data); err != nil {
+		return err
 	}
-	names = names[1:]
-	names[0] = "" // the path's place: the mark itself goes under the empty name
-	for _, name := range names {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM go_uses WHERE project_id = ? AND name = ? AND file = ?`, project, name, id); err != nil {
+	_, err = w.ExecContext(ctx, `INSERT INTO rel_file (id, pj, hash) VALUES (?,?,?)
+		ON CONFLICT(id) DO UPDATE SET hash = excluded.hash`, file, w.pj, f.Hash)
+	return err
+}
+
+// dropUses forgets the uses of one file: its folded ones no longer count.
+func (w *graphWriter) dropUses(ctx context.Context, project, path string) error {
+	for _, statement := range []string{
+		`INSERT INTO use_new (file, pj, data) SELECT id, pj, x'' FROM rel_file WHERE id = ` + fileByPathSQL + ` AND hash IS NOT NULL
+			ON CONFLICT(file) DO UPDATE SET data = x''`,
+		`UPDATE rel_file SET hash = NULL WHERE id = ` + fileByPathSQL,
+		`DELETE FROM rel_file WHERE id = ` + fileByPathSQL + ` AND hash IS NULL AND edges IS NULL`,
+	} {
+		if _, err := w.ExecContext(ctx, statement, project, path); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// foldUses moves the uses read since the last fold into the lists by name.
+func foldUses(ctx context.Context, w *graphWriter) error {
+	type named struct {
+		pj   int64
+		name string
+	}
+	read := map[int64]bool{}              // the files whose folded uses no longer count
+	added := map[named]map[int64][]byte{} // and what they say now
+	err := eachRow(ctx, w.tx.QueryContext, func(rows *sql.Rows) error {
+		var file, pj int64
+		var blob []byte
+		if err := rows.Scan(&file, &pj, &blob); err != nil {
+			return err
+		}
+		read[file] = true
+		byName, err := decodeByName(blob)
+		for name, data := range byName {
+			k := named{pj, name}
+			if added[k] == nil {
+				added[k] = map[int64][]byte{}
+			}
+			added[k][file] = data
+		}
+		return err
+	}, `SELECT file, pj, data FROM use_new`)
+	if err != nil || len(read) == 0 {
+		return err
+	}
+	changed := map[named]map[int64][]byte{}
+	err = eachRow(ctx, w.tx.QueryContext, func(rows *sql.Rows) error {
+		var k named
+		var blob []byte
+		if err := rows.Scan(&k.pj, &k.name, &blob); err != nil {
+			return err
+		}
+		byFile, err := decodeByFile(blob)
+		if err != nil {
+			return err
+		}
+		n := len(byFile)
+		maps.DeleteFunc(byFile, func(file int64, _ []byte) bool { return read[file] })
+		if now, ok := added[k]; ok {
+			maps.Copy(byFile, now)
+			delete(added, k)
+		} else if n == len(byFile) {
+			return nil
+		}
+		changed[k] = byFile
+		return nil
+	}, `SELECT pj, name, data FROM use_base`)
+	if err != nil {
+		return err
+	}
+	maps.Copy(changed, added)
+	keys := slices.SortedFunc(maps.Keys(changed), func(a, b named) int {
+		return cmp.Or(cmp.Compare(a.pj, b.pj), cmp.Compare(a.name, b.name))
+	})
+	for _, k := range keys {
+		if len(changed[k]) == 0 {
+			_, err = w.ExecContext(ctx, `DELETE FROM use_base WHERE pj = ? AND name = ?`, k.pj, k.name)
+		} else {
+			_, err = w.ExecContext(ctx, `INSERT OR REPLACE INTO use_base (pj, name, data) VALUES (?,?,?)`, k.pj, k.name, encodeByFile(changed[k]))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	_, err = w.ExecContext(ctx, `DELETE FROM use_new`)
+	return err
 }
 
 // Flags of one stored use.
@@ -257,58 +304,92 @@ func decodeGoUses(name string, data []byte) []GoUse {
 	return out
 }
 
-// goUseQuery runs visit over the rows of a query of go_uses. A store that has
-// not been migrated has no table, which reads as no rows.
-func (s *Store) goUseQuery(ctx context.Context, query string, visit func(mark, data []byte), args ...any) error {
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		if strings.Contains(err.Error(), "no such table") {
-			return nil
-		}
-		return err
+// storedRead runs a read of the stored uses. A store that has not been
+// migrated has no table, which reads as no rows.
+func (s *Store) storedRead(ctx context.Context, visit func(*sql.Rows) error, query string, args ...any) error {
+	err := eachRow(ctx, s.read, visit, query, args...)
+	if isNoSuchTable(err) {
+		return nil
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var mark, data sql.RawBytes
-		if err := rows.Scan(&mark, &data); err != nil {
+	return err
+}
+
+// newUses is the files read since the last fold, each with its uses by name.
+func (s *Store) newUses(ctx context.Context) (map[int64]map[string][]byte, error) {
+	out := map[int64]map[string][]byte{}
+	err := s.storedRead(ctx, func(rows *sql.Rows) error {
+		var file int64
+		var blob []byte
+		if err := rows.Scan(&file, &blob); err != nil {
 			return err
 		}
-		visit(mark, data)
+		byName, err := decodeByName(blob)
+		out[file] = byName
+		return err
+	}, `SELECT file, data FROM use_new WHERE pj = `+projectSQL, s.project)
+	return out, err
+}
+
+// usesNamed calls visit with the stored blob of name of every file, by path;
+// newer is newUses.
+func (s *Store) usesNamed(ctx context.Context, name string, newer map[int64]map[string][]byte, visit func(file string, data []byte)) error {
+	byFile := map[int64][]byte{}
+	err := s.storedRead(ctx, func(rows *sql.Rows) error {
+		var blob sql.RawBytes
+		if err := rows.Scan(&blob); err != nil {
+			return err
+		}
+		folded, err := decodeByFile(bytes.Clone(blob))
+		for file, data := range folded {
+			if _, read := newer[file]; !read {
+				byFile[file] = data
+			}
+		}
+		return err
+	}, `SELECT data FROM use_base WHERE pj = `+projectSQL+` AND name = ?`, s.project, name)
+	if err != nil {
+		return err
 	}
-	return rows.Err()
-}
-
-// goUseRowsNamed runs visit over the rows of one name, each with its file.
-func (s *Store) goUseRowsNamed(ctx context.Context, name string, visit func(file string, data []byte)) error {
-	return s.goUseQuery(ctx, `SELECT m.data, u.data FROM go_uses u
-		CROSS JOIN go_uses m ON m.project_id = u.project_id AND m.name = '' AND m.file = u.file
-		WHERE u.project_id = ? AND u.name = ?`, func(mark, data []byte) {
-		_, file := markOf(mark)
-		visit(file, data)
-	}, s.project, name)
-}
-
-// markOf is the content hash and the path a mark row holds.
-func markOf(mark []byte) (hash, path string) {
-	first, rest, _ := bytes.Cut(mark, []byte("\n"))
-	second, _, _ := bytes.Cut(rest, []byte("\n"))
-	return string(first), string(second)
+	for file, byName := range newer {
+		if data, ok := byName[name]; ok {
+			byFile[file] = data
+		}
+	}
+	if len(byFile) == 0 {
+		return nil
+	}
+	ids := slices.Sorted(maps.Keys(byFile))
+	return s.storedRead(ctx, func(rows *sql.Rows) error {
+		var id int64
+		var path string
+		if err := rows.Scan(&id, &path); err != nil {
+			return err
+		}
+		visit(path, byFile[id])
+		return nil
+	}, `SELECT p.id, p.text FROM json_each(?) j CROSS JOIN str p ON p.id = j.value`, idList(ids))
 }
 
 // GoUseMarks implements GoUseStore.
 func (s *Store) GoUseMarks(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
-	err := s.goUseQuery(ctx, `SELECT data, x'' FROM go_uses WHERE project_id = ? AND name = ''`, func(mark, _ []byte) {
-		hash, file := markOf(mark)
-		out[file] = hash
-	}, s.project)
+	err := s.storedRead(ctx, func(rows *sql.Rows) error {
+		var path, hash string
+		err := rows.Scan(&path, &hash)
+		out[path] = hash
+		return err
+	}, `SELECT p.text, f.hash FROM rel_file f JOIN str p ON p.id = f.id WHERE f.pj = `+projectSQL+` AND f.hash IS NOT NULL`, s.project)
 	return out, err
 }
 
 // EachGoUse implements GoUseStore.
 func (s *Store) EachGoUse(ctx context.Context, names []string, visit func(file string, u GoUse)) error {
+	newer, err := s.newUses(ctx)
+	if err != nil {
+		return err
+	}
 	for _, name := range names {
-		if err := s.goUseRowsNamed(ctx, name, func(file string, data []byte) {
+		if err := s.usesNamed(ctx, name, newer, func(file string, data []byte) {
 			for _, u := range decodeGoUses(name, data) {
 				visit(file, u)
 			}
@@ -321,8 +402,12 @@ func (s *Store) EachGoUse(ctx context.Context, names []string, visit func(file s
 
 // GoEmbeddings implements GoUseStore.
 func (s *Store) GoEmbeddings(ctx context.Context, name string) ([]GoEmbedding, error) {
+	newer, err := s.newUses(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out []GoEmbedding
-	err := s.goUseRowsNamed(ctx, embedPrefix+name, func(file string, data []byte) {
+	err = s.usesNamed(ctx, embedPrefix+name, newer, func(file string, data []byte) {
 		for line := range strings.Lines(string(data)) {
 			qualifier, st, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
 			out = append(out, GoEmbedding{File: file, Struct: st, Qualifier: qualifier})

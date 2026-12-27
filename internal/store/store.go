@@ -25,6 +25,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	_ "modernc.org/sqlite"
@@ -42,7 +43,10 @@ const (
 
 // Store is a handle to one project's slice of the SQLite store.
 type Store struct {
-	stmts   sync.Map // query -> *sql.Stmt, see read
+	stmts   sync.Map     // query -> *sql.Stmt, see read
+	decoded decodedEdges // the edge blobs read
+	noted   atomic.Int64 // new (target, prefix) pairs since the last fold
+	used    atomic.Int64 // and bytes of uses
 	db      *sql.DB
 	mode    Mode
 	path    string
@@ -127,7 +131,7 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 	if mode == RO {
 		// Only a writer can rebuild the older layout, and no query reads it.
 		var old int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'code_elements'`).Scan(&old); err == nil && old > 0 {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('code_elements', 'edge')`).Scan(&old); err == nil && old > 0 {
 			db.Close()
 			return nil, fmt.Errorf("store: %s has the layout of an older leankg: run `leankg index` to rebuild it", path)
 		}

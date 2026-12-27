@@ -2,98 +2,196 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"slices"
 )
 
 // An edge is an orphan when an endpoint is neither an element nor a file.
 
-// orphanEndSQL is true when the end of an edge in col is neither an element
-// nor the path of a file. Its argument is the project.
-func orphanEndSQL(col string) string {
-	return `(NOT EXISTS (SELECT 1 FROM elem x WHERE x.id = edge.` + col + `) AND NOT EXISTS (
-		SELECT 1 FROM sym s JOIN str p ON p.id = s.pre JOIN code_files f ON f.project_id = ? AND f.path = p.text
-		WHERE s.id = edge.` + col + ` AND s.local = ''))`
-}
+// filePathSQL is true when the symbol s of the prefix p is the path of a file
+// of the project, its argument.
+const filePathSQL = `s.local = '' AND EXISTS (SELECT 1 FROM code_files f WHERE f.project_id = ? AND f.path = p.text)`
 
-// orphanEdgeWhere selects the project's orphan edges.
-func orphanEdgeWhere(project string, relTypes []string) (string, []any) {
-	where, args := edgeTypeWhere("pj", "rel", project, relTypes)
-	return where + " AND (" + orphanEndSQL("src") + " OR " + orphanEndSQL("dst") + ")", append(args, project, project)
-}
+// liveEndsSQL reads the symbols an edge of the project may end at.
+const liveEndsSQL = `SELECT id FROM elem
+	UNION ALL SELECT s.id FROM sym s JOIN str p ON p.id = s.pre WHERE ` + filePathSQL
 
-func edgeTypeWhere(projectCol, relCol, project string, relTypes []string) (string, []any) {
-	where, args := projectCol+" = "+projectSQL, []any{project}
-	if len(relTypes) > 0 {
-		where += " AND " + relCol + " IN (SELECT id FROM edge_rel WHERE rel_type IN (" + sqlPlaceholders(len(relTypes), false) + "))"
-		for _, rt := range relTypes {
-			args = append(args, rt)
-		}
+// deadNamesSQL reads, among the names of a JSON array, those an edge must not
+// end at. Its arguments are the array, the project and the project.
+var deadNamesSQL = symRefsSQL + ` AND NOT EXISTS (SELECT 1 FROM elem x WHERE x.id = s.id) AND NOT (` + filePathSQL + `)`
+
+// sweepType tells which edges a sweep looks at.
+func sweepType(ctx context.Context, tx *sql.Tx, relTypes []string) (func(int64) bool, error) {
+	if len(relTypes) == 0 {
+		return func(int64) bool { return true }, nil
 	}
-	return where, args
+	ids, err := relationIDs(ctx, tx, relTypes)
+	return func(rel int64) bool { return ids[rel] }, err
 }
-
-// orphanEdgeAmongWhere selects the orphan edges that have one of names as an
-// endpoint. The rows come from the key and the target index (the unary plus
-// keeps the planner off any other way), so the cost follows len(names), not the
-// size of the store.
-func orphanEdgeAmongWhere(project string, names, relTypes []string) (string, []any, error) {
-	list, err := json.Marshal(names)
-	if err != nil {
-		return "", nil, err
-	}
-	where, args := edgeTypeWhere("+pj", "+rel", project, relTypes)
-	where += ` AND (src IN (` + symsOfSQL + `) OR dst IN (` + symsOfSQL + `))`
-	args = append(args, string(list), project, string(list), project)
-	where += " AND (" + orphanEndSQL("src") + " OR " + orphanEndSQL("dst") + ")"
-	return where, append(args, project, project), nil
-}
-
-// sweepNamesSQL drops the symbols and prefixes nothing names any more. A symbol
-// keeps its id while an element or an edge uses it, so a file indexed again
-// keeps its ids.
-const sweepNamesSQL = `DELETE FROM sym WHERE id NOT IN (SELECT id FROM elem) AND id NOT IN (SELECT src FROM edge)
-		AND id NOT IN (SELECT dst FROM edge) AND id NOT IN (SELECT parent FROM elem WHERE parent IS NOT NULL);
-	DELETE FROM str WHERE id NOT IN (SELECT pre FROM sym) AND id NOT IN (SELECT file FROM elem)`
 
 // DeleteOrphanRelationships removes every orphan edge of the project. relTypes
-// limits the sweep to those edge types; none sweeps every type (gc). The
-// watermark bumps only when something actually went.
+// limits the sweep to those edge types; none sweeps every type (gc). It also
+// folds the lists the writes left behind. The watermark bumps only when
+// something actually went.
 func (s *Store) DeleteOrphanRelationships(ctx context.Context, relTypes ...string) (int, error) {
-	where, args := orphanEdgeWhere(s.project, relTypes)
-	n, err := s.deleteEdgesWhere(ctx, where, args)
-	if err == nil {
-		_, err = s.db.ExecContext(ctx, sweepNamesSQL)
+	n, err := s.sweepEdges(ctx, relTypes)
+	if err != nil {
+		return 0, err
 	}
-	return n, err
+	return n, s.fold(ctx, true)
+}
+
+func (s *Store) sweepEdges(ctx context.Context, relTypes []string) (int, error) {
+	if err := requireWritable(s.mode); err != nil {
+		return 0, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	w, err := newGraphWriter(ctx, tx, s.project)
+	if err != nil {
+		return 0, err
+	}
+	swept, err := sweepType(ctx, tx, relTypes)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := readIDs(ctx, tx.QueryContext, liveEndsSQL, s.project)
+	if err != nil {
+		return 0, err
+	}
+	live := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		live[id] = true
+	}
+	files, err := readIDs(ctx, tx.QueryContext, `SELECT id FROM rel_file WHERE pj = ? AND edges IS NOT NULL`, w.pj)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, pre := range files {
+		f, err := w.fileEdges(ctx, pre)
+		if err != nil {
+			return 0, err
+		}
+		n += f.drop(func(e packedEdge) bool { return swept(e.rel) && !(live[e.src] && live[e.dst]) })
+		if err := w.flush(ctx); err != nil {
+			return 0, err
+		}
+		delete(w.files, pre) // one file at a time stays in memory
+	}
+	if err := sweepNames(ctx, w); err != nil {
+		return 0, err
+	}
+	return n, s.commitSweep(ctx, w, n)
 }
 
 // DeleteOrphanRelationshipsAmong is DeleteOrphanRelationships for the edges
-// that touch names: what an incremental index run wrote or removed.
+// that touch names: what an incremental index run wrote or removed. It reads the
+// blobs of the orphan names and of the files that point at them, so the cost
+// follows len(names), not the size of the store.
 func (s *Store) DeleteOrphanRelationshipsAmong(ctx context.Context, names []string, relTypes ...string) (int, error) {
 	if len(names) == 0 {
 		return 0, nil
 	}
-	where, args, err := orphanEdgeAmongWhere(s.project, names, relTypes)
-	if err != nil {
-		return 0, err
-	}
-	return s.deleteEdgesWhere(ctx, where, args)
-}
-
-func (s *Store) deleteEdgesWhere(ctx context.Context, where string, args []any) (int, error) {
 	if err := requireWritable(s.mode); err != nil {
 		return 0, err
 	}
-	res, err := s.db.ExecContext(ctx, "DELETE FROM edge WHERE "+where, args...)
+	list, err := json.Marshal(names)
 	if err != nil {
 		return 0, err
 	}
-	n, err := res.RowsAffected()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	w, err := newGraphWriter(ctx, tx, s.project)
+	if err != nil {
+		return 0, err
+	}
+	dead, err := readRefs(ctx, tx.QueryContext, deadNamesSQL, string(list), s.project, s.project)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	if len(dead) > 0 {
+		swept, err := sweepType(ctx, tx, relTypes)
+		if err != nil {
+			return 0, err
+		}
+		gone := refSet(dead)
+		var files []int64
+		for _, d := range dead {
+			into, err := filesPointingAt(ctx, tx.QueryContext, d.id)
+			if err != nil {
+				return 0, err
+			}
+			files = append(append(files, d.pre), into...)
+		}
+		slices.Sort(files)
+		for _, pre := range slices.Compact(files) {
+			f, err := w.fileEdges(ctx, pre)
+			if err != nil {
+				return 0, err
+			}
+			n += f.drop(func(e packedEdge) bool { return swept(e.rel) && (gone[e.src] || gone[e.dst]) })
+		}
+	}
+	if err := s.commitSweep(ctx, w, n); err != nil {
+		return 0, err
+	}
+	return n, s.fold(ctx, false)
+}
+
+// commitSweep commits a sweep that removed n edges.
+func (s *Store) commitSweep(ctx context.Context, w *graphWriter, n int) error {
+	if err := s.commit(ctx, w); err != nil {
+		return err
 	}
 	if n == 0 {
-		return 0, nil
+		return nil
 	}
-	return int(n), s.BumpWatermark(context.WithoutCancel(ctx))
+	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
+// sweepNames drops the symbols and prefixes nothing names any more. A symbol
+// keeps its id while an element or an edge uses it, so a file indexed again
+// keeps its ids.
+func sweepNames(ctx context.Context, w *graphWriter) error {
+	used := map[int64]bool{}
+	ids, err := readIDs(ctx, w.tx.QueryContext, `SELECT id FROM elem UNION ALL SELECT parent FROM elem WHERE parent IS NOT NULL`)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		used[id] = true
+	}
+	if err := eachBlob(ctx, w.tx.QueryContext, func(_ int64, edges []packedEdge) bool {
+		for _, e := range edges {
+			used[e.src], used[e.dst] = true, true
+		}
+		return true
+	}, ""); err != nil {
+		return err
+	}
+	all, err := readIDs(ctx, w.tx.QueryContext, `SELECT id FROM sym`)
+	if err != nil {
+		return err
+	}
+	gone := idList(slices.DeleteFunc(all, func(id int64) bool { return used[id] }))
+	for _, statement := range []string{
+		`DELETE FROM sym WHERE id IN (SELECT value FROM json_each(?))`,
+		`DELETE FROM rel_rev WHERE dst IN (SELECT value FROM json_each(?))`,
+	} {
+		if _, err := w.ExecContext(ctx, statement, gone); err != nil {
+			return err
+		}
+	}
+	_, err = w.ExecContext(ctx, `DELETE FROM str WHERE id NOT IN (SELECT pre FROM sym) AND id NOT IN (SELECT file FROM elem)
+		AND id NOT IN (SELECT id FROM rel_file) AND id NOT IN (SELECT file FROM use_new)`)
+	return err
 }

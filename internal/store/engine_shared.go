@@ -98,15 +98,22 @@ func scanElements(rows scanRows) ([]Element, error) {
 	var out []Element
 	for rows.Next() {
 		var e Element
-		var meta string
-		if err := rows.Scan(&e.QualifiedName, &e.ElementType, &e.Name, &e.FilePath, &e.LineStart, &e.LineEnd,
-			&e.Language, &e.ParentQualified, &e.Content, &meta); err != nil {
+		if err := scanElement(rows, &e); err != nil {
 			return nil, err
 		}
-		e.Metadata = decodeJSONObject(meta)
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// scanElement reads the element columns of one row into e; more receives the
+// columns that follow them.
+func scanElement(rows scanRows, e *Element, more ...any) error {
+	var meta string
+	err := rows.Scan(append([]any{&e.QualifiedName, &e.ElementType, &e.Name, &e.FilePath, &e.LineStart, &e.LineEnd,
+		&e.Language, &e.ParentQualified, &e.Content, &meta}, more...)...)
+	e.Metadata = decodeJSONObject(meta)
+	return err
 }
 
 // scanFuzzyMatches reads the element columns plus a trailing score column.

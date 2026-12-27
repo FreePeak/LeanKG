@@ -116,7 +116,7 @@ func TestUpgradeToTheCompactGraphKeepsWhatIndexingCannotRebuild(t *testing.T) {
 	}
 	// A migration that stops after it has moved the old tables aside leaves
 	// the store as it was.
-	if _, err := st.db.Exec(`CREATE TABLE edge (blocker)`); err != nil {
+	if _, err := st.db.Exec(`CREATE TABLE elem (blocker)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Migrate(ctx); err == nil {
@@ -126,7 +126,7 @@ func TestUpgradeToTheCompactGraphKeepsWhatIndexingCannotRebuild(t *testing.T) {
 	if err := st.db.QueryRow(`SELECT COUNT(*) FROM code_elements`).Scan(&n); err != nil || n != 3006 {
 		t.Fatalf("after an interrupted migration: %d elements, %v", n, err)
 	}
-	if _, err := st.db.Exec(`DROP TABLE edge`); err != nil {
+	if _, err := st.db.Exec(`DROP TABLE elem`); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Migrate(ctx); err != nil {
