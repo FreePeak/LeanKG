@@ -269,3 +269,11 @@ func TestReadCompactPathWithASpace(t *testing.T) {
 		t.Errorf("sites %v files %v, want %v", got.sites, got.files, want)
 	}
 }
+
+// The footer of a path says what the answer holds, like the others.
+func TestReadCompactPathFooter(t *testing.T) {
+	a := readCompact(answer{}, "path", "a/a.go:3 one -> two | two()\n-- path of a/a.go::one to a/a.go::two: 1 hop, complete; index dirty\n")
+	if !a.stale {
+		t.Errorf("a path footer over a changed tree is stale: %+v", a)
+	}
+}

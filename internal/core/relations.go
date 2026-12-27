@@ -36,10 +36,9 @@ type Relations struct {
 
 	Possible      []string // "<file>:<line> | <source>" sites no edge explains, to the limit
 	PossibleTotal int
-	PossibleTests int // sites of PossibleTotal in test files
-	// Of PossibleTotal, the sites near no asked symbol and their files.
-	PossibleFar, PossibleFarFiles int
-	Unverified                    bool // unresolved sites could not be checked
+	PossibleTests int  // sites of PossibleTotal in test files
+	PossibleFar   int  // sites of PossibleTotal near no asked symbol
+	Unverified    bool // unresolved sites could not be checked
 	// PossibleAtLeast says PossibleTotal is a lower bound; Partial says the
 	// same of Total.
 	PossibleAtLeast bool
@@ -370,7 +369,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	}
 	rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
 	out.PossibleTotal = missed.Total
-	out.PossibleFar, out.PossibleFarFiles, out.far = len(missed.far), missed.farFiles(), missed.far
+	out.PossibleFar, out.far = len(missed.far), missed.far
 	for _, site := range missed.Sites {
 		out.possibleBytes += len(site) + len(" possible | \n") + sourceWidth + len("...")
 	}
@@ -452,7 +451,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	}
 	out.Rows, out.LineTotal, out.Cut = limitLines(rows, limit)
 	// The possible sites take the lines of the limit that the rows leave.
-	out.Possible = e.listed(&missed, limit, min(limit, out.LineTotal))
+	out.Possible = e.listed(&missed, limit, min(limit, out.LineTotal), true)
 	out.Unverified = missed.Unverified
 	if verb == "callers" || verb == verbImplementers {
 		for i, r := range out.Rows {

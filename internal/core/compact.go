@@ -867,14 +867,8 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		b.line("%s possible | %s", at, src)
 	}
 	// every is the limit that lists all rows and all possible sites.
-	every := res.LineTotal + res.PossibleTotal
+	every := everyLimit(res.LineTotal, res.PossibleTotal)
 	if n := res.PossibleTotal - len(res.Possible); n > 0 {
-		far := res.PossibleFar
-		for _, site := range res.Possible {
-			if at, _, _ := strings.Cut(site, " | "); res.far[at] {
-				far--
-			}
-		}
 		call := style.limit(every)
 		switch budgetCut := res.fullBytes > 0 && len(res.Possible) < res.possibleListed; {
 		case budgetCut && res.possibleListed == res.PossibleTotal:
@@ -882,7 +876,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		case style.maxBytes > 0 && (budgetCut || res.needBytes > 0):
 			call += " " + style.tokenBudget(max(res.needBytes, res.fullBytes))
 		}
-		b.line("%s", sitesLeft(n, far, res.PossibleFarFiles, call))
+		b.line("%s", sitesLeft(n, res.far, res.Possible, call))
 	}
 	if n := res.Implementers; n > 0 {
 		ask := "action=" + verbImplementers

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -253,5 +254,23 @@ func TestWorktreeFailedCheckBacksOff(t *testing.T) {
 	assertNoWorktree(t, e)
 	if calls < 2 {
 		t.Fatal("check was not retried after the backoff")
+	}
+}
+
+// A changed file off the path may hold a shorter one.
+func TestPathIsDirtyWhenAnyIndexedFileChanged(t *testing.T) {
+	e, dir := worktreeFixture(t)
+	gittest.WriteFile(t, dir, "chain.go", "package main\n\nfunc A() { B() }\nfunc B() {}\n")
+	gittest.Git(t, dir, "add", ".")
+	gittest.Git(t, dir, "commit", "-m", "chain")
+	e = indexedEngine(t, dir)
+	e.worktree.ttl = 0
+	gittest.WriteFile(t, dir, "other.go", "package main\n\nfunc Other() { B() }\n")
+	ans, err := e.QueryAnswer(context.Background(), QueryRequest{Action: "path", Query: "A", Format: FormatCompact, Args: map[string]any{"to": "B"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ans.Text, "index dirty") {
+		t.Errorf("a changed file off the path:\n%s", ans.Text)
 	}
 }
