@@ -361,7 +361,9 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // and the per-file edge ceiling no longer drops Go calls.
 // 24: range and index variables have the element type of what they read;
 // dispatch through another package's interface; Go files up to 8 MiB.
-const extractorVersion = "24"
+// 25: an incremental run re-links the directories a change can answer
+// differently, from the records each now keeps.
+const extractorVersion = "25"
 
 const extractorKVKey = "extractor_version"
 
@@ -428,6 +430,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		return res, err
 	}
 	marked := resumed
+	named, _ := st.(goElementsNamer) // before st is wrapped below
 	// A finished store that takes changes is swept for those alone. A new,
 	// interrupted or upgraded one is swept whole.
 	var scope *sweepScope
@@ -589,13 +592,28 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	if err != nil {
 		return res, err
 	}
+	lost := map[string]bool{}
+	for _, d := range goGone {
+		lost[d] = true
+	}
+	for _, m := range missing {
+		lost[dirOf(m)] = true
+	}
 	pr, err := refreshPackages(ctx, st, cands, goGone, changedDirs, mods, rd, &res)
 	if err != nil {
 		return res, err
 	}
-	cx, err := newCrossIndex(ctx, st, dirCands, changedDirs, rd, mods)
+	cx, err := newCrossIndex(ctx, st, dirCands, changedDirs, lost, rd, mods)
 	if err != nil {
 		return res, err
+	}
+	cx.named = named
+	// After the changed directories, so a run the budget cuts short still gets
+	// through them.
+	for _, d := range slices.Sorted(maps.Keys(cx.relink)) {
+		if !changedDirs[d] {
+			dirOrder = append(dirOrder, d)
+		}
 	}
 
 	// pendingFile pairs each extracted file with its own record: a specialist
@@ -687,7 +705,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		// was added, moved or removed beside it. Their elements, file records and
 		// vectors are not touched, and their counts stay in Skipped.
 		var siblings []fileElements
-		if len(pending) > 0 {
+		if len(pending) > 0 || cx.relink[d] {
 			changed := make(map[string]bool, len(files))
 			for _, f := range files {
 				changed[f.rel] = true
@@ -715,6 +733,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		if err := cx.prefetch(ctx, st, dirEls); err != nil {
 			return res, err
 		}
+		cx.startUses()
 		// Sibling edges go first: a cancel or crash after this point leaves the
 		// changed files' records stale, so the rerun redoes the whole directory.
 		for _, fe := range siblings {
@@ -729,7 +748,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		// The package of a Go directory is written before its files, like the
 		// sibling edges: a cut run leaves the files' records stale, so the rerun
 		// redoes the whole directory and rewrites the package.
-		if pr.pkgs[d] {
+		if pr.pkgs[d] && len(files) > 0 {
 			fes := make([]fileElements, 0, len(pending)+len(siblings))
 			for _, p := range pending {
 				fes = append(fes, p.fe)
@@ -738,6 +757,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			if err := writeGoPackage(ctx, st, pr, d, goImports(fes), &res); err != nil {
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
+		}
+		// Until the lookups are saved below, the directory counts as using
+		// everything: a stop in between links it again on the next change.
+		if err := putChanged(wctx, st, usesKVNamespace, d, usesAll); err != nil {
+			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
 		err := func() error {
 			for _, p := range pending {
@@ -775,6 +799,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		}()
 		if err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
+		}
+		if err := cx.saveUses(wctx, st, d); err != nil {
+			return res, err
 		}
 		if reextract && d > cursor {
 			cursor = d
@@ -823,6 +850,20 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	// filesystem-scanned store records the empty id: it was not built from a
 	// git tree, and claiming one would be a lie the reconcile would act on.
 	if err := store.SetHead(ctx, st, headCommit); err != nil {
+		return res, err
+	}
+	// A directory that lost every file answers no lookup and holds no record.
+	for d := range lost {
+		if len(dirCands[d]) > 0 {
+			continue
+		}
+		for _, ns := range []string{surfaceKVNamespace, declKVNamespace, usesKVNamespace} {
+			if err := putChanged(ctx, st, ns, d, ""); err != nil {
+				return res, err
+			}
+		}
+	}
+	if err := putChanged(ctx, st, rootKVNamespace, relinkKVKey, ""); err != nil {
 		return res, err
 	}
 	if len(goGone) > 0 {
