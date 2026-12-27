@@ -46,9 +46,10 @@ type manifestDocument struct {
 }
 
 type commitRequest struct {
-	Service string   `json:"service"`
-	PushID  string   `json:"push_id"`
-	Files   []string `json:"files"`
+	Service  string   `json:"service"`
+	PushID   string   `json:"push_id"`
+	Identity string   `json:"identity,omitempty"`
+	Files    []string `json:"files"`
 }
 
 type commitResult struct {
@@ -194,7 +195,7 @@ func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 		return PushResult{}, errors.New("federation: not pushing: the last index of this store did not finish, " +
 			"so the server would lose the rows that are missing here; run `leankg index` again")
 	}
-	res := PushResult{Service: serviceName(opts.ProjectDir), remote: opts.Remote, env: opts.Env}
+	res := PushResult{Service: firstNonEmpty(strings.TrimSpace(opts.Name), serviceName(opts.ProjectDir)), remote: opts.Remote, env: opts.Env}
 	local := groupByFile(wireElements(els), wireRelationships(rels))
 
 	manifestURL := endpoint(opts.Remote, ManifestPath)
@@ -202,7 +203,11 @@ func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 	if strings.Contains(manifestURL, "?") {
 		sep = "&"
 	}
-	text, err := res.call(ctx, opts, http.MethodGet, manifestURL+sep+url.Values{"service": {res.Service}}.Encode(), nil)
+	query := url.Values{"service": {res.Service}}
+	if opts.Identity != "" {
+		query.Set("identity", opts.Identity)
+	}
+	text, err := res.call(ctx, opts, http.MethodGet, manifestURL+sep+query.Encode(), nil)
 	if err != nil {
 		return PushResult{}, err
 	}
@@ -242,7 +247,7 @@ func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 		}
 	}
 
-	head := pushPayload{Env: opts.Env, Service: res.Service, PushID: hub.PushID,
+	head := pushPayload{Env: opts.Env, Service: res.Service, PushID: hub.PushID, Identity: opts.Identity,
 		Elements: []wireElement{}, Relationships: []wireRelationship{}}
 	batches, oversize, err := batch(head, local, send)
 	if err != nil {
@@ -276,7 +281,7 @@ func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 	}
 	slices.Sort(stale)
 	for _, files := range chunk(stale) {
-		body, err := json.Marshal(commitRequest{Service: res.Service, PushID: hub.PushID, Files: files})
+		body, err := json.Marshal(commitRequest{Service: res.Service, PushID: hub.PushID, Identity: opts.Identity, Files: files})
 		if err != nil {
 			return PushResult{}, fmt.Errorf("federation: encode commit: %w", err)
 		}
@@ -415,6 +420,10 @@ func (h *receiver) manifest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	source := sourceName(req.URL.Query().Get("service"))
+	// Refused here as well, so a push that would be refused sends nothing.
+	if !h.admit(w, req, source, req.URL.Query().Get("identity"), false) {
+		return
+	}
 	doc := manifestDocument{PushID: at.Format(pushIDLayout), Files: map[string]string{}}
 	for file, rows := range groupByFile(wireElements(elements), wireRelationships(relationships)) {
 		mine := rows.from(source)
@@ -454,6 +463,9 @@ func (h *receiver) commit(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer unlock()
+	if !h.admit(w, req, sourceName(in.Service), in.Identity, true) {
+		return
+	}
 	done, err := prune(req.Context(), h.st, in)
 	if err != nil {
 		writeReadError(w, "commit", err)

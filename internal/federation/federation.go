@@ -127,6 +127,11 @@ type Options struct {
 	// basename (Rust project_path.file_name()); empty, "." or ".." — paths
 	// whose Rust file_name() is None — send "unknown".
 	ProjectDir string
+	// Name overrides the service name taken from ProjectDir.
+	Name string
+	// Identity is the repository the push comes from (sources.RepositoryID);
+	// the receiver binds the service name to it.
+	Identity string
 	// AllowEmpty pushes a store with no elements, which removes every row the
 	// receiver holds from this source.
 	AllowEmpty bool
@@ -439,6 +444,7 @@ type pushPayload struct {
 	Env           string             `json:"env"`
 	Service       string             `json:"service"`
 	PushID        string             `json:"push_id,omitempty"`
+	Identity      string             `json:"identity,omitempty"`
 	Elements      []wireElement      `json:"elements"`
 	Relationships []wireRelationship `json:"relationships"`
 }

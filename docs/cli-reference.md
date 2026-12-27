@@ -130,7 +130,7 @@ starts with no deny-list, so writes are not masked until the file is fixed and
 ## Push and pull
 
 ```bash
-leankg push --remote URL --token TOKEN [--env local] [--project DIR] [--allow-empty]
+leankg push --remote URL --token TOKEN [--env local] [--project DIR] [--name NAME] [--allow-empty]
 leankg pull --remote URL --token TOKEN [--env production] [--project DIR]
 ```
 
@@ -142,6 +142,15 @@ missing.
 index did not finish: the remote would read the gap as deletions. Run
 `leankg index` again, or pass `--allow-empty` to remove every row of this source
 on purpose.
+
+**Source name.** The remote files a push's rows under a name: `--name`, else
+`federation.name` in `leankg.yaml`, else the directory name. The first write
+binds the name to the repository it came from (a hash of the `origin` URL's host
+and path plus the directory inside the checkout; the URL itself is not sent). A
+push of another repository under that name is refused (exit 1) before anything
+is written; give it its own name. A repository reached through another host name
+or path, or moved, counts as another one. A client from before identities, and a
+directory with no `origin`, send none and are not checked against it.
 
 `push` sends only the files the remote does not already hold, in requests under
 1 MiB, and then removes on the remote what you deleted locally. A query on the

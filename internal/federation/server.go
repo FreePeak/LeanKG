@@ -68,6 +68,7 @@ type receiverStore interface {
 	graphStore
 	auth.Store
 	store.RowDeleter
+	store.KV
 	Files(ctx context.Context) ([]store.FileRecord, error)
 	Mode() store.Mode
 }
@@ -175,6 +176,9 @@ func (h *receiver) push(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer unlock()
+	if !h.admit(w, req, sourceName(payload.Service), payload.Identity, true) {
+		return
+	}
 	now := time.Now().UTC()
 	elements, relationships, err := applyGraph(ctx, h.st, payload, now)
 	if err != nil {

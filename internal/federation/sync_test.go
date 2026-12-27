@@ -9,9 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/httpx"
@@ -410,5 +413,60 @@ func TestPushRefusesAnEmptyOrInterruptedStore(t *testing.T) {
 	opts.AllowEmpty = true
 	if res, err := Push(context.Background(), openStore(t), opts); err != nil || res.Failed() || res.Removed != 1 {
 		t.Fatalf("--allow-empty push: %+v, %v", res, err)
+	}
+}
+
+// Two repositories called app must not replace each other's rows: the name is
+// bound to the repository that wrote it first.
+func TestPushRefusesASourceNameBoundToAnotherRepository(t *testing.T) {
+	h := newHub(t)
+	one, two := openStore(t), openStore(t)
+	put(t, one, []store.Element{function("a.go::One", "a.go")}, nil)
+	put(t, two, []store.Element{function("a.go::Two", "a.go")}, nil)
+	push := func(st store.Backend, name, identity string) PushResult {
+		t.Helper()
+		res, err := Push(context.Background(), st, Options{Remote: h.url, Token: "t", ProjectDir: "/x/app", Name: name, Identity: identity})
+		if err != nil {
+			t.Fatalf("push: %v", err)
+		}
+		return res
+	}
+	if res := push(one, "", "repo-one"); res.Failed() {
+		t.Fatalf("first push: %s", res.Message())
+	}
+	if res := push(two, "", "repo-two"); !res.Failed() || !strings.Contains(res.Message(), "--name") {
+		t.Errorf("another repository under the same name: %s", res.Message())
+	}
+	commit := fmt.Sprintf(`{"service":"app","identity":"repo-two","push_id":%q,"files":["a.go"]}`, time.Now().UTC().Format(pushIDLayout))
+	resp, err := http.Post(h.url+CommitPath, "application/json", strings.NewReader(commit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("commit from another repository = %d, want 409", resp.StatusCode)
+	}
+	if got := rows(t, h.st); !strings.Contains(got, "a.go::One") {
+		t.Fatalf("hub = %s", got)
+	}
+	if res := push(two, "app-two", "repo-two"); res.Failed() {
+		t.Errorf("its own name: %s", res.Message())
+	}
+	// A client from before identities is not checked by one.
+	if res := push(one, "", ""); res.Failed() {
+		t.Errorf("older client: %s", res.Message())
+	}
+}
+
+func TestConfiguredName(t *testing.T) {
+	dir := t.TempDir()
+	if name, err := ConfiguredName(dir); name != "" || err != nil {
+		t.Errorf("no file: %q, %v", name, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "leankg.yaml"), []byte("federation:\n  name: billing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if name, err := ConfiguredName(dir); name != "billing" || err != nil {
+		t.Errorf("configured: %q, %v", name, err)
 	}
 }

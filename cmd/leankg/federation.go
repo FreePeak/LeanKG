@@ -12,6 +12,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/federation"
+	"github.com/FreePeak/LeanKG/internal/sources"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -29,6 +30,7 @@ func cmdPush(ctx context.Context, args []string) error {
 	env := fs.String("env", "local", "environment label")
 	project := fs.String("project", "", "project directory (default cwd, or LEANKG_PROJECT)")
 	allowEmpty := fs.Bool("allow-empty", false, "push a store with no elements, removing every row the server holds from this source")
+	name := fs.String("name", "", "source name on the server (default federation.name in leankg.yaml, else the directory name)")
 	if _, err := parseInterspersed("push", fs, args, 0); err != nil {
 		return err
 	}
@@ -51,7 +53,15 @@ func cmdPush(ctx context.Context, args []string) error {
 		return verbFatal(err)
 	}
 
+	if *name == "" {
+		if *name, err = federation.ConfiguredName(abs); err != nil {
+			return verbFatal(err)
+		}
+	}
+
 	res, err := federation.Push(ctx, st, federation.Options{
+		Name:       *name,
+		Identity:   sources.RepositoryID(ctx, abs),
 		Remote:     *remote,
 		Token:      *token,
 		Env:        *env,
