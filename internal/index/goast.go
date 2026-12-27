@@ -96,12 +96,12 @@ type goIface struct {
 	embeds  []typeRef
 }
 
-// goVar is one declaration of a package variable: the file that writes it and
-// what that file says of its type. The ref is kept unresolved, so that a lookup
+// goVar is one declaration of a package variable: the file that writes it, its
+// package clause and what that file says of its type. The ref is kept unresolved, so that a lookup
 // through it is recorded by the directory that asks (relink.go), and encoded
 // (encodeRef), as the run holds every package's variables.
 type goVar struct {
-	file, ref string
+	file, pkg, ref string
 }
 
 // goStruct is one struct type as receiver typing sees it.
@@ -123,11 +123,12 @@ func (d goDecls) dropUntyped() {
 	})
 }
 
-// declaredIn names the file that the variables of its declarations are written in.
-func (d goDecls) declaredIn(file string) {
+// declaredIn names the file that the variables of its declarations are written
+// in, and its package clause.
+func (d goDecls) declaredIn(file, pkg string) {
 	for _, vars := range d.vars {
 		for i := range vars {
-			vars[i].file = file
+			vars[i].file, vars[i].pkg = file, pkg
 		}
 	}
 }

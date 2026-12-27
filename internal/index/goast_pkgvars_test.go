@@ -263,3 +263,28 @@ func TestGoPackageVariableOfTestFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestGoPackageVariableStaysInItsPackageClause: a folder of independent
+// programs gives each its own variables and methods.
+func TestGoPackageVariableStaysInItsPackageClause(t *testing.T) {
+	st, dir := newCrossTree(t)
+	program := func(name, rest string) string {
+		return "package " + name + "\n\ntype S struct{}\n\nfunc (S) Local() {}\n\n" + rest
+	}
+	putFiles(t, dir, map[string]string{
+		"go.mod":        "module " + modPath + "\n\ngo 1.24\n",
+		"prog/one.go":   program("one", "var shared S\n"),
+		"prog/two.go":   program("two", "func use() { shared.Local() }\n"),
+		"prog/three.go": program("three", "var mine S\n\nfunc use() { mine.Local() }\n"),
+	})
+	indexTree(t, st, dir)
+
+	for src, want := range map[string][]string{
+		"prog/two.go::use":   nil,
+		"prog/three.go::use": {"prog/three.go::S.Local"},
+	} {
+		if got := targetsFrom(t, st, src, "calls"); !slices.Equal(got, want) {
+			t.Errorf("%s: calls %v, want %v", src, got, want)
+		}
+	}
+}
