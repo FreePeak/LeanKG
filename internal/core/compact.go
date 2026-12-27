@@ -442,7 +442,7 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	if err != nil {
 		return "", resp, err
 	}
-	seeds, seedsCut, err := e.relationSeeds(ctx, req.Query)
+	seeds, err := e.relationSeeds(ctx, req.Query)
 	if err != nil {
 		return "", resp, err
 	}
@@ -490,9 +490,6 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 		cuts = append(cuts, fmt.Sprintf("1 of %d symbols answered", len(seeds)))
 	} else if guidance, _ := resp["guidance"].(string); guidance != "" {
 		lines = append(lines, listLine{head: "note: " + guidance})
-	}
-	if seedsCut {
-		cuts = append(cuts, "name lookup")
 	}
 	folded := otherSpelling(req.Query, seeds)
 	if folded && len(seeds) > 1 {
@@ -792,7 +789,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		if style.CLI {
 			next = "run one"
 		}
-		b.line("ambiguous: %s%d symbols match %s; %s:", atLeast(res.SeedsCut, "at least "), len(res.Candidates), symbol, next)
+		b.line("ambiguous: %d symbols match %s; %s:", len(res.Candidates), symbol, next)
 		for _, qn := range res.Candidates[:min(len(res.Candidates), compactCandidates)] {
 			if style.CLI {
 				qn = "leankg query " + ShellQuote(qn) + style.Suffix
@@ -803,9 +800,6 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		if n := len(res.Candidates) - compactCandidates; n > 0 {
 			b.line("(%d more: qualify the name)", n)
 			words = []string{"cut"}
-		}
-		if res.SeedsCut {
-			words = []string{"cut (name lookup)"}
 		}
 		// The question itself is not answered yet.
 		b.line("-- %s of %s: %s", verb, symbol, state(append(words, stateUnverified), "", res.indexState(), style))
@@ -895,7 +889,11 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		if style.CLI {
 			ask = "--action " + verbImplementers
 		}
-		b.line("%s not listed here: %s", plural(n, "implementer")+" "+map[bool]string{true: "is", false: "are"}[n == 1], ask)
+		unsure := ""
+		if res.ImplementersUnsure > 0 {
+			unsure = fmt.Sprintf(" (%d uncertain)", res.ImplementersUnsure)
+		}
+		b.line("%s not listed here: %s", plural(n, "implementer")+unsure+" "+map[bool]string{true: "is", false: "are"}[n == 1], ask)
 	}
 	if res.Note != "" {
 		for note := range strings.SplitSeq(res.Note, "\n") {
@@ -948,10 +946,11 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		words = append(words, fmt.Sprintf("cut to %d (%s)", len(res.Rows), next))
 	case res.Partial:
 		words = append(words, "cut (traversal budget)")
-	case res.SeedsCut:
-		words = append(words, "cut (name lookup)")
 	}
 	words = append(words, res.openWords()...)
+	if res.Every {
+		counted = fmt.Sprintf("-- %s of %s: every type (none listed), ", verb, seed)
+	}
 	index := res.indexState()
 	uncertain := ""
 	if res.Uncertain > 0 {

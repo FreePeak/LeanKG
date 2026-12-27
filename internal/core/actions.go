@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -704,11 +705,11 @@ func (e *Engine) graphImplementers(ctx context.Context, req QueryRequest, a grap
 		if err != nil {
 			return nil, err
 		}
-		rows, truncated, err := e.implementerRows(ctx, reads, seed, qn)
+		rows, impls, truncated, err := e.implementerRows(ctx, reads, seed, qn)
 		if err != nil {
 			return nil, err
 		}
-		note, _, err := e.implementersNote(ctx, reads, seed, len(rows))
+		note, _, err := e.implementersNote(ctx, reads, seed, impls)
 		if err != nil {
 			return nil, err
 		}
@@ -816,16 +817,22 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 			specSites = bySeed[seeds[0]]
 		}
 		if ok && incoming {
-			impls, _, err := e.implementers(ctx, el)
+			impls, err := e.implementers(ctx, el)
 			if err != nil {
 				return nil, err
 			}
-			if len(impls) > 0 {
-				names := make([]string, len(impls))
-				for i, m := range impls {
+			if len(impls.list) > 0 {
+				names := make([]string, len(impls.list))
+				for i, m := range impls.list {
 					names[i] = m.QualifiedName
 				}
 				resp["implementers"] = names
+			}
+			if len(impls.unsure) > 0 {
+				resp["implementers_uncertain"] = slices.Sorted(maps.Keys(impls.unsure))
+			}
+			if impls.note != "" {
+				resp["implementers_note"] = impls.note
 			}
 		}
 	}

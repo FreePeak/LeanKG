@@ -61,6 +61,7 @@ func clampDepth(depth int) int {
 // one-hop edges in each direction. The composed store satisfies it.
 type graphStore interface {
 	FindExact(ctx context.Context, name string) ([]store.Element, error)
+	FindCapped(ctx context.Context, name string) (store.Matches, error)
 	Elements(ctx context.Context) ([]store.Element, error)
 	Outgoing(ctx context.Context, source string) ([]store.Relationship, error)
 	Incoming(ctx context.Context, target string) ([]store.Relationship, error)

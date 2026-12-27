@@ -736,13 +736,45 @@ const goElementsNamedSQL = `SELECT qualified_name, element_type, file_path FROM 
 
 // A walk looks thousands of names up, so both halves need an index: the name of
 // an element, and the prefix of a symbol without regard to case.
-var findExactSQL = `SELECT ` + elementCols + ` FROM code_elements ce
+var findNamedSQL = `SELECT ` + elementHeadCols + ` FROM code_elements ce
 	WHERE ce.id IN (SELECT id FROM elem WHERE name = ? COLLATE NOCASE
 		UNION ALL SELECT s.id FROM str p JOIN sym s ON s.pre = p.id
 			WHERE p.text = ? COLLATE NOCASE AND s.local = ? COLLATE NOCASE)
 		AND +ce.project_id = ?
 	ORDER BY (ce.name = ? OR ce.qualified_name = ?) DESC, length(ce.qualified_name) ASC,
-		ce.file_path ASC, ce.qualified_name ASC LIMIT 200`
+		ce.file_path ASC, ce.qualified_name ASC`
+
+// FindExactCap is the rows of FindExact and FindCapped.
+const FindExactCap = 200
+
+// Matches is what a capped name lookup found: Cut says that more elements match
+// than Elements holds.
+type Matches struct {
+	Elements []Element
+	Cut      bool
+}
+
+func capped(els []Element) Matches {
+	return Matches{Elements: els[:min(len(els), FindExactCap)], Cut: len(els) > FindExactCap}
+}
+
+var (
+	findExactSQL  = strings.Replace(findNamedSQL, elementHeadCols, elementCols, 1) + " LIMIT " + strconv.Itoa(FindExactCap)
+	findCappedSQL = strings.Replace(findNamedSQL, elementHeadCols, elementCols, 1) + " LIMIT " + strconv.Itoa(FindExactCap+1)
+)
+
+// FindNamed is every element FindExact matches, in its order, with no row cap
+// and the columns of ElementHeadsNamed. An answer that claims to be whole reads
+// this one.
+func (s *Store) FindNamed(ctx context.Context, name string) ([]Element, error) {
+	return s.findExact(ctx, findNamedSQL, name)
+}
+
+// FindCapped is FindExact that says whether it was cut.
+func (s *Store) FindCapped(ctx context.Context, name string) (Matches, error) {
+	els, err := s.findExact(ctx, findCappedSQL, name)
+	return capped(els), err
+}
 
 // FindExact implements the L1 rung: exact (case-insensitive) match on element
 // name or qualified name. An exact-case match ranks first, then the shorter
@@ -791,7 +823,7 @@ func (s *Store) findExact(ctx context.Context, query, name string) ([]Element, e
 
 const elementCols = `ce.qualified_name, ce.element_type, ce.name, ce.file_path, ce.line_start, ce.line_end, ce.language, COALESCE(ce.parent_qualified,''), ce.content, COALESCE(ce.metadata,'{}')`
 
-var findExactHeadsSQL = strings.Replace(findExactSQL, elementCols, elementHeadCols, 1)
+var findExactHeadsSQL = findNamedSQL + " LIMIT " + strconv.Itoa(FindExactCap)
 
 // elementBareCols are elementCols without the content; elementHeadCols keep the
 // metadata of an interface method only, too.

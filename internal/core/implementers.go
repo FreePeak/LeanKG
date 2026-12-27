@@ -3,8 +3,7 @@ package core
 import (
 	"context"
 	"go/ast"
-	"go/parser"
-	"go/token"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -18,8 +17,9 @@ import (
 // links none past its candidate cap. implementers reads the method sets
 // instead, so an interface lists its implementers whoever calls them.
 //
-// Method names are compared, not signatures. A type that embeds another in a
-// struct gets its methods.
+// A type implements the interface when it holds every method of it, embedded
+// interfaces included, with the same parameter and result types; a pointer and
+// a value receiver both count. See gomethods.go.
 
 // elementByQN is the element whose qualified name is exactly qn.
 func elementByQN(ctx context.Context, st store.ElementReader, qn string) (store.Element, bool, error) {
@@ -39,121 +39,153 @@ func receiverOf(qn string) (dir, owner string, ok bool) {
 	return path.Dir(file), owner, ok
 }
 
+// goImplementers is what implements a Go interface or a method of one.
+type goImplementers struct {
+	list   []store.Element // by qualified name
+	unsure map[string]bool // of list, those the index cannot tell
+	// every says the interface has no method, so every type implements it.
+	every bool
+	// note says why the list is empty or may miss; open that it may miss.
+	note string
+	open bool
+}
+
+// unverified reports that the list is not known to be whole and right.
+func (g goImplementers) unverified() bool { return g.open || len(g.unsure) > 0 }
+
 // implementers answers for el, a Go interface type or one of its method specs:
-// for a spec the implementing methods of that name, for a type the
-// implementing types, sorted by qualified name. It is empty for anything else.
-// loose reports that the set may hold types that do not implement: a
-// one-method interface matches on that one name, and the methods of an
-// embedded interface are not required.
-func (e *Engine) implementers(ctx context.Context, el store.Element) (out []store.Element, loose bool, err error) {
-	ifaceQN := el.QualifiedName
-	if graph.IsInterfaceSpec(el) {
-		ifaceQN = el.ParentQualified
+// for a spec the implementing methods of that name, for a type the implementing
+// types. An alias and a definition from another interface are followed. It is
+// empty for anything else.
+func (e *Engine) implementers(ctx context.Context, el store.Element) (goImplementers, error) {
+	var out goImplementers
+	spec := graph.IsInterfaceSpec(el)
+	if el.Language != "go" || (!spec && el.ElementType != "type") {
+		return out, nil
 	}
-	if el.Language != "go" || (!graph.IsInterfaceSpec(el) && el.ElementType != "type") {
-		return nil, false, nil
-	}
-	inFile, err := e.st.ElementsInFile(ctx, el.FilePath)
+	g, err := e.newGoSet(ctx)
 	if err != nil {
-		return nil, false, err
+		return out, err
 	}
-	var need []string
-	var iface store.Element
-	for _, c := range inFile {
-		if c.QualifiedName == ifaceQN {
-			iface = c
-		}
-		if c.ParentQualified == ifaceQN && graph.IsInterfaceSpec(c) {
-			need = append(need, c.Name)
+	iface := el
+	if spec {
+		_, owner, _ := receiverOf(el.QualifiedName)
+		var ok bool
+		if iface, ok = g.lookup(g.unit(el.FilePath), owner); !ok {
+			return out, g.err
 		}
 	}
-	if len(need) == 0 {
-		return nil, false, nil
+	set := goMethodSet{methods: map[string]goSig{}}
+	if !g.typeSet(iface, &set, map[string]bool{}) {
+		return out, g.err
 	}
-	name := need[0]
-	if graph.IsInterfaceSpec(el) {
-		name = el.Name
+	name := iface.Name
+	switch {
+	case set.constraint:
+		out.note = name + " is a type constraint: implementers by method set are not listed"
+		out.open = true
+		return out, g.err
+	case len(set.methods) == 0 && len(set.open) == 0:
+		out.every = true
+		out.note = name + " has no method (any): every type implements it, so none is listed"
+		return out, g.err
 	}
-	embedders, err := e.embedders(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	// receivers holds, per receiver ("dir owner"), the method named name it
-	// declares or gets by embedding. A spec counts for a struct that embeds its
-	// interface.
-	receivers := func(name string) (map[string]store.Element, error) {
-		els, err := e.st.FindExact(ctx, name)
-		if err != nil {
-			return nil, err
+	keys := slices.Sorted(maps.Keys(set.methods))
+	holders := make([]map[string]*promoted, len(keys))
+	partial := map[string]bool{}
+	for i, key := range keys {
+		holders[i] = g.holders(key)
+		for k := range holders[i] {
+			partial[k] = true
 		}
-		got := map[string]store.Element{}
-		var queue []string
-		for _, m := range els {
-			if m.Name != name || m.Language != "go" || m.ElementType != "method" {
-				continue
+	}
+	listed := map[string]bool{}
+candidates:
+	for _, k := range slices.Sorted(maps.Keys(partial)) {
+		unit, owner, _ := strings.Cut(k, " ")
+		verdict := 1
+		for i, key := range keys {
+			p := holders[i][k]
+			if p == nil || p.iface || p.ambiguous || len(p.decls) == 0 && key != "Error" {
+				continue candidates
 			}
-			if dir, owner, ok := receiverOf(m.QualifiedName); ok {
-				got[dir+" "+owner] = m
-				queue = append(queue, dir+" "+owner)
+			// Two builds may declare a method twice: the best one counts.
+			best := -1
+			if len(p.decls) == 0 {
+				best = set.methods[key].compare(goSig{text: "()(string,)"})
 			}
-		}
-		for i := 0; i < len(queue); i++ {
-			embedding, err := embedders(queue[i])
-			if err != nil {
-				return nil, err
-			}
-			for _, t := range embedding {
-				if _, own := got[t]; !own {
-					got[t] = got[queue[i]]
-					queue = append(queue, t)
+			for _, m := range p.decls {
+				sig, ok := g.methodSig(m, key)
+				if !ok {
+					best = max(best, 0)
+					continue
 				}
+				best = max(best, set.methods[key].compare(sig))
+			}
+			if verdict = min(verdict, best); verdict < 0 {
+				continue candidates
 			}
 		}
-		return got, nil
-	}
-	found, err := receivers(name)
-	if err != nil {
-		return nil, false, err
-	}
-	for _, n := range need {
-		if n == name || len(found) == 0 {
+		t, ok := g.lookup(unit, owner)
+		if !ok {
 			continue
 		}
-		have, err := receivers(n)
-		if err != nil {
-			return nil, false, err
-		}
-		for k := range found {
-			if _, ok := have[k]; !ok {
-				delete(found, k)
+		listed[k] = true
+		row := t
+		if spec {
+			p := holders[slices.Index(keys, methodKey(g.unit(iface.FilePath), el.Name))][k]
+			i := slices.IndexFunc(p.decls, func(m store.Element) bool { return !graph.IsInterfaceSpec(m) })
+			if i < 0 {
+				continue
 			}
-		}
-	}
-	for k, m := range found {
-		dir, owner, _ := strings.Cut(k, " ")
-		if graph.IsInterfaceSpec(m) {
-			// An interface is not its own implementer; a struct that embeds
-			// one implements it with no method of its own to list.
-			if _, declaredOn, _ := receiverOf(m.QualifiedName); declaredOn == owner || graph.IsInterfaceSpec(el) {
+			row = p.decls[i]
+		} else if ts, ok := g.spec(t); ok {
+			// A type defined as an interface is one, and no implementer.
+			if _, is := ts.Type.(*ast.InterfaceType); is {
 				continue
 			}
 		}
-		if !graph.IsInterfaceSpec(el) {
-			t, ok, err := e.typeNamed(ctx, dir, owner)
-			if err != nil {
-				return nil, false, err
+		out.list = append(out.list, row)
+		// Methods that could not be read may be missing from any of them.
+		if verdict == 0 || len(set.open) > 0 {
+			if out.unsure == nil {
+				out.unsure = map[string]bool{}
 			}
-			if !ok {
-				continue
-			}
-			m = t
+			out.unsure[row.QualifiedName] = true
 		}
-		out = append(out, m)
 	}
-	_, embeds := goInterface(iface.Content)
-	slices.SortFunc(out, func(a, b store.Element) int { return strings.Compare(a.QualifiedName, b.QualifiedName) })
-	out = slices.CompactFunc(out, func(a, b store.Element) bool { return a.QualifiedName == b.QualifiedName })
-	return out, len(need) == 1 || embeds, nil
+	var why []string
+	why = append(why, set.open...)
+	if len(set.open) > 0 {
+		out.open = true
+		if len(set.methods) == 0 {
+			out.note = name + " cannot be read: " + strings.Join(set.open, "; ")
+		}
+	}
+	// A struct that embeds a type outside the index may hold the methods, unless
+	// a signature names what no outside type can.
+	outsideCan := !slices.ContainsFunc(keys, func(key string) bool {
+		return set.methods[key].local || methodName(key) != key
+	})
+	if outsideCan && len(keys) > 0 {
+		g.scanTypes()
+		n := 0
+		for _, k := range slices.Compact(slices.Sorted(slices.Values(g.external))) {
+			if !listed[k] {
+				n++
+			}
+		}
+		if n > 0 {
+			out.open = true
+			why = append(why, plural(n, "struct")+" embed a type that is not indexed and are not checked")
+		}
+	}
+	if len(why) > 0 && out.note == "" {
+		out.note = "not all of " + name + " is checked: " + strings.Join(why, "; ")
+	}
+	slices.SortFunc(out.list, func(a, b store.Element) int { return strings.Compare(a.QualifiedName, b.QualifiedName) })
+	out.list = slices.CompactFunc(out.list, func(a, b store.Element) bool { return a.QualifiedName == b.QualifiedName })
+	return out, g.err
 }
 
 // typeEmbedders answers, for a type ("dir name"), which types have a struct
@@ -200,44 +232,6 @@ func typeEmbedders(types []store.Element) embedders {
 		answers[key] = out
 		return out, nil
 	}
-}
-
-// typeNamed is the type element called name declared in directory dir.
-func (e *Engine) typeNamed(ctx context.Context, dir, name string) (store.Element, bool, error) {
-	els, err := e.st.FindExact(ctx, name)
-	if err != nil {
-		return store.Element{}, false, err
-	}
-	for _, t := range els {
-		if t.Name == name && t.ElementType == "type" && path.Dir(t.FilePath) == dir {
-			return t, true, nil
-		}
-	}
-	return store.Element{}, false, nil
-}
-
-// goInterface reports whether src declares an interface, and whether that one
-// embeds another. Source that does not parse counts as both: the set of its
-// implementers is then not exact.
-func goInterface(src string) (is, embeds bool) {
-	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+src, parser.SkipObjectResolution)
-	if err != nil {
-		return true, true
-	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		spec, ok := n.(*ast.TypeSpec)
-		if !ok {
-			return true
-		}
-		if it, ok := spec.Type.(*ast.InterfaceType); ok {
-			is = true
-			for _, m := range it.Methods.List {
-				embeds = embeds || len(m.Names) == 0
-			}
-		}
-		return false
-	})
-	return is, embeds
 }
 
 // siteDoubt says why a call edge is not certain, or "" when it is. Go edges at

@@ -293,3 +293,27 @@ func writeGoPackage(ctx context.Context, st Store, r packageResolver, dir string
 	res.Relationships += len(rels)
 	return nil
 }
+
+// ImportDirs resolves an import path to the directory of the repository at root
+// that holds it, as cross-package linking does; dirs are the directories of its
+// Go files.
+func ImportDirs(root string, dirs map[string]bool) (func(imp string) (string, bool), error) {
+	mods, err := loadGoModules(root, dirs, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	cx := &crossIndex{mods: mods, dirSet: dirs, base: indexByLastElement(slices.Collect(maps.Keys(dirs)))}
+	return func(imp string) (string, bool) {
+		d := cx.lookupDir(imp)
+		return d, d != ""
+	}, nil
+}
+
+// Unit is what holds the package of file: its directory, or the file itself
+// when it is a program of its own, so that two of them share no type.
+func (p *Programs) Unit(file string) string {
+	if p.decls(dirOf(file)).solo[file] {
+		return file
+	}
+	return dirOf(file)
+}

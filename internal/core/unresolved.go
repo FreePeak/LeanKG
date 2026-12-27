@@ -300,7 +300,7 @@ func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string,
 	out, concrete, spec := map[useKey]bool{}, map[useKey]bool{}, map[useKey]bool{}
 	embedded := map[string]bool{}
 	for name := range wanted {
-		els, err := reads.FindExact(ctx, name)
+		els, err := reads.FindNamed(ctx, name)
 		if err != nil {
 			return nil, err
 		}

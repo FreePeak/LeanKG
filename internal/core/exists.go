@@ -118,7 +118,7 @@ func (e *Engine) declarations(ctx context.Context, name, file string, indexed bo
 	in := func(f string) bool { return file == "" || f == file || strings.HasSuffix(f, "/"+file) }
 	var found []string
 	if indexed {
-		els, err := e.st.FindExact(ctx, name)
+		els, err := e.st.FindNamed(ctx, name)
 		if err != nil {
 			return "", err
 		}

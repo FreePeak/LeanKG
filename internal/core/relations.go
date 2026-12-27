@@ -25,7 +25,6 @@ type Relations struct {
 	Total      int         // rows before the limit cut
 	LineTotal  int         // lines of those rows: the unit the limit counts
 	Cut        bool        // rows or lines were left out
-	SeedsCut   bool        // the name matched more elements than one lookup reads
 	InTests    int         // rows of Total in test files
 	Partial    bool        // a traversal budget stopped the walk
 	Uncertain  int         // rows of Total with a Doubt
@@ -44,9 +43,12 @@ type Relations struct {
 	// PossibleAtLeast says PossibleTotal is a lower bound; Partial says the
 	// same of Total.
 	PossibleAtLeast bool
-	Note            string // calls that leave the repository, or callers outside it
-	ByFramework     bool   // a framework calls the seed: no row is not "no caller"
-	Implementers    int    // impact of a Go interface: the implementers no row holds
+	Every           bool // every type implements the seed, so none is listed
+	// Of Implementers, those the index cannot tell.
+	ImplementersUnsure int
+	Note               string // calls that leave the repository, or callers outside it
+	ByFramework        bool   // a framework calls the seed: no row is not "no caller"
+	Implementers       int    // impact of a Go interface: the implementers no row holds
 	// What the uncommitted files hold of the asked name: lines the answer
 	// lacks (at most 5 of UncommittedTotal), and rows dropped as gone.
 	Uncommitted      []string
@@ -273,11 +275,10 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			return out, err
 		}
 	} else {
-		seeds, cut, err := e.relationSeeds(ctx, symbol)
+		seeds, err := e.relationSeeds(ctx, symbol)
 		if err != nil {
 			return out, err
 		}
-		out.SeedsCut = cut
 		if otherSpelling(symbol, seeds) {
 			out.Asked = symbol
 		}
@@ -292,7 +293,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 				if err != nil {
 					return out, err
 				}
-				one.SeedsCut, one.Asked = one.SeedsCut || cut, out.Asked
+				one.Asked = out.Asked
 				out.Groups = append(out.Groups, one)
 			}
 			return out, nil
@@ -326,18 +327,22 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 		switch verb {
 		case verbImplementers:
-			if rows, out.Partial, err = e.implementerRows(ctx, reads, seed, out.Seed); err == nil {
-				missed.Note, missed.Unverified, err = e.implementersNote(ctx, reads, seed, len(rows))
+			var impls goImplementers
+			if rows, impls, out.Partial, err = e.implementerRows(ctx, reads, seed, out.Seed); err == nil {
+				out.Every = impls.every
+				missed.Note, missed.Unverified, err = e.implementersNote(ctx, reads, seed, impls)
 			}
 		case "impact":
-			var impls []store.Element
-			if impls, _, err = e.implementers(ctx, seed); err != nil {
+			var impls goImplementers
+			if impls, err = e.implementers(ctx, seed); err != nil {
 				return out, err
 			}
-			out.Implementers = len(impls)
+			out.Implementers, out.ImplementersUnsure = len(impls.list), len(impls.unsure)
 			rows, missed, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
+			missed.Unverified = missed.Unverified || impls.open
 		case "callers":
-			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true, rel); err == nil {
+			var impls goImplementers
+			if rows, impls, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true, rel); err == nil {
 				rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
 				more, expanded, cut, ferr := e.furtherCallers(ctx, reads, []string{out.Seed}, rows, depth, keep)
 				if ferr != nil {
@@ -348,12 +353,14 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 				if walk, _, _, err = e.walkSites(ctx, append([]string{out.Seed}, expanded...), true, ""); err == nil {
 					missed, err = e.possibleCallers(ctx, walk, keep)
 				}
+				// A doubtful implementer is not a verified answer.
+				missed.Unverified = missed.Unverified || impls.unverified()
 				if err == nil {
 					out.SelfCalls, err = e.selfCallSites(ctx, reads, []string{out.Seed})
 				}
 			}
 		default:
-			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, false, rel); err == nil {
+			if rows, _, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, false, rel); err == nil {
 				missed, err = e.possibleCallees(ctx, out.Seed)
 			}
 		}
@@ -572,7 +579,7 @@ func (e *Engine) furtherCallers(ctx context.Context, reads qnReads, seeds []stri
 				continue
 			}
 			expanded = append(expanded, via.Symbol)
-			rows, cut, err := e.siteRows(ctx, reads, el, via.Symbol, true, "")
+			rows, _, cut, err := e.siteRows(ctx, reads, el, via.Symbol, true, "")
 			if err != nil {
 				return nil, nil, false, err
 			}
@@ -619,16 +626,17 @@ func boolCompare(a, b bool) int {
 }
 
 // relationSeeds is the elements symbol names: one, or the candidates to pick
-// from. A bare name shared by types as well as callables is ambiguous too.
-func (e *Engine) relationSeeds(ctx context.Context, symbol string) (seeds []string, truncated bool, err error) {
+// from, all of them. A bare name shared by types as well as callables is
+// ambiguous too.
+func (e *Engine) relationSeeds(ctx context.Context, symbol string) ([]string, error) {
 	symbol = strings.TrimSpace(symbol)
 	if !strings.ContainsAny(symbol, "./:") {
-		els, err := e.st.FindExact(ctx, symbol)
+		els, err := e.st.FindNamed(ctx, symbol)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if _, ok := graph.ExactQN(els, symbol); ok {
-			return []string{symbol}, false, nil
+			return []string{symbol}, nil
 		}
 		var named []string
 		for _, el := range els {
@@ -640,11 +648,11 @@ func (e *Engine) relationSeeds(ctx context.Context, symbol string) (seeds []stri
 			slices.SortFunc(named, func(a, b string) int {
 				return cmp.Or(boolCompare(isTestPath(fileOfQN(a)), isTestPath(fileOfQN(b))), cmp.Compare(a, b))
 			})
-			return named, len(els) >= graph.StoreFindExactLimit, nil
+			return named, nil
 		}
 	}
-	seeds, _, truncated, err = e.resolveGraphSeeds(ctx, symbol)
-	return seeds, truncated, err
+	seeds, _, err := e.allGraphSeeds(ctx, symbol)
+	return seeds, err
 }
 
 func fileOfQN(qn string) string {
@@ -654,10 +662,11 @@ func fileOfQN(qn string) string {
 
 // siteRows is the callers or callees of seed: one row per caller with its use
 // lines, or per callee at its definition.
-func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element, qn string, incoming bool, relType string) ([]Relation, bool, error) {
+func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element, qn string, incoming bool, relType string) ([]Relation, goImplementers, bool, error) {
+	var impls goImplementers
 	walk, bySeed, truncated, err := e.walkSites(ctx, []string{qn}, incoming, relType)
 	if err != nil {
-		return nil, false, err
+		return nil, impls, false, err
 	}
 	spec := graph.IsInterfaceSpec(seed)
 	// One entry per use: a certain edge wins over a doubtful one.
@@ -676,7 +685,7 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 			if !incoming {
 				el, ok, err := elementByQN(ctx, reads, site.QN)
 				if err != nil {
-					return nil, false, err
+					return nil, impls, false, err
 				}
 				static = ok && graph.IsInterfaceSpec(el)
 			}
@@ -715,7 +724,7 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 			if !incoming || k.line == 0 {
 				el, ok, err := elementByQN(ctx, reads, k.qn)
 				if err != nil {
-					return nil, false, err
+					return nil, impls, false, err
 				}
 				if !incoming {
 					r.File = fileOfQN(k.qn)
@@ -747,58 +756,52 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 	// A rel_type filters the sites; the implementers are listed beside them,
 	// as the JSON answer does.
 	if incoming {
-		impls, loose, err := e.implementers(ctx, seed)
-		if err != nil {
-			return nil, false, err
+		if impls, err = e.implementers(ctx, seed); err != nil {
+			return nil, impls, false, err
 		}
-		for _, m := range impls {
+		for _, m := range impls.list {
 			r := Relation{File: m.FilePath, Lines: []int{m.LineStart}, Symbol: m.QualifiedName, Rel: relImplements, Depth: 1}
-			if loose {
+			if impls.unsure[m.QualifiedName] {
 				r.Doubt = doubtName
 			}
 			out = append(out, r)
 		}
 	}
-	return out, truncated, nil
+	return out, impls, truncated, nil
 }
 
 // implementerRows is the implements rows of the callers of qn, one per symbol.
-func (e *Engine) implementerRows(ctx context.Context, reads qnReads, seed store.Element, qn string) ([]Relation, bool, error) {
-	rows, truncated, err := e.siteRows(ctx, reads, seed, qn, true, relImplements)
+func (e *Engine) implementerRows(ctx context.Context, reads qnReads, seed store.Element, qn string) ([]Relation, goImplementers, bool, error) {
+	rows, impls, truncated, err := e.siteRows(ctx, reads, seed, qn, true, relImplements)
 	seen := map[string]bool{}
 	rows = slices.DeleteFunc(rows, func(r Relation) bool {
 		drop := r.Rel != relImplements || seen[r.Symbol]
 		seen[r.Symbol] = true
 		return drop
 	})
-	return rows, truncated, err
+	return rows, impls, truncated, err
 }
 
 // implementersNote says why a list of implementers is not the whole truth:
 // seed is nothing one implements, or one whose implementers are not checked.
-func (e *Engine) implementersNote(ctx context.Context, reads qnReads, seed store.Element, rows int) (note string, unverified bool, err error) {
+func (e *Engine) implementersNote(ctx context.Context, reads qnReads, seed store.Element, impls goImplementers) (note string, unverified bool, err error) {
 	if seed.Language != "go" {
 		return "", true, nil // a class can match without saying so
 	}
-	if graph.IsInterfaceSpec(seed) {
-		return "", false, nil
+	if impls.note != "" || impls.unverified() || len(impls.list) > 0 || graph.IsInterfaceSpec(seed) {
+		return impls.note, impls.unverified(), nil
 	}
-	els, err := reads.withText(ctx, seed.FilePath)
-	if err != nil {
-		return "", false, err
+	if seed.ElementType == "type" {
+		g, err := e.newGoSet(ctx)
+		if err != nil {
+			return "", false, err
+		}
+		set := goMethodSet{methods: map[string]goSig{}}
+		if g.typeSet(seed, &set, map[string]bool{}) {
+			return "", false, g.err
+		}
 	}
-	el, _ := graph.ExactQN(els, seed.QualifiedName)
-	is, embeds := false, false
-	if el.ElementType == "type" {
-		is, embeds = goInterface(el.Content)
-	}
-	switch {
-	case !is:
-		return fmt.Sprintf("%s is a %s, not an interface or a method of one: nothing implements it", seed.Name, seed.ElementType), false, nil
-	case embeds && rows == 0:
-		return seed.Name + " embeds other interfaces and they are not expanded: ask implementers of one of them", true, nil
-	}
-	return "", false, nil
+	return fmt.Sprintf("%s is a %s, not an interface or a method of one: nothing implements it", seed.Name, seed.ElementType), false, nil
 }
 
 // impactRows is the dependents of the seeds, each with the edge it was reached
@@ -902,7 +905,7 @@ func (e *Engine) Knows(ctx context.Context, symbol string) (bool, error) {
 	if file, _, err := e.fileSeeds(ctx, symbol); err != nil || file != "" {
 		return file != "", err
 	}
-	seeds, _, err := e.relationSeeds(ctx, symbol)
+	seeds, err := e.relationSeeds(ctx, symbol)
 	if err != nil || len(seeds) == 0 {
 		return false, err
 	}

@@ -89,9 +89,4 @@ func TestCompactAmbiguousAnswerHasAStateLine(t *testing.T) {
 		}
 		gittest.WriteFile(t, dir, "new.go", "package main\n")
 	}
-	cut := Relations{Candidates: []string{"a.go::Run", "b.go::Run"}, SeedsCut: true}
-	const want = "ambiguous: at least 2 symbols match Run; pass one as query:\na.go::Run\nb.go::Run\n-- callers of Run: cut (name lookup), not verified; index fresh\n"
-	if got := renderRelations("callers", "Run", CompactStyle{}, cut); got != want {
-		t.Errorf("got %q\nwant %q", got, want)
-	}
 }

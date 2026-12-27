@@ -51,7 +51,7 @@ func (e *Engine) newOutbound(ctx context.Context, seed store.Element, attributed
 	o.has = func(name, elementType, dir string) bool {
 		els, seen := found[name]
 		if !seen && o.lookupErr == nil {
-			els, o.lookupErr = e.st.FindExact(ctx, name)
+			els, o.lookupErr = e.st.FindNamed(ctx, name)
 			found[name] = els
 		}
 		return slices.ContainsFunc(els, func(el store.Element) bool {
@@ -199,7 +199,7 @@ func (e *Engine) outsideNote(ctx context.Context, reads qnReads, qn string) (str
 	}
 	dir, owner, _ := receiverOf(qn)
 	for _, other := range want.with {
-		els, err := e.st.FindExact(ctx, other)
+		els, err := e.st.FindNamed(ctx, other)
 		if err != nil {
 			return "", err
 		}
@@ -380,7 +380,7 @@ func (e *Engine) seedNote(ctx context.Context, reads qnReads, qn string) (note s
 	if err != nil || !ok || el.Language != "go" || graph.IsInterfaceSpec(el) {
 		return note, false, err
 	}
-	same, err := e.st.FindExact(ctx, el.Name)
+	same, err := e.st.FindNamed(ctx, el.Name)
 	if err != nil {
 		return "", false, err
 	}

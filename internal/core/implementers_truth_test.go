@@ -1,0 +1,151 @@
+package core_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/core"
+)
+
+func implementersOf(t *testing.T, e *core.Engine, symbol string) string {
+	t.Helper()
+	return compactText(t, e, core.QueryRequest{Action: "implementers", Query: symbol, Limit: 1000})
+}
+
+// wantImplementers checks the listed types, a "?" for a doubtful one, and the
+// state words.
+func wantImplementers(t *testing.T, e *core.Engine, symbol, names, state string) {
+	t.Helper()
+	text := implementersOf(t, e, symbol)
+	var got []string
+	for _, line := range strings.Split(text, "\n") {
+		f := strings.Fields(line)
+		if len(f) > 3 && f[2] == "implements" {
+			name := f[1]
+			if strings.HasPrefix(f[4], "?") {
+				name += "?"
+			}
+			got = append(got, name)
+		}
+	}
+	want := strings.Fields(names)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s lists %q, want %q\n%s", symbol, strings.Join(got, " "), names, text)
+	}
+	if !strings.Contains(text, state) {
+		t.Errorf("%s lacks %q\n%s", symbol, state, text)
+	}
+}
+
+// A name that more elements hold than one lookup returns is read whole.
+func TestImplementersOfACommonNameAreAll(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("package b\n")
+	for i := range 250 {
+		fmt.Fprintf(&b, "\ntype T%03d struct{}\n\nfunc (T%03d) String() string { return \"\" }\n", i, i)
+	}
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype Stringer interface {\n\tString() string\n}\n",
+		"b/b.go": b.String(),
+	})
+	text := implementersOf(t, e, "a/a.go::Stringer")
+	if !strings.Contains(text, "-- implementers of a/a.go::Stringer: 250, complete;") {
+		t.Errorf("want 250, complete:\n%s", text[max(0, len(text)-300):])
+	}
+}
+
+// An alias and a definition from another interface are followed; every type
+// implements any.
+func TestImplementersFollowAliasesAndDefinitions(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod":  "module ex\n\ngo 1.24\n",
+		"fs/f.go": "package fs\n\ntype FileInfo interface {\n\tName() string\n}\n",
+		"os/o.go": "package os\n\nimport \"ex/fs\"\n\ntype FileInfo = fs.FileInfo\n\ntype Named fs.FileInfo\n\n" +
+			"type Value any\n\ntype Token = interface{}\n\ntype file struct{}\n\nfunc (file) Name() string { return \"\" }\n",
+	})
+	for _, symbol := range []string{"os/o.go::FileInfo", "os/o.go::Named"} {
+		wantImplementers(t, e, symbol, "file", ": 1, complete;")
+	}
+	for _, symbol := range []string{"os/o.go::Value", "os/o.go::Token"} {
+		text := implementersOf(t, e, symbol)
+		if !strings.Contains(text, "every type implements it") || strings.Contains(text, ": 0, ") || strings.Contains(text, "nothing implements") {
+			t.Errorf("%s:\n%s", symbol, text)
+		}
+	}
+}
+
+// An interface written on one line, or in a group, has its methods.
+func TestImplementersOfAOneLineAndAGroupedInterface(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype One interface{ Read() }\n\ntype (\n\t// Two reads and closes.\n\tTwo interface {\n\t\tRead()\n\t\tClose()\n\t}\n)\n",
+		"b/b.go": "package b\n\ntype R struct{}\n\nfunc (R) Read() {}\n\ntype RC struct{}\n\nfunc (RC) Read()  {}\nfunc (RC) Close() {}\n",
+	})
+	wantImplementers(t, e, "a/a.go::One", "R RC", ": 2, complete;")
+	wantImplementers(t, e, "a/a.go::Two", "RC", ": 1, complete;")
+	wantImplementers(t, e, "a/a.go::One.Read", "R.Read RC.Read", ": 2, complete;")
+}
+
+// The whole method set is compared, embedded interfaces included, with the
+// parameter and result types wherever they are written.
+func TestImplementersCompareSignatures(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype Token struct{}\n\ntype ID = Token\n\ntype Value interface {\n\tString() string\n\tSet(string) error\n}\n\n" +
+			"type Reader interface {\n\tRead(p []byte, t *Token) (int, error)\n}\n\ntype Extra interface {\n\tValue\n\tExtra()\n}\n",
+		"b/b.go": "package b\n\nimport x \"ex/a\"\n\n" +
+			// Set takes another type.
+			"type Float struct{}\n\nfunc (*Float) String() string   { return \"\" }\nfunc (*Float) Set(float64)      {}\n\n" +
+			"type Str struct{}\n\nfunc (*Str) String() string      { return \"\" }\nfunc (*Str) Set(s string) error { return nil }\n\n" +
+			"type Ptr struct{}\n\nfunc (Ptr) Read(b []uint8, t *x.ID) (n int, err error) { return }\n\n" +
+			"type Other struct{}\n\nfunc (Other) Read(b []byte, t x.Token) (int, error) { return 0, nil }\n\n" +
+			// Str gives String and Set, Extra its own.
+			"type All struct {\n\t*Str\n}\n\nfunc (All) Extra() {}\n\ntype Only struct{}\n\nfunc (Only) Extra() {}\n\n" +
+			"type Box[T any] struct{}\n\nfunc (Box[T]) String() string { return \"\" }\nfunc (Box[T]) Set(v T) error  { return nil }\n",
+	})
+	wantImplementers(t, e, "a/a.go::Value", "All Box? Str", "not verified")
+	wantImplementers(t, e, "a/a.go::Reader", "Ptr", ": 1, complete;")
+	wantImplementers(t, e, "a/a.go::Extra", "All", ": 1, complete;")
+}
+
+// Methods reach a type through embedded structs and interfaces; two embedded
+// types that give one method at one depth give it to no method set.
+func TestImplementersThroughEmbedding(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype R interface {\n\tRead()\n}\n\ntype RC interface {\n\tR\n\tClose()\n}\n",
+		"b/b.go": "package b\n\nimport \"ex/a\"\n\ntype Wrap struct{ a.RC }\n\ntype Deep struct{ *Wrap }\n\n" +
+			"type Base struct{}\n\nfunc (Base) Read() {}\n\ntype Other struct{}\n\nfunc (Other) Read() {}\n\n" +
+			"type Both struct {\n\tBase\n\tOther\n}\n\nfunc (Both) Close() {}\n",
+		// A test file adds nothing to a type the build sees.
+		"b/b_test.go": "package b\n\ntype Fake struct{}\n\nfunc (Fake) Read()  {}\nfunc (Fake) Close() {}\n\nfunc (Base) Close() {}\n",
+	})
+	wantImplementers(t, e, "a/a.go::RC", "Deep Wrap Fake", ": 3 (1 in tests), complete;")
+}
+
+// What the index does not hold cannot be checked, and the answer says so.
+func TestImplementersSayWhatIsNotChecked(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\nimport \"io\"\n\ntype RC interface {\n\tio.Reader\n\tClose() error\n}\n\ntype Closer interface {\n\tClose() error\n}\n",
+		"b/b.go": "package b\n\nimport \"bytes\"\n\ntype W struct{}\n\nfunc (W) Close() error { return nil }\n\ntype Buf struct{ *bytes.Buffer }\n",
+	})
+	wantImplementers(t, e, "a/a.go::RC", "W?", "not verified")
+	text := implementersOf(t, e, "a/a.go::Closer")
+	if !strings.Contains(text, "embed a type that is not indexed") || !strings.Contains(text, ": 1, not verified;") {
+		t.Errorf("a type from outside may hold the method:\n%s", text)
+	}
+	out, err := e.Query(context.Background(), core.QueryRequest{Action: "callers", Query: "a/a.go::RC"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(out["implementers"], out["implementers_uncertain"]); got != "[b/b.go::W] [b/b.go::W]" {
+		t.Errorf("json: %s", got)
+	}
+}
