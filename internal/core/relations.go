@@ -536,3 +536,16 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 	}
 	return out, missed, bounds.Truncated, nil
 }
+
+// Knows reports whether symbol names something Relations can answer for: an
+// element, or an indexed file.
+func (e *Engine) Knows(ctx context.Context, symbol string) (bool, error) {
+	if file, _, err := e.fileSeeds(ctx, symbol); err != nil || file != "" {
+		return file != "", err
+	}
+	seeds, err := e.relationSeeds(ctx, symbol)
+	if err != nil || len(seeds) == 0 {
+		return false, err
+	}
+	return graph.Known(ctx, e.graphReads(), seeds[0])
+}

@@ -93,6 +93,19 @@ func cmdQuery(ctx context.Context, args []string) error {
 		return cliexit.Code(2)
 	}
 
+	if *action == "" && !provided["kind"] {
+		if a, symbol, target, hint, ok := relationQuery(ctx, dir, q); ok {
+			if hint != "" {
+				fmt.Println(hint)
+				return nil
+			}
+			*action, q = a, symbol
+			if target != "" {
+				*to, provided["to"] = target, true
+			}
+		}
+	}
+
 	if *action != "" {
 		if !cliQueryActions[*action] {
 			fmt.Fprintf(os.Stderr, "query: unknown --action %q\nvalid: %s\n", *action, queryActionList())

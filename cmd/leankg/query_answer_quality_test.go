@@ -212,3 +212,24 @@ func TestPathFollowsCallsAndSaysWhenOnlyTheReverseExists(t *testing.T) {
 		t.Fatalf("round does not call checkout: %s", out)
 	}
 }
+
+// An agent types the relation word first; that is the relation, not a search.
+func TestQueryReadsALeadingRelationWord(t *testing.T) {
+	dir := answerFixture(t)
+	for _, q := range []string{"callers round", "Callers cart.round", "implementers round"} {
+		out := queryOK(t, dir, q, "--compress")
+		if !strings.HasPrefix(out, "cart/cart.go:7 Total calls d1 | sum += round(p)\n") {
+			t.Fatalf("%q = %q", q, out)
+		}
+	}
+	if out := queryOK(t, dir, "path checkout round"); !strings.Contains(out, `"reachable": true`) {
+		t.Fatalf("path words = %q", out)
+	}
+	if out := queryOK(t, dir, "path round", "--compress"); !strings.HasPrefix(out, "for a call path run: leankg query round --action path --to <target>") {
+		t.Fatalf("path with one end = %q", out)
+	}
+	// An unknown rest is an ordinary search.
+	if out := queryOK(t, dir, "callers nosuchthing", "--compress"); strings.Contains(out, "callers of") {
+		t.Fatalf("unknown symbol = %q", out)
+	}
+}
