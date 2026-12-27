@@ -147,6 +147,12 @@ webhook is on, the repository also does not choose where the store is: `db.stand
 answer with another project's rows. The process that ignores a value logs it
 once per project, without the value.
 
+Nor does such a process write through a link out of the checkout: when `.leankg`,
+or a file the index writes there, resolves outside it, the index refuses with a
+message that names the path, and a shared server refuses to open the project.
+The webhook then stops updating that checkout until someone removes the link
+there. A local run follows its user's own `.leankg` link.
+
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked
 `leankg.yaml` has a `project:` block without `project_path`, the first index

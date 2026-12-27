@@ -37,6 +37,7 @@ import (
 	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
 
 // ConfigName is the persisted file name under `<project>/.leankg`.
@@ -95,6 +96,17 @@ func distrust(dir string) string {
 		return "the server serves several projects"
 	}
 	return ""
+}
+
+// ConfineRepoFile refuses a path of the project at dir that resolves outside it
+// when the project's files are not trusted: a pushed symlink would carry a read
+// or a write out of the checkout. A local run follows its user's own links.
+func ConfineRepoFile(dir, path string) error {
+	why := distrust(dir)
+	if why == "" || !pathguard.Escapes(path, dir) {
+		return nil
+	}
+	return fmt.Errorf("refusing %q: it resolves outside the project %q (%s)", path, dir, why)
 }
 
 // IgnoreRepoStoreSetting reports whether a leankg.yaml setting of the project
@@ -279,6 +291,9 @@ func loadFile(path string) (Config, Outcome) {
 // written only when the user chose it.
 func Save(projectRoot string, cfg Config) error {
 	path := PathFor(projectRoot)
+	if err := ConfineRepoFile(projectRoot, path); err != nil {
+		return err
+	}
 	if parent := filepath.Dir(path); parent != "" && parent != "." {
 		if err := os.MkdirAll(parent, 0o755); err != nil {
 			return err

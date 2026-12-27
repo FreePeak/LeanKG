@@ -799,6 +799,11 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	// db_path resolution): the store opens under the anchored project so the
 	// Postgres schema key matches what the project declares. cfg.PGURL stays
 	// process-wide — Rust had a single db tier from db_config_from_cwd.
+	// A .leankg linked out of the project would open another project's store
+	// or memory under this one's name.
+	if err := setupcfg.ConfineRepoFile(dir, filepath.Join(dir, ".leankg")); err != nil {
+		return nil, fmt.Errorf("projects: %w", err)
+	}
 	projectDir := storeDir(dir)
 	// A READ must not rewrite the store it reads.
 	//
