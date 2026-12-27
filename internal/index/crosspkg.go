@@ -265,7 +265,7 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 				}
 				return err
 			}
-			fe, err := extractFileAs(ctx, c.rel, src, c.lang)
+			fe, err := goNames(ctx, c.rel, src)
 			if err != nil {
 				return err
 			}

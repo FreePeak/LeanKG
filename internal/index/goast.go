@@ -121,13 +121,20 @@ func (d *goDecls) merge(o goDecls) {
 // (Spec), and an embedded interface is not an element; struct members are not
 // separate elements.
 func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
+	return goWalk(src, false)
+}
+
+// goWalk is goDefinitions; declsOnly keeps no seeds, for a caller that reads
+// the definitions and declarations alone. The walk is the same one, so the
+// inline interfaces it meets reach decls either way.
+func goWalk(src []byte, declsOnly bool) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
 	fset, f, err := parseGo(src)
 	if f == nil {
 		return nil, nil, nil, bareImports{}, goDecls{}, "", err
 	}
 	imports = importPaths(f)
 	bare = collectBareImports(f)
-	w := &seedWalker{fset: fset, imports: imports, lits: map[string]goIface{}}
+	w := &seedWalker{fset: fset, imports: imports, lits: map[string]goIface{}, declsOnly: declsOnly}
 	decls = newGoDecls()
 	// Unadjusted: a //line directive must not move an element off its source.
 	line := func(p token.Pos) int { return fset.PositionFor(p, false).Line }
@@ -398,7 +405,9 @@ type seedWalker struct {
 	tparams map[string]bool    // type parameter names, which shadow package types
 	lits    map[string]goIface // inline interface literals read so far, by literalName
 	out     []goSeed
-	dynamic []goSeed // calls through values, over every declaration
+	// declsOnly drops the seeds (goWalk).
+	declsOnly bool
+	dynamic   []goSeed // calls through values, over every declaration
 }
 
 // seeds returns the seeds of one declaration root (a FuncDecl, TypeSpec or
@@ -895,7 +904,11 @@ func (w *seedWalker) ident(id *ast.Ident, call bool) {
 	w.add(goSeed{Kind: "ident", Name: id.Name, Line: w.line(id.Pos()), Call: call})
 }
 
-func (w *seedWalker) add(s goSeed) { w.out = append(w.out, s) }
+func (w *seedWalker) add(s goSeed) {
+	if !w.declsOnly {
+		w.out = append(w.out, s)
+	}
+}
 
 func (w *seedWalker) line(p token.Pos) int { return w.fset.PositionFor(p, false).Line }
 

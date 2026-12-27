@@ -114,6 +114,29 @@ func recoverExtract(fn func()) (err error) {
 	return nil
 }
 
+// goNames is extractFileAs for a pass that reads names and declarations alone:
+// rel, pkg, build, decls and each element's qualified name, name and type. A
+// file the parser rejects is extracted whole, since its names are partly the
+// regex tier's.
+func goNames(ctx context.Context, rel string, src []byte) (fileElements, error) {
+	var fe fileElements
+	whole := true
+	if recoverExtract(func() {
+		defs, _, _, _, decls, pkg, err := goWalk(src, true)
+		if err != nil {
+			return
+		}
+		fe = indexDefsToElements(rel, "go", defs)
+		fe.decls = decls
+		fe.setPackage(pkg)
+		fe.build = buildLine(src)
+		whole = false
+	}) != nil || whole {
+		return extractFileAs(ctx, rel, src, "go")
+	}
+	return fe, nil
+}
+
 func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) (fileElements, error) {
 	lines := strings.Split(strings.TrimSuffix(string(src), "\n"), "\n")
 
