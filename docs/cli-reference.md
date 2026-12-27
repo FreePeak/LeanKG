@@ -81,8 +81,9 @@ command line or a model file it names changed since the last embed.
 
 ## Query actions
 
-An empty action routes down the ladder: L1 exact identifier, L2 keyword, then
-L3 semantic.
+An empty action tries L1 exact identifier, L2 keyword, then L3 semantic. For
+behaviour, add 4 to 8 likely identifiers and synonyms to the question, in
+English (`retryPolicy maxAttempts backoff`); if that misses, use `rg`.
 
 | Question | Call |
 | --- | --- |
@@ -98,19 +99,16 @@ L3 semantic.
 | Session-end retain | `import` with `action=memory`, `args.command=session_retain` |
 | Health and freshness | `status` |
 
-The full action vocabulary is listed by `leankg help` and in the
-[MCP tool contract](mcp-tool-contract.md).
+All actions: `leankg help`, [MCP tool contract](mcp-tool-contract.md).
 
 A file read or import refuses files that may hold secrets (`.env`, keys,
 credentials, `.git/`); see [deployment](deployment.md#security-and-access-control).
 On a server of several projects, or one others can reach, `lsp` is refused and `pattern` answers with
 keyword search.
 
-`session_retain` is idempotent per session through a cursor:
-`args.retained_through_user_turn` is the cumulative count of user turns the
-batch covers, and a retain at or below the session's stored cursor writes
-nothing (the result carries `written: 0` and a `warning`). Pass a larger value
-to append new turns.
+`session_retain` is idempotent: `args.retained_through_user_turn` counts the
+user turns the batch covers, and a retain at or below the stored cursor writes
+nothing (`written: 0` and a `warning`).
 
 ## Server
 

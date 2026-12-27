@@ -983,6 +983,9 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 		}
 	}
 	matches = admit(matches, matchElement, keep, limit)
+	if arm == store.ArmFTS5 && len(strings.Fields(q)) > 1 {
+		matches = strongHits(matches)
+	}
 	if note != "" {
 		resp["guidance"] = note
 	}
