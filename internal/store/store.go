@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	_ "modernc.org/sqlite"
@@ -41,6 +42,7 @@ const (
 
 // Store is a handle to one project's slice of the SQLite store.
 type Store struct {
+	stmts   sync.Map // query -> *sql.Stmt, see read
 	db      *sql.DB
 	mode    Mode
 	path    string
@@ -73,6 +75,10 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 	}
 
 	dsn := "file:" + path + "?_pragma=busy_timeout(" + strconv.FormatInt(leankghome.BusyTimeout.Milliseconds(), 10) + ")"
+	// Names, rows and texts sit in tables of their own: 8 MB of page cache,
+	// not the default 2, keeps a walk and a first index from reading the same
+	// pages again and again.
+	dsn += "&_pragma=cache_size(-8000)"
 	newFile := false
 	if mode == RO {
 		dsn += "&_pragma=query_only(ON)"
@@ -118,6 +124,14 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		}
 	}
 	s := &Store{db: db, mode: mode, path: path, project: project}
+	if mode == RO {
+		// Only a writer can rebuild the older layout, and no query reads it.
+		var old int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'code_elements'`).Scan(&old); err == nil && old > 0 {
+			db.Close()
+			return nil, fmt.Errorf("store: %s has the layout of an older leankg: run `leankg index` to rebuild it", path)
+		}
+	}
 	return s, nil
 }
 
@@ -186,7 +200,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 			}
 		}
 	}
-	return s.backfillFTSTerms(ctx)
+	if err := s.backfillFTSTerms(ctx); err != nil {
+		return err
+	}
+	return s.reclaimUpgrade(ctx)
 }
 
 // migrationConn is what a Migrate step runs its statements on: the store
@@ -286,7 +303,7 @@ func (s *Store) adoptableTables(ctx context.Context, q migrationConn) ([]string,
 // legacyScopedTables are the tables that carried project-owned rows before
 // project_id existed (migration 21 added it).
 var legacyScopedTables = []string{
-	"code_elements", "relationships", "code_files", "emb_stamp",
+	"graph_project", "code_files", "emb_stamp",
 	"embedding_state", "embedding_vectors", "embed_runs", "context_metrics",
 	"file_summaries", "knowledge_entries", "incidents", "service_metadata",
 	"env_snapshots", "kv", "write_watermark",

@@ -122,9 +122,10 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 	lines := strings.Split(strings.TrimSuffix(string(src), "\n"), "\n")
 
 	// Go: the standard-library parser is the definitions tier in every build
-	// (CGO-free). A file it rejects falls through to the regex tier below, and
-	// the parser's error rides on the result (fallbackErr) so the run can count it.
+	// (CGO-free). A file it rejects keeps what the partial tree holds, completed
+	// by the regex tier below (goPartial), and the parser's error rides on the result (fallbackErr) so the run can count it.
 	var fallbackErr error
+	var partial *goPartial // what the parser read of a file it rejects
 	if lang == "go" {
 		defs, seeds, imports, bare, decls, pkg, err := goDefinitions(src)
 		if err == nil {
@@ -136,7 +137,8 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 			fe.setPackage(pkg)
 			return fe, err
 		}
-		fallbackErr = fmt.Errorf("Go parser rejected the file, regex tier used: %w", err)
+		fallbackErr = fmt.Errorf("Go parser rejected the file, read in part: %w", err)
+		partial = &goPartial{defs, seeds, imports, bare, decls, pkg}
 	} else {
 		// Tree-sitter tier (tstree build only): richer symbol extraction for
 		// the bundled grammars, with real end lines. No grammar for the
@@ -179,7 +181,7 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 		// and reports ok=false otherwise, so built-ins above are untouched.
 		ms, _ = matchLangExp(lang, lines)
 	}
-	if len(ms) == 0 {
+	if len(ms) == 0 && (partial == nil || len(partial.defs) == 0) {
 		return fileElements{rel: rel, fallbackErr: fallbackErr}, nil
 	}
 
@@ -222,6 +224,11 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 	defs := make([]indexDef, len(ms))
 	for i, m := range ms {
 		defs[i] = indexDef{Kind: m.kind, Name: m.name, StartLine: m.line, EndLine: ends[i], Owner: m.recv}
+	}
+	if partial != nil && len(partial.defs) > 0 {
+		fe, err := partial.merge(ctx, rel, src, lines, defs)
+		fe.fallbackErr = fallbackErr
+		return fe, err
 	}
 	fe := indexDefsToElements(rel, lang, defs)
 	fe.fallbackErr = fallbackErr

@@ -102,6 +102,27 @@ func (c traceConn) QueryContext(ctx context.Context, q string, args []driver.Nam
 	return &traceRows{Rows: rows, st: st, start: start}, nil
 }
 
+func (c traceConn) PrepareContext(ctx context.Context, q string) (driver.Stmt, error) {
+	s, err := c.Conn.(driver.ConnPrepareContext).PrepareContext(ctx, q)
+	return traceStmt{s, q}, err
+}
+
+// traceStmt records the reads of a statement the store keeps.
+type traceStmt struct {
+	driver.Stmt
+	q string
+}
+
+func (s traceStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	st := record(s.q, args)
+	start := time.Now()
+	rows, err := s.Stmt.(driver.StmtQueryContext).QueryContext(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	return &traceRows{Rows: rows, st: st, start: start}, nil
+}
+
 type traceRows struct {
 	driver.Rows
 	st    *Statement

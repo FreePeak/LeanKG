@@ -1,10 +1,14 @@
 package githistory
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/FreePeak/LeanKG/internal/store"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj"
 )
@@ -50,6 +54,9 @@ func History(ctx context.Context, st historyStore, path string, limit int) ([]Ch
 	if err != nil {
 		return nil, err
 	}
+	slices.SortStableFunc(rels, func(a, b store.Relationship) int {
+		return cmp.Compare(metaInt(a.Metadata, "position"), metaInt(b.Metadata, "position"))
+	})
 	var out []Change
 	for _, r := range rels {
 		if r.RelType != "modified_in" {

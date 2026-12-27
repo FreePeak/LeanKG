@@ -87,8 +87,9 @@ type GoUseStore interface {
 	ReplaceGoUses(ctx context.Context, files []GoFileUses) error
 	// GoUseMarks is the content hash each recorded file was read under.
 	GoUseMarks(ctx context.Context) (map[string]string, error)
-	// GoUsesNamed is the uses of the names, by file.
-	GoUsesNamed(ctx context.Context, names []string) (map[string][]GoUse, error)
+	// EachGoUse calls visit with every stored use of the names. Nothing is
+	// kept, as a common name has many.
+	EachGoUse(ctx context.Context, names []string, visit func(file string, u GoUse)) error
 	// GoEmbeddings is the structs that embed a type called name.
 	GoEmbeddings(ctx context.Context, name string) ([]GoEmbedding, error)
 }
@@ -304,17 +305,18 @@ func (s *Store) GoUseMarks(ctx context.Context) (map[string]string, error) {
 	return out, err
 }
 
-// GoUsesNamed implements GoUseStore.
-func (s *Store) GoUsesNamed(ctx context.Context, names []string) (map[string][]GoUse, error) {
-	out := map[string][]GoUse{}
+// EachGoUse implements GoUseStore.
+func (s *Store) EachGoUse(ctx context.Context, names []string, visit func(file string, u GoUse)) error {
 	for _, name := range names {
 		if err := s.goUseRowsNamed(ctx, name, func(file string, data []byte) {
-			out[file] = append(out[file], decodeGoUses(name, data)...)
+			for _, u := range decodeGoUses(name, data) {
+				visit(file, u)
+			}
 		}); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // GoEmbeddings implements GoUseStore.

@@ -3,7 +3,6 @@ package index
 import (
 	"github.com/FreePeak/LeanKG/internal/store"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"maps"
 	"reflect"
@@ -120,9 +119,8 @@ func (d *goDecls) merge(o goDecls) {
 // (Spec), and an embedded interface is not an element; struct members are not
 // separate elements.
 func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
-	if err != nil {
+	fset, f, err := parseGo(src)
+	if f == nil {
 		return nil, nil, nil, bareImports{}, goDecls{}, "", err
 	}
 	imports = importPaths(f)
@@ -198,7 +196,7 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 	}
 	maps.Copy(decls.ifaces, w.lits)
 	bare.dynamic = w.dynamic
-	return defs, seeds, imports, bare, decls, f.Name.Name, nil
+	return defs, seeds, imports, bare, decls, f.Name.Name, err
 }
 
 // ifaceLiteralPrefix starts the synthetic name of an inline interface literal.

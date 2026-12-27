@@ -3,29 +3,28 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"strings"
 )
 
 // An edge is an orphan when an endpoint is neither an element nor a file.
 
-// orphanEdgeWhere selects the project's orphan edges. Each test is its own NOT
-// IN, so SQLite uses the two unique indexes; one NOT IN over their UNION built a
-// temporary table of every name on each run.
-func orphanEdgeWhere(project string, relTypes []string) (string, []any) {
-	where, args := edgeTypeWhere("project_id", "rel_type", project, relTypes)
-	var gone []string
-	for _, col := range []string{"source_qualified", "target_qualified"} {
-		gone = append(gone, "("+col+" NOT IN (SELECT qualified_name FROM code_elements WHERE project_id = ?) AND "+
-			col+" NOT IN (SELECT path FROM code_files WHERE project_id = ?))")
-		args = append(args, project, project)
-	}
-	return where + " AND (" + strings.Join(gone, " OR ") + ")", args
+// orphanEndSQL is true when the end of an edge in col is neither an element
+// nor the path of a file. Its argument is the project.
+func orphanEndSQL(col string) string {
+	return `(NOT EXISTS (SELECT 1 FROM elem x WHERE x.id = edge.` + col + `) AND NOT EXISTS (
+		SELECT 1 FROM sym s JOIN str p ON p.id = s.pre JOIN code_files f ON f.project_id = ? AND f.path = p.text
+		WHERE s.id = edge.` + col + ` AND s.local = ''))`
 }
 
-func edgeTypeWhere(projectCol, typeCol, project string, relTypes []string) (string, []any) {
-	where, args := projectCol+" = ?", []any{project}
+// orphanEdgeWhere selects the project's orphan edges.
+func orphanEdgeWhere(project string, relTypes []string) (string, []any) {
+	where, args := edgeTypeWhere("pj", "rel", project, relTypes)
+	return where + " AND (" + orphanEndSQL("src") + " OR " + orphanEndSQL("dst") + ")", append(args, project, project)
+}
+
+func edgeTypeWhere(projectCol, relCol, project string, relTypes []string) (string, []any) {
+	where, args := projectCol+" = "+projectSQL, []any{project}
 	if len(relTypes) > 0 {
-		where += " AND " + typeCol + " IN (" + sqlPlaceholders(len(relTypes), false) + ")"
+		where += " AND " + relCol + " IN (SELECT id FROM edge_rel WHERE rel_type IN (" + sqlPlaceholders(len(relTypes), false) + "))"
 		for _, rt := range relTypes {
 			args = append(args, rt)
 		}
@@ -34,35 +33,38 @@ func edgeTypeWhere(projectCol, typeCol, project string, relTypes []string) (stri
 }
 
 // orphanEdgeAmongWhere selects the orphan edges that have one of names as an
-// endpoint. The rows come from the source and target indexes and are read by id
-// (the unary plus keeps the planner off the project indexes), so the cost
-// follows len(names), not the size of the store.
+// endpoint. The rows come from the key and the target index (the unary plus
+// keeps the planner off any other way), so the cost follows len(names), not the
+// size of the store.
 func orphanEdgeAmongWhere(project string, names, relTypes []string) (string, []any, error) {
 	list, err := json.Marshal(names)
 	if err != nil {
 		return "", nil, err
 	}
-	where, args := edgeTypeWhere("+project_id", "+rel_type", project, relTypes)
-	where += ` AND id IN (
-		SELECT id FROM relationships WHERE project_id = ? AND source_qualified IN (SELECT value FROM json_each(?))
-		UNION ALL
-		SELECT id FROM relationships WHERE project_id = ? AND target_qualified IN (SELECT value FROM json_each(?)))`
-	args = append(args, project, string(list), project, string(list))
-	var gone []string
-	for _, col := range []string{"source_qualified", "target_qualified"} {
-		gone = append(gone, "(NOT EXISTS (SELECT 1 FROM code_elements e WHERE e.project_id = ? AND e.qualified_name = relationships."+col+") AND "+
-			"NOT EXISTS (SELECT 1 FROM code_files f WHERE f.project_id = ? AND f.path = relationships."+col+"))")
-		args = append(args, project, project)
-	}
-	return where + " AND (" + strings.Join(gone, " OR ") + ")", args, nil
+	where, args := edgeTypeWhere("+pj", "+rel", project, relTypes)
+	where += ` AND (src IN (` + symsOfSQL + `) OR dst IN (` + symsOfSQL + `))`
+	args = append(args, string(list), project, string(list), project)
+	where += " AND (" + orphanEndSQL("src") + " OR " + orphanEndSQL("dst") + ")"
+	return where, append(args, project, project), nil
 }
+
+// sweepNamesSQL drops the symbols and prefixes nothing names any more. A symbol
+// keeps its id while an element or an edge uses it, so a file indexed again
+// keeps its ids.
+const sweepNamesSQL = `DELETE FROM sym WHERE id NOT IN (SELECT id FROM elem) AND id NOT IN (SELECT src FROM edge)
+		AND id NOT IN (SELECT dst FROM edge) AND id NOT IN (SELECT parent FROM elem WHERE parent IS NOT NULL);
+	DELETE FROM str WHERE id NOT IN (SELECT pre FROM sym) AND id NOT IN (SELECT file FROM elem)`
 
 // DeleteOrphanRelationships removes every orphan edge of the project. relTypes
 // limits the sweep to those edge types; none sweeps every type (gc). The
 // watermark bumps only when something actually went.
 func (s *Store) DeleteOrphanRelationships(ctx context.Context, relTypes ...string) (int, error) {
 	where, args := orphanEdgeWhere(s.project, relTypes)
-	return s.deleteEdgesWhere(ctx, where, args)
+	n, err := s.deleteEdgesWhere(ctx, where, args)
+	if err == nil {
+		_, err = s.db.ExecContext(ctx, sweepNamesSQL)
+	}
+	return n, err
 }
 
 // DeleteOrphanRelationshipsAmong is DeleteOrphanRelationships for the edges
@@ -82,7 +84,7 @@ func (s *Store) deleteEdgesWhere(ctx context.Context, where string, args []any) 
 	if err := requireWritable(s.mode); err != nil {
 		return 0, err
 	}
-	res, err := s.db.ExecContext(ctx, "DELETE FROM relationships WHERE "+where, args...)
+	res, err := s.db.ExecContext(ctx, "DELETE FROM edge WHERE "+where, args...)
 	if err != nil {
 		return 0, err
 	}

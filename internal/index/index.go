@@ -53,8 +53,9 @@ type Result struct {
 	Elements      int
 	Relationships int
 	Skipped       int
-	// ParseFallbacks counts changed files their parser rejected; the regex tier
-	// indexed them, and each was logged. Zero is omitted from JSON.
+	// ParseFallbacks counts changed files their parser rejected, and each was
+	// logged: a Go file is read in part (goPartial), another by the regex tier.
+	// Zero is omitted from JSON.
 	ParseFallbacks int `json:"parse_fallbacks,omitempty"`
 	// Failed counts changed files that could not be read or extracted. Each was
 	// logged and left out of the store, so the next run tries it again.
@@ -364,11 +365,13 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 25: an incremental run re-links the directories a change can answer
 // differently, from the records each now keeps.
 // 26: the uses of each Go file are stored by name (go_uses).
-// 27: the files a grammar refuses are recorded as not parsed, and the files an
-// edge cap cut are listed; Java, Kotlin and
-// Swift overloads, Swift initializers and protocol functions are elements.
+// 27: newer Go syntax is parsed, a rejected Go file keeps its partial tree, and
+// both are listed.
+// 28: the files a grammar refuses are listed as not parsed, and the files an
+// edge cap cut; Java, Kotlin and Swift overloads, Swift initializers and
+// protocol functions are elements.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "27" + extractorTier
+const extractorVersion = "28" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
@@ -659,6 +662,10 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	// back. An upgrade (reextract) records a cursor after each finished
 	// directory, so the next run re-extracts only the directories after it.
 	wctx := context.WithoutCancel(ctx)
+	partial, err := PartialSet(ctx, st)
+	if err != nil {
+		return res, err
+	}
 	for i, d := range dirOrder {
 		if i > 0 {
 			select {
@@ -805,6 +812,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		if err := unparsed.add(wctx, st, refused); err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
+		partialChanged := false
 		err := func() error {
 			for _, p := range pending {
 				if err := ctx.Err(); err != nil {
@@ -832,6 +840,14 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 					ContentHash: f.hash,
 				}}); err != nil {
 					return err
+				}
+				if rejected := f.lang == "go" && p.fe.fallbackErr != nil; rejected != partial[f.rel] {
+					partialChanged = true
+					if rejected {
+						partial[f.rel] = true
+					} else {
+						delete(partial, f.rel)
+					}
 				}
 				res.Files++
 				res.Elements += len(p.fe.elements)
@@ -868,6 +884,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		}
 		if err := cx.saveUses(wctx, st, d); err != nil {
 			return res, err
+		}
+		if partialChanged {
+			if err := savePartial(wctx, st, partial); err != nil {
+				return res, err
+			}
 		}
 		if reextract && d > cursor {
 			cursor = d

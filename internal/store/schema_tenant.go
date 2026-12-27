@@ -352,6 +352,7 @@ func applyTenantMigration(ctx context.Context, tx migrationConn) error {
 var migrationAppliers = map[int]func(context.Context, migrationConn) error{
 	21: applyTenantMigration,
 	22: applyTypeIndex,
+	25: applyCompactGraph,
 }
 
 // applyTypeIndex indexes the element types of a project, so the Go type
@@ -370,4 +371,7 @@ func init() {
 	migrations = append(migrations, migration{version: 21, name: "shared-store-tenant", ddl: ""})
 	migrations = append(migrations, migration{version: 22, name: "element-type-index", ddl: ""})
 	migrations = append(migrations, migration{version: 23, name: "go-uses", ddl: goUsesDDL})
+	// 25: the compact graph (graph.go). 24 dropped indexes of the tables it
+	// replaces and was never released.
+	migrations = append(migrations, migration{version: 25, name: "compact-graph", ddl: ""})
 }
