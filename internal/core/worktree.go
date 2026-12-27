@@ -96,12 +96,11 @@ func indexableChanges(ctx context.Context, root string) ([]string, error) {
 }
 
 // stampWorktree adds the worktree field to resp when the tree has changes, and
-// marks every hit that lies in a changed file: its line numbers may be wrong. It
-// returns the changed files.
-func (e *Engine) stampWorktree(ctx context.Context, resp map[string]any) []string {
-	files := e.changedFiles(ctx)
+// marks every hit that lies in one of the changed files: its line numbers may
+// be wrong. It reports whether there are changes.
+func stampWorktree(resp map[string]any, files []string) bool {
 	if len(files) == 0 {
-		return nil
+		return false
 	}
 	resp["worktree"] = map[string]any{
 		"dirty":    true,
@@ -115,7 +114,7 @@ func (e *Engine) stampWorktree(ctx context.Context, resp map[string]any) []strin
 			h["file_changed"] = true
 		}
 	}
-	return files
+	return true
 }
 
 // demoteFreshness turns a fresh answer into a possibly_stale one.

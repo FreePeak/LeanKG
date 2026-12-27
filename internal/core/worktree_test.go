@@ -47,6 +47,37 @@ func indexedEngine(t *testing.T, dir string) *Engine {
 	return New(st, Options{ProjectDir: dir})
 }
 
+// checkFirst answers an exact lookup only once git status has started.
+type checkFirst struct {
+	store.Backend
+	t       *testing.T
+	started chan struct{}
+}
+
+func (s checkFirst) FindExact(ctx context.Context, name string) ([]store.Element, error) {
+	select {
+	case <-s.started:
+	case <-time.After(10 * time.Second):
+		s.t.Error("git status did not start beside the lookup")
+	}
+	return s.Backend.FindExact(ctx, name)
+}
+
+// A search runs git status beside its lookups, once.
+func TestQueryRunsGitStatusBeside(t *testing.T) {
+	e, _ := worktreeFixture(t)
+	started := make(chan struct{})
+	check := e.worktree.check
+	e.worktree.check = func(ctx context.Context, root string) ([]string, error) {
+		close(started) // a second run panics
+		return check(ctx, root)
+	}
+	e.st = checkFirst{Backend: e.st, t: t, started: started}
+	if _, err := e.Query(context.Background(), QueryRequest{Query: "Main"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // bothAnswers returns a query answer and a status payload.
 func bothAnswers(t *testing.T, e *Engine) (query, status map[string]any) {
 	t.Helper()

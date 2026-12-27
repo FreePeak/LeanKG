@@ -40,9 +40,12 @@ type Options struct {
 	Since       time.Time // default window start for every report; zero = all time
 	Project     string    // default project filter
 	Adapters    []sessionlink.Adapter
-	UserHome    string           // real home where agent stores live; default os.UserHomeDir
-	Token       string           // bearer token, required with AllowRemote
-	AllowRemote bool             // require the bearer token on every request
+	UserHome    string // real home where agent stores live; default os.UserHomeDir
+	Token       string // bearer token, required with AllowRemote
+	AllowRemote bool   // require the bearer token on every request
+	// AccountGate, in remote mode, returns the check that replaces Token
+	// while accounts are on, and nil while they are off.
+	AccountGate func(context.Context) func(http.Handler) http.Handler
 	Now         func() time.Time // nil = time.Now
 
 	// Dirs lists the project directories this server serves code for, and
@@ -63,6 +66,8 @@ type Server struct {
 
 	mu       sync.Mutex
 	compared map[string]bool // call id -> the comparison found missed places
+	// comparing holds the one comparison that may run.
+	comparing chan struct{}
 }
 
 // New validates opts and builds the handler. The ledger is not touched here.
@@ -88,7 +93,7 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, csrf: csrf, led: &ledger{home: opts.Home, open: opts.openStore}}
+	s := &Server{opts: opts, csrf: csrf, comparing: make(chan struct{}, 1), led: &ledger{home: opts.Home, open: opts.openStore}}
 	s.h = s.routes()
 	return s, nil
 }
@@ -221,10 +226,20 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
 		}
-		if s.opts.AllowRemote && !s.bearerOK(r) {
-			h.Set("WWW-Authenticate", `Bearer realm="leankg-dashboard"`)
-			httpx.WriteMessage(w, http.StatusUnauthorized, "unauthorized: send Authorization: Bearer <token>")
-			return
+		if s.opts.AllowRemote {
+			// One gate reads the header: the accounts when they are on,
+			// else the listener's token.
+			if s.opts.AccountGate != nil {
+				if gate := s.opts.AccountGate(r.Context()); gate != nil {
+					gate(next).ServeHTTP(w, r)
+					return
+				}
+			}
+			if !s.bearerOK(r) {
+				h.Set("WWW-Authenticate", `Bearer realm="leankg-dashboard"`)
+				httpx.WriteMessage(w, http.StatusUnauthorized, "unauthorized: send Authorization: Bearer <token>")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

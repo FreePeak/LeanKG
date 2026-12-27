@@ -4,7 +4,7 @@ import type { Compare, Lookup, Overview, SessionDetail, SessionRow, Transcript }
 import { useLoad } from '@/api/use-load';
 import { BenchPairs } from '@/components/charts';
 import { Icon, Loading, Pair, Seg, verdictIcon } from '@/components/ui';
-import { compareView, noCompare, type RowFilter } from '@/lib/compare';
+import { compareView, noCompare, NOT_RECORDED, type RowFilter } from '@/lib/compare';
 import { clientName, fmtDay, fmtInt, fmtWhen, plural } from '@/lib/format';
 import { insightSentence } from '@/lib/insight';
 import { basisText, sessionHeadline, sessionSummary, verdictKind, verdictLabel } from '@/lib/verdict';
@@ -13,12 +13,21 @@ import { scopeOf, windowKey, windowParams, type View } from '@/view';
 const PAGE = 50;
 const NEXT: Record<string, string> = { searched_again: 'Searched again', searched_elsewhere: 'Searched elsewhere', used_result: 'Used the result', moved_on: 'Moved on' };
 
+/** The comparison of one look-up. Without a recorded question there is nothing to ask the server for. */
+export function Comparison({ view, lookup }: { view: View; lookup: Pick<Lookup, 'id' | 'query'> }) {
+  return lookup.query ? <CompareBlock view={view} id={lookup.id} /> : <NothingToCompare view={view} why={NOT_RECORDED} />;
+}
+
+function NothingToCompare({ view, why }: { view: View; why: string }) {
+  return <p className="muted">{why} <a href={view.href({ page: 'overview', section: 'recording' })}>Recording</a></p>;
+}
+
 function CompareBlock({ view, id }: { view: View; id: string }) {
   const [filter, setFilter] = useState<RowFilter>('all');
   const [all, setAll] = useState(false);
   const state = useLoad(`compare ${id}`, scopeOf(view), (signal) => apiGet<Compare>(`calls/${encodeURIComponent(id)}/compare`, { project: view.url.project }, signal));
   const why = state.error ? noCompare(state.error) : null;
-  if (why) return <p className="muted">{why} <a href={view.href({ page: 'overview', section: 'recording' })}>Recording</a></p>;
+  if (why) return <NothingToCompare view={view} why={why} />;
   return (
     <Loading state={state} what="the comparison with a plain search">
       {(c) => {
@@ -106,7 +115,7 @@ function Detail({ view, detail }: { view: View; detail: SessionDetail }) {
       {current ? (
         <>
           <p className="muted">{basisText(current.verdict_basis)}{verdictKind(current.verdict) === 'unknown' ? ', so it is not counted as answered' : ''}. Asked {fmtWhen(current.at)}, answered in {fmtInt(current.latency_ms)} ms.</p>
-          <CompareBlock key={current.id} view={view} id={current.id} />
+          <Comparison key={current.id} view={view} lookup={current} />
         </>
       ) : <p>No look-ups were recorded in this session.</p>}
       {detail.answer ? <><h3>What the agent answered</h3><p>{detail.answer}</p></> : null}

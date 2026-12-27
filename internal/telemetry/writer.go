@@ -25,8 +25,9 @@ const (
 
 // queued is one event waiting for the writer. Exactly one field is set.
 type queued struct {
-	call *CallEvent
-	mem  *MemoryEvent
+	call  *CallEvent
+	mem   *MemoryEvent
+	level Level // the level when the event was recorded
 }
 
 // recorder is the hot-path sink. RecordCall only enqueues: a single writer
@@ -41,6 +42,8 @@ type recorder struct {
 	// runner type the context plan allows to hold a ctx. Flushes never use it
 	// directly: they run detached from its cancellation.
 	ctx context.Context
+	// gate, when set, is the level as it is now and replaces level.
+	gate func() Level
 
 	ch      chan queued
 	dropped atomic.Int64
@@ -59,10 +62,14 @@ type recorder struct {
 // cancelled ctx does not drop queued events, because the flushes that carry
 // them run detached from it.
 func NewRecorder(ctx context.Context, st Store, level Level, maxBodyBytes int) Recorder {
+	return newRecorder(ctx, st, level, maxBodyBytes, nil)
+}
+
+func newRecorder(ctx context.Context, st Store, level Level, maxBodyBytes int, gate func() Level) *recorder {
 	if level != Metadata && level != Bodies {
 		level = Off
 	}
-	r := &recorder{ctx: ctx, st: st, level: level, maxBody: maxBodyBytes, done: make(chan struct{})}
+	r := &recorder{ctx: ctx, gate: gate, st: st, level: level, maxBody: maxBodyBytes, done: make(chan struct{})}
 	if level == Off {
 		// No writer and no queue. `closed` stays false because it marks
 		// "Close was called", not "not capturing": the level alone is Off, so
@@ -77,14 +84,16 @@ func NewRecorder(ctx context.Context, st Store, level Level, maxBodyBytes int) R
 
 // Level reports the level this recorder captures at.
 func (r *recorder) Level() Level {
+	if r.gate != nil {
+		return r.gate()
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.level
 }
 
-// SetLevel applies a live level change — the SIGHUP / consent-screen path, so
-// an operator who grants or withdraws consent mid-session does not have to
-// restart the server. Two directions:
+// SetLevel applies a live level change (a recorder that follows the consent
+// file has a gate instead). Two directions:
 //
 //   - rising from Off: the recorder was built with no writer and no queue, so
 //     this creates the queue and starts the writer. Without that, events
@@ -126,9 +135,10 @@ func (r *recorder) RecordMemory(ev MemoryEvent) {
 }
 
 func (r *recorder) enqueue(q queued) {
+	q.level = r.Level()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if r.closed || r.level == Off {
+	if r.closed || q.level == Off {
 		return
 	}
 	select {
@@ -172,6 +182,11 @@ func (r *recorder) run() {
 	var mems []MemoryEvent
 	pending := func() int { return len(calls) + len(mems) }
 	flush := func() {
+		// Recording turned off while these waited: they are not written, so
+		// a purge that came with it stays purged.
+		if r.gate != nil && r.gate() == Off {
+			calls, mems = calls[:0], mems[:0]
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), flushTimeout)
 		defer cancel()
 		if len(calls) > 0 {
@@ -204,7 +219,7 @@ func (r *recorder) run() {
 			}
 			if err := guard("prepare", func() error {
 				if q.call != nil {
-					calls = append(calls, r.prepareCall(*q.call))
+					calls = append(calls, r.prepareCall(*q.call, q.level))
 				} else if q.mem != nil {
 					mems = append(mems, r.prepareMemory(*q.mem))
 				}
@@ -241,14 +256,15 @@ func guard(what string, fn func() error) (err error) {
 // a reserved (isolated) bank is replaced by the marker before anything else, so
 // the whole body is checked, not only the part that survives the cap. This is
 // the one choke point every capture path (MCP, REST, RPC) passes through.
-func (r *recorder) prepareCall(c CallEvent) CallEvent {
+func (r *recorder) prepareCall(c CallEvent, at Level) CallEvent {
 	if c.ID == "" {
 		c.ID = newEventID(time.Now())
 	}
 	if c.TS.IsZero() {
 		c.TS = time.Now()
 	}
-	if r.Level() == Bodies {
+	// The lower of the level at the call and the level now.
+	if at == Bodies && r.Level() == Bodies {
 		// A memory write holds the text in its arguments, so an answer that
 		// names an isolated bank masks them too.
 		if c.ArgsRedacted != "" && reserved.RedactBody(c.BodyRedacted) != c.BodyRedacted {

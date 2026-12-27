@@ -394,8 +394,8 @@ func rpcHandler(st auth.Store, router *projects.Router, engine *core.Engine, rec
 }
 
 // dashboardHandler is the dashboard listener's handler. One address, two
-// surfaces: /api/ wins, the SPA fallback serves everything else (web.Handler
-// returns JSON 404 for unknown api/* paths). The API handler routes ?project=
+// surfaces: /api/ wins, the dashboard shell serves everything else (unknown
+// api/* paths are a JSON 404). The API handler routes ?project=
 // like the REST and MCP mounts, so the dashboard follows the selected project.
 // The dashboard's project switcher is real only when this listener serves
 // several projects: hand the handler the router's AuthorizeAs, which bounds the
@@ -457,7 +457,7 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 	// is on, loopback only when it is off.
 	if usage != nil {
 		uiMux.Handle("/api/dashboard/v1/", auth.Public(uiOpenGate(st, addr, "usage data",
-			auth.MiddlewareWithStore(st, auth.RequireServerAdmin(usage.API())))))
+			auth.MiddlewareWithStore(st, auth.RequireServerAdmin(guardHomeLedger(st, usage.API()))))))
 	}
 	uiMux.Handle("/", auth.Public(dashboard.Shell()))
 	return uiMux
@@ -475,7 +475,7 @@ func serve(ctx context.Context, args []string) error {
 	engineName := fs.String("engine", "", "storage engine: sqlite|postgres (default: LEANKG_DB_ENGINE, else sqlite; postgres needs LEANKG_PG_URL)")
 	embedProvider := fs.String("embed-provider", "", "query-time embedder: openai|local|deterministic (env LEANKG_EMBED_* configure it; empty = L3 degrades with reason)")
 	rpcAddr := fs.String("rpc", "", "ConnectRPC address (gRPC + gRPC-Web + JSON, e.g. 127.0.0.1:9090; a non-loopback address needs an auth token)")
-	uiAddr := fs.String("ui", "", "dashboard address serving the embedded ui-v2 build (e.g. 127.0.0.1:8081; deliberately public — its API is unauthenticated)")
+	uiAddr := fs.String("ui", "", "dashboard address serving the embedded ui-dashboard build (e.g. 127.0.0.1:8081; deliberately public — its API is unauthenticated)")
 	hindsightCompat := fs.Bool("hindsight-compat", false, "on the REST listener, mount the Hindsight-wire compat aliases (/v1/default/banks/...) that omp's memory.backend=hindsight speaks; requires --memory")
 	memoryGlobal := fs.Bool("memory-global", false, "keep the memory layer in ~/.leankg/memory instead of <project>/.leankg/memory (shared/portfolio memory root; requires --memory)")
 	hosted := fs.Bool("hosted", false, "serve a hosted control plane: every call names its project, routed project stores are read-only, the portfolio fan-out and the maintenance fleet are off, and POST/DELETE /api/v1/projects register projects (needs --rest and a token source; refuses --read-only, --memory-global, --ui, --rpc, --stdio)")
@@ -515,9 +515,9 @@ func serve(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	// SIGHUP re-reads consent: an operator who grants or withdraws telemetry
-	// mid-session must not have to restart the server (plan v4.15 §8).
-	watchConsentReload(ctx)
+	// Consent is read on every recorded call, so there is nothing to reload.
+	// SIGHUP stays ignored: a script that still sends it must not end serve.
+	signal.Ignore(syscall.SIGHUP)
 
 	dir := *project
 	if dir == "" {
@@ -606,13 +606,6 @@ afterSidecars:
 	// ConnectRPC call rows all go to it.
 	rec := telemetryRecorder(ctx)
 	defer closeTelemetry()
-	// The sinks are registered so a SIGHUP consent reload can re-point them at
-	// a recorder built after startup (capture was off then). Every consumer
-	// holds the value it was given, so a level change reaches nobody until this
-	// list is replayed.
-	AddTelemetrySink(memory.SetRecorder)
-	AddTelemetrySink(session.SetRecorder)
-
 	memory.SetRecorder(rec)
 	session.SetRecorder(rec)
 
@@ -800,7 +793,6 @@ afterSidecars:
 		srv := newScopedMCPServer(engine, router)
 		srv.SetAuthStore(st) // authenticate logs in against the store serve opened
 		srv.SetRecorder(rec) // plan v4.15 DS-04: capture tools/call and identity
-		registerMCPSink(srv)
 		log.Printf("leankg serve (stdio) project=%s engine=%s", dir, st.Engine())
 		if err := srv.RunStdio(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			return fmt.Errorf("stdio: %w", err)
@@ -816,13 +808,11 @@ afterSidecars:
 		mcpSrv.SetProjectRouter(router)
 		mcpSrv.SetAuthStore(st)
 		mcpSrv.SetRecorder(rec) // plan v4.15 DS-04/DS-05: HTTP capture and headers
-		registerMCPSink(mcpSrv)
 		h := httpMux(mcpSrv.HTTPHandler())
 		h = routeByProject(router, st, resolveCaller(st), h, func(p *projects.Project) http.Handler {
 			pSrv := newScopedMCPServer(p.Engine, router)
 			pSrv.SetAuthStore(st)
 			pSrv.SetRecorder(rec)
-			registerMCPSink(pSrv)
 			return httpMux(pSrv.HTTPHandler())
 		})
 		// RegisterAutoConfig RETURNS the wrapped mux; the endpoint lives in
@@ -846,11 +836,8 @@ afterSidecars:
 		})
 		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
 			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr), embedPolicy(embedCfg, embedCfgErr)))
-		// The REST capture handler is built explicitly so a consent reload can
-		// re-point its sink (a level raise that reached nobody was the bug).
 		cap := rest.NewCaptureHandler(rec, telemetry.TransportREST)
 		h = cap.Wrap(h)
-		AddTelemetrySink(cap.SetRecorder)
 		// /api/v1/auth/* is public by design: register/login/token are the
 		// bootstrap (the handlers enforce their own caller/account checks), and
 		// Rust registered them outside the auth middleware for the same reason.

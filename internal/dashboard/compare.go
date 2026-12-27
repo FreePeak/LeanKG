@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/httpx"
@@ -26,6 +27,13 @@ const (
 	basisFiles  = "files"
 	sourceSaved = "recorded"
 	sourceAgain = "run again"
+
+	// The bounds of one comparison. One runs at a time per server, and it
+	// stops searching at compareBudget so the answer arrives within 5 s.
+	compareBudget = 4 * time.Second
+	maxQuestion   = 4096
+	maxWords      = 12
+	maxPattern    = 256
 )
 
 type leankgSide struct {
@@ -66,7 +74,20 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := r.Context()
+	if foreignPage(r) {
+		httpx.WriteMessage(w, http.StatusForbidden, "cross-origin request refused")
+		return
+	}
+	select {
+	case s.comparing <- struct{}{}:
+		defer func() { <-s.comparing }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		httpx.WriteMessage(w, http.StatusTooManyRequests, "busy with another comparison, try again in a few seconds")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), compareBudget)
+	defer cancel()
 	c, found, err := rc.st.Call(ctx, r.PathValue("id"))
 	if err != nil {
 		s.respond(w, nil, err)
@@ -84,6 +105,9 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 	case action == "callees":
 		httpx.WriteMessage(w, http.StatusUnprocessableEntity, "a plain search by name cannot answer what a function calls, so there is nothing to compare")
 		return
+	case len(query) > maxQuestion:
+		httpx.WriteMessage(w, http.StatusUnprocessableEntity, "this question is too long to compare")
+		return
 	}
 	if s.opts.Open == nil || s.opts.Dirs == nil || !slices.Contains(s.opts.Dirs(), c.Project) {
 		httpx.WriteMessage(w, http.StatusConflict, "the code of this look-up's project is not served here")
@@ -96,6 +120,14 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	out, err := compareCall(ctx, code, c, action, query)
+	if errors.Is(err, errNothingToSearch) {
+		httpx.WriteMessage(w, http.StatusUnprocessableEntity, "there is no name in this question that a plain search can look for")
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil {
+		httpx.WriteMessage(w, http.StatusServiceUnavailable, "the comparison took too long, try again")
+		return
+	}
 	if err != nil {
 		s.respond(w, nil, err)
 		return
@@ -104,12 +136,27 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, out)
 }
 
+// foreignPage reports a browser request made for a page of another origin. A
+// client that is no browser sends none of these headers.
+func foreignPage(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return false
+	case "":
+		return (r.Header.Get("Origin") != "" || r.Header.Get("Referer") != "") && !sameOrigin(r)
+	}
+	return true
+}
+
 // remember keeps what a comparison showed, so every page reads the same
 // verdict. A file that only mentions a name is not a missed place, so a file
-// comparison can only confirm.
+// comparison can only confirm. It confirms a full answer only when the plain
+// search found something, the recorded answer named places and none was
+// missed; a new run says nothing about what was answered then.
 func (s *Server) remember(id string, c comparison) {
 	missed := slices.ContainsFunc(c.Rows, func(r compareRow) bool { return r.Plain && !r.Leankg })
-	if missed && c.Basis != basisSites || !missed && (c.Truncated || c.Leankg.Found == 0) {
+	confirmed := !c.Truncated && c.Plain.Found > 0 && c.Leankg.Found > 0 && c.Leankg.Source == sourceSaved
+	if missed && c.Basis != basisSites || !missed && !confirmed {
 		return
 	}
 	s.mu.Lock()
@@ -144,7 +191,7 @@ func compareCall(ctx context.Context, code Code, c telemetry.CallEvent, action, 
 	for _, e := range els {
 		covered[e.FilePath] = true
 	}
-	name, re, err := plainPattern(query)
+	name, re, short, err := plainPattern(query)
 	if err != nil {
 		return out, err
 	}
@@ -152,7 +199,7 @@ func compareCall(ctx context.Context, code Code, c telemetry.CallEvent, action, 
 	if err != nil {
 		return out, err
 	}
-	out.Plain.Pattern, out.Plain.Lines, out.Truncated = re.String(), len(search.matches), search.truncated || cut
+	out.Plain.Pattern, out.Plain.Lines, out.Truncated = re.String(), len(search.matches), search.truncated || cut || short
 	bytes := 0
 	for _, m := range search.matches {
 		bytes += len(m.Path) + len(m.Text)
@@ -234,30 +281,46 @@ func runAgain(ctx context.Context, code Code, c telemetry.CallEvent, action, que
 }
 
 // plainPattern is what an agent would grep for: the symbol's own name, the
-// file's base name, or the words of a sentence.
-func plainPattern(query string) (string, *regexp.Regexp, error) {
-	name := query
+// file's base name, or the words of a sentence. A long sentence is searched by
+// its first words only, and cut reports that.
+func plainPattern(query string) (name string, re *regexp.Regexp, cut bool, err error) {
+	name = query
 	if i := strings.LastIndex(name, "::"); i >= 0 {
 		name = name[i+2:]
 	}
 	if words := strings.Fields(name); len(words) > 1 {
-		for i := range words {
-			words[i] = regexp.QuoteMeta(words[i])
+		var alts []string
+		size := 0
+		for _, w := range words {
+			q := regexp.QuoteMeta(w)
+			if slices.Contains(alts, q) {
+				continue
+			}
+			if len(alts) == maxWords || size+len(q) >= maxPattern {
+				cut = true
+				continue
+			}
+			alts, size = append(alts, q), size+len(q)+1
 		}
-		re, err := regexp.Compile("(?i)(" + strings.Join(words, "|") + ")")
-		return name, re, err
+		if len(alts) == 0 {
+			return "", nil, false, errNothingToSearch
+		}
+		re, err = regexp.Compile("(?i)(" + strings.Join(alts, "|") + ")")
+		return name, re, cut, err
 	}
 	if strings.Contains(name, "/") {
 		name = strings.TrimSuffix(path.Base(name), filepath.Ext(name))
 	} else {
 		name = name[strings.LastIndex(name, ".")+1:]
 	}
-	if name == "" {
-		return "", nil, errors.New("dashboard: nothing to search for in " + query)
+	if name == "" || len(name) > maxPattern {
+		return "", nil, false, errNothingToSearch
 	}
-	re, err := regexp.Compile(`\b` + regexp.QuoteMeta(name) + `\b`)
-	return name, re, err
+	re, err = regexp.Compile(`\b` + regexp.QuoteMeta(name) + `\b`)
+	return name, re, false, err
 }
+
+var errNothingToSearch = errors.New("dashboard: no name short enough to search for")
 
 // callLines tells the lines that call name from those that only mention it.
 type callLines struct{ call, definition *regexp.Regexp }

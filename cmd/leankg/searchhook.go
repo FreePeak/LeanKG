@@ -195,7 +195,7 @@ func searchFacts(ctx context.Context, st store.Backend, root, name string, cut b
 
 	engine := core.New(cached, core.Options{ProjectDir: root})
 	defer engine.Close()
-	res, err := engine.Relations(ctx, "callers", def.QualifiedName, 0, 1<<30)
+	res, err := engine.Relations(ctx, "callers", def.QualifiedName, 0, 1<<30, "")
 	if err != nil || len(res.Candidates) > 0 || res.Partial {
 		return ""
 	}
@@ -265,7 +265,7 @@ func touched(root, name string, involved map[string]bool, changes []gitobj.Chang
 //   - A name lookup scans every element of the project (FindExact). An element
 //     is declared in a file that spells its name, so the elements of those
 //     files are enough, and a qualified name needs one file.
-//   - Elements lists every element; core only takes the Go files to parse.
+//   - Files lists every indexed file; core only takes the Go files to parse.
 //   - Its own git status: the hook runs one beside it (touched).
 type searchStore struct {
 	store.Backend
@@ -318,12 +318,12 @@ func (s *searchStore) KVGet(ctx context.Context, namespace, key string) (string,
 	return s.Backend.KVGet(ctx, namespace, key)
 }
 
-// Elements is one stand-in element per Go file that spells the name.
-func (s *searchStore) Elements(context.Context) ([]store.Element, error) {
-	var out []store.Element
+// Files is one stand-in record per Go file that spells the name.
+func (s *searchStore) Files(context.Context) ([]store.FileRecord, error) {
+	var out []store.FileRecord
 	for _, file := range s.spelling {
 		if filepath.Ext(file) == ".go" {
-			out = append(out, store.Element{FilePath: file})
+			out = append(out, store.FileRecord{Path: file})
 		}
 	}
 	return out, nil

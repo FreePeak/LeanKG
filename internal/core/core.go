@@ -277,7 +277,7 @@ func (e *Engine) stampProvenance(ctx context.Context, resp map[string]any, rung,
 		resp["retrieval"] = map[string]any{"rung": rung, "reason": reason}
 	}
 	if _, ok := resp["freshness"]; !ok {
-		els, err := e.st.ElementCount(ctx)
+		els, err := e.st.ElementPresence(ctx)
 		if err != nil {
 			resp["freshness"] = store.FreshnessPossiblyStale
 			return resp, nil
@@ -615,7 +615,7 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 		"embeddings": emb,
 	}
 	// status speaks for the whole index, so any uncommitted change counts.
-	if len(e.stampWorktree(ctx, out)) > 0 {
+	if stampWorktree(out, e.changedFiles(ctx)) {
 		demoteFreshness(out)
 	}
 	if embErr != nil {
@@ -816,6 +816,14 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	if demote {
 		req.Limit = limit * 2 // a wider window so implementations below the cut can move up
 	}
+	// git status takes as long as the rest of a search: run it beside.
+	changed := func() []string { return e.changedFiles(ctx) }
+	if readsIndex(req.Action) {
+		checked := make(chan []string, 1)
+		go func() { checked <- e.changedFiles(ctx) }()
+		changed = sync.OnceValue(func() []string { return <-checked })
+		defer changed() // no git process outlives the query
+	}
 	out, err := e.query(ctx, req)
 	if err == nil && out != nil {
 		e.stampAccess(ctx, out, spansRepositories(req))
@@ -843,11 +851,21 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	// Only an index-backed answer carries freshness, and so the tree signal.
 	if _, ok := out["freshness"]; ok && err == nil {
-		if files := e.stampWorktree(ctx, out); len(files) > 0 && namesAny(out, files) {
+		if files := changed(); stampWorktree(out, files) && namesAny(out, files) {
 			demoteFreshness(out)
 		}
 	}
 	return out, e.scrubPaths(err)
+}
+
+// readsIndex reports whether action answers from the index, so its answer
+// carries the worktree signal.
+func readsIndex(action string) bool {
+	switch action {
+	case "", "search", "exact", "fuzzy", "semantic", "callers", "callees", "impact", "path", "context", "explain":
+		return true
+	}
+	return false
 }
 
 // scrubPaths rewrites the project's absolute path out of a client-facing
@@ -1433,7 +1451,7 @@ func (e *Engine) didYouMean(ctx context.Context, seed string) ([]string, error) 
 	if name == "" {
 		return out, nil
 	}
-	els, err := e.st.Elements(ctx)
+	els, err := e.st.ElementNames(ctx)
 	if err != nil {
 		return nil, err
 	}

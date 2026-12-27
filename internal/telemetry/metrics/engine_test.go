@@ -381,8 +381,9 @@ func TestTranscriptEmptyTurnsFallsBackToSynthetic(t *testing.T) {
 
 func TestEvidenceControlledValidGate(t *testing.T) {
 	st := &fakeStore{}
+	five := 5.0
 	mk := func(task, arm string, tokens int64, valid bool) telemetry.ABRun {
-		return telemetry.ABRun{ID: task + arm + string(rune('0'+tokens%10)) + string(rune('a'+tokens)), Task: task, Arm: arm, Tokens: tokens, Turns: 3, DurationS: 10, ToolCalls: 4, FileReads: 2, CostUSD: 0.5, JudgeScore: 5, Valid: valid}
+		return telemetry.ABRun{ID: task + arm + string(rune('0'+tokens%10)) + string(rune('a'+tokens)), Task: task, Arm: arm, Tokens: tokens, Turns: 3, DurationS: 10, ToolCalls: 4, FileReads: 2, CostUSD: 0.5, JudgeScore: &five, Valid: valid}
 	}
 	st.ab = []telemetry.ABRun{
 		mk("t1", "with", 100, true), mk("t1", "with", 110, true), mk("t1", "with", 120, true),

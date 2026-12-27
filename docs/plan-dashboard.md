@@ -1,5 +1,7 @@
 # Plan v4.15 — session telemetry, efficiency metrics and the web dashboard
 
+> The `benchmarks/cross_tool` and `benchmark/ab` files this plan cites were removed; see [`benchmark/README.md`](../benchmark/README.md).
+
 **Status:** IMPLEMENTED and MERGED. The wave landed as [PR #458](https://github.com/FreePeak/LeanKG/pull/458) (merged 2026-10-10), with follow-ups [PR #462](https://github.com/FreePeak/LeanKG/pull/462) (dashboard failure reason shown verbatim) and [PR #475](https://github.com/FreePeak/LeanKG/pull/475) (telemetry consent reloads on SIGHUP). §8 holds the outcome and deviations; DS-26 and DS-27 remain deferred. · **Tracks:** `DS-01..DS-27` (rows in [`prd-task-tracker.md`](prd-task-tracker.md))
 **Source:** an owner request (2026-10-10) plus four parallel code and source surveys of `e34e1ce` (v0.34.0): the CLI, MCP, web and storage internals; the existing measurement code; the agent memory server; and the on-disk session formats of seven coding agents. Every "today" claim below cites the line it was read from.
 
@@ -153,7 +155,7 @@ flowchart LR
 - **Output:** a table in §7 that the adapters key on. Nothing is committed except the table.
 
 #### DS-01 Telemetry configuration and consent
-- **Fix:** a global config `$LEANKG_HOME/telemetry.yaml`, read once at server start and on SIGHUP, with these fields:
+- **Fix:** a global config `$LEANKG_HOME/telemetry.yaml`, read on every recorded call, with these fields:
   - `capture`: `off` (default) \| `metadata` (outcome, sizes, latency, identity, arg *keys* and hashes) \| `bodies` (adds redacted args and response bodies, capped).
   - `sessions`: `{enabled: false, clients: []}`, an allowlist of clients whose transcripts may be read. It is granted per client, separately from `capture`.
   - `retention_days: 30` and `max_body_bytes: 16384`.
@@ -311,7 +313,7 @@ These come from linked windows only and are labelled *proxy* in the UI.
 #### DS-18 Turns and time saved
 There is no in-session counterfactual, so two clearly separated panels:
 1. **Observational.** For the same client and repo, compare task segments (user prompt → next user prompt) that used LeanKG with segments that did not. The metrics are discovery tool calls before first edit, turns before first edit, wall time before first edit, and input tokens before first edit. Reported as medians with IQR and n, with a "confounded: not causal" note. Segments under 3 tool calls are excluded.
-2. **Controlled.** `leankg telemetry import-ab <dir>` loads `benchmarks/cross_tool` results (`run_one.sh` envelopes, `aggregate.py` medians/IQR, `score.py` judge scores) and `benchmark/ab` trials. They are shown only when they pass the harness pitfalls checklist (`harness.go:473`). This is the only panel allowed to say "measured".
+2. **Controlled.** `leankg telemetry import-ab <dir>` loads run rows, judge scores and pinned trials ([record formats](../benchmark/README.md)). They are shown only when every task has at least 3 valid runs per arm. This is the only panel allowed to say "measured".
 
 #### DS-19 Memory metrics
 - **Per session:**
@@ -476,7 +478,7 @@ DS-01..DS-25 as specified. The work was split into eight parallel agents with di
 ### Deviations
 - **DS-00 (live client probe)** not run. Adapters rely on the binary/source survey; Grok, Codex and Gemini ship marked experimental.
 - **Version** not bumped: release-please owns `cmd/leankg/VERSION` (the v4.14 feature PR did not bump it either).
-- ~~**SIGHUP config reload** not implemented: servers read consent at start~~. **IMPLEMENTED in #475**: `SIGHUP` re-reads telemetry.yaml and applies the level to the live recorder, building it on demand when capture was off at startup (a first grant after startup used to capture nothing). The dashboard's consent screen writes the same file, so it takes effect on the next SIGHUP — the one thing that still needs a restart is nothing.
+- ~~**SIGHUP config reload** not implemented: servers read consent at start~~. **IMPLEMENTED**: every recording process reads telemetry.yaml on each call, so a consent change applies to the next call with no signal and no restart. A missing, unreadable or damaged file records nothing.
 - **SLOC baseline fallback** not wired: `Baseline` sees file names only, so an unreadable hit file counts as `none` rather than a guess.
 - ~~**Reference memory hook** (`examples/hooks/leankg-memory`, DS-19) not shipped.~~ **SHIPPED in #474** along with the bank-less `GET /api/v1/memory/inject` route it needs (the bank name embeds a hash of the cwd, so an external caller cannot know it and a wrong guess reads the wrong bank silently). The hook sends `X-LeanKG-Session`, and "returned vs injected" now distinguishes the rows the server returned from the rows the block carried.
 - **`leankg metrics --session`** keeps `--session` as a boolean (latest session) and adds `--session-id ID`, rather than changing the flag type.
@@ -488,3 +490,16 @@ DS-01..DS-25 as specified. The work was split into eight parallel agents with di
 - ~~`main.go` discards the return of `restauto.RegisterAutoConfig`, so `/api/v1/mcp/auto-config` is never mounted.~~ **FIXED in #463** — the returned mux is now assigned on both call sites.
 - `ui-dashboard` dev dependency `vitest` 3.x carries an advisory via `tinypool` (same range as `ui-v2`); the fix is a major upgrade.
 - Changes needed in other repos (owner rule 10): xdev should export `XDEV_SESSION_ID` to MCP children and send `X-LeanKG-Session`; the Claude Code memory hook should send `X-LeanKG-Session`.
+
+## Dropped with ui-v2
+
+These functions of the old web app have no counterpart in `ui-dashboard` and were removed on purpose:
+
+- whole-repository graph
+- topology drill-down
+- file tree
+- node and edge filters
+- cluster legend
+- graph report page
+- incidents and conflicts pages
+- free query box

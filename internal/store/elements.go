@@ -52,10 +52,11 @@ func (s *Store) UpsertElements(ctx context.Context, els []Element) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	w := prepared(tx)
 	for _, e := range els {
 		e = e.sanitize()
 		meta := ValidText(encodeJSONObject(e.Metadata))
-		if _, err := tx.ExecContext(ctx, `INSERT INTO code_elements
+		if _, err := w.ExecContext(ctx, `INSERT INTO code_elements
 			(project_id, qualified_name, element_type, name, file_path, line_start, line_end, language, parent_qualified, content, metadata)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(project_id, qualified_name) DO UPDATE SET
@@ -65,7 +66,7 @@ func (s *Store) UpsertElements(ctx context.Context, els []Element) error {
 			s.project, e.QualifiedName, e.ElementType, e.Name, e.FilePath, e.LineStart, e.LineEnd, e.Language, nullIfEmpty(e.ParentQualified), e.Content, meta); err != nil {
 			return fmt.Errorf("store: upsert element %s: %w", e.QualifiedName, err)
 		}
-		if err := ftsSync(ctx, tx, s.project, e); err != nil {
+		if err := ftsSync(ctx, w, s.project, e); err != nil {
 			return err
 		}
 	}
@@ -80,7 +81,7 @@ func (s *Store) UpsertElements(ctx context.Context, els []Element) error {
 // ftsSync replaces the FTS row for one element. rowid must match the element
 // id so L2 joins stay cheap. The element id is looked up inside the element's
 // project, so an identical qualified_name in another project is never touched.
-func ftsSync(ctx context.Context, tx *sql.Tx, project string, e Element) error {
+func ftsSync(ctx context.Context, tx execer, project string, e Element) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid = (SELECT id FROM code_elements WHERE project_id = ? AND qualified_name = ?)`, project, e.QualifiedName); err != nil {
 		return fmt.Errorf("store: fts delete %s: %w", e.QualifiedName, err)
 	}
@@ -142,7 +143,7 @@ func ftsContent(e Element) string {
 
 // insertRelationshipTx writes one edge inside tx. Duplicate (source, target,
 // rel_type) rows in the same project are overwritten, not duplicated.
-func insertRelationshipTx(ctx context.Context, tx *sql.Tx, project string, r Relationship) error {
+func insertRelationshipTx(ctx context.Context, tx execer, project string, r Relationship) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO relationships (project_id, source_qualified, target_qualified, rel_type, confidence, metadata)
 		VALUES (?,?,?,?,?,?)
 		ON CONFLICT(project_id, source_qualified, target_qualified, rel_type) DO UPDATE SET
@@ -164,8 +165,9 @@ func (s *Store) UpsertRelationships(ctx context.Context, rels []Relationship) er
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	w := prepared(tx)
 	for _, r := range rels {
-		if err := insertRelationshipTx(ctx, tx, s.project, r); err != nil {
+		if err := insertRelationshipTx(ctx, w, s.project, r); err != nil {
 			return err
 		}
 	}
@@ -250,8 +252,9 @@ func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTy
 	if _, err := tx.ExecContext(ctx, `DELETE FROM relationships WHERE `+where, args...); err != nil {
 		return err
 	}
+	w := prepared(tx)
 	for _, r := range rels {
-		if err := insertRelationshipTx(ctx, tx, s.project, r); err != nil {
+		if err := insertRelationshipTx(ctx, w, s.project, r); err != nil {
 			return err
 		}
 	}
@@ -260,6 +263,12 @@ func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTy
 	}
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
+
+// deleteFileEdgesSQL deletes the edges a file owns. One IN list, not
+// "source = ? OR source IN (...)": the OR form read every edge of the project
+// for each file, which made a first index quadratic.
+const deleteFileEdgesSQL = `DELETE FROM relationships WHERE project_id = ? AND source_qualified IN (
+	SELECT ? UNION ALL SELECT qualified_name FROM code_elements WHERE project_id = ? AND file_path = ?)`
 
 // DeleteByFile removes all elements and relationships belonging to a file and
 // their FTS rows. Used by incremental re-index before a file is re-inserted.
@@ -277,7 +286,7 @@ func (s *Store) DeleteByFile(ctx context.Context, path string) error {
 	// A file owns the edges its elements source and the edges sourced by its
 	// path (a Kotlin WorkManager request names its worker from the file, which
 	// has no element).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM relationships WHERE project_id = ? AND (source_qualified = ? OR source_qualified IN (SELECT qualified_name FROM code_elements WHERE project_id = ? AND file_path = ?))`, s.project, path, s.project, path); err != nil {
+	if _, err := tx.ExecContext(ctx, deleteFileEdgesSQL, s.project, path, s.project, path); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM code_elements WHERE project_id = ? AND file_path = ?`, s.project, path); err != nil {
@@ -327,44 +336,10 @@ func (s *Store) DeleteFileRecord(ctx context.Context, path string) error {
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
-// DeleteOrphanRelationships removes every edge whose endpoint is neither a live
-// element nor a file in code_files. relTypes limits the sweep to those edge
-// types; none sweeps every type (gc). The watermark bumps only when something
-// actually went.
-func (s *Store) DeleteOrphanRelationships(ctx context.Context, relTypes ...string) (int, error) {
-	if err := requireWritable(s.mode); err != nil {
-		return 0, err
-	}
-	where := `project_id = ? AND (source_qualified NOT IN (SELECT qualified_name FROM code_elements WHERE project_id = ? UNION SELECT path FROM code_files WHERE project_id = ?)
-		   OR target_qualified NOT IN (SELECT qualified_name FROM code_elements WHERE project_id = ? UNION SELECT path FROM code_files WHERE project_id = ?))`
-	args := []any{s.project, s.project, s.project, s.project, s.project}
-	if len(relTypes) > 0 {
-		marks := strings.TrimSuffix(strings.Repeat("?,", len(relTypes)), ",")
-		where = "project_id = ? AND rel_type IN (" + marks + ") AND " + strings.TrimPrefix(where, "project_id = ? AND ")
-		args = []any{s.project}
-		for _, rt := range relTypes {
-			args = append(args, rt)
-		}
-		args = append(args, s.project, s.project, s.project, s.project)
-	}
-	res, err := s.db.ExecContext(ctx, "DELETE FROM relationships WHERE "+where, args...)
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if n == 0 {
-		return 0, nil
-	}
-	return int(n), s.BumpWatermark(context.WithoutCancel(ctx))
-}
-
 // nameTokens extracts the tokens of a query worth searching for in a SYMBOL
 // NAME. It is the gate that keeps the name arm from being a noise machine, and
 // it is deliberately NOT a shape test: measured against the labelled questions
-// in docs/retrieval-label-set.md, a capital/underscore/digit test let the arm
+// of an earlier label set, a capital/underscore/digit test let the arm
 // fire on 0 of 84 questions, because agents ask in PROSE ("take the
 // single-flight lock for embedding") and the informative token is a plain
 // lowercase word (`lock`, `stamp`, `runes`).
@@ -422,7 +397,7 @@ const (
 // is worse, so the bound went back to /5000 on both engines. PostgreSQL recall
 // was NOT measured, so its change from /500 to /5000 is unscored.
 //
-// Scored on the 84 labelled questions in docs/retrieval-label-set.md, with the
+// Scored on an earlier set of 84 labelled questions (git history), with the
 // keyword and name arms only (no query vector, no embedder), at 12,413 elements
 // (elements/5000 is the floor 2 for any corpus under 10,000 elements):
 //
@@ -448,7 +423,7 @@ const (
 //
 // OPEN (decision D2): the production L3 fusion includes the vector arm, which
 // was not in this measurement. Re-sweep with a live embedding provider
-// (scripts/retrieval-bench.py --sweep) before choosing a different divisor.
+// before choosing a different divisor.
 // Until then the bound stays at /5000 on both engines.
 //
 // LEANKG_NAME_ARM_BOUND overrides it, because the threshold is a corpus
@@ -605,10 +580,14 @@ func (s *Store) FindByNameToken(ctx context.Context, query string, limit int, f 
 // qualified name, then path and qualified name ascending, so the order never
 // depends on the order the rows were written.
 func (s *Store) FindExact(ctx context.Context, name string) ([]Element, error) {
+	// The two name indexes pick the rows. The unary plus keeps the planner off
+	// the project index, which reads every element of the project.
 	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+` FROM code_elements ce
-		WHERE ce.project_id = ? AND (ce.name = ? COLLATE NOCASE OR ce.qualified_name = ? COLLATE NOCASE)
+		WHERE ce.id IN (SELECT id FROM code_elements WHERE name = ? COLLATE NOCASE
+			UNION ALL SELECT id FROM code_elements WHERE qualified_name = ? COLLATE NOCASE)
+			AND +ce.project_id = ?
 		ORDER BY (ce.name = ? OR ce.qualified_name = ?) DESC, length(ce.qualified_name) ASC,
-			ce.file_path ASC, ce.qualified_name ASC LIMIT 200`, s.project, name, name, name, name)
+			ce.file_path ASC, ce.qualified_name ASC LIMIT 200`, name, name, s.project, name, name)
 	if err != nil {
 		return nil, err
 	}

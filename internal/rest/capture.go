@@ -66,9 +66,8 @@ type CaptureHandler struct {
 }
 
 // RecorderHolder is the swappable sink a capture handler reads per request.
-// A consent reload (cmd/leankg ReloadTelemetry) can re-point it at a recorder
-// built after startup without rebuilding the handler chain; a level raise that
-// reached nobody was the bug this holder exists to prevent.
+// A caller can re-point it without
+// rebuilding the handler chain.
 type RecorderHolder struct {
 	mu  sync.RWMutex
 	rec telemetry.Recorder

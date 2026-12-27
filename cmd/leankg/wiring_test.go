@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
-	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 // lockedBuffer collects a child's output. os/exec copies the pipe on its own
@@ -43,23 +42,6 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// buildLeanKG compiles the real CLI into a temp dir. Both guards below need
-// the actual binary: the whole point is to execute what clients and hooks
-// execute, which string-equality tests cannot check.
-func buildLeanKG(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("builds the leankg binary")
-	}
-	bin := filepath.Join(t.TempDir(), "leankg")
-	cmd := exec.Command("go", "build", "-o", bin, "./cmd/leankg")
-	cmd.Dir = "../.."
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
-	return bin
-}
-
 // seedProject builds a one-file Go repo for a spawn or hook to target.
 func seedProject(t *testing.T) string {
 	t.Helper()
@@ -79,7 +61,7 @@ func seedProject(t *testing.T) string {
 // binary does not have — so every wired client spawned a process that died
 // immediately, and the pinned strings in connect_test.go said nothing.
 func TestStdioSpawnServesMCP(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 
 	cmd := exec.Command(bin, stdioArgs("", "")...)
@@ -194,7 +176,7 @@ func TestStdioSpawnServesMCP(t *testing.T) {
 // fail the hook every session. The assertion is behavioral: run the expanded
 // hook and require the store it promises to create.
 func TestHookCommandRuns(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 
 	expanded := hookCommand(bin)
 	if !strings.Contains(expanded, ` index --hook "$CLAUDE_PROJECT_DIR"`) {
@@ -225,7 +207,7 @@ func TestHookCommandRuns(t *testing.T) {
 // favicon must come from the embedded build. Store is indexed first because
 // the read-only role refuses to open a missing store.
 func TestDashboardListenerServesHealthAndShell(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
@@ -290,7 +272,7 @@ func TestDashboardListenerServesHealthAndShell(t *testing.T) {
 // anyway. Two cases: the sidecar port held by a stranger, and a sidecar
 // command that does not exist.
 func TestServeSurvivesUnusableEmbedProvider(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
@@ -373,14 +355,14 @@ func TestServeSurvivesUnusableEmbedProvider(t *testing.T) {
 	}
 }
 
-// TestUIV2LegacyRoutesServeData is the FR-GO-DASH acceptance criterion: every
-// one of the 11 legacy /api/* routes the ui-v2 SPA calls must answer REAL DATA
+// TestLegacyAPIRoutesServeData is the FR-GO-DASH acceptance criterion: every
+// each of the legacy /api/* routes must answer REAL DATA
 // on the --ui listener, not the SPA fallback's index.html. The tracker row has
 // said "TODO — the SPA fallback answers those calls with index.html" since
 // 2026-09-11; measured live on 2026-10-11 all 11 return data, so this guard
 // turns a stale claim into either a passing fact or a build failure.
-func TestUIV2LegacyRoutesServeData(t *testing.T) {
-	bin := buildLeanKG(t)
+func TestLegacyAPIRoutesServeData(t *testing.T) {
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
@@ -467,34 +449,11 @@ func TestUIV2LegacyRoutesServeData(t *testing.T) {
 
 	// The shell and its assets still come from the embedded build.
 	if code, ctype, body := get("/"); code != 200 || !strings.Contains(ctype, "text/html") || !strings.Contains(body, `id="root"`) {
-		t.Errorf("GET /: %d %s (embedded ui-v2 shell not served)", code, ctype)
+		t.Errorf("GET /: %d %s (embedded dashboard shell not served)", code, ctype)
 	}
 	if code, ctype, _ := get("/favicon.svg"); code != 200 || !strings.Contains(ctype, "svg") {
 		t.Errorf("GET /favicon.svg: %d %s", code, ctype)
 	}
-}
-
-// TestTelemetrySinksAreRaceFree pins CX-07: serve registers its sinks while the
-// SIGHUP reload goroutine is already running, and a consent reload walks the
-// list from that goroutine. Run with -race, the base code reports a DATA RACE
-// on the unlocked telemetrySinks slice.
-func TestTelemetrySinksAreRaceFree(t *testing.T) {
-	const n = 200
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < n; i++ {
-			AddTelemetrySink(func(telemetry.Recorder) {})
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for i := 0; i < n; i++ {
-			telemetrySinks.install(telemetry.Nop{})
-		}
-	}()
-	wg.Wait()
 }
 
 // runInstallVerb runs the install verb in-process with HOME pinned to a fresh

@@ -54,6 +54,15 @@ type ElementReader interface {
 	// Elements enumerates every indexed element ordered by qualified_name
 	// (embed pipeline scan + parity fixtures).
 	Elements(ctx context.Context) ([]Element, error)
+	// ElementPresence is 1 when an element is indexed, else 0.
+	ElementPresence(ctx context.Context) (int, error)
+	// GoTypes is the Go type declarations, ordered by qualified_name, with only
+	// the identity, the file and the content set.
+	GoTypes(ctx context.Context) ([]Element, error)
+	// HasMethod reports whether a method is named exactly name.
+	HasMethod(ctx context.Context, name string) (bool, error)
+	// ElementNames is every element with only Name and QualifiedName set.
+	ElementNames(ctx context.Context) ([]Element, error)
 	// ElementsInFile returns the elements whose file_path is path, ordered by
 	// line_start then qualified_name. A path with no elements is an empty slice.
 	ElementsInFile(ctx context.Context, path string) ([]Element, error)

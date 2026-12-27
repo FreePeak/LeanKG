@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -345,8 +346,11 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // doc-comment boundaries, so the merged bump is 20.
 // A store recorded under another version re-extracts every file once.
 // 21: receivers typed from a method's results and a constructed value's field.
+// 22: //line directives no longer move Go lines, and std-module imports resolve.
+// 23: method expressions (T.M) and method values sent or ranged over make edges,
+// and the per-file edge ceiling no longer drops Go calls.
 // 24: TypeScript and JavaScript definitions and edges from a scope and import
-// resolver (tsgraph.go). 22 and 23 are taken by the answer-quality branch.
+// resolver (tsgraph.go).
 const extractorVersion = "24"
 
 const extractorKVKey = "extractor_version"
@@ -414,6 +418,13 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		return res, err
 	}
 	marked := resumed
+	// A finished store that takes changes is swept for those alone. A new,
+	// interrupted or upgraded one is swept whole.
+	var scope *sweepScope
+	if sw, ok := st.(scopedSweeper); ok && len(prev) > 0 && !resumed && !reextract {
+		scope = &sweepScope{Store: st, sweeper: sw, names: map[string]bool{}}
+		st = scope
+	}
 	mark := func() error {
 		if marked {
 			return nil
@@ -466,17 +477,17 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return res, err
 		}
 	}
+	// Recorded before the files go: a run that stops after it can no longer
+	// tell which directories lost a file.
+	goGone, err := goneGoDirs(ctx, st, missing, resumed)
+	if err != nil {
+		return res, err
+	}
 	deleted, err := DeleteFiles(ctx, st, missing)
 	if err != nil {
 		return res, err
 	}
 	res.DeletedFiles += deleted
-	var goGone []string // the directory of every deleted Go file
-	for _, m := range missing {
-		if strings.HasSuffix(m, ".go") {
-			goGone = append(goGone, dirOf(m))
-		}
-	}
 
 	// Changed/new files. A git candidate is keyed by its blob ID: a stored record
 	// with the same key is skipped without reading anything. A walk candidate
@@ -774,8 +785,14 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	//     per-file cascade would also discard the vectors of a changed file's
 	//     UNCHANGED symbols and force them to re-embed.
 	if resumed || res.DeletedFiles > 0 || res.Files > 0 || res.Failed > 0 {
-		if _, err := st.DeleteOrphanRelationships(ctx, graphEdgeTypes...); err != nil {
-			return res, fmt.Errorf("index: reclaim orphan relationships: %w", err)
+		var serr error
+		if scope != nil {
+			_, serr = scope.sweeper.DeleteOrphanRelationshipsAmong(ctx, slices.Sorted(maps.Keys(scope.names)), graphEdgeTypes...)
+		} else {
+			_, serr = st.DeleteOrphanRelationships(ctx, graphEdgeTypes...)
+		}
+		if serr != nil {
+			return res, fmt.Errorf("index: reclaim orphan relationships: %w", serr)
 		}
 		if _, err := st.DeleteOrphanVectors(ctx); err != nil {
 			return res, fmt.Errorf("index: reclaim orphan vectors: %w", err)
@@ -799,6 +816,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	// git tree, and claiming one would be a lie the reconcile would act on.
 	if err := store.SetHead(ctx, st, headCommit); err != nil {
 		return res, err
+	}
+	if len(goGone) > 0 {
+		if err := st.KVSet(ctx, rootKVNamespace, goneGoKVKey, ""); err != nil {
+			return res, err
+		}
 	}
 	if marked {
 		if err := store.SetIndexIncomplete(ctx, st, false); err != nil {

@@ -17,7 +17,8 @@ type elementCountFails struct {
 	cause error
 }
 
-func (f elementCountFails) ElementCount(context.Context) (int, error) { return 0, f.cause }
+func (f elementCountFails) ElementCount(context.Context) (int, error)    { return 0, f.cause }
+func (f elementCountFails) ElementPresence(context.Context) (int, error) { return 0, f.cause }
 
 type findExactFails struct {
 	store.Backend

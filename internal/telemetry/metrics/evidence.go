@@ -196,7 +196,7 @@ func controlledGate(runs []telemetry.ABRun) (bool, string) {
 	for _, t := range tasks {
 		w, wo := counts[t]["with"], counts[t]["without"]
 		if w < controlledMinTrials || wo < controlledMinTrials {
-			return false, fmt.Sprintf("task %q has %d valid with and %d valid without runs; at least %d per arm are required (benchmark/ab pitfalls checklist)", t, w, wo, controlledMinTrials)
+			return false, fmt.Sprintf("task %q has %d valid with and %d valid without runs; at least %d per arm are required (benchmark/README.md)", t, w, wo, controlledMinTrials)
 		}
 	}
 	return true, "measured: controlled A/B with at least 3 valid trials per arm for every task. Arm figures are the median of per-task medians, never pooled raw trials."
@@ -215,7 +215,12 @@ func controlledPanel(runs []telemetry.ABRun) []report.ArmCompare {
 		{"tool_calls", "calls", func(r telemetry.ABRun) (float64, bool) { return float64(r.ToolCalls), true }},
 		{"file_reads", "reads", func(r telemetry.ABRun) (float64, bool) { return float64(r.FileReads), true }},
 		{"cost_usd", "USD", func(r telemetry.ABRun) (float64, bool) { return r.CostUSD, true }},
-		{"judge_score", "score", func(r telemetry.ABRun) (float64, bool) { return r.JudgeScore, r.JudgeScore != 0 }},
+		{"judge_score", "score", func(r telemetry.ABRun) (float64, bool) {
+			if r.JudgeScore == nil {
+				return 0, false
+			}
+			return *r.JudgeScore, true
+		}},
 	}
 	out := make([]report.ArmCompare, 0, len(metrics))
 	for _, m := range metrics {

@@ -289,8 +289,7 @@ func resetTelemetryProcess(t *testing.T) {
 	t.Helper()
 	reset := func() {
 		telemetryOnce = sync.Once{}
-		telemetryBuildOnce = sync.Once{}
-		telemetrySinks.install(telemetry.Nop{})
+		telemetryRec.set(telemetry.Nop{})
 		memory.SetRecorder(nil)
 	}
 	reset()
@@ -464,7 +463,7 @@ func installBlockedHookSink(t *testing.T, work time.Duration) {
 	block := make(chan struct{})
 	t.Cleanup(func() { close(block) })
 	telemetryOnce.Do(func() {}) // the lazy build must not replace the sink below
-	telemetrySinks.install(&hookFlushSink{blockingRecorder: blockingRecorder{block: block}, work: work})
+	telemetryRec.set(&hookFlushSink{blockingRecorder: blockingRecorder{block: block}, work: work})
 }
 
 // TestMemoryHookFastWorkWithBlockedFlushEndsAtDeadline pins the shared budget

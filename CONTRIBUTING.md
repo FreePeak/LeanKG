@@ -33,7 +33,7 @@ The Go module lives under `go/`; CI runs the same gates:
 
 ### 3. Project Structure
 - `/go`: The engine — `cmd/leankg` (server + CLI), `cmd/leankg-embed` (embedding pipeline), `internal/*` (store, core, index, mcp, rest, rpc, graph, langs, embed, memory, session, web), `proto/` (ConnectRPC contract).
-- `/ui-v2`: Dashboard SPA (served embedded by the engine).
+- `/ui-dashboard`: Dashboard SPA (served embedded by the engine).
 - `/examples`: Sample codebases used for benchmarking.
 - `/instructions`: Agent-specific instructions (`CLAUDE.md`, `AGENTS.md`).
 
@@ -53,7 +53,7 @@ The agent-facing registry is pinned at exactly four tools — `import`, `query`,
 2. Ensure the output is **token-optimized** (we aim for high signal-to-noise ratios).
 
 ### Benchmarking
-Performance is a core feature. If you contribute a feature, please run the Go benchmarks in [`benchmark/ab`](benchmark/ab) (see its REPORT.md) to ensure no significant regression in indexing speed or token usage.
+Performance is a core feature. If you contribute a feature, check that indexing speed and token use do not get worse; [`benchmark/`](benchmark/README.md) says how LeanKG is measured.
 
 ---
 

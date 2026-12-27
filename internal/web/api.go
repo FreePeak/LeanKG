@@ -1,9 +1,7 @@
-// Package web additionally serves the legacy dashboard API (the 11 JSON
-// endpoints ui-v2/src/services/backend-client.ts calls) over the Go engine.
-// Ported from the deleted Rust web layer (src/web/handlers.rs,
-// src/web/query_graph_api.rs, src/web/file_resolve.rs) and
-// src/graph/{nl_query,clustering}.rs; the ApiEnvelope shape matches
-// ui-v2/src/lib/normalize.ts:
+// Package web serves the code API under /api/* over the Go engine (and the
+// graph reports the CLI shares). Ported from the deleted Rust web layer
+// (src/web/handlers.rs, src/web/query_graph_api.rs, src/web/file_resolve.rs)
+// and src/graph/{nl_query,clustering}.rs; every answer is one envelope:
 //
 //	{"success": bool, "data": <T>|null, "error": string|null}
 package web
@@ -23,7 +21,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/memory"
 )
 
-// apiEnvelope is the JSON shape ui-v2 unwrapEnvelope expects. Code is the
+// apiEnvelope is the JSON shape of every /api/* answer. Code is the
 // stable catalog token of a failed call, the same field REST carries.
 type apiEnvelope struct {
 	Success bool    `json:"success"`
@@ -48,12 +46,11 @@ func respondErr(w http.ResponseWriter, err error) {
 	respondEnvelope(w, httpx.StatusFor(err), apiEnvelope{Error: &msg, Code: httpx.CodeOf(err)})
 }
 
-// APIHandler serves the dashboard API the embedded ui-v2 build calls. It is
-// mounted alongside Handler() on the -ui address:
+// APIHandler serves the code API. It is mounted under /api/ on the --ui
+// address, next to the dashboard shell:
 //
 //	mux := http.NewServeMux()
 //	mux.Handle("/api/", web.APIHandler(engine, mem))
-//	mux.Handle("/", web.Handler())
 //
 // One handler serves one project: the directory is derived from the engine's
 // store path (or the memory root). Options let a multi-project server

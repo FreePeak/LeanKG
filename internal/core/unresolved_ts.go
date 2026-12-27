@@ -44,7 +44,8 @@ func scriptTargets(targets []string) bool {
 }
 
 // scriptCallers is the sites that may use one of targets.
-func (e *Engine) scriptCallers(ctx context.Context, targets []string) (unresolvedSites, error) {
+// keep is the query's scope.
+func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	reads := e.graphReads()
 	scan, files, err := e.scriptScan(ctx)
@@ -76,13 +77,13 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string) (unresolve
 	}); err != nil {
 		return out, err
 	}
-	found := map[string]bool{}
+	found := map[string]string{}
 	for pass := 0; pass < 2; pass++ {
 		for _, file := range files {
 			if err := ctx.Err(); err != nil {
 				return out, err
 			}
-			if !all && !e.spells(file, names) {
+			if !keep(file) || !all && !e.spells(file, names) {
 				continue
 			}
 			uses, ok := scan.Uses(file)
@@ -90,17 +91,19 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string) (unresolve
 				out.Unverified = true
 				continue
 			}
+			var sites []int
 			for _, u := range uses {
 				// An unknown "x.name" that is only read can hand on a method, not a
 				// plain function: whoever put that one on x named it there.
 				open := u.Open && names[u.Name] && (!u.Member || u.Call || methods[u.Name])
 				hit := wanted[u.Target] && u.Source != u.Target || open
 				if hit && !attributed[useKey{file: file, line: u.Line}] {
-					found[fmt.Sprintf("%s:%d", file, u.Line)] = true
+					sites = append(sites, u.Line)
 				}
 				// A file that renames a target: its users need not spell it.
 				all = all || wanted[u.Target] && scan.Aliased(file, fileName(u.Target))
 			}
+			e.addSites(found, file, sites)
 		}
 		if !all {
 			break
@@ -111,6 +114,22 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string) (unresolve
 
 func fileName(qn string) string {
 	return qn[strings.LastIndexAny(qn, ".:")+1:]
+}
+
+// addSites records the lines of file with their source.
+func (e *Engine) addSites(found map[string]string, file string, lines []int) {
+	if len(lines) == 0 {
+		return
+	}
+	src, _ := e.readProjectFile(file)
+	text := strings.Split(src, "\n")
+	for _, n := range lines {
+		line := ""
+		if n >= 1 && n <= len(text) {
+			line = cutSource(text[n-1])
+		}
+		found[fmt.Sprintf("%s:%d", file, n)] = line
+	}
 }
 
 // spells reports whether file holds one of names.
@@ -152,23 +171,28 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 	}); err != nil {
 		return out, err
 	}
-	els, err := e.st.Elements(ctx)
-	if err != nil {
-		return out, err
-	}
-	callable, methods := map[string]bool{}, map[string]bool{}
-	for _, el := range els {
-		if index.IsScriptPath(el.FilePath) && (el.ElementType == "function" || el.ElementType == "method" || el.ElementType == "class") {
-			callable[el.Name] = true
-			methods[el.Name] = methods[el.Name] || el.ElementType == "method"
-		}
-	}
 	uses, ok := scan.Uses(seed.FilePath)
 	if !ok {
 		out.Unverified = true
 		return out, nil
 	}
-	found := map[string]bool{}
+	callable := nameCheck(func(name string) (bool, error) {
+		els, err := e.st.FindExact(ctx, name)
+		n := 0
+		for _, el := range els {
+			if el.Name != name {
+				continue
+			}
+			n++
+			if index.IsScriptPath(el.FilePath) && (el.ElementType == "function" || el.ElementType == "method" || el.ElementType == "class") {
+				return true, nil
+			}
+		}
+		// The lookup is capped, so a name that fills it may hide a function.
+		return n >= findExactCap, err
+	})
+	isMethod := nameCheck(func(name string) (bool, error) { return e.st.HasMethod(ctx, name) })
+	var sites []int
 	for _, u := range uses {
 		if u.Line < seed.LineStart || u.Line > seed.LineEnd {
 			continue
@@ -177,25 +201,36 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 		// so the answer for seed does not pass as complete without it.
 		missing := u.Target != "" && u.Target != seed.QualifiedName && !edged[u.Target] &&
 			(u.Source == seed.QualifiedName || u.Call)
-		open := u.Open && callable[u.Name] && (u.Call || u.Member && methods[u.Name]) && !attributed[u.Line]
+		open := u.Open && !attributed[u.Line] && (u.Call || u.Member && isMethod.of(u.Name)) && callable.of(u.Name)
 		if missing || open {
-			found[fmt.Sprintf("%s:%d", seed.FilePath, u.Line)] = true
+			sites = append(sites, u.Line)
 		}
 	}
-	return listSites(out, found), nil
+	found := map[string]string{}
+	e.addSites(found, seed.FilePath, sites)
+	return listSites(out, found), cmp.Or(callable.err, isMethod.err)
 }
 
-// listSites orders found, production files first, and caps what is listed.
-func listSites(out unresolvedSites, found map[string]bool) unresolvedSites {
-	for site := range found {
-		out.Sites = append(out.Sites, site)
+// findExactCap is the row limit of store.FindExact.
+const findExactCap = 200
+
+// nameAnswers answers one question per name once, keeping the first error.
+type nameAnswers struct {
+	ask  func(string) (bool, error)
+	seen map[string]bool
+	err  error
+}
+
+func nameCheck(ask func(string) (bool, error)) *nameAnswers {
+	return &nameAnswers{ask: ask, seen: map[string]bool{}}
+}
+
+func (n *nameAnswers) of(name string) bool {
+	found, ok := n.seen[name]
+	if !ok {
+		var err error
+		found, err = n.ask(name)
+		n.seen[name], n.err = found, cmp.Or(n.err, err)
 	}
-	slices.SortFunc(out.Sites, func(a, b string) int {
-		fa, la := splitSite(a)
-		fb, lb := splitSite(b)
-		return cmp.Or(boolCompare(isTestPath(fa), isTestPath(fb)), cmp.Compare(fa, fb), cmp.Compare(la, lb))
-	})
-	out.Total = len(out.Sites)
-	out.Sites = out.Sites[:min(out.Total, possibleShown)]
-	return out
+	return found
 }

@@ -38,7 +38,7 @@ test('task 4: why look-ups failed and how to fix it', async ({ page }) => {
 });
 test('task 5: a session against a plain search', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'Sessions' }).click();
   await expect(page.getByRole('heading', { name: 'LeanKG missed 1 place that a plain search shows' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'What happened in this session' })).toBeVisible();
   await page.getByRole('button', { name: /^Missed by LeanKG 1/ }).click();
@@ -46,7 +46,7 @@ test('task 5: a session against a plain search', async ({ page }) => {
 });
 test('task 6: the full conversation', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('link', { name: 'Sessions', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'Sessions' }).click();
   await page.getByText('Full conversation').click();
   await expect(page.getByText('mcp__leankg__query')).toBeVisible();
 });

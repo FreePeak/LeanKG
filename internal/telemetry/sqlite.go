@@ -159,6 +159,28 @@ CREATE TABLE ab_rules (
   met INTEGER NOT NULL,
   imported_at INTEGER NOT NULL
 );
+`, `
+-- scored tells a judge score of 0 from no score. NULL: the row was written
+-- before the column, when 0 meant not scored.
+ALTER TABLE ab_runs ADD COLUMN scored INTEGER;
+`, `
+-- A pass rule result is one per group and level.
+ALTER TABLE ab_runs ADD COLUMN level TEXT NOT NULL DEFAULT '';
+ALTER TABLE ab_rules RENAME TO ab_rules_old;
+CREATE TABLE ab_rules (
+  group_name TEXT NOT NULL,
+  level TEXT NOT NULL DEFAULT '',
+  token_change REAL NOT NULL,
+  target REAL NOT NULL,
+  score REAL,
+  score_target REAL,
+  met INTEGER NOT NULL,
+  imported_at INTEGER NOT NULL,
+  PRIMARY KEY (group_name, level)
+);
+INSERT INTO ab_rules (group_name, token_change, target, score, score_target, met, imported_at)
+  SELECT group_name, token_change, target, score, score_target, met, imported_at FROM ab_rules_old;
+DROP TABLE ab_rules_old;
 `}
 
 // isNewLedger reports whether path is a ledger that does not exist yet (or
@@ -561,11 +583,15 @@ func (s *SQLiteStore) InsertABRuns(ctx context.Context, rs []ABRun) error {
 	}
 	return s.write(ctx, func(q querier) error {
 		for _, r := range rs {
+			score := 0.0
+			if r.JudgeScore != nil {
+				score = *r.JudgeScore
+			}
 			if _, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO ab_runs
-				(id, source, task, arm, repo, tokens, turns, duration_s, tool_calls, file_reads, cost_usd, judge_score, valid, imported_at)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				(id, source, task, arm, repo, tokens, turns, duration_s, tool_calls, file_reads, cost_usd, judge_score, scored, level, valid, imported_at)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				r.ID, r.Source, r.Task, r.Arm, r.Repo, r.Tokens, r.Turns, r.DurationS, r.ToolCalls,
-				r.FileReads, r.CostUSD, r.JudgeScore, boolInt(r.Valid), toNanos(r.ImportedAt)); err != nil {
+				r.FileReads, r.CostUSD, score, boolInt(r.JudgeScore != nil), r.Level, boolInt(r.Valid), toNanos(r.ImportedAt)); err != nil {
 				return fmt.Errorf("telemetry: insert ab run: %w", err)
 			}
 		}
@@ -581,8 +607,8 @@ func (s *SQLiteStore) InsertABRules(ctx context.Context, rs []ABRule) error {
 	return s.write(ctx, func(q querier) error {
 		for _, r := range rs {
 			if _, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO ab_rules
-				(group_name, token_change, target, score, score_target, met, imported_at) VALUES (?,?,?,?,?,?,?)`,
-				r.Group, r.TokenChangePct, r.TargetPct, r.Score, r.ScoreTarget, boolInt(r.Met), toNanos(r.ImportedAt)); err != nil {
+				(group_name, level, token_change, target, score, score_target, met, imported_at) VALUES (?,?,?,?,?,?,?,?)`,
+				r.Group, r.Level, r.TokenChangePct, r.TargetPct, r.Score, r.ScoreTarget, boolInt(r.Met), toNanos(r.ImportedAt)); err != nil {
 				return fmt.Errorf("telemetry: insert ab rule: %w", err)
 			}
 		}
@@ -590,11 +616,15 @@ func (s *SQLiteStore) InsertABRules(ctx context.Context, rs []ABRule) error {
 	})
 }
 
-// ABRules lists the pass rule results by group. A ledger written before they
-// existed, opened read only, has none.
+// ABRules lists the pass rule results by group and level. A ledger written
+// before they existed, opened read only, has none.
 func (s *SQLiteStore) ABRules(ctx context.Context) ([]ABRule, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT group_name, token_change, target, score, score_target, met, imported_at
-		FROM ab_rules ORDER BY group_name`)
+	level, err := s.column(ctx, "ab_rules", "level", "level", "''")
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: ab rules: %w", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT group_name, `+level+`, token_change, target, score, score_target, met, imported_at
+		FROM ab_rules ORDER BY group_name, 2`)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table") {
 			return nil, nil
@@ -607,7 +637,7 @@ func (s *SQLiteStore) ABRules(ctx context.Context) ([]ABRule, error) {
 		var r ABRule
 		var met int
 		var at int64
-		if err := rows.Scan(&r.Group, &r.TokenChangePct, &r.TargetPct, &r.Score, &r.ScoreTarget, &met, &at); err != nil {
+		if err := rows.Scan(&r.Group, &r.Level, &r.TokenChangePct, &r.TargetPct, &r.Score, &r.ScoreTarget, &met, &at); err != nil {
 			return nil, fmt.Errorf("telemetry: scan ab rule: %w", err)
 		}
 		r.Met, r.ImportedAt = met != 0, fromNanos(at)
@@ -924,10 +954,31 @@ func prefixed(prefix, cols string) string {
 	return strings.Join(parts, ", ")
 }
 
+// column is expr when table has the column, else fallback: a ledger written
+// before the column, opened read only, is not migrated.
+func (s *SQLiteStore) column(ctx context.Context, table, column, expr, fallback string) (string, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n); err != nil {
+		return "", err
+	}
+	if n == 0 {
+		return fallback, nil
+	}
+	return expr, nil
+}
+
 // ABRuns lists imported A/B trials in import order.
 func (s *SQLiteStore) ABRuns(ctx context.Context) ([]ABRun, error) {
+	scoredExpr, err := s.column(ctx, "ab_runs", "scored", "COALESCE(scored, judge_score != 0)", "judge_score != 0")
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: ab runs: %w", err)
+	}
+	level, err := s.column(ctx, "ab_runs", "level", "level", "''")
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: ab runs: %w", err)
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, source, task, arm, repo, tokens, turns, duration_s, tool_calls,
-		file_reads, cost_usd, judge_score, valid, imported_at FROM ab_runs ORDER BY imported_at, id`)
+		file_reads, cost_usd, judge_score, `+scoredExpr+`, `+level+`, valid, imported_at FROM ab_runs ORDER BY imported_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: ab runs: %w", err)
 	}
@@ -935,11 +986,15 @@ func (s *SQLiteStore) ABRuns(ctx context.Context) ([]ABRun, error) {
 	var out []ABRun
 	for rows.Next() {
 		var r ABRun
-		var valid int
+		var score float64
+		var scored, valid int
 		var at int64
 		if err := rows.Scan(&r.ID, &r.Source, &r.Task, &r.Arm, &r.Repo, &r.Tokens, &r.Turns, &r.DurationS,
-			&r.ToolCalls, &r.FileReads, &r.CostUSD, &r.JudgeScore, &valid, &at); err != nil {
+			&r.ToolCalls, &r.FileReads, &r.CostUSD, &score, &scored, &r.Level, &valid, &at); err != nil {
 			return nil, fmt.Errorf("telemetry: scan ab run: %w", err)
+		}
+		if scored != 0 {
+			r.JudgeScore = &score
 		}
 		r.Valid = valid != 0
 		r.ImportedAt = fromNanos(at)

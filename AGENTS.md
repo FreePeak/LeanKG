@@ -10,11 +10,10 @@ make go-test             # go test ./... -count=1  (54 packages)
 go test ./internal/store/ -count=1                # one package
 go test ./internal/store/ -run TestWatermark -v   # one test; -run is an unanchored regex, so this matches TestWatermarkBumpsOnWrite (internal/store/store_test.go:215)
 make go-vet              # go vet ./...
-make go-bench            # benchmark/ab suite
 make go-build-tstree     # build with the tree-sitter tier (-tags tstree, CGO)
 make go-test-tstree      # test that same tier
 make dual-engine         # sqlite + live-PostgreSQL acceptance gate (needs :5433 pgvector)
-make go-ui-assets        # build ui-v2 and sync dist/ into internal/web/embed
+make go-ui-assets        # build ui-dashboard and sync dist/ into internal/dashboard/embed
 make live-test           # local-only live harness (scripts/live/): exits 1 on the baseline binary by design; not for CI
 ```
 
@@ -24,8 +23,8 @@ Test-layer policy (owner decision, 2026-09-14): **unit tests stay in-process
 and fast** — no real provider/network calls, no sleeps; `go test ./...` is
 the gate. Anything making a real embedding/LLM/PG call or measuring timing is
 an **integration/e2e test** gated on an env var (`LEANKG_TEST_PG_URL`, live
-sidecar) or its own job (`ttfv`); **benchmarks (`make go-bench`,
-`benchmark/ab`) never run in CI** — they are explicit local/nightly tools.
+sidecar) or its own job (`ttfv`); **benchmarks
+([`benchmark/`](benchmark/README.md)) never run in CI** — they are explicit local tools.
 The `go-engine` CI job runs only the in-process suite (both tag sets) with a
 300 s budget.
 
@@ -43,7 +42,7 @@ The `go-engine` CI job runs only the in-process suite (both tag sets) with a
 |`leankg serve --http 127.0.0.1:9699 --rest 127.0.0.1:8080 --memory`|MCP HTTP + REST + memory (add `--rpc 127.0.0.1:9090` ConnectRPC, `--ui 127.0.0.1:8081` dashboard, `--read-only` reader role). A non-loopback `--http`/`--rest`/`--rpc` bind is REFUSED unless a token is configured (`leankg auth token create` / `LEANKG_TOKEN_ADMIN`) — see the exposure rule below. `--ui` is the one listener without a refusal (the container demo), but its `/api/file` answers 403 on a non-loopback bind while no token is configured (D1)|
 |`leankg index <dir> [--hook] [--no-embed]`|Index a repository (3-signal incremental). A git repo root with commits reads HEAD git objects (uncommitted/untracked/ignored files skipped; change detection by blob ID); a directory without its own `.git` or a repo with no commits keeps the filesystem scan. Then runs the incremental embed unless `--no-embed`; embed failure is reported, not fatal. `--hook` exits 0 without indexing when HEAD has more than `LEANKG_HOOK_MAX_FILES` (default 10000) indexable files (printing the manual `leankg index <dir>` to run instead), or when another index of the store is running; hook embed only attaches to a running local provider and skips (one `embed skipped:` line, exit 0) when more than `LEANKG_HOOK_MAX_EMBED` (default 500) elements need vectors. `--hook` runs under a time budget (`--hook-budget`, else `LEANKG_HOOK_BUDGET`, default 10s): the size gate and the embed stop at the budget, the index stops softly, between directories (a started directory always finishes and is kept); past it the run prints one line and exits 0, and the next run resumes. An extractor-version upgrade resumes from `reextract_cursor`. SIGINT/SIGTERM stop a run at its next unit of work and exit 130.|
 |`leankg writer --project <dir>`|Index-once + fsnotify reconcile loop (pairs with `serve --read-only`). For a git-backed store a new commit (change of `.git/logs/HEAD`) triggers a reindex; saving without committing does not change the graph. Every writer of one project store (index, refresh, writer, watch, import, serve auto-index, maintenance) takes `.leankg/index.lock`; who waits and who skips: [CLI reference](docs/cli-reference.md#one-index-run-per-store)|
-|`leankg query <text> [--kind name\|impact] [--depth N]`|CLI query (L1 exact → L2 fuzzy fallback; graph impact). With `--compress`, `callers\|callees\|impact` print one `path:line symbol relation depth` line per result and a summary ([CLI reference](docs/cli-reference.md#relation-queries)). Without it, `--action callers\|callees` prints `sites` (one `<file>:<line> <caller_qn> <confidence>` per call site); `--limit` caps them. `args.scope` and `args.rel_type` are MCP-only (no CLI flag)|
+|`leankg query <text> [--kind name\|impact] [--depth N]`|CLI query (L1 exact → L2 fuzzy fallback; graph impact). With `--compress`, search prints `path:line name \| source` per hit and `callers\|callees\|impact` print one `path:line symbol relation depth` line per result (callers with the source line) and a summary ([CLI reference](docs/cli-reference.md#relation-queries)). Without it, `--action callers\|callees` prints `sites` (one `<file>:<line> <caller_qn> <confidence> \| <source>` per call site); `--limit` caps them. `--depth N` walks callers transitively; `--scope prod` leaves tests out; `args.rel_type` is MCP-only (no CLI flag)|
 |`leankg query --action findings --base <ref> [--head <ref>] [--depth N] [--limit N] --project <dir>`|Review points for `git diff base..head` as JSON (impact, untested, tested, cochange) for the storybook skill. `--head` must be the indexed commit (HEAD): leave it unset. A missing `--base` exits 1 with `{"error": ...}` on stderr; see [storybook integration](docs/integrations/storybook.md)|
 |`leankg impact <file> [--depth N]`|Impact radius of a file (same as `query <file> --kind impact`)|
 |`leankg-embed run\|full`|Incremental / stamp-guarded full embed (provider via `LEANKG_EMBED_*`). `leankg index` now runs the incremental embed itself|
@@ -150,12 +149,11 @@ follow-up workflow (that is how v0.28.1–v0.30.0 shipped with no binaries).
 |`internal/mcp/`, `rest/`, `rpc/`, `web/`|transports + UI|
 |`internal/telemetry/`|per-user capture ledger (`$LEANKG_HOME/telemetry.db`), consent config, redaction, classifier; `metrics/` builds the dashboard reports, `report/` is the API contract|
 |`internal/sessionlink/`|read-only, consent-gated linking of calls to agent transcripts (one adapter per client)|
-|`internal/dashboard/`, `ui-dashboard/`|`leankg dashboard` server + SPA (`make go-ui-dashboard` builds and embeds it)|
+|`internal/dashboard/`, `ui-dashboard/`|`leankg dashboard` server + SPA (`make go-ui-assets` builds and embeds it)|
 |`internal/tstree/`|vendored generated grammars (objc/dart/perl) — build-tag gated|
 |`internal/langs/`|language registry: which languages are indexed, and lazy activation per codebase|
-|`benchmark/ab/`|A/B benchmark harness (seeded `testing.B` suites, run with `make go-bench`)|
+|`benchmark/`|the one benchmark: rules in `benchmark/README.md`, `leakcheck.py`|
 |`internal/archtest/`|ratchet tests: store roles take ctx, context.Background/TODO and ctx-less I/O budgets (plan: docs/plan-context-and-interfaces-refactor.md)|
-|`ui-v2/`|graph explorer SPA (Vite + React); `make go-ui-assets` builds it into `internal/web/embed`|
 
 ## Multi-project setup
 

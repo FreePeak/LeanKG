@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 
+	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/dashboard"
+	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/projects"
 	"github.com/FreePeak/LeanKG/internal/sessionlink/all"
@@ -80,4 +84,63 @@ func openCodeReadOnly(ctx context.Context, dir string) (readCode, error) {
 	})
 	router.SeedDefault(&projects.Project{Dir: abs, Name: filepath.Base(abs), Store: st, Engine: engine})
 	return readCode{st: st, engine: engine, router: router}, nil
+}
+
+// guardHomeLedger keeps the protection of the usage ledger independent of the
+// folder a listener was started in. The ledger is one per home and holds rows
+// of many projects, so while st, the store this listener authenticates
+// against, has accounts off, accounts on in any other store of the home close
+// the usage API. A caller of a listener with accounts on has already passed
+// the server admin check.
+func guardHomeLedger(st auth.Store, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !servingGate(r.Context(), st)() {
+			if path := gatedStore(r.Context()); path != "" {
+				log.Printf("dashboard: usage data refused: accounts are on in %s", path)
+				httpx.WriteMessage(w, http.StatusForbidden, "accounts are on in another LeanKG store of this home: "+
+					"start the dashboard from the project that has them and send a server admin token")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// gatedStore names a store of this home that has accounts on, or "". The stores
+// are the shared one and those of the projects the usage ledger holds rows
+// about, in either layout. A store that cannot be read counts as on.
+func gatedStore(ctx context.Context) string {
+	dirs, err := telemetry.Projects(ctx, telemetry.Home())
+	if err != nil {
+		return telemetry.DBPath(telemetry.Home())
+	}
+	// The shared store is read as the current directory's: tokens are not
+	// kept per project.
+	seen := map[string]bool{}
+	gated := func(dir, path string) bool {
+		if seen[path] {
+			return false
+		}
+		seen[path] = true
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		st, err := openStoreWith(ctx, dir, store.EngineSQLite, path, store.RO)
+		if err != nil {
+			return true
+		}
+		defer st.Close()
+		return servingGate(ctx, st)()
+	}
+	if path := store.DefaultDBPath(); gated(".", path) {
+		return path
+	}
+	for _, dir := range dirs {
+		for _, path := range []string{store.SQLitePath(dir), filepath.Join(dir, ".leankg", "leankg.db")} {
+			if gated(dir, path) {
+				return path
+			}
+		}
+	}
+	return ""
 }

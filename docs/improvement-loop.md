@@ -21,6 +21,30 @@ Owner decision of 2026-12-27: LeanKG is judged by the benefit to the harness tha
 | 11 | Memory | corrections and repeated explanations per session, over a series of tasks | -30% | not measured |
 | 12 | Harm | tasks solved only without LeanKG against tasks solved only with it | not more harm than help | round 2: one question scored lower with LeanKG, two higher |
 
+Current phase (owner decision of 2026-12-27): one repository, answered really well, with very little of the computer's resources. Relations between repositories come next and are only collected for now (docs/cross-repo-relations.md).
+
+| Kind | Test repository, pinned |
+| --- | --- |
+| Go | golang/go |
+| TypeScript and Rust | anomalyco/opencode |
+| TypeScript, JavaScript | microsoft/vscode, the source that VSCodium builds (the VSCodium repository is mostly build scripts) |
+| Android, Kotlin and Java | signalapp/Signal-Android |
+| iOS, Swift and Objective-C | wordpress-mobile/WordPress-iOS |
+| Flutter | flutter/flutter |
+| NestJS | novuhq/novu |
+
+Resource targets, first version; the baseline over all seven decides whether they are strict enough:
+
+- No process has to stay resident; an idle server uses at most 25 MB and no CPU (`serve` on a tiny project: 21 MB, no CPU in 12 s).
+- A query peaks at 60 MB or less.
+- A first index peaks at 256 MB or less (golang/go: 369 MB) and leaves half of the cores free.
+- The store takes at most 3 times the indexed source (golang/go: 541 MB for about 68 MB of code).
+- Indexing after a commit of a few files costs at most 2 s of CPU.
+
+Test subjects (owner decision of 2026-12-27): benchmarks run only on large open source repositories, the seven above; the paid A/B round 3 uses golang/go and opencode. The current sets (round 3 questions and the 18 change tasks) replace every earlier benchmark; earlier results are history and are not compared with new ones. Unit and integration tests of the code are not affected.
+
+No leaks: a run starts with an empty home and configuration, so no personal rules, memory, settings, MCP servers or connectors reach the model or a log; repositories are fresh public clones; agent instruction files inside them are removed for both arms; install scripts do not run; there are no web tools. A script searches prompts before a run and every result file after it for user names, home paths, e-mail addresses, tokens and company names, and a hit stops the round.
+
 Difficulty (owner decision of 2026-12-27): every round reports each criterion for easy, medium and hard tasks, never only one average. The level is set from the verified answer before the first run and is not changed afterwards.
 
 | Level | Rule (the first that fits, from hard to easy) | What LeanKG must show |
@@ -98,13 +122,13 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 
 State on 2026-12-27: work is merged into `feat/lightweight-agent-hub`; nothing is on origin.
 
-1. Speed on a large repository. On golang/go (10,327 files, 211,287 elements) a caller query took 6.9 s and a first index 649 s. Proven: `FindExact` reads every element of the project because SQLite chooses the index on `project_id` (1.289 s cold; 0.001 s with the name indexes). Queries: `fix/perf-query`, at most 0.1 s warm and 0.3 s cold. Indexing: `fix/perf-index`, cause not known yet, at most 120 s, and 3 s without changes.
-2. Correct answers (`fix/answer-quality`): imports of the standard library, every wrong "complete", one line per hit, the source line of each call site, `--depth`, two or three candidates in one reply, direction of `path`. Pass: no wrong "complete" on 60 random functions against the Go type checker.
+1. Speed and resources on a large repository, golang/go. Merged: a first index takes about one minute (840 s before, 1,063,426 edges), an exact name 25 ms cold (1,375 before); 567 queries give the same answers. Open: an incremental run in `src/net` loses about 1,000 edges (first); a "who calls" query burns 1.7 to 3.5 s of CPU because it parses source files again, so uses are recorded at index time (`go_uses`); `impact` of a central file takes 4.8 s of CPU and 174 MB; store size and index memory. Query target: 100 ms warm, 300 ms cold, at most 300 ms of CPU of which 200 ms are git status, 60 MB.
+2. Correct answers. Go is merged: on two samples of 60 functions against the Go type checker every caller shown is right and no "complete" is wrong. Weak: calls through an interface, 14 of 32 on the second sample. TypeScript and JavaScript: callers found 14% before, being fixed (`fix/ts-relations`). While edits are not committed, 51 of 91 "who calls" answers about functions touched by the change were wrong on golang/go (25 commits); 65 of 65 about other functions were right. Every missing caller was in a changed file, and the present notice appears on right and wrong answers alike. Decision: search only the changed files for the asked name and list these lines in the answer (`fix/answer-external`); the store keeps describing one commit. Pass: no wrong answer without such a line on 10 commits.
 3. Memory recall over HTTP failed in 240 of 572 real calls (42%, 2026-11-25 to 2026-12-25), because the client leaves after about 3 seconds (`fix/recall-timeouts`). Pass: p95 below 0.5 s while memories are written; then measure real use for 7 days.
-4. One dashboard instead of two (`feat/dashboard-one`), then remove `ui-v2`. Real data showed faults that the sample data hid.
-5. A/B round 3: frozen questions on this repository and on golang/go, at least 3 runs per arm, no embeddings, no Go toolchain for either arm; a second track with behaviour questions. Starts after items 1 and 2 are merged. Same pass rule as round 2, which failed at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%). It also decides whether the new ranking of several-word queries stays: labelled questions improved (52 to 55 first places, 25% fewer tokens), new held-out ones were mixed (first place 4 to 2, first five 10 to 12, of 20).
+4. One dashboard is merged and `ui-v2` is removed. Blocks a release (second review): after a purge nothing is recorded until a restart, and a comparison can still turn an unchecked look-up into an answered one. The saved verdict is removed (`fix/dashboard-review2`): statistics come only from what a look-up recorded itself.
+5. A/B round 3: 24 frozen questions (6 easy, 6 medium, 12 hard; 14 on golang/go, 10 on opencode), 3 runs per arm, no embeddings, no Go toolchain for either arm; a second track with behaviour questions. Starts after items 1 and 2 are merged. Same pass rule as round 2, which failed at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%). It also decides whether the new ranking of several-word queries stays: labelled questions improved (52 to 55 first places, 25% fewer tokens), new held-out ones were mixed (first place 4 to 2, first five 10 to 12, of 20).
 6. The search hook (`leankg hook search`, opt-in) works in a live Claude Code session, but was silent on both first tries (75 ms limit), added about 90 tokens and saved nothing visible in two sessions. Next: faster lookup after item 1, count test call sites separately. Keep it only if a paired run on relation questions saves at least 10% of the tokens at the same score, and text searches gain no tokens. Adapters for other harnesses only after that.
-7. Change tasks for Claude Code: 18 changes, 6 easy, 6 medium and 6 hard, on this repository and golang/go, graded by an independent list of places (criteria 3 and 4). Then LSP against LSP plus LeanKG, on Go. If LeanKG adds nothing there, narrow it to impact over several levels, memory and rules.
+7. Change tasks for Claude Code: 18 changes, 6 easy, 6 medium and 6 hard, on golang/go and opencode, graded by an independent list of places (criteria 3 and 4). Then LSP against LSP plus LeanKG, on Go. If LeanKG adds nothing there, narrow it to impact over several levels, memory and rules.
 8. Race tests and the full suite after the last merge. The fourth security review found one gap (`secrets.<language>.yaml`, fixed); not tested: submodules, tokens restored from the environment.
 9. After a commit without a new index, `freshness` can still say `fresh` beside `head_sync: stale`.
 10. No repeats within a session and one index state per answer (steps 4 and 5 of [code-map-research.md](code-map-research.md)).

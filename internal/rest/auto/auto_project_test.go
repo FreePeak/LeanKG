@@ -67,7 +67,7 @@ func openEngineWithStore(t *testing.T, dir string) (*core.Engine, store.Backend)
 // the 409 there tells the caller to add ?project=<dir or name>, and on the
 // REST wiring that advice was FALSE — RegisterAutoConfig wrapped the router,
 // so its own mux matched the path first and every request went to the default
-// engine. Measured live: ?project=/Users/me/work/other-docs
+// engine. Measured live: ?project=/path/to/other-docs
 // still answered project=/…/freepeak/leankg.
 //
 // A refusal that names a fix which does not work is worse than no refusal.

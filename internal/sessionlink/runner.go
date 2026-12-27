@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,6 +56,12 @@ type experimental interface{ Experimental() bool }
 // A transient error writes nothing and is retried. Calls that are not
 // consented are left unlinked, so a later grant can still link them.
 func Link(ctx context.Context, st telemetry.Store, cfg telemetry.Config, home string, adapters []Adapter, now time.Time, olderThan time.Duration) (LinkStats, error) {
+	return LinkLive(ctx, st, func() telemetry.Config { return cfg }, home, adapters, now, olderThan)
+}
+
+// LinkLive is Link with the consent read again for every call, so a grant
+// withdrawn during a pass stops the reading at once.
+func LinkLive(ctx context.Context, st telemetry.Store, current func() telemetry.Config, home string, adapters []Adapter, now time.Time, olderThan time.Duration) (LinkStats, error) {
 	var stats LinkStats
 	if st == nil {
 		return stats, errors.New("sessionlink: nil store")
@@ -87,6 +94,7 @@ func Link(ctx context.Context, st telemetry.Store, cfg telemetry.Config, home st
 	statusOf := map[string]string{}
 	paths := map[string]string{}
 	var links []telemetry.SessionLink
+	clientOf := map[string]string{} // by call id
 
 	for _, ev := range calls {
 		if ctx.Err() != nil {
@@ -94,9 +102,10 @@ func Link(ctx context.Context, st telemetry.Store, cfg telemetry.Config, home st
 		}
 		stats.Considered++
 		client := ev.ClientName
+		clientOf[ev.ID] = client
 
 		// Consent first: a denied client gets no adapter method call at all.
-		if !grantedFn(cfg, client) {
+		if !grantedFn(current(), client) {
 			stats.Skipped++
 			noteStatus(statusOf, ev.SessionID, StatusNotConsent)
 			continue
@@ -150,6 +159,11 @@ func Link(ctx context.Context, st telemetry.Store, cfg telemetry.Config, home st
 		paths[ev.SessionID] = telemetry.Redact(t.Path)
 	}
 
+	// What was read before a withdrawal is not stored either.
+	cfg := current()
+	links = slices.DeleteFunc(links, func(l telemetry.SessionLink) bool {
+		return !grantedFn(cfg, clientOf[l.CallID])
+	})
 	if len(links) > 0 {
 		if err := st.UpsertLinks(ctx, links); err != nil {
 			return stats, err
@@ -192,7 +206,7 @@ func Loop(ctx context.Context, st telemetry.Store, home string, cfgFn func() tel
 			return
 		case now := <-ticker.C:
 			// Fail soft: a failed pass is retried on the next tick.
-			_, _ = Link(ctx, st, cfgFn(), home, adapters, now, DefaultOlderThan)
+			_, _ = LinkLive(ctx, st, cfgFn, home, adapters, now, DefaultOlderThan)
 		}
 	}
 }

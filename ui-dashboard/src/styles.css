@@ -200,3 +200,4 @@ svg .col{font-size:14px;fill:var(--steel)}
 .insight button:hover,.insight button[aria-pressed=true]{background:var(--track-wash)}
 .steps a.picked{background:var(--track-wash)}
 .usebar{display:block;height:12px;border-radius:0 3px 3px 0;background:var(--track)}
+table.stack + h3 { margin-top: 24px; }

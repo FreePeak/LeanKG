@@ -52,12 +52,12 @@ func TestScriptRelationsSayWhatIsOpen(t *testing.T) {
 	}{
 		{"callers", "pot.ts::grind", []string{"one.ts::one"}, nil},
 		{"callers", "pot.ts::brew", []string{"two.ts::two"}, nil},
-		{"callers", "bar.ts::Bar.pour", []string{"open.ts::typed"}, []string{"open.ts:4"}},
-		{"callees", "open.ts::loose", nil, []string{"open.ts:4"}},
-		{"callees", "nest.ts::outer", nil, []string{"nest.ts:4"}},
+		{"callers", "bar.ts::Bar.pour", []string{"open.ts::typed"}, []string{"open.ts:4 | x.pour()"}},
+		{"callees", "open.ts::loose", nil, []string{"open.ts:4 | x.pour()"}},
+		{"callees", "nest.ts::outer", nil, []string{"nest.ts:4 | steep()"}},
 	}
 	for _, c := range cases {
-		got, err := e.Relations(context.Background(), c.verb, c.symbol, 0, 0)
+		got, err := e.Relations(context.Background(), c.verb, c.symbol, 0, 0, "")
 		if err != nil {
 			t.Fatalf("%s %s: %v", c.verb, c.symbol, err)
 		}

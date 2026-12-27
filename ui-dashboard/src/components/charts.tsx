@@ -152,13 +152,38 @@ export function BenchVerdict({ bench }: { bench: Benchmark }) {
           <tbody>{bench.rules.map((r) => (
             <tr key={r.group}>
               <td>{r.group}</td><td data-label="Token change">{signed(r.token_change_pct)}</td><td data-label="Target">{signed(r.target_pct)}</td>
-              <td data-label="Score">{r.score === null ? 'Not scored' : `${r.score}${r.score_target === null ? '' : ` of ${r.score_target} needed`}`}</td>
+              <td data-label="Score">{scored(r.score, r.score_target)}</td>
               <td data-label="Pass rule"><b>{r.met ? 'met' : 'not met'}</b></td>
             </tr>
           ))}</tbody>
         </table>
-      ) : <p className="muted">No pass rule result was imported, so this page does not say whether LeanKG passed.</p>}
+      ) : bench.levels?.some((l) => l.met !== null) ? null : <p className="muted">No pass rule result was imported, so this page does not say whether LeanKG passed.</p>}
+      {bench.levels?.length ? <Levels rows={bench.levels} /> : null}
     </>
   );
 }
 const signed = (v: number) => `${v > 0 ? '+' : ''}${Math.round(v * 10) / 10}%`;
+
+const scored = (score: number | null, target: number | null) =>
+  score === null ? 'Not scored' : `${Math.round(score * 100) / 100}${target === null ? '' : ` of ${target} needed`}`;
+
+function Levels({ rows }: { rows: NonNullable<Benchmark['levels']> }) {
+  return (
+    <>
+      <h3>By difficulty</h3>
+      <table className="stack">
+        <thead><tr>{['Level', 'Questions', 'Token change', 'Score', 'Pass rule'].map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={`${r.level} ${r.group ?? ''}`}>
+            <td>{r.level.charAt(0).toUpperCase() + r.level.slice(1)}{r.group ? `: ${r.group}` : ''}</td>
+            <td data-label="Questions">{r.questions}</td>
+            <td data-label="Token change">{r.token_change_pct === null ? 'Not measured' : signed(r.token_change_pct)}</td>
+            <td data-label="Score">{scored(r.score, r.score_target)}</td>
+            <td data-label="Pass rule"><b>{r.met === null ? 'no pass rule result' : r.met ? 'met' : 'not met'}</b>{r.direction_only ? ', direction only' : ''}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+      {rows.some((r) => r.direction_only) ? <p className="muted">Direction only: a level with fewer than 6 questions shows which way it points, not how far.</p> : null}
+    </>
+  );
+}

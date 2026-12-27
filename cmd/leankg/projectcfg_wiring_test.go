@@ -31,7 +31,7 @@ func anchorFixture(t *testing.T) (holder, storeDir string) {
 		[]byte("package p\n\nfunc A() int { return 1 }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	if out, err := exec.Command(bin, "index", storeDir).CombinedOutput(); err != nil {
 		t.Fatalf("index realstore: %v\n%s", err, out)
 	}
@@ -163,7 +163,7 @@ func TestIndexSelfHealsProjectPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(proj, "leankg.yaml"), []byte(cfgYaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	if out, err := exec.Command(bin, "index", proj).CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
 	}
