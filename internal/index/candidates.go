@@ -38,7 +38,7 @@ func gitCandidates(blobs []gitobj.Blob, owner extOwnerFunc, res *Result) []candi
 		if inSkippedDir(b.Path) {
 			continue
 		}
-		if dotFile(b.Path) {
+		if dotFile(b.Path) || SecretPath(b.Path) {
 			continue
 		}
 		lang, ok := fileLang(b.Path, owner)
@@ -103,6 +103,9 @@ func walkCandidates(ctx context.Context, dir string, owner extOwnerFunc, res *Re
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if SecretPath(rel) {
+			return nil
+		}
 		lang, ok := fileLang(rel, owner)
 		if !ok {
 			return nil

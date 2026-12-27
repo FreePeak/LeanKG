@@ -10,6 +10,18 @@
 
 ## Changelog
 
+### store-file-modes: the store is its owner's alone (FR-STORE-MODE-01) (2026-12-27)
+
+**Trigger:** `leankg.db` was created `0644` in a `0755` home, so other local users could read the indexed source.
+
+**Acceptance:** (1) A new SQLite store is `0600`, its `-wal` and `-shm` too, and every directory made for it `0700`, under any umask. (2) A writer tightens an existing store only when it sits directly in LeanKG's home (`~/.leankg`, or `LEANKG_HOME`), and the directory itself only for `~/.leankg`. (3) A store in a project directory or a path the user chose keeps its mode, as does a folder that already existed. (4) A read-only open changes no mode. Tests: `internal/store/filemode_test.go`. Limits: SQLite store only; `telemetry.db` and memory indexes keep SQLite's default mode, and `index` still creates a new home `0755` before the store tightens `~/.leankg`, which it does not do for a `LEANKG_HOME`.
+
+### concurrent-first-start: servers that start together on a new store all start (FR-START-01..02) (2026-12-27)
+
+**Trigger (v0.43.0):** six servers started together on an empty home, and five exited while migrating, most on `UNIQUE constraint failed: schema_migrations.version`.
+
+**Acceptance:** (1) Concurrent first opens of a missing store all succeed and leave each migration recorded once, the larger page size and WAL. (2) A start with nothing pending takes no write lock, so it does not wait for an index run. (3) A migration, the adoption of legacy rows and the FTS terms rebuild check again after taking the lock, and each happens once. (4) Five rounds of six servers on an empty home: none exits, and every round stores the elements, relationships and migrations of a single first start. (5) A first start indexes the project, one server of several doing the work, unless an `mcp.*` setting switches auto-index off: `serve` starts it after the store is open. Tests: `internal/store/migrate_race_test.go`, `internal/store/migrate_concurrent_test.go`, `cmd/leankg/firststart_test.go`. Limits: SQLite only, the PostgreSQL migrator still reads its ledger without a lock; an older binary starting at the same moment can still exit, and when it held the index lock that start indexes nothing; the auto-index gate does not read the stored auto/manual setup choice.
+
 ### release-regressions: fixes against v0.43.0 (FR-REG-01) (2026-12-27)
 
 - Indexing, refresh, import and watch work on a project directory that cannot be written, with the shared store.

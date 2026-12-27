@@ -156,8 +156,8 @@ func IndexDirWith(ctx context.Context, st Store, dir string, reg *langs.Registry
 	// process that indexes content other people control skips it whole.
 	if res.Files > 0 {
 		if _, _, configured := lsp.LoadProject(dir); configured {
-			if why := setupcfg.RepoExecForbidden(); why != "" {
-				log.Printf("index: %s: language servers configured in leankg.yaml not run: %s is set", dir, why)
+			if why := setupcfg.Distrust(dir); why != "" {
+				log.Printf("index: %s: language servers configured in leankg.yaml not run: %s", dir, why)
 				return res, nil
 			}
 			er, err := lsp.Enrich(ctx, st, dir, activeLangTags(reg))

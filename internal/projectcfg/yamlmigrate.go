@@ -2,9 +2,11 @@ package projectcfg
 
 import (
 	"bytes"
+	"log"
 	"os"
 	"path/filepath"
 
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"gopkg.in/yaml.v3"
 )
 
@@ -143,6 +145,15 @@ func EnsureIdentityFieldsForDB(dbPath, identityHint string) {
 			filepath.Join(root, ".leankg", ConfigFileName),
 			ConfigPath(root),
 		} {
+			// On a hub no file outside the project is rewritten, through a
+			// link or because it sits above the checkout.
+			if _, err := os.Lstat(cfg); err != nil {
+				continue
+			}
+			if err := setupcfg.ConfineRepoFile(filepath.Dir(dbPath), cfg); err != nil {
+				log.Printf("config: not rewritten: %v", err)
+				continue
+			}
 			_ = EnsureIdentityFields(cfg, identityHint)
 		}
 	}

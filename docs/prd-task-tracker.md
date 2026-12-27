@@ -624,6 +624,19 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 |----|-------|--------|----------|
 | FR-SEARCH-QUALITY-01 | A sentence with a path or call reaches semantic search; a weak ontology match disables no stage; callers resolve by receiver and list every implementer; `query --compress` for callers, callees, impact; smaller MCP surface and answers; imports leave the index fresh; lock errors reported as they are | **DONE** (unmerged) | `internal/core/relations.go`, `cmd/leankg/query_compact.go`, `internal/mcp/trim.go`. Tests `TestIsProse`, `TestWeakOntologyMatchKeepsSemantic`, `TestCallersResolveByReceiver`, `TestCallersListEveryImplementer`, `TestQueryCompactRelations`, `TestToolListStaysSmall`, `TestImportLeavesTheIndexFresh` |
 
+## concurrent-first-start - servers that start together on a new store (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-START-01 | Concurrent first starts all open and migrate one store; a start with nothing pending takes no write lock | **DONE** (unmerged) | `internal/store/store.go`. Tests `internal/store/migrate_race_test.go`, `internal/store/migrate_concurrent_test.go`. PostgreSQL migration unchanged. |
+| FR-START-02 | A first start on an empty home auto-indexes once; `mcp.auto_index_on_start: false` still switches it off | **DONE** (unmerged) | `cmd/leankg/main.go`. Test `cmd/leankg/firststart_test.go`. |
+
+## store-file-modes - the store is its owner's alone (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-STORE-MODE-01 | New store files are `0600` in `0700` directories; existing ones are tightened only in LeanKG's own home, never by a reader | **DONE** (unmerged) | `internal/store/filemode.go`. Test `internal/store/filemode_test.go`. |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |

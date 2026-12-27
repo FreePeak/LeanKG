@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
+	"github.com/FreePeak/LeanKG/internal/projects"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -49,4 +52,13 @@ func anchorProjectDir(dir string) string {
 		return filepath.Dir(projectcfg.ResolveProjectRoot(dbDir))
 	}
 	return dir
+}
+
+// markSharedServe records, before serve resolves anything from dir's files,
+// that dir is served next to other projects. The router does the same for the
+// projects it routes.
+func markSharedServe(dir string, hosted bool) {
+	if hosted || len(projects.ParseDirs(os.Getenv("LEANKG_PROJECT_DIRS"))) > 0 {
+		setupcfg.MarkShared(dir)
+	}
 }

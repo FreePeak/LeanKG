@@ -25,12 +25,16 @@ func OpenServing(ctx context.Context, projectDir string, global bool) (*Memory, 
 	if err != nil {
 		return nil, err
 	}
-	return OpenServingRoot(ctx, root)
+	return openServing(ctx, root, repositoryOf(projectDir, global))
 }
 
 // OpenServingRoot is OpenServing over the memory tree at root itself.
 func OpenServingRoot(ctx context.Context, root string) (*Memory, error) {
-	m, err := openTree(ctx, root)
+	return openServing(ctx, root, "")
+}
+
+func openServing(ctx context.Context, root, repo string) (*Memory, error) {
+	m, err := openTree(ctx, root, repo)
 	if err != nil {
 		return nil, err
 	}

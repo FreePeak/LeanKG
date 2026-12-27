@@ -37,6 +37,7 @@ import (
 	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
 
 // ConfigName is the persisted file name under `<project>/.leankg`.
@@ -69,18 +70,64 @@ func RepoExecForbidden() string {
 	return ""
 }
 
-var ignoredStoreSettings sync.Map
+var ignoredStoreSettings, sharedProjects sync.Map
+
+// MarkShared records that the project at dir is served next to other projects,
+// so the files of its repository choose nothing outside it.
+func MarkShared(dir string) { sharedProjects.Store(canonical(dir), true) }
+
+func canonical(dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return dir
+}
+
+// Distrust says why the files of the project at dir may not reach outside it,
+// by naming an executable, a store or a link, or "" for a local run, where they
+// are the user's own.
+func Distrust(dir string) string {
+	if why := RepoExecForbidden(); why != "" {
+		return why + " is set"
+	}
+	if _, shared := sharedProjects.Load(canonical(dir)); shared {
+		return "the server serves several projects"
+	}
+	return ""
+}
+
+// ConfineRepoFile refuses a path of the project at dir that resolves outside it
+// when the project's files are not trusted: a pushed symlink would carry a read
+// or a write out of the checkout. A local run follows its user's own links.
+func ConfineRepoFile(dir, path string) error {
+	why := Distrust(dir)
+	if why == "" || !pathguard.Escapes(path, dir) {
+		return nil
+	}
+	return fmt.Errorf("refusing %q: it resolves outside the project %q (%s)", path, dir, why)
+}
+
+// ReadRepoFile reads a config file of the project at dir, under ConfineRepoFile.
+func ReadRepoFile(dir, path string) ([]byte, error) {
+	if err := ConfineRepoFile(dir, path); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
 
 // IgnoreRepoStoreSetting reports whether a leankg.yaml setting of the project
 // at dir that chooses the store is to be ignored: content other people control
 // never chooses it. It logs once per project and key, and never the value.
 func IgnoreRepoStoreSetting(dir, key string) bool {
-	why := RepoExecForbidden()
+	why := Distrust(dir)
 	if why == "" {
 		return false
 	}
 	if _, logged := ignoredStoreSettings.LoadOrStore(dir+"\x00"+key, true); !logged {
-		log.Printf("config: %q: %s in leankg.yaml ignored: %s is set", dir, key, why)
+		log.Printf("config: %q: %s in leankg.yaml ignored: %s", dir, key, why)
 	}
 	return true
 }
@@ -253,6 +300,9 @@ func loadFile(path string) (Config, Outcome) {
 // written only when the user chose it.
 func Save(projectRoot string, cfg Config) error {
 	path := PathFor(projectRoot)
+	if err := ConfineRepoFile(projectRoot, path); err != nil {
+		return err
+	}
 	if parent := filepath.Dir(path); parent != "" && parent != "." {
 		if err := os.MkdirAll(parent, 0o755); err != nil {
 			return err

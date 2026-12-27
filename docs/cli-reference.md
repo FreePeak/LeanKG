@@ -96,6 +96,11 @@ L3 semantic.
 The full action vocabulary is listed by `leankg help` and in the
 [MCP tool contract](mcp-tool-contract.md).
 
+A file read or import refuses files that may hold secrets (`.env`, keys,
+credentials, `.git/`); see [deployment](deployment.md#security-and-access-control).
+On a server of several projects, `lsp` is refused and `pattern` answers with
+keyword search.
+
 `session_retain` is idempotent per session through a cursor:
 `args.retained_through_user_turn` is the cumulative count of user turns the
 batch covers, and a retain at or below the session's stored cursor writes

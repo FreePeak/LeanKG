@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/orgknowledge"
 	"github.com/FreePeak/LeanKG/internal/pathguard"
 	"github.com/FreePeak/LeanKG/internal/session"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -1165,6 +1167,9 @@ func (e *Engine) MemoryRead(ctx context.Context, command, path, query string, li
 	if !ok {
 		return nil, fmt.Errorf("unknown memory read command %q (valid: view, snapshot, search)", command)
 	}
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir); err != nil {
+		return nil, err
+	}
 	return h(e, ctx, path, query, limit)
 }
 
@@ -1675,9 +1680,17 @@ func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternAr
 			return nil, fmt.Errorf("query pattern requires args.lang when multiple languages are active")
 		}
 	}
-	runner, err := astgrep.New()
-	if err != nil {
-		resp["retrieval"] = map[string]any{"rung": "L2", "reason": "ast-grep CLI not installed; degraded to keyword search"}
+	// The guard of the index run: ast-grep is a tool run over repository content.
+	var runner *astgrep.Runner
+	var err error
+	why := setupcfg.Distrust(e.projectRoot())
+	if why != "" {
+		why = "no tool runs on this repository's content: " + why
+	} else if runner, err = astgrep.New(); err != nil {
+		why = "ast-grep CLI not installed"
+	}
+	if why != "" {
+		resp["retrieval"] = map[string]any{"rung": "L2", "reason": why + "; degraded to keyword search"}
 		return e.rungFuzzy(ctx, pattern, req.Limit, resp, false, searchKeep(a.IncludeGit), "")
 	}
 	root := e.projectDir
@@ -1688,7 +1701,13 @@ func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternAr
 	if err != nil {
 		return nil, err
 	}
-	resp["hits"] = matches
+	resp["hits"] = slices.DeleteFunc(matches, func(m astgrep.Match) bool {
+		abs := m.File
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(root, abs)
+		}
+		return index.SecretFile(root, m.File, abs)
+	})
 	resp["retrieval"] = map[string]any{"rung": "ast-grep", "reason": fmt.Sprintf("structural pattern match (%s)", lang)}
 	return resp, nil
 }
@@ -1716,6 +1735,12 @@ var lspCommands = map[string]lspCommandHandler{
 // or agent queries"). The server is spawned lazily for (lang, dir), pooled, and
 // idle-evicted by the pool; Close shuts the pool down.
 func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp map[string]any) (map[string]any, error) {
+	// The guard of the index run: a language server runs project code.
+	if why := setupcfg.Distrust(e.projectRoot()); why != "" {
+		return nil, errs.NewError(errs.PermissionDenied,
+			"language servers are not started on this repository's content: "+why,
+			"query without the lsp action, or run it on the machine that holds the checkout")
+	}
 	if e.langsReg == nil {
 		return nil, fmt.Errorf("no language registry attached")
 	}
@@ -1935,6 +1960,9 @@ func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, l
 	}
 	if cwd == "" {
 		cwd = e.projectDir
+	}
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir, e.mem.SessionReadBanks(scope, cwd, bank)...); err != nil {
+		return nil, err
 	}
 	switch command {
 	case "session_recall":
@@ -2248,9 +2276,14 @@ func stampDriftForLog(stored, want store.ModelStamp) string {
 // (RS-01). Relative paths are taken from the root; absolute paths, `..`
 // climbs and symlinks leaving the root are refused with
 // LEANKG_ERROR_PATH_OUTSIDE_PROJECT. rel is root-relative, for responses
-// that must not leak the server's filesystem layout.
+// that must not leak the server's filesystem layout. A secret-bearing file
+// (index.SecretFile) is refused too: what is read or imported here is served.
 func (e *Engine) projectPath(p string) (abs, rel string, err error) {
-	return pathguard.Resolve(e.projectDir, p)
+	abs, rel, err = pathguard.Resolve(e.projectDir, p)
+	if err == nil && index.SecretFile(e.projectRoot(), rel, abs) {
+		return "", "", index.SecretRefusal(rel)
+	}
+	return abs, rel, err
 }
 
 // projectRoot is the symlink-resolved project directory (cwd when the engine

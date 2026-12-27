@@ -1385,6 +1385,9 @@ func (e *Engine) memoryWrite(ctx context.Context, req ImportRequest, a memoryArg
 // memFileEdit serves the memory commands that edit one file and report only ok.
 func memFileEdit(op func(e *Engine, ctx context.Context, a memoryArgs) error) memoryWriteHandler {
 	return func(e *Engine, ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
+		if err := CheckMemoryBanks(ctx, e.mem, e.projectDir); err != nil {
+			return nil, err
+		}
 		if err := op(e, ctx, a); err != nil {
 			return nil, err
 		}
@@ -1408,6 +1411,9 @@ func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memo
 	// can match what a conversation wrote. The typed list accepts a
 	// comma-separated string too ("a,b"), which is the shape an agent most
 	// often sends when the schema names one field.
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir, e.mem.WriteBank(scope, cwd, a.Bank)); err != nil {
+		return nil, err
+	}
 	res, serr := e.mem.SessionRetain(ctx, scope, cwd, a.Bank, a.SessionID, a.Turns, a.RetainedThroughUserTurn, a.Tags)
 	if serr != nil {
 		return nil, serr
@@ -1422,6 +1428,9 @@ func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memo
 // memCreate keeps the memory-tool contract (create or overwrite), but an
 // overwrite is reported, never silent.
 func (e *Engine) memCreate(ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir); err != nil {
+		return nil, err
+	}
 	existed := e.mem.Exists(a.Path)
 	if err := e.mem.Create(ctx, a.Path, a.Content); err != nil {
 		return nil, err
@@ -1449,6 +1458,9 @@ func (e *Engine) memDeleteDocument(ctx context.Context, _ ImportRequest, a memor
 		cwd = e.projectDir
 	}
 	bankName := e.mem.WriteBank(scope, cwd, a.Bank)
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir, bankName); err != nil {
+		return nil, err
+	}
 	n, derr := e.mem.DeleteDocument(ctx, bankName, docID)
 	if derr != nil {
 		return nil, derr

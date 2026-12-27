@@ -26,6 +26,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -164,7 +165,18 @@ func NewRouter(defaultDir string, cfg Config) *Router {
 		r.dirs = append(r.dirs, c)
 	}
 	sort.Strings(r.dirs)
+	if len(r.dirs) > 0 || cfg.Hosted {
+		markShared(append([]string{r.def}, r.dirs...)...)
+	}
 	return r
+}
+
+// markShared keeps the repository files of each project from choosing a store
+// outside it: they are served next to one another.
+func markShared(dirs ...string) {
+	for _, dir := range dirs {
+		setupcfg.MarkShared(dir)
+	}
 }
 
 func contains(dirs []string, d string) bool {
@@ -213,6 +225,7 @@ func (r *Router) Add(dir string) error {
 	if c == r.def || contains(r.dirs, c) {
 		return nil
 	}
+	markShared(r.def, c)
 	r.dirs = append(r.dirs, c)
 	sort.Strings(r.dirs)
 	return nil
@@ -786,6 +799,11 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	// db_path resolution): the store opens under the anchored project so the
 	// Postgres schema key matches what the project declares. cfg.PGURL stays
 	// process-wide — Rust had a single db tier from db_config_from_cwd.
+	// A .leankg linked out of the project would open another project's store
+	// or memory under this one's name.
+	if err := setupcfg.ConfineRepoFile(dir, filepath.Join(dir, ".leankg")); err != nil {
+		return nil, fmt.Errorf("projects: %w", err)
+	}
 	projectDir := storeDir(dir)
 	// A READ must not rewrite the store it reads.
 	//

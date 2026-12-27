@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 
 	"github.com/FreePeak/LeanKG/internal/lsp"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"gopkg.in/yaml.v3"
@@ -246,10 +247,20 @@ func Parse(data []byte) (ProjectConfig, error) {
 	return cfg, nil
 }
 
+// readConfig reads <dir>/leankg.yaml, where dir is a project or its .leankg
+// directory.
+func readConfig(dir string) ([]byte, error) {
+	project := dir
+	if filepath.Base(dir) == ".leankg" {
+		project = filepath.Dir(dir)
+	}
+	return setupcfg.ReadRepoFile(project, ConfigPath(dir))
+}
+
 // Load reads <dir>/leankg.yaml. Both a missing file and a malformed document
 // are errors (Rust: `read_to_string(...)?` then `from_str(...)?`).
 func Load(dir string) (ProjectConfig, error) {
-	data, err := os.ReadFile(ConfigPath(dir))
+	data, err := readConfig(dir)
 	if err != nil {
 		return DefaultProjectConfig(), err
 	}
@@ -312,7 +323,7 @@ func ResolveProjectRoot(dbDir string) string {
 // The fallback is auth disabled with the static provider.
 func AuthFromDir(dbDir string) AuthSettings {
 	for dir := dbDir; ; {
-		if data, err := os.ReadFile(ConfigPath(dir)); err == nil {
+		if data, err := readConfig(dir); err == nil {
 			if cfg, err := Parse(data); err == nil {
 				return cfg.Auth
 			}
@@ -332,18 +343,19 @@ func AuthFromDir(dbDir string) AuthSettings {
 // Order: a live `project.project_path` anchor wins, then a non-"." project.root
 // (or its parent), then dbDir itself. An absent or malformed config, or an
 // anchor pointing at a directory with no .leankg, leaves dbDir unchanged. So
-// does an anchor that leaves the project, in a process that indexes content
-// other people control: it would open another project's store.
+// does an anchor that leaves the project, when the process indexes content other
+// people control or serves it next to other projects: it would open another
+// project's store.
 func ResolveProjectDBDir(dbDir string) string {
 	at, project := anchoredDBDir(dbDir), filepath.Dir(dbDir)
-	if at != dbDir && !isUnder(at, project) && setupcfg.IgnoreRepoStoreSetting(project, "project.project_path or project.root") {
+	if at != dbDir && pathguard.Escapes(at, project) && setupcfg.IgnoreRepoStoreSetting(project, "project.project_path or project.root") {
 		return dbDir
 	}
 	return at
 }
 
 func anchoredDBDir(dbDir string) string {
-	data, err := os.ReadFile(ConfigPath(dbDir))
+	data, err := readConfig(dbDir)
 	if err != nil {
 		return dbDir
 	}
@@ -392,7 +404,7 @@ func DBConfigFromDir(dir string) *DBConfig {
 	for d := abs; ; {
 		p := ConfigPath(d)
 		if pathIsFile(p) {
-			data, err := os.ReadFile(p)
+			data, err := readConfig(d)
 			if err != nil {
 				return nil
 			}
@@ -450,22 +462,6 @@ func pathIsDir(p string) bool {
 func pathIsFile(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
-}
-
-// isUnder reports whether path is inside dir once both are absolute and their
-// symlinks resolved.
-func isUnder(path, dir string) bool {
-	resolve := func(p string) string {
-		if abs, err := filepath.Abs(p); err == nil {
-			p = abs
-		}
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			p = real
-		}
-		return p
-	}
-	rel, err := filepath.Rel(resolve(dir), resolve(path))
-	return err == nil && filepath.IsLocal(rel)
 }
 
 // samePath compares two paths by their cleaned spelling, which is what Rust's
