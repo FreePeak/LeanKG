@@ -317,7 +317,10 @@ func TestServeSurvivesUnusableEmbedProvider(t *testing.T) {
 			"LEANKG_EMBED_SIDECAR_PORT=" + strconv.Itoa(hog.Addr().(*net.TCPAddr).Port),
 			"LEANKG_EMBED_SIDECAR_ARGS=-m unused.gguf --embeddings",
 		},
+		// A free port: on the default one, serve adopts whatever already
+		// embeds there and never looks for the binary.
 		"no sidecar binary": {
+			"LEANKG_EMBED_SIDECAR_PORT=" + strconv.Itoa(freePort(t)),
 			"LEANKG_EMBED_SIDECAR_CMD=leankg-no-such-sidecar-binary",
 			"LEANKG_EMBED_SIDECAR_ARGS=-m unused.gguf --embeddings",
 		},
