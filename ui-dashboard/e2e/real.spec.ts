@@ -110,3 +110,18 @@ test('the real binary: all five pages show their main figure, with no error', as
   }
   expect(problems).toEqual([]);
 });
+
+test('the real binary: without recorded questions the sessions page asks for no comparison', async ({ page }) => {
+  const env = { PATH: process.env.PATH, HOME: join(root, 'home'), LEANKG_HOME: join(root, 'leankg-home') };
+  const run = (...args: string[]) => execFileSync(join(root, 'leankg'), args, { cwd: join(root, 'shop'), env, stdio: 'pipe' });
+  run('telemetry', 'purge', '--all');
+  run('telemetry', 'enable', '--yes');
+  await recordUsage(join(root, 'leankg'), join(root, 'shop'), env);
+  const problems: string[] = [];
+  page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
+  page.on('request', (r) => r.url().includes('/compare') && problems.push(r.url()));
+  await page.goto(`${base}#/sessions`);
+  await expect(page.getByText('No question was recorded for this look-up')).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  expect(problems).toEqual([]);
+});
