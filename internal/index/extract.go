@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/jsts"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -59,11 +60,6 @@ var (
 	// Python
 	pyFuncRe  = regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)`)
 	pyClassRe = regexp.MustCompile(`^(\s*)(?:async\s+)?class\s+([A-Za-z_]\w*)`)
-	// TS/JS/JSX/TSX
-	tsFuncRe   = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b\s*\*?\s*([A-Za-z_]\w*)`)
-	tsClassRe  = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_]\w*)`)
-	tsArrowRe  = regexp.MustCompile(`^\s*(?:export\s+)?const\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>`)
-	tsFnExprRe = regexp.MustCompile(`^\s*(?:export\s+)?const\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:async\s+)?function\b`)
 	// Markdown ATX headings (levels 1-4)
 	mdHeadingRe = regexp.MustCompile(`^(#{1,4})\s+(.*\S)\s*$`)
 	// Java
@@ -125,6 +121,9 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 	// (CGO-free). A file it rejects falls through to the regex tier below, and
 	// the parser's error rides on the result (fallbackErr) so the run can count it.
 	var fallbackErr error
+	if isScriptLang(lang) {
+		return scriptElements(rel, lang, src, lines), nil
+	}
 	if lang == "go" {
 		defs, seeds, imports, bare, decls, pkg, err := goDefinitions(src)
 		if err == nil {
@@ -156,8 +155,6 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 		ms = matchRust(lines)
 	case "py":
 		ms = matchPython(lines)
-	case "ts", "tsx", "js", "jsx":
-		ms = matchTS(lines)
 	case "md":
 		ms = matchMarkdown(lines)
 	case "java":
@@ -251,6 +248,8 @@ type fileElements struct {
 	// pkg is the Go package clause ("" for other languages and for a Go file the
 	// parser rejects). Same-directory name lookups are keyed by it (nameTableOf).
 	pkg string
+	// script is the parsed TypeScript or JavaScript file (tsgraph.go).
+	script *jsts.File
 }
 
 // setPackage records the Go package clause of fe and of each of its elements.
@@ -428,23 +427,6 @@ func pyBodyEnd(lines []string, m match) int {
 		end = i + 1
 	}
 	return end
-}
-
-func matchTS(lines []string) []match {
-	var ms []match
-	for i, l := range lines {
-		switch {
-		case tsFuncRe.MatchString(l):
-			ms = append(ms, match{kind: "function", name: tsFuncRe.FindStringSubmatch(l)[1], line: i + 1})
-		case tsClassRe.MatchString(l):
-			ms = append(ms, match{kind: "class", name: tsClassRe.FindStringSubmatch(l)[1], line: i + 1})
-		case tsArrowRe.MatchString(l):
-			ms = append(ms, match{kind: "function", name: tsArrowRe.FindStringSubmatch(l)[1], line: i + 1})
-		case tsFnExprRe.MatchString(l):
-			ms = append(ms, match{kind: "function", name: tsFnExprRe.FindStringSubmatch(l)[1], line: i + 1})
-		}
-	}
-	return ms
 }
 
 func matchMarkdown(lines []string) []match {

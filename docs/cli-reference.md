@@ -44,7 +44,16 @@ internal/x/b.go:8 Sink.Put calls d1 ?iface
   call whose receiver or package the index cannot resolve is listed as
   `path:line possible (receiver not resolved)` (the first 10, production files
   first) and counted in the last line instead of "complete"; check those sites.
-  Other languages say "not verified for unresolved call sites".
+- TypeScript and JavaScript are checked the same way, without Node or a type
+  checker. Uses are resolved through scopes, imports (relative, tsconfig
+  `paths`, workspace package names, index re-exports, CommonJS), `this`,
+  objects of functions and receivers whose class an annotation or `new` names.
+  Listed as possible: a member use on any other receiver (an interface type, a
+  call result), a destructured property, a call inside a function nested in the
+  callee seed. Not seen: recursion, computed member names, `.vue`, `.svelte` and
+  other unindexed files (`.mjs`, `.cjs`), and dynamic imports whose path is not
+  a literal. A function passed as a value is a caller, not a callee.
+- Other languages say "not verified for unresolved call sites".
 - `impact <file>` seeds every element defined in the file and reports the seed
   count. A path the index lacks is the error "file not in the index".
 - Without `--compress` the JSON answer is unchanged.

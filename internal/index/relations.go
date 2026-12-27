@@ -187,6 +187,9 @@ func addQualifiedEdges(set *edgeSet, quals []qualifiedSeed, names nameTable) {
 // the edges of its elements plus the cross-package edges of its qualified seeds.
 // names must come from forFile for a Go file.
 func fileRelationships(fe fileElements, names nameTable) []store.Relationship {
+	if fe.script != nil && names.cross != nil && names.cross.ts != nil {
+		return names.cross.ts.relationships(fe)
+	}
 	set := newEdgeSet()
 	addRelationships(set, fe.elements, names)
 	addQualifiedEdges(set, fe.qualified, names)
@@ -219,10 +222,10 @@ func fileRelationships(fe fileElements, names nameTable) []store.Relationship {
 //     grammar-derived seeds and the AST seeds are exempt (they are exact, not guesses);
 //   - at most maxEdgesPerElement outgoing word-heuristic calls per element (AST
 //     seeds are exempt from it, see the seeded branch);
-//   - the call and reference edges of a file stop at maxEdgesPerFile. The cut is
-//     checked between elements, so it stops the next element, not the current
-//     one: a single element with more seeds than the ceiling keeps all of them
-//     (contains edges never count).
+//   - the word-heuristic call and reference edges of a file stop at
+//     maxEdgesPerFile. The cut is checked between elements, so it stops the
+//     next element, not the current one (contains edges never count; AST seeds
+//     are exact and exempt from this ceiling too).
 const (
 	minCallNameLen     = 4
 	maxEdgesPerElement = 40
@@ -241,11 +244,12 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 	// per-file ceiling reads it, so contains edges (one per child, e.g. an
 	// interface's method specs) never cut the calls behind them.
 	fileCalls := 0
+	exact := false // the element's seeds are AST use sites
 	add := func(src, dst, typ string, conf float64, meta map[string]any) bool {
 		added := set.add(store.Relationship{
 			Source: src, Target: dst, RelType: typ, Confidence: conf, Metadata: meta,
 		})
-		if added && slices.Contains(callEdgeTypes, typ) {
+		if added && !exact && slices.Contains(callEdgeTypes, typ) {
 			fileCalls++
 		}
 		return added
@@ -256,7 +260,9 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 		if e.parent >= 0 {
 			add(els[e.parent].qn, e.qn, "contains", 1.0, nil)
 		}
-		if e.etype == "doc" {
+		// The per-file ceiling guards the word heuristic only.
+		exact = e.seeded
+		if e.etype == "doc" || (!e.seeded && fileCalls >= maxEdgesPerFile) {
 			continue
 		}
 		// A type or class names what it holds (an interface's method specs,
@@ -350,9 +356,6 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 					break
 				}
 			}
-		}
-		if fileCalls >= maxEdgesPerFile {
-			break // per-file ceiling, checked after each element: later elements are skipped
 		}
 	}
 }

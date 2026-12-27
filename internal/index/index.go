@@ -345,7 +345,9 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // doc-comment boundaries, so the merged bump is 20.
 // A store recorded under another version re-extracts every file once.
 // 21: receivers typed from a method's results and a constructed value's field.
-const extractorVersion = "21"
+// 24: TypeScript and JavaScript definitions and edges from a scope and import
+// resolver (tsgraph.go). 22 and 23 are taken by the answer-quality branch.
+const extractorVersion = "24"
 
 const extractorKVKey = "extractor_version"
 
@@ -574,6 +576,8 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	if err != nil {
 		return res, err
 	}
+
+	cx.ts = newTSProject(repoReader(dir, blobs, rd), scriptFiles(dirCands))
 
 	// pendingFile pairs each extracted file with its own record: a specialist
 	// file that writes itself is dropped here, so later files must not shift.

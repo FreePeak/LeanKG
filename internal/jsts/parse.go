@@ -1,0 +1,1274 @@
+// Package jsts reads one TypeScript or JavaScript file: its definitions, its
+// imports and exports, and every use of a name with what that name is bound to.
+//
+// It is a token walker, not a type checker. What it cannot bind it reports as
+// unbound, loose or an unknown receiver, so a reader can list those uses instead
+// of guessing. A parse never fails: unknown syntax only loses precision.
+package jsts
+
+import (
+	"slices"
+	"strings"
+)
+
+// BindKind says what a name stands for where it is used.
+type BindKind uint8
+
+const (
+	Unbound  BindKind = iota // no declaration in this file
+	Local                    // a parameter or variable
+	Defined                  // a definition of this file
+	Imported                 // a name of another module
+	Loose                    // destructured from a value this file cannot see into
+)
+
+// Binding is the declaration behind a name.
+type Binding struct {
+	Kind BindKind
+	Def  int    // Defined: index into File.Defs
+	Spec string // Imported: the module specifier
+	Name string // Imported: the exported name ("default", "*" for the module); Loose: the property
+	Type string // Local: the class named by an annotation or "new"
+}
+
+// Def is one definition.
+type Def struct {
+	Kind, Name, Owner string // Kind: function, method, class or constant; Owner: class or object of a member
+	Start, End        int    // lines
+}
+
+// RecvKind says what stands before the dot of a member use.
+type RecvKind uint8
+
+const (
+	Bare    RecvKind = iota // no receiver
+	This                    // this.Name, or super.Name with Super set
+	Named                   // x.Name, x bound as Ref.Recv
+	Field                   // this.x.Name, x typed Ref.Recv.Type
+	Typed                   // new T().Name
+	Unknown                 // any other expression
+)
+
+// Ref is one use of a name.
+type Ref struct {
+	Line     int
+	Def      int // innermost definition holding the use, -1 at module level
+	Name     string
+	Call     bool // a call, a "new" or a JSX element
+	RecvKind RecvKind
+	Recv     Binding // Named, Field, Typed: what the receiver is
+	Via      string  // Named: the middle name of x.Via.Name
+	Class    string  // This: the enclosing class or object
+	Super    bool
+	Bind     Binding // Bare: what Name is
+}
+
+// File is what one source file declares and uses.
+type File struct {
+	Defs    []Def
+	Refs    []Ref
+	Exports map[string]Binding // exported name -> what it is
+	Stars   []string           // "export * from" specifiers
+	Extends map[string]Binding // class -> its base class
+}
+
+type scoped struct {
+	span
+	Binding
+}
+
+type span struct{ from, to int }
+
+type parser struct {
+	t      []token
+	match  []int  // bracket partner, -1 when unmatched
+	skip   []bool // a token that is no use: a type, a declaration, a key
+	names  map[string][]scoped
+	blocks []span  // the innermost brace body around each token
+	spans  []span  // tokens of Defs[i]
+	fields []field // class field types
+	f      *File
+	pend   []pending // names read before every declaration is known
+}
+
+type field struct{ class, name, typ string }
+
+type pending struct {
+	at       int // token
+	ref      int // index into f.Refs, or -1 for an export
+	export   string
+	name     string
+	recvName string
+}
+
+// Parse reads one file. jsx is set for tsx, jsx and js sources.
+func Parse(src []byte, jsx bool) *File {
+	p := &parser{t: lex(string(src), jsx), f: &File{Exports: map[string]Binding{}, Extends: map[string]Binding{}}}
+	n := len(p.t)
+	p.match, p.skip = make([]int, n), make([]bool, n)
+	p.brackets()
+	p.names = map[string][]scoped{}
+	for i := 0; i < n; i++ {
+		p.declare(i)
+	}
+	for i := 0; i < n; i++ {
+		p.use(i)
+	}
+	p.bind()
+	return p.f
+}
+
+func (p *parser) brackets() {
+	var open []int
+	for i, t := range p.t {
+		p.match[i] = -1
+		if t.kind != tPunct {
+			continue
+		}
+		switch t.text {
+		case "(", "[", "{":
+			open = append(open, i)
+		case ")", "]", "}":
+			want := map[string]string{")": "(", "]": "[", "}": "{"}[t.text]
+			for len(open) > 0 {
+				j := open[len(open)-1]
+				open = open[:len(open)-1]
+				if p.t[j].text == want {
+					p.match[i], p.match[j] = j, i
+					break
+				}
+			}
+		}
+	}
+	p.blocks = make([]span, len(p.t))
+	stack := []span{{0, len(p.t)}}
+	for i, t := range p.t {
+		for len(stack) > 1 && stack[len(stack)-1].to < i {
+			stack = stack[:len(stack)-1]
+		}
+		p.blocks[i] = stack[len(stack)-1]
+		if t.text == "{" && t.kind == tPunct {
+			stack = append(stack, span{i, p.end(i)})
+		}
+	}
+}
+
+// is reports whether token i is the punctuation or word s.
+func (p *parser) is(i int, s string) bool {
+	return i >= 0 && i < len(p.t) && p.t[i].text == s && p.t[i].kind != tString
+}
+
+func (p *parser) ident(i int) bool { return i >= 0 && i < len(p.t) && p.t[i].kind == tIdent }
+
+// end is the partner of the bracket at i, or the last token.
+func (p *parser) end(i int) int {
+	if i >= 0 && i < len(p.t) && p.match[i] >= 0 {
+		return p.match[i]
+	}
+	return len(p.t) - 1
+}
+
+func (p *parser) mark(from, to int) {
+	for i := max(from, 0); i <= to && i < len(p.t); i++ {
+		p.skip[i] = true
+	}
+}
+
+func (p *parser) line(i int) int {
+	return p.t[max(0, min(i, len(p.t)-1))].line
+}
+
+// typeArgs returns the ">" that closes the type argument list opened at i, or -1
+// when the "<" there is a comparison.
+func (p *parser) typeArgs(i int) int {
+	depth := 0
+	for j := i; j < len(p.t); j++ {
+		t := p.t[j]
+		if t.kind != tPunct {
+			continue
+		}
+		switch t.text {
+		case "<":
+			depth++
+		case ">":
+			depth--
+			if depth == 0 {
+				return j
+			}
+		case "(", "[", "{":
+			j = p.end(j)
+		case ".", ",", "|", "&", "=>", "?", ":", "=", "-":
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+// skipType marks the type that starts at i and returns the token after it.
+func (p *parser) skipType(i int) int {
+	j := p.typeEnd(i)
+	p.mark(i, j-1)
+	return j
+}
+
+func (p *parser) typeEnd(i int) int {
+	j := i
+	if p.is(j, "|") || p.is(j, "&") {
+		j++
+	}
+	switch {
+	case p.is(j, "("):
+		j = p.end(j) + 1
+		if p.is(j, "=>") {
+			return p.typeEnd(j + 1)
+		}
+	case p.is(j, "<"):
+		if c := p.typeArgs(j); c >= 0 {
+			return p.typeEnd(c + 1)
+		}
+		return j
+	case p.is(j, "{"), p.is(j, "["):
+		j = p.end(j) + 1
+	case p.is(j, "-"):
+		j += 2
+	case p.is(j, "typeof"), p.is(j, "keyof"), p.is(j, "readonly"), p.is(j, "unique"), p.is(j, "infer"), p.is(j, "asserts"), p.is(j, "new"), p.is(j, "abstract"):
+		return p.typeEnd(j + 1)
+	case j < len(p.t) && p.t[j].kind != tPunct:
+		j++
+		for p.is(j, ".") {
+			j += 2
+		}
+		if p.is(j, "(") && p.is(j-1, "import") {
+			j = p.end(j) + 1
+		}
+		if p.is(j, "<") {
+			if c := p.typeArgs(j); c >= 0 {
+				j = c + 1
+			}
+		}
+		if p.is(j, "`") {
+			j++
+		}
+	default:
+		return j
+	}
+	for {
+		switch {
+		case p.is(j, "[") && !p.t[j].nl:
+			j = p.end(j) + 1
+		case p.is(j, "|"), p.is(j, "&"):
+			return p.typeEnd(j)
+		case p.is(j, "is"):
+			return p.typeEnd(j + 1)
+		case p.is(j, "extends"):
+			j = p.typeEnd(j + 1)
+			if p.is(j, "?") {
+				j = p.typeEnd(j + 1)
+				if p.is(j, ":") {
+					j = p.typeEnd(j + 1)
+				}
+			}
+			return j
+		default:
+			return j
+		}
+	}
+}
+
+// exprEnd is the last token of the expression that starts at i.
+func (p *parser) exprEnd(i int) int {
+	for j := i; j < len(p.t); j++ {
+		t := p.t[j]
+		if j > i && t.nl && t.kind == tIdent && p.canEnd(j-1) &&
+			t.text != "in" && t.text != "instanceof" && t.text != "as" && t.text != "satisfies" {
+			return j - 1
+		}
+		if t.kind != tPunct {
+			continue
+		}
+		switch t.text {
+		case "(", "[", "{":
+			j = p.end(j)
+		case ")", "]", "}", ";", ",":
+			return j - 1
+		case "<":
+			if c := p.typeArgs(j); c >= 0 && (p.is(c+1, "(") || p.is(c+1, "{")) {
+				j = c
+			}
+		}
+	}
+	return len(p.t) - 1
+}
+
+func (p *parser) canEnd(i int) bool {
+	t := p.t[i]
+	if t.kind == tPunct {
+		return t.text == ")" || t.text == "]" || t.text == "}"
+	}
+	return t.text != "return" && t.text != "await" && t.text != "new"
+}
+
+// block is the innermost brace body around token i, or the whole file.
+func (p *parser) block(i int) span {
+	if i < 0 || i >= len(p.blocks) {
+		return span{0, len(p.t)}
+	}
+	return p.blocks[i]
+}
+
+// add binds name over s.
+func (p *parser) add(s span, name string, b Binding) {
+	list := p.names[name]
+	for i := range list {
+		if list[i].span == s {
+			list[i].Binding = b
+			return
+		}
+	}
+	p.names[name] = append(list, scoped{s, b})
+}
+
+func (p *parser) define(kind, name, owner string, from, to int) int {
+	p.f.Defs = append(p.f.Defs, Def{Kind: kind, Name: name, Owner: owner, Start: p.line(from), End: p.line(to)})
+	p.spans = append(p.spans, span{from, to})
+	return len(p.f.Defs) - 1
+}
+
+// stmtStart backs up from the keyword at i over the modifiers of its statement.
+func (p *parser) stmtStart(i int) int {
+	for i > 0 {
+		switch p.t[i-1].text {
+		case "export", "default", "declare", "async", "abstract":
+			i--
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func (p *parser) declare(i int) {
+	t := p.t[i]
+	if t.kind == tPunct {
+		switch {
+		case t.text == "(" && !p.skip[i]:
+			p.arrow(i)
+		case t.text == "{" && !p.skip[i] && p.objectStart(i):
+			p.object(i, "")
+		}
+		return
+	}
+	if t.kind != tIdent || p.skip[i] || p.is(i-1, ".") || p.is(i-1, "?.") || p.is(i+1, ":") {
+		return
+	}
+	switch t.text {
+	case "import":
+		if !p.is(i+1, "(") && !p.is(i+1, ".") {
+			p.importDecl(i)
+		}
+	case "export":
+		p.exportDecl(i)
+	case "function":
+		p.function(i)
+	case "class":
+		p.class(i)
+	case "const", "let", "var":
+		if p.is(i+1, "enum") {
+			return
+		}
+		p.variables(i)
+	case "interface", "enum", "namespace":
+		if p.ident(i + 1) {
+			j := i + 2
+			for j < len(p.t) && !p.is(j, "{") {
+				j++
+			}
+			p.mark(i, p.end(j))
+		}
+	case "type":
+		j := i + 2
+		if p.is(j, "<") {
+			if c := p.typeArgs(j); c >= 0 {
+				j = c + 1
+			}
+		}
+		if p.ident(i+1) && p.is(j, "=") {
+			p.mark(i, j)
+			p.skipType(j + 1)
+		}
+	case "catch":
+		if p.is(i+1, "(") {
+			c := p.end(i + 1)
+			p.params(i+1, c, span{i + 1, p.end(c + 1)}, "")
+		}
+	case "as", "satisfies":
+		if p.canEnd(i-1) && !p.is(i+1, "const") {
+			p.skip[i] = true
+			p.skipType(i + 1)
+		}
+	default:
+		if p.is(i+1, "=>") { // x => …
+			p.skip[i] = true
+			p.add(p.body(i, i+2), t.text, Binding{Kind: Local})
+		}
+	}
+}
+
+// body is the scope of a function whose head starts at from and whose body
+// starts at i.
+func (p *parser) body(from, i int) span {
+	if p.is(i, "{") {
+		return span{from, p.end(i)}
+	}
+	return span{from, p.exprEnd(i)}
+}
+
+// arrow reads "(…) => …" at i.
+func (p *parser) arrow(i int) {
+	c := p.end(i)
+	j := c + 1
+	if p.is(j, ":") {
+		if k := p.typeEnd(j + 1); p.is(k, "=>") {
+			p.mark(j, k-1)
+			j = k
+		}
+	}
+	if p.is(j, "=>") {
+		p.params(i, c, p.body(i, j+1), "")
+	}
+}
+
+// params binds the parameter list between the parentheses at open and close over
+// s. Fields of class are recorded for constructor parameter properties.
+func (p *parser) params(open, close int, s span, class string) {
+	for i := open + 1; i < close; i++ {
+		property := false
+		for p.is(i, "public") || p.is(i, "private") || p.is(i, "protected") || p.is(i, "readonly") || p.is(i, "override") || p.is(i, "@") {
+			p.skip[i], property = true, true
+			i++
+		}
+		if p.is(i, "...") {
+			i++
+		}
+		var names []string
+		switch {
+		case p.is(i, "{"), p.is(i, "["):
+			p.pattern(i, s, nil)
+			i = p.end(i) + 1
+		case p.ident(i):
+			p.skip[i] = true
+			names = append(names, p.t[i].text)
+			i++
+		}
+		if p.is(i, "?") {
+			i++
+		}
+		typ := ""
+		if p.is(i, ":") {
+			typ = p.typeName(i + 1)
+			i = p.skipType(i + 1)
+		}
+		for _, n := range names {
+			if n != "this" {
+				p.add(s, n, Binding{Kind: Local, Type: typ})
+			}
+			if property && class != "" {
+				p.fields = append(p.fields, field{class, n, typ})
+			}
+		}
+		for i < close && !p.is(i, ",") {
+			if p.is(i, "(") || p.is(i, "[") || p.is(i, "{") {
+				i = p.end(i)
+			}
+			i++
+		}
+	}
+}
+
+// typeName is the plain class name of the type at i, or "".
+func (p *parser) typeName(i int) string {
+	if !p.ident(i) || p.is(i+1, ".") {
+		return ""
+	}
+	return p.t[i].text
+}
+
+// pattern binds a destructuring pattern. from is nil when the destructured value
+// cannot be seen into.
+func (p *parser) pattern(open int, s span, from *Binding) {
+	object := p.is(open, "{")
+	p.skip[open] = true
+	for i := open + 1; i < p.end(open); i++ {
+		if p.is(i, "...") {
+			i++
+		}
+		key := ""
+		if object && i+1 < len(p.t) && p.t[i].kind != tPunct && p.is(i+1, ":") {
+			key = p.t[i].text
+			p.skip[i] = true
+			i += 2
+		}
+		switch {
+		case p.is(i, "{"), p.is(i, "["):
+			p.pattern(i, s, nil)
+			i = p.end(i)
+		case p.ident(i):
+			name := p.t[i].text
+			if key == "" {
+				key = name
+			}
+			p.skip[i] = true
+			switch {
+			case !object:
+				p.add(s, name, Binding{Kind: Local})
+			case from != nil:
+				b := *from
+				b.Name = key
+				p.add(s, name, b)
+			default:
+				p.add(s, name, Binding{Kind: Loose, Name: key})
+				p.ref(Ref{Line: p.line(i), Name: key, RecvKind: Unknown}, i, "")
+			}
+		}
+		for i+1 < p.end(open) && !p.is(i+1, ",") {
+			i++
+			if p.is(i, "(") || p.is(i, "[") || p.is(i, "{") {
+				i = p.end(i)
+			}
+		}
+		i++
+	}
+}
+
+// head reads "<T>(params): R {body}" at i and binds the parameters. It returns
+// the last token of the definition, or -1 when there is no body.
+func (p *parser) head(i, from int, class string) int {
+	if p.is(i, "<") {
+		if c := p.typeArgs(i); c >= 0 {
+			p.mark(i, c)
+			i = c + 1
+		}
+	}
+	if !p.is(i, "(") {
+		return -1
+	}
+	c := p.end(i)
+	j := c + 1
+	if p.is(j, ":") {
+		j = p.skipType(j + 1)
+	}
+	if !p.is(j, "{") {
+		p.params(i, c, span{i, c}, class)
+		p.skip[i] = true
+		return -1
+	}
+	p.skip[i] = true
+	p.params(i, c, span{from, p.end(j)}, class)
+	return p.end(j)
+}
+
+func (p *parser) function(i int) {
+	j := i + 1
+	if p.is(j, "*") {
+		j++
+	}
+	name := ""
+	if p.ident(j) {
+		name = p.t[j].text
+		p.skip[j] = true
+		j++
+	}
+	from := p.stmtStart(i)
+	end := p.head(j, i, "")
+	// A named function expression is the value of a declaration or property,
+	// which defines it.
+	if name == "" || end < 0 || p.is(from-1, "=") || p.is(from-1, ":") || p.is(from-1, "(") {
+		return
+	}
+	d := p.define("function", name, "", from, end)
+	p.add(p.block(from), name, Binding{Kind: Defined, Def: d})
+}
+
+func (p *parser) class(i int) {
+	j := i + 1
+	name := ""
+	if p.ident(j) && !p.is(j, "extends") && !p.is(j, "implements") {
+		name = p.t[j].text
+		p.skip[j] = true
+		j++
+	}
+	base := ""
+	for j < len(p.t) && !p.is(j, "{") {
+		switch {
+		case p.is(j, "<"):
+			if c := p.typeArgs(j); c >= 0 {
+				p.mark(j, c)
+				j = c
+			}
+		case p.is(j, "extends") && p.ident(j+1):
+			base = p.t[j+1].text
+		case p.is(j, "implements"):
+			for j+1 < len(p.t) && !p.is(j+1, "{") {
+				j++
+				p.skip[j] = true
+			}
+		case p.is(j, "("):
+			j = p.end(j)
+		}
+		j++
+	}
+	if j >= len(p.t) {
+		return
+	}
+	if name != "" {
+		from := p.stmtStart(i)
+		d := p.define("class", name, "", from, p.end(j))
+		p.add(p.block(from), name, Binding{Kind: Defined, Def: d})
+		if base != "" {
+			p.f.Extends[name] = Binding{Kind: Unbound, Name: base}
+			p.pend = append(p.pend, pending{at: i, ref: -1, name: base, recvName: name})
+		}
+	}
+	p.skip[j] = true
+	p.members(j, name)
+}
+
+var modifiers = map[string]bool{"public": true, "private": true, "protected": true, "static": true, "readonly": true, "abstract": true, "override": true, "async": true, "get": true, "set": true, "declare": true, "accessor": true}
+
+func (p *parser) members(open int, class string) {
+	close := p.end(open)
+	for i := open + 1; i < close; i++ {
+		for p.is(i, "@") { // decorator
+			i += 2
+			for p.is(i, ".") {
+				i += 2
+			}
+			if p.is(i, "(") {
+				i = p.end(i) + 1
+			}
+		}
+		from := i
+		for p.ident(i) && modifiers[p.t[i].text] && (p.ident(i+1) || p.is(i+1, "*") || p.is(i+1, "[") || p.is(i+1, "{")) {
+			p.skip[i] = true
+			i++
+		}
+		if p.is(i, "*") {
+			i++
+		}
+		if p.is(i, "{") { // static block
+			i = p.end(i)
+			continue
+		}
+		if !p.ident(i) {
+			if p.is(i, "[") {
+				i = p.exprEnd(i)
+			}
+			continue
+		}
+		name := p.t[i].text
+		p.skip[i] = true
+		j := i + 1
+		for p.is(j, "?") || p.is(j, "!") {
+			j++
+		}
+		if p.is(j, "(") || p.is(j, "<") {
+			if end := p.head(j, j, class); end >= 0 {
+				p.define("method", name, class, from, end)
+				i = end
+			} else {
+				i = p.end(j)
+			}
+			continue
+		}
+		typ := ""
+		if p.is(j, ":") {
+			typ = p.typeName(j + 1)
+			j = p.skipType(j + 1)
+		}
+		if p.is(j, "=") {
+			end := p.exprEnd(j + 1)
+			if p.fnValue(j+1, end) {
+				p.define("method", name, class, from, end)
+			} else if p.is(j+1, "new") && typ == "" {
+				typ = p.typeName(j + 2)
+			}
+			p.fields = append(p.fields, field{class, name, typ})
+			i = end
+			continue
+		}
+		p.fields = append(p.fields, field{class, name, typ})
+		i = j - 1
+	}
+}
+
+// wrappers return the function they are given, so what they wrap is what the
+// declared name calls.
+var wrappers = map[string]bool{"memo": true, "forwardRef": true, "useCallback": true, "debounce": true, "throttle": true, "throttleRAF": true, "observer": true, "withBatchedUpdates": true}
+
+// fnValue reports whether the expression from i to end is a function.
+func (p *parser) fnValue(i, end int) bool {
+	if p.is(i, "async") {
+		i++
+	}
+	if p.is(i, "<") {
+		if c := p.typeArgs(i); c >= 0 {
+			i = c + 1
+		}
+	}
+	switch {
+	case p.is(i, "function"):
+		return true
+	case p.ident(i) && p.is(i+1, "=>"):
+		return true
+	case p.is(i, "("):
+		j := p.end(i) + 1
+		if p.is(j, ":") {
+			j = p.typeEnd(j + 1)
+		}
+		if p.is(j, "=>") {
+			return true
+		}
+		return p.fnValue(i+1, p.end(i)-1)
+	}
+	for p.ident(i) && p.is(i+1, ".") {
+		i += 2
+	}
+	if !p.ident(i) || !wrappers[p.t[i].text] {
+		return false
+	}
+	j := i + 1
+	if p.is(j, "<") {
+		if c := p.typeArgs(j); c >= 0 {
+			j = c + 1
+		}
+	}
+	return p.is(j, "(") && j < end && p.fnValue(j+1, p.end(j)-1)
+}
+
+// source is the module an expression from i yields: require("x"), import("x")
+// or lazy(() => import("x")).
+func (p *parser) source(i, end int) (spec, name string, ok bool) {
+	if p.is(i, "await") {
+		i++
+	}
+	name = "*"
+	if p.is(i, "React") && p.is(i+1, ".") {
+		i += 2
+	}
+	if p.is(i, "lazy") || p.is(i, "dynamic") {
+		name = "default"
+		for i < end && !p.is(i, "import") {
+			i++
+		}
+	}
+	if (p.is(i, "require") || p.is(i, "import")) && p.is(i+1, "(") && i+2 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ")") {
+		if name == "*" && i+3 < end {
+			if p.is(i+4, ".") && p.ident(i+5) && i+5 == end {
+				return p.t[i+2].text, p.t[i+5].text, true
+			}
+			return "", "", false
+		}
+		return p.t[i+2].text, name, true
+	}
+	return "", "", false
+}
+
+func (p *parser) variables(i int) {
+	exported := p.is(i-1, "export")
+	from := p.stmtStart(i)
+	scope := p.block(i)
+	p.skip[i] = true
+	for j := i + 1; j < len(p.t); {
+		var name string
+		pattern := -1
+		switch {
+		case p.is(j, "{"), p.is(j, "["):
+			pattern, j = j, p.end(j)+1
+		case p.ident(j):
+			name = p.t[j].text
+			p.skip[j] = true
+			j++
+		default:
+			return
+		}
+		if p.is(j, "!") {
+			j++
+		}
+		typ := ""
+		if p.is(j, ":") {
+			typ = p.typeName(j + 1)
+			j = p.skipType(j + 1)
+		}
+		end := j - 1
+		var value *Binding
+		if p.is(j, "=") {
+			start := j + 1
+			end = p.exprEnd(start)
+			switch spec, imported, ok := p.source(start, end); {
+			case ok:
+				value = &Binding{Kind: Imported, Spec: spec, Name: imported}
+			case name == "":
+			case p.fnValue(start, end):
+				d := p.define("function", name, "", from, end)
+				value = &Binding{Kind: Defined, Def: d}
+			case p.is(start, "{") && p.hasMethods(start):
+				d := p.define("constant", name, "", from, end)
+				value = &Binding{Kind: Defined, Def: d}
+				p.object(start, name)
+			case p.is(start, "new"):
+				typ = p.typeName(start + 1)
+			default:
+				value = p.alias(start, end)
+			}
+		}
+		switch {
+		case pattern >= 0:
+			p.pattern(pattern, scope, value)
+		case value != nil:
+			p.add(scope, name, *value)
+		default:
+			p.add(scope, name, Binding{Kind: Local, Type: typ})
+		}
+		if exported && name != "" {
+			p.pend = append(p.pend, pending{at: j - 1, ref: -1, export: name, name: name})
+		}
+		from = end + 2
+		if !p.is(end+1, ",") {
+			return
+		}
+		j = end + 2
+	}
+}
+
+// alias is the binding of "const a = memo(b)": the same value under a new name.
+func (p *parser) alias(i, end int) *Binding {
+	if p.is(i, "React") && p.is(i+1, ".") {
+		i += 2
+	}
+	if (p.is(i, "memo") || p.is(i, "forwardRef")) && p.is(i+1, "(") && p.ident(i+2) && (p.is(i+3, ")") || p.is(i+3, ",")) {
+		return &Binding{Kind: Unbound, Name: p.t[i+2].text}
+	}
+	return nil
+}
+
+// objectStart reports whether the "{" at i opens an object literal.
+func (p *parser) objectStart(i int) bool {
+	if i == 0 {
+		return false
+	}
+	t := p.t[i-1]
+	if t.kind == tIdent {
+		return t.text == "return" || t.text == "default" || t.text == "yield" || t.text == "await"
+	}
+	switch t.text {
+	case "=", "(", "[", ",", ":", "?", "||", "&&", "??", "...":
+		return true
+	}
+	return false
+}
+
+// property is one entry of an object literal: its name token, the token after
+// the name, and its last token.
+func (p *parser) properties(open int, visit func(from, name, after, end int)) {
+	close := p.end(open)
+	for i := open + 1; i < close; i++ {
+		from := i
+		for (p.is(i, "async") || p.is(i, "get") || p.is(i, "set")) && !p.is(i+1, ":") && !p.is(i+1, "(") && !p.is(i+1, ",") && !p.is(i+1, "}") {
+			p.skip[i] = true
+			i++
+		}
+		if p.is(i, "*") {
+			i++
+		}
+		name := i
+		if p.is(i, "[") {
+			i = p.end(i)
+		}
+		after := i + 1
+		end := i
+		for end+1 < close && !p.is(end+1, ",") {
+			end++
+			switch {
+			case p.is(end, "(") || p.is(end, "[") || p.is(end, "{"):
+				end = p.end(end)
+			case p.is(end, "<"):
+				if c := p.typeArgs(end); c >= 0 {
+					end = c
+				}
+			}
+		}
+		visit(from, name, after, end)
+		i = end + 1
+	}
+}
+
+func (p *parser) hasMethods(open int) bool {
+	found := false
+	p.properties(open, func(_, name, after, end int) {
+		found = found || p.ident(name) && (p.is(after, "(") || p.is(after, "<") || p.is(after, ":") && p.fnValue(after+1, end))
+	})
+	return found
+}
+
+// object reads an object literal: keys are no uses, and the functions of a named
+// one are its methods.
+func (p *parser) object(open int, owner string) {
+	p.skip[open] = true
+	p.properties(open, func(from, name, after, end int) {
+		if name >= len(p.t) || p.t[name].kind == tPunct {
+			return
+		}
+		switch {
+		case p.is(after, "(") || p.is(after, "<"):
+			p.skip[name] = true
+			if last := p.head(after, after, ""); last >= 0 && owner != "" {
+				p.define("method", p.t[name].text, owner, from, last)
+			}
+		case p.is(after, ":"):
+			p.skip[name] = true
+			if owner != "" && p.fnValue(after+1, end) {
+				p.define("method", p.t[name].text, owner, from, end)
+			}
+		}
+	})
+}
+
+func (p *parser) importDecl(i int) {
+	j := i + 1
+	typeOnly := p.is(j, "type") && !p.is(j+1, "from") && !p.is(j+1, ",")
+	if typeOnly {
+		j++
+	}
+	type name struct{ local, imported string }
+	var names []name
+	for ; j < len(p.t) && p.t[j].kind != tString; j++ {
+		switch {
+		case p.is(j, "{"):
+			for k := j + 1; k < p.end(j); k++ {
+				if p.is(k, "type") && p.ident(k+1) && !p.is(k+1, "as") {
+					k++
+				}
+				if !p.ident(k) && p.t[k].kind != tString {
+					continue
+				}
+				n := name{p.t[k].text, p.t[k].text}
+				if p.is(k+1, "as") {
+					k += 2
+					n.local = p.t[k].text
+				}
+				names = append(names, n)
+			}
+			j = p.end(j)
+		case p.is(j, "*") && p.is(j+1, "as"):
+			names = append(names, name{p.t[min(j+2, len(p.t)-1)].text, "*"})
+			j += 2
+		case p.is(j, "="): // import x = require("y")
+			if p.ident(j-1) && p.is(j+1, "require") && j+3 < len(p.t) {
+				names = append(names, name{p.t[j-1].text, "*"})
+				j += 3
+				p.mark(i, j+1)
+				p.add(p.block(i), names[len(names)-1].local, Binding{Kind: Imported, Spec: p.t[j].text, Name: "*"})
+			}
+			return
+		case p.is(j, ";"), p.is(j, "("):
+			return
+		case p.ident(j) && !p.is(j, "from"):
+			names = append(names, name{p.t[j].text, "default"})
+		}
+	}
+	if j >= len(p.t) {
+		return
+	}
+	p.mark(i, j)
+	for _, n := range names {
+		p.add(p.block(i), n.local, Binding{Kind: Imported, Spec: p.t[j].text, Name: n.imported})
+	}
+}
+
+func (p *parser) exportDecl(i int) {
+	j := i + 1
+	if p.is(j, "type") && (p.is(j+1, "{") || p.is(j+1, "*")) {
+		j++
+	}
+	switch {
+	case p.is(j, "{"):
+		c := p.end(j)
+		from := ""
+		if p.is(c+1, "from") && c+2 < len(p.t) {
+			from = p.t[c+2].text
+			p.mark(i, c+2)
+		} else {
+			p.mark(i, c)
+		}
+		for k := j + 1; k < c; k++ {
+			if p.is(k, "type") && p.ident(k+1) && !p.is(k+1, "as") {
+				k++
+			}
+			if p.is(k, ",") {
+				continue
+			}
+			local, exported := p.t[k].text, p.t[k].text
+			if p.is(k+1, "as") {
+				k += 2
+				exported = p.t[k].text
+			}
+			if from != "" {
+				p.f.Exports[exported] = Binding{Kind: Imported, Spec: from, Name: local}
+			} else {
+				p.pend = append(p.pend, pending{at: k, ref: -1, export: exported, name: local})
+			}
+		}
+	case p.is(j, "*"):
+		if p.is(j+1, "as") && p.is(j+3, "from") && j+4 < len(p.t) {
+			p.f.Exports[p.t[j+2].text] = Binding{Kind: Imported, Spec: p.t[j+4].text, Name: "*"}
+			p.mark(i, j+4)
+		} else if p.is(j+1, "from") && j+2 < len(p.t) {
+			p.f.Stars = append(p.f.Stars, p.t[j+2].text)
+			p.mark(i, j+2)
+		}
+	case p.is(j, "default"), p.is(j, "="):
+		p.skip[j] = true
+		k := j + 1
+		as := "default"
+		if p.is(j, "=") {
+			as = "="
+		}
+		p.exportValue(k, as)
+	default:
+		for p.is(j, "async") || p.is(j, "abstract") || p.is(j, "declare") {
+			j++
+		}
+		if p.is(j, "function") || p.is(j, "class") {
+			k := j + 1
+			if p.is(k, "*") {
+				k++
+			}
+			if p.ident(k) {
+				p.pend = append(p.pend, pending{at: k, ref: -1, export: p.t[k].text, name: p.t[k].text})
+			}
+		}
+	}
+}
+
+// exportValue records "export default X" and "module.exports = X".
+func (p *parser) exportValue(k int, as string) {
+	for p.is(k, "async") || p.is(k, "abstract") {
+		k++
+	}
+	switch {
+	case p.is(k, "function") || p.is(k, "class"):
+		n := k + 1
+		if p.is(n, "*") {
+			n++
+		}
+		if p.ident(n) && !p.is(n, "extends") {
+			p.pend = append(p.pend, pending{at: n, ref: -1, export: as, name: p.t[n].text})
+		}
+	case p.is(k, "{"):
+		p.properties(k, func(_, name, after, end int) {
+			if after > end || p.is(after, ":") && after+1 == end {
+				p.mark(name, end)
+			}
+			switch {
+			case !p.ident(name):
+			case after > end:
+				p.pend = append(p.pend, pending{at: name, ref: -1, export: p.t[name].text, name: p.t[name].text})
+			case p.is(after, ":") && after+1 == end && p.ident(end):
+				p.pend = append(p.pend, pending{at: end, ref: -1, export: p.t[name].text, name: p.t[end].text})
+			}
+		})
+	case p.ident(k):
+		spec, name, ok := p.source(k, p.exprEnd(k))
+		end := p.exprEnd(k)
+		if ok {
+			p.f.Exports[as] = Binding{Kind: Imported, Spec: spec, Name: name}
+			p.mark(k, end)
+			return
+		}
+		if a := p.alias(k, end); a != nil {
+			p.mark(k, end)
+			p.pend = append(p.pend, pending{at: k, ref: -1, export: as, name: a.Name})
+			return
+		}
+		if k == end {
+			p.mark(k, k)
+		}
+		p.pend = append(p.pend, pending{at: k, ref: -1, export: as, name: p.t[k].text})
+	}
+}
+
+var keywords = map[string]bool{}
+
+func init() {
+	for _, k := range strings.Fields("abstract any as asserts async await boolean break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in infer instanceof interface is keyof let namespace never new null number object of override private protected public readonly require return satisfies set static string super switch symbol this throw true try type typeof undefined unique unknown var void while with yield") {
+		keywords[k] = true
+	}
+}
+
+// ref records a use; its receiver and name are bound once every declaration is
+// read.
+func (p *parser) ref(r Ref, at int, recvName string) {
+	r.Def = p.enclosing(at)
+	p.pend = append(p.pend, pending{at: at, ref: len(p.f.Refs), name: r.Name, recvName: recvName})
+	p.f.Refs = append(p.f.Refs, r)
+}
+
+func (p *parser) enclosing(at int) int {
+	best := -1
+	for i, s := range p.spans {
+		if s.from <= at && at <= s.to && (best < 0 || s.from >= p.spans[best].from) {
+			best = i
+		}
+	}
+	return best
+}
+
+// class of the definition that holds token i.
+func (p *parser) classAt(i int) string {
+	best := span{-1, -1}
+	name := ""
+	for k, s := range p.spans {
+		if s.from > i || i > s.to || s.from < best.from {
+			continue
+		}
+		d := p.f.Defs[k]
+		if d.Kind == "class" {
+			best, name = s, d.Name
+		} else if d.Owner != "" {
+			best, name = s, d.Owner
+		}
+	}
+	return name
+}
+
+func (p *parser) called(i int) bool {
+	j := i + 1
+	if p.is(j, "?.") || p.is(j, "!") {
+		j++
+	}
+	if p.is(j, "<") {
+		if c := p.typeArgs(j); c >= 0 && p.is(c+1, "(") {
+			return true
+		}
+	}
+	return p.t[i].tag || p.is(j, "(") || p.is(j, "`") || p.is(i-1, "new")
+}
+
+func (p *parser) use(i int) {
+	t := p.t[i]
+	if t.kind == tString && p.is(i-1, "[") && p.is(i+1, "]") && i >= 2 && (p.ident(i-2) || p.is(i-2, ")") || p.is(i-2, "]")) && !p.skip[i] {
+		p.ref(Ref{Line: t.line, Name: t.text, Call: p.is(i+2, "("), RecvKind: Unknown}, i, "")
+		return
+	}
+	if t.kind != tIdent || p.skip[i] {
+		return
+	}
+	if p.is(i-1, ".") || p.is(i-1, "?.") {
+		p.member(i)
+		return
+	}
+	if t.text == "module" && p.is(i+1, ".") && p.is(i+2, "exports") {
+		if p.is(i+3, "=") {
+			p.exportValue(i+4, "=")
+		} else if p.is(i+3, ".") && p.is(i+5, "=") && p.ident(i+4) {
+			p.exportValue(i+6, p.t[i+4].text)
+		}
+		return
+	}
+	if t.text == "exports" && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
+		p.exportValue(i+4, p.t[i+2].text)
+		return
+	}
+	if keywords[t.text] || p.is(i-1, "break") || p.is(i-1, "continue") {
+		return
+	}
+	p.ref(Ref{Line: t.line, Name: t.text, Call: p.called(i)}, i, "")
+}
+
+func (p *parser) member(i int) {
+	t := p.t[i]
+	r := Ref{Line: t.line, Name: t.text, Call: p.called(i), RecvKind: Unknown}
+	recv := ""
+	o := i - 2
+	if p.is(o, "!") {
+		o--
+	}
+	switch {
+	case p.is(o, "this") || p.is(o, "super"):
+		r.RecvKind, r.Class, r.Super = This, p.classAt(i), p.is(o, "super")
+	case p.ident(o) && !p.is(o-1, ".") && !p.is(o-1, "?."):
+		r.RecvKind, recv = Named, p.t[o].text
+	case p.ident(o) && p.ident(o-2) && !p.is(o-2, "this") && !p.is(o-3, ".") && !p.is(o-3, "?."):
+		r.RecvKind, r.Via, recv = Named, p.t[o].text, p.t[o-2].text
+	case p.ident(o) && p.is(o-2, "this"):
+		class := p.classAt(i)
+		for _, f := range p.fields {
+			if f.class == class && f.name == p.t[o].text && f.typ != "" {
+				r.RecvKind, recv = Field, f.typ
+			}
+		}
+	case p.is(o, ")"):
+		if k := p.match[o]; k >= 2 && p.is(k-2, "new") && p.ident(k-1) {
+			r.RecvKind, recv = Typed, p.t[k-1].text
+		}
+	}
+	p.ref(r, i, recv)
+}
+
+// visible is the binding of name in the smallest scope around token at.
+func (p *parser) visible(at int, name string) (Binding, bool) {
+	var best *scoped
+	list := p.names[name]
+	for i := range list {
+		s := &list[i]
+		if s.from <= at && at <= s.to && (best == nil || s.to-s.from < best.to-best.from) {
+			best = s
+		}
+	}
+	if best == nil {
+		return Binding{}, false
+	}
+	return best.Binding, true
+}
+
+func (p *parser) lookup(at int, name string) Binding {
+	found, ok := p.visible(at, name)
+	// "const a = memo(b)": follow the alias.
+	for n := 0; ok && found.Kind == Unbound && found.Name != "" && found.Name != name && n < 4; n++ {
+		name = found.Name
+		found, ok = p.visible(at, name)
+	}
+	return found
+}
+
+func (p *parser) bind() {
+	slices.SortStableFunc(p.pend, func(a, b pending) int { return a.at - b.at })
+	for _, q := range p.pend {
+		switch {
+		case q.ref >= 0:
+			r := &p.f.Refs[q.ref]
+			if r.RecvKind == Bare {
+				r.Bind = p.lookup(q.at, q.name)
+			} else if q.recvName != "" {
+				r.Recv = p.lookup(q.at, q.recvName)
+				if r.RecvKind == Field || r.RecvKind == Typed {
+					r.Recv.Type = q.recvName
+				}
+				if r.Recv.Type != "" {
+					t := p.lookup(q.at, r.Recv.Type)
+					t.Type = r.Recv.Type
+					r.Recv = t
+				}
+			}
+		case q.export != "":
+			b := p.lookup(min(q.at, len(p.t)-1), q.name)
+			if b.Kind == Local {
+				b, _ = p.visible(len(p.t), q.name)
+			}
+			p.f.Exports[q.export] = b
+		default: // base class
+			p.f.Extends[q.recvName] = p.lookup(q.at, q.name)
+		}
+	}
+}

@@ -1,0 +1,73 @@
+package core_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+func scriptEngine(t *testing.T) *core.Engine {
+	t.Helper()
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"pot.ts":  "export function brew() {}\nexport function steep() {}\nexport default function grind() {}\n",
+		"bar.ts":  "export class Bar { pour() {} }\n",
+		"one.ts":  "import mill from './pot'\nexport function one() { mill() }\n",
+		"two.ts":  "import { brew } from './pot'\nexport function two() { brew() }\n",
+		"open.ts": "import { Bar } from './bar'\nexport function typed(b: Bar) { b.pour() }\nexport function loose(x: any) {\n  x.pour()\n  return x.brew\n}\n",
+		"nest.ts": "import { steep } from './pot'\nexport function outer(el: any) {\n  const later = () => {\n    steep()\n  }\n  el.on(later)\n}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	st, err := store.OpenBackend(ctx, store.OpenOptions{DBPath: filepath.Join(t.TempDir(), "s.db"), Mode: store.RW})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.IndexDir(ctx, st, dir); err != nil {
+		t.Fatal(err)
+	}
+	return core.New(st, core.Options{ProjectDir: dir})
+}
+
+// A TypeScript answer is complete only when every use is accounted for.
+func TestScriptRelationsSayWhatIsOpen(t *testing.T) {
+	e := scriptEngine(t)
+	cases := []struct {
+		verb, symbol string
+		rows         []string
+		possible     []string
+	}{
+		{"callers", "pot.ts::grind", []string{"one.ts::one"}, nil},
+		{"callers", "pot.ts::brew", []string{"two.ts::two"}, nil},
+		{"callers", "bar.ts::Bar.pour", []string{"open.ts::typed"}, []string{"open.ts:4"}},
+		{"callees", "open.ts::loose", nil, []string{"open.ts:4"}},
+		{"callees", "nest.ts::outer", nil, []string{"nest.ts:4"}},
+	}
+	for _, c := range cases {
+		got, err := e.Relations(context.Background(), c.verb, c.symbol, 0, 0)
+		if err != nil {
+			t.Fatalf("%s %s: %v", c.verb, c.symbol, err)
+		}
+		var rows []string
+		for _, r := range got.Rows {
+			rows = append(rows, r.Symbol)
+		}
+		if !slices.Equal(rows, c.rows) || !slices.Equal(got.Possible, c.possible) || got.Unverified {
+			t.Errorf("%s %s: rows %v possible %v unverified %v, want rows %v possible %v verified",
+				c.verb, c.symbol, rows, got.Possible, got.Unverified, c.rows, c.possible)
+		}
+	}
+}

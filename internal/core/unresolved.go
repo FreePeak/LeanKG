@@ -48,6 +48,9 @@ type useKey struct {
 // possibleCallers is the sites that may call one of targets.
 func (e *Engine) possibleCallers(ctx context.Context, targets []string) (unresolvedSites, error) {
 	var out unresolvedSites
+	if scriptTargets(targets) {
+		return e.scriptCallers(ctx, targets)
+	}
 	reads := e.graphReads()
 	wanted := map[string]*wantedName{}
 	for _, qn := range targets {
@@ -139,6 +142,9 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	seed, ok, err := elementByQN(ctx, reads, qn)
 	if err != nil {
 		return out, err
+	}
+	if ok && index.IsScriptPath(seed.FilePath) {
+		return e.scriptCallees(ctx, seed)
 	}
 	if !ok || path.Ext(seed.FilePath) != ".go" {
 		out.Unverified = true

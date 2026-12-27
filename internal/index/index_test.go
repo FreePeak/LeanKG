@@ -83,8 +83,8 @@ func TestIndexDirElements(t *testing.T) {
 	dir, st := setupProject(t)
 	res := index(t, st, dir)
 	// 16 definitions plus the package element of the one Go directory (v13).
-	if res.Files != 5 || res.Elements != 17 || res.Skipped != 0 {
-		t.Fatalf("first run: %+v, want Files=5 Elements=17 Skipped=0", res)
+	if res.Files != 5 || res.Elements != 18 || res.Skipped != 0 {
+		t.Fatalf("first run: %+v, want Files=5 Elements=18 Skipped=0", res)
 	}
 
 	cases := []struct {
@@ -108,6 +108,7 @@ func TestIndexDirElements(t *testing.T) {
 		{"sample.ts::ping", "function", "ts", "", 1, 3},
 		{"sample.ts::double", "function", "ts", "", 5, 8},
 		{"sample.ts::Math", "class", "ts", "", 10, 14},
+		{"sample.ts::Math.square", "method", "ts", "sample.ts::Math", 11, 13},
 		{"sample.md::Design Notes", "doc", "md", "", 1, 11},
 		{"sample.md::API", "doc", "md", "sample.md::Design Notes", 5, 11},
 		{"sample.md::Details", "doc", "md", "sample.md::API", 9, 11},
@@ -136,14 +137,14 @@ func TestRelationships(t *testing.T) {
 		"sample.go": 3, // greet->Widget, Shout->greet, Shout->Widget
 		"sample.rs": 3, // parse->Config, parse->normalize, normalize->Config
 		"sample.py": 6, // 2 contains + Greeter mentions its methods + standalone->Greeter/hello
-		"sample.ts": 1, // ping->double
+		"sample.ts": 2, // ping->double, Math->square (contains)
 		"sample.md": 2, // Design Notes->API, API->Details (contains)
 	}
 	// The Go AST reads identifiers, not text: greet's string literal
 	// "hello %s" no longer links sample.py::Greeter.hello (the v6 word
 	// heuristic made that edge), so the total is one lower than v6's 16.
-	if res.Relationships != 15 {
-		t.Fatalf("Relationships = %d, want 15 (%v)", res.Relationships, want)
+	if res.Relationships != 16 {
+		t.Fatalf("Relationships = %d, want 16 (%v)", res.Relationships, want)
 	}
 }
 
