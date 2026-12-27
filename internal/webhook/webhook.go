@@ -23,13 +23,14 @@ import (
 	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/httpx"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 // Path is the route, and SecretEnv the variable whose value turns it on.
 const (
 	Path      = "/api/v1/webhook/git"
-	SecretEnv = "LEANKG_WEBHOOK_SECRET"
+	SecretEnv = setupcfg.WebhookSecretEnv
 )
 
 // maxBody bounds the signed body. A push payload lists its commits, so it is

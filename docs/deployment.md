@@ -119,6 +119,18 @@ nothing else from the payload: no URL, ref, path or command. One secret covers
 every registered project, and whoever holds it can only ask for this update. The
 body is limited to 5 MiB.
 
+**Repository content runs nothing.** Anyone who can push to the tracked branch
+writes the checkout's `leankg.yaml`, so no language server it names
+(`lsp.servers.*.command`, and the default servers it would switch on) is started
+by the child index, nor by any index inside a process that has
+`LEANKG_WEBHOOK_SECRET`, `LEANKG_SETUP` or `LEANKG_NO_REPO_EXEC` set; the log
+says so. The child also gets a reduced environment: `LEANKG_*` settings without
+the webhook secret, tokens and admin credentials, database variables only for
+PostgreSQL, model keys only for the embed provider (and `LEANKG_LLM_*` with
+`LEANKG_SUMMARIZE_AFTER_INDEX`). Set `LEANKG_NO_REPO_EXEC=1` on every other
+process that indexes this checkout: a `leankg writer`, a cron job, and a
+`leankg serve` with no webhook secret whose checkout other people can push to.
+
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked
 `leankg.yaml` has a `project:` block without `project_path`, the first index
@@ -134,7 +146,7 @@ writer loop on the same checkout waits for the run instead of overlapping it.
 missed delivery:
 
 ```cron
-*/10 * * * * cd /srv/repos/my-repo && git pull --ff-only --quiet && leankg index . >> /var/log/leankg-index.log 2>&1
+*/10 * * * * cd /srv/repos/my-repo && git pull --ff-only --quiet && LEANKG_NO_REPO_EXEC=1 leankg index . >> /var/log/leankg-index.log 2>&1
 ```
 
 ## Operations
