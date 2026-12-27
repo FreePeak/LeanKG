@@ -10,6 +10,13 @@
 
 ## Changelog
 
+### release-regressions: fixes against v0.43.0 (FR-REG-01) (2026-12-27)
+
+- Indexing, refresh, import and watch work on a project directory that cannot be written, with the shared store.
+- `serve --memory` answers `initialize` at once during a memory index rebuild; memory calls report that the index is being prepared.
+- Search matches rows an older release writes into the current memory index.
+- The post-index summarize pass does not hold the index lock while it waits on the LLM.
+
 ### hub-merge: what the hub slices do together (FR-HUB-MERGE-01..02) (2026-12-27)
 
 **Acceptance:** (1) `leankg index` releases the index lock before it embeds. (2) A received push and its commit wait for a running index and answer 503 past the bound. (3) A writer waits at most 2 s for the bank lock, so a session start still prints its memory block while another process holds it. (4) The harness index is masked by `~/.leankg/memory/scrub.txt` also when `LEANKG_HOME` moves its banks, and no memory command changes those banks.
