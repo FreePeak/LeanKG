@@ -171,9 +171,10 @@ type Memory struct {
 	Recent []MemoryRow `json:"recent"`
 }
 
-// Dist is a median + IQR + n summary.
+// Dist is a mean, median, IQR and n summary.
 type Dist struct {
 	N      int     `json:"n"`
+	Mean   float64 `json:"mean"`
 	Median float64 `json:"median"`
 	P25    float64 `json:"p25"`
 	P75    float64 `json:"p75"`

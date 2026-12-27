@@ -42,7 +42,7 @@ describe('real shaped data', () => {
 
 describe('benchmark figures that were not measured', () => {
   it('are left out, and a score is never drawn as a cost', () => {
-    const q = (n: number) => ({ n, median: n, p25: n, p75: n });
+    const q = (n: number) => ({ n, mean: n, median: n, p25: n, p75: n });
     const metrics = [['tokens', 2], ['judge_score', 0], ['score', 2]].map(([metric, n]) => ({ metric: String(metric), unit: '', with: q(Number(n)), without: q(Number(n)) }));
     expect(measured(metrics).map((m) => m.metric)).toEqual(['tokens', 'score']);
     expect(costs(metrics).map((m) => m.metric)).toEqual(['tokens']);

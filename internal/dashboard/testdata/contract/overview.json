@@ -94,13 +94,13 @@
         "unit": "tokens",
         "with": {
           "n": 6,
-          "median": 4000,
+          "mean": 4000, "median": 4000,
           "p25": 3999,
           "p75": 4001
         },
         "without": {
           "n": 6,
-          "median": 4400,
+          "mean": 4400, "median": 4400,
           "p25": 4399,
           "p75": 4401
         }

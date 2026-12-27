@@ -16,7 +16,7 @@ export interface Capabilities {
   projects: Project[];
 }
 
-export interface Quartiles { n: number; median: number; p25: number; p75: number }
+export interface Quartiles { n: number; mean: number; median: number; p25: number; p75: number }
 export interface Benchmark {
   date?: string;
   /** Enough runs to conclude anything; not a statement that LeanKG won. */
