@@ -50,5 +50,6 @@ func CreateSiteAdmin(ctx context.Context, st Store, username, password string) (
 	if err := st.AccountUpsert(ctx, account); err != nil {
 		return store.Account{}, err
 	}
+	accountsStored(ctx, st)
 	return account, nil
 }

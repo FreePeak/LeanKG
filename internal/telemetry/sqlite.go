@@ -181,6 +181,14 @@ CREATE TABLE ab_rules (
 INSERT INTO ab_rules (group_name, token_change, target, score, score_target, met, imported_at)
   SELECT group_name, token_change, target, score, score_target, met, imported_at FROM ab_rules_old;
 DROP TABLE ab_rules_old;
+`, `
+-- The stores seen with accounts on (gated.go). gated_scan asks for the stores
+-- of the projects already here to be checked, which SQL cannot do.
+CREATE TABLE gated_stores (
+  path TEXT PRIMARY KEY,
+  first_seen INTEGER NOT NULL
+);
+INSERT INTO meta(key, value) VALUES ('gated_scan', 'pending');
 `}
 
 // isNewLedger reports whether path is a ledger that does not exist yet (or

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -78,13 +79,42 @@ func bareName(symbol string) string {
 	return symbol[strings.LastIndex(symbol, ".")+1:]
 }
 
-// stale reports whether a use of the name at file:line is gone: the file
-// changed and the line, or for line 0 the whole file, no longer holds it.
-func (p pending) stale(file string, line int) bool {
-	if _, changed := slices.BinarySearch(p.changed, file); !changed {
-		return false
+func (p pending) edited(file string) bool {
+	_, changed := slices.BinarySearch(p.changed, file)
+	return changed
+}
+
+// now is where the use of the name at file:line stands in the working folder,
+// old being the source the index holds there. An edit above moves a line
+// without changing it, so the nearest line reading old is that use; else the
+// line itself must still hold the name. Line 0 asks only whether the file
+// still holds it. ok is false when the use is gone.
+func (p pending) now(file string, line int, old string) (at int, text string, ok bool) {
+	if !p.edited(file) {
+		return line, old, true
 	}
-	return !slices.ContainsFunc(p.lines, func(l namedLine) bool { return l.File == file && (line == 0 || l.Line == line) })
+	for _, l := range p.lines {
+		if l.File == file && old != "" && cutSource(l.Text) == old && (at == 0 || abs(l.Line-line) < abs(at-line)) {
+			at = l.Line
+		}
+	}
+	if at != 0 {
+		return at, old, true
+	}
+	for _, l := range p.lines {
+		if l.File == file && (line == 0 || l.Line == line) {
+			return line, cutSource(l.Text), true
+		}
+	}
+	return line, "", false
+}
+
+func abs(n int) int { return max(n, -n) }
+
+// stale reports whether file changed and no longer holds the name at all.
+func (p pending) stale(file string) bool {
+	_, _, ok := p.now(file, 0, "")
+	return !ok
 }
 
 // missing is the lines the answer does not have, production first: those shown
@@ -153,15 +183,77 @@ func (e *Engine) answeredFromChanges(ctx context.Context, resp map[string]any, s
 
 // callLines marks the call lines of qn the index holds: an impact answer names
 // those callers, so their lines are not news.
-func (e *Engine) callLines(ctx context.Context, qn string, have map[string]bool) error {
+func (e *Engine) callLines(ctx context.Context, p pending, qn string, have map[string]bool) error {
 	_, bySeed, _, err := e.walkSites(ctx, []string{qn}, true, "")
 	if err != nil {
+		return err
+	}
+	if _, err := movedSites(ctx, e.graphReads(), p, bySeed, map[string]string{}); err != nil {
 		return err
 	}
 	for _, sites := range bySeed {
 		for _, s := range sites {
 			have[s.File+":"+strconv.Itoa(s.Line)] = true
 		}
+	}
+	return nil
+}
+
+// movedSites brings the call sites of bySeed up to the changed files, noting in
+// moved what each moved one reads, and returns how many are gone.
+func movedSites(ctx context.Context, reads qnReads, p pending, bySeed map[string][]graph.Site, moved map[string]string) (stale int, err error) {
+	for seed, list := range bySeed {
+		var kept []graph.Site
+		for _, s := range list {
+			if p.edited(s.File) {
+				old, err := reads.lineAt(ctx, s.File, s.Line)
+				if err != nil {
+					return 0, err
+				}
+				at, text, ok := p.now(s.File, s.Line, old)
+				if !ok {
+					stale++
+					continue
+				}
+				if s.Line = at; at > 0 {
+					moved[s.File+":"+strconv.Itoa(at)] = text
+				}
+			}
+			kept = append(kept, s)
+		}
+		bySeed[seed] = kept
+	}
+	return stale, nil
+}
+
+// followEdits also marks each attributed use at the line it has moved to, so
+// that a shifted call is not read as an unresolved one.
+func (e *Engine) followEdits(ctx context.Context, reads qnReads, attributed map[useKey]bool) error {
+	changed := e.changedFiles(ctx)
+	if len(changed) == 0 {
+		return nil
+	}
+	byName := map[string]pending{}
+	var moved []useKey
+	for k := range attributed {
+		if _, edited := slices.BinarySearch(changed, k.file); !edited {
+			continue
+		}
+		p, seen := byName[k.name]
+		if !seen {
+			p = e.pendingFor(ctx, changed, k.name)
+			byName[k.name] = p
+		}
+		old, err := reads.lineAt(ctx, k.file, k.line)
+		if err != nil {
+			return err
+		}
+		if at, _, ok := p.now(k.file, k.line, old); ok && at != k.line {
+			moved = append(moved, useKey{k.file, at, k.name})
+		}
+	}
+	for _, k := range moved {
+		attributed[k] = true
 	}
 	return nil
 }

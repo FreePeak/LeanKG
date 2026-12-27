@@ -92,7 +92,8 @@ func (s *Server) consentPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Purge {
-		if err := s.led.purge(); err != nil {
+		// A purge that started runs to its end, or half a ledger is left.
+		if err := s.led.purge(context.WithoutCancel(r.Context())); err != nil {
 			log.Printf("dashboard: purge ledger: %v", err)
 			httpx.WriteMessage(w, http.StatusInternalServerError, "could not purge the ledger")
 			return

@@ -120,6 +120,9 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	for name := range wanted {
 		names = append(names, name)
 	}
+	if err := e.followEdits(ctx, reads, attributed); err != nil {
+		return out, err
+	}
 	// A function that shadows a predeclared name is called by an unqualified
 	// use, which the index does not store.
 	shadows := func(name string) bool { return len(wanted[name].dirs) > 0 && !store.StoresBareUses(name) }
@@ -271,6 +274,11 @@ func eachSite(ctx context.Context, reads qnReads, qns []string, incoming bool, v
 // file opens; match runs one call at a time.
 func (e *Engine) scanUses(ctx context.Context, files, names []string, stored storedFiles, match func(string, index.GoUse) bool) (unresolvedSites, error) {
 	var out unresolvedSites
+	// A file indexed in part may miss an edge even when its text parses now.
+	part, err := index.PartialSet(ctx, e.st)
+	if err != nil {
+		return out, err
+	}
 	found := map[string]string{}
 	read := 0
 	var mu sync.Mutex // guards out, found, read and match
@@ -297,6 +305,9 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 		if names != nil && !slices.ContainsFunc(names, func(n string) bool { return bytes.Contains(src, []byte(n)) }) {
 			return
 		}
+		if part[file] {
+			unverified()
+		}
 		uses, err := index.GoUses(src)
 		if err != nil {
 			unverified()
@@ -321,7 +332,7 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 		})
 	}
 	wg.Wait()
-	err := ctx.Err()
+	err = ctx.Err()
 	if err != nil {
 		return out, err
 	}

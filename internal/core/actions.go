@@ -505,14 +505,14 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 		}
 		p := e.pendingFor(ctx, e.changedFiles(ctx), seed)
 		stale := len(hits)
-		hits = slices.DeleteFunc(hits, func(h graph.Hit) bool { return h.Depth == 1 && p.stale(fileOfQN(h.QN), 0) })
+		hits = slices.DeleteFunc(hits, func(h graph.Hit) bool { return h.Depth == 1 && p.stale(fileOfQN(h.QN)) })
 		stale -= len(hits)
 		have := map[string]bool{}
 		for _, site := range missed.Sites {
 			have[site] = true
 		}
 		if len(p.lines) > 0 {
-			if err := e.callLines(ctx, seed, have); err != nil {
+			if err := e.callLines(ctx, p, seed, have); err != nil {
 				return nil, err
 			}
 		}
@@ -672,6 +672,14 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	if expandTruncated {
 		resp["seeds_truncated"] = true
 	}
+	var p pending
+	stale, moved := 0, map[string]string{} // moved: "file:line" now -> its source
+	if incoming {
+		p = e.pendingFor(ctx, e.changedFiles(ctx), seeds[0])
+		if stale, err = movedSites(ctx, e.graphReads(), p, bySeed, moved); err != nil {
+			return nil, err
+		}
+	}
 	// An interface seed lists its implementers; a call through it is certain.
 	var specSites []graph.Site
 	if len(seeds) == 1 {
@@ -694,20 +702,6 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 				}
 				resp["implementers"] = names
 			}
-		}
-	}
-	var p pending
-	stale := 0
-	if incoming {
-		p = e.pendingFor(ctx, e.changedFiles(ctx), seeds[0])
-		for seed, list := range bySeed {
-			bySeed[seed] = slices.DeleteFunc(slices.Clone(list), func(s graph.Site) bool {
-				gone := p.stale(s.File, s.Line)
-				if gone {
-					stale++
-				}
-				return gone
-			})
 		}
 	}
 	all := graph.UnionSites(walk, bySeed)
@@ -776,9 +770,11 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	resp[key] = callers
 	rendered, reads := siteLines(shown, siteSeeds(walk, bySeed), len(walk) > 1), e.graphReads()
 	for i, s := range shown {
-		src, err := reads.lineAt(ctx, s.File, s.Line)
-		if err != nil {
-			return nil, err
+		src, ok := moved[s.File+":"+strconv.Itoa(s.Line)]
+		if !ok {
+			if src, err = reads.lineAt(ctx, s.File, s.Line); err != nil {
+				return nil, err
+			}
 		}
 		if src != "" {
 			rendered[i] += " | " + src
