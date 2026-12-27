@@ -156,6 +156,8 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 		}
 		p.hand(from, p.end(a.group)-1, handed{a.tag, a.name})
 	}
+	// Every name is declared by now: a use asks what its receiver is bound to.
+	p.nest = nest(slices.Collect(maps.Keys(p.scopes)), make([]int, len(p.t)+1))
 	for i := 0; i < n; i++ {
 		p.use(i)
 	}
@@ -1168,6 +1170,11 @@ func (p *parser) variables(i int) {
 				p.object(start, name)
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
+			case p.is(start, "this") && (end == start || p.is(start+1, "as") || p.is(start+1, "satisfies") || p.is(start+1, "!")):
+				// Another name of this; one that is given a second value is not.
+				if p.t[i].text == "const" || !p.reassigned(scope, name, j-1) {
+					typ = "this"
+				}
 			default:
 				value, _ = p.alias(start, end)
 			}
@@ -1189,6 +1196,28 @@ func (p *parser) variables(i int) {
 		}
 		j = end + 2
 	}
+}
+
+// reassigned reports that name is given a value in s by another token than decl.
+func (p *parser) reassigned(s span, name string, decl int) bool {
+	for k := s.from; k <= s.to && k < len(p.t); k++ {
+		if k != decl && p.is(k, name) && p.is(k+1, "=") && !p.is(k-1, ".") && !p.is(k-1, "?.") {
+			return true
+		}
+	}
+	return false
+}
+
+// self reports that the token at i is this, or a name that is bound to it.
+func (p *parser) self(i int) bool {
+	if p.is(i, "this") {
+		return true
+	}
+	if !p.ident(i) || p.is(i-1, ".") || p.is(i-1, "?.") {
+		return false
+	}
+	b, ok := p.visible(i, p.t[i].text)
+	return ok && b.Kind == Local && b.Type == "this"
 }
 
 // loop is the span of the "for" whose head declares at i: its variables end with
@@ -1812,13 +1841,13 @@ func (p *parser) member(i int) {
 		o--
 	}
 	switch {
-	case p.is(o, "this") || p.is(o, "super"):
+	case p.self(o) || p.is(o, "super"):
 		r.RecvKind, r.Via, r.Super = This, p.classAt(i), p.is(o, "super")
 	case p.ident(o) && !p.is(o-1, ".") && !p.is(o-1, "?."):
 		r.RecvKind, recv = Named, p.t[o].text
-	case p.ident(o) && p.ident(o-2) && !p.is(o-2, "this") && !p.is(o-3, ".") && !p.is(o-3, "?."):
+	case p.ident(o) && p.ident(o-2) && !p.self(o-2) && !p.is(o-3, ".") && !p.is(o-3, "?."):
 		r.RecvKind, r.Via, recv = Named, p.t[o].text, p.t[o-2].text
-	case p.ident(o) && p.is(o-2, "this"):
+	case p.ident(o) && p.self(o-2):
 		class := p.classAt(i)
 		p.spend(len(p.fields))
 		for _, f := range p.fields {
@@ -1866,7 +1895,6 @@ func (p *parser) lookup(at int, name string) Binding {
 }
 
 func (p *parser) bind() {
-	p.nest = nest(slices.Collect(maps.Keys(p.scopes)), make([]int, len(p.t)+1))
 	slices.SortStableFunc(p.pend, func(a, b pending) int { return a.at - b.at })
 	for _, q := range p.pend {
 		switch {

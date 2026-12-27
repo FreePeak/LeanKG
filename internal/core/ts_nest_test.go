@@ -1,0 +1,74 @@
+package core_test
+
+// Answer defects found on a NestJS repository, each as a small project.
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"testing"
+)
+
+// boundCallers checks that the rows of the callers of symbol are exactly the
+// lines of src marked key: bound, not merely listed as possible.
+func boundCallers(t *testing.T, src string, asks map[string]string) {
+	t.Helper()
+	p := readMarked(src)
+	e := engineOver(t, p.files)
+	for symbol, key := range asks {
+		got, err := e.Relations(context.Background(), "callers", symbol, 0, 100, "")
+		if err != nil {
+			t.Fatalf("%s: %v", symbol, err)
+		}
+		var rows []string
+		for _, r := range got.Rows {
+			for _, line := range r.Lines {
+				rows = append(rows, fmt.Sprintf("%s:%d", r.File, line))
+			}
+		}
+		slices.Sort(rows)
+		if want := slices.Sorted(maps.Keys(p.uses[key])); !slices.Equal(rows, want) {
+			t.Errorf("%s: callers %v, want %v (possible %v)", symbol, rows, want, got.Possible)
+		}
+	}
+}
+
+// An alias of this is this, whatever its name; a parameter or a reassigned
+// variable of the same name is not.
+func TestScriptAliasOfThis(t *testing.T) {
+	boundCallers(t, `
+-- uc.ts --
+export class Uc {
+  execute() {}
+}
+-- worker.ts --
+import { Uc } from './uc'
+export class Worker {
+  next: any
+  constructor(private x: Uc) {}
+  run() {}
+  start() {
+    const _this = this
+    return async () => {
+      await _this.x.execute() //@execute
+      _this.run() //@run
+    }
+  }
+  typed() {
+    let that: Worker = this as Worker
+    that.x.execute() //@execute
+    that.run() //@run
+  }
+  param(_this: any) {
+    _this.run()
+    _this.x.execute()
+  }
+  walk() {
+    let node = this
+    node = node.next
+    node.run()
+  }
+}
+`, map[string]string{"uc.ts::Uc.execute": "execute", "worker.ts::Worker.run": "run"})
+}
