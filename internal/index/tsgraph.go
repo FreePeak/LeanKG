@@ -249,7 +249,7 @@ func (p *tsProject) keep(s ParsedScript) *tsModule {
 		return nil
 	}
 	if !p.keepUses {
-		s.fe.script.Refs, s.fe.script.Stored = nil, nil
+		s.fe.script.Refs, s.fe.script.Stored, s.fe.script.Handed = nil, nil, nil
 	}
 	return p.add(s.rel, s.fe)
 }
@@ -520,7 +520,7 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 		set.add(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf, Metadata: map[string]any{"line": r.Line}})
 	}
-	m.file.Refs, m.file.Stored = nil, nil
+	m.file.Refs, m.file.Stored, m.file.Handed = nil, nil, nil
 	fe.rels = set.rels()
 }
 
@@ -540,6 +540,12 @@ type TSUse struct {
 	Builtin, Value bool
 	On             string // the class a member use is made on, "" when not known
 	Under          string // the property name the used value is stored under
+	// Into is the definition of the project that the used value is handed to,
+	// Prop the JSX attribute it is handed as, "..." for a spread. Local: the
+	// value is a parameter or a local, handed on. Positional: it is returned in
+	// an array, whose reader names it.
+	Into, Prop        string
+	Local, Positional bool
 }
 
 // TSScan resolves the uses of a project's script files from disk.
@@ -601,11 +607,23 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 			under[st.Ref] = st.Name
 		}
 	}
+	handed := map[int]jsts.Handed{}
+	for _, h := range m.file.Handed {
+		handed[h.Ref] = h
+	}
 	for i, r := range m.file.Refs {
 		v, _ := s.p.ref(m, r)
 		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open}
 		u.Source, _ = m.source(r)
 		u.On, u.Under = s.p.receiver(m, r), under[i]
+		if h, ok := handed[i]; ok {
+			u.Local = r.RecvKind == jsts.Bare && r.Bind.Kind == jsts.Local
+			if h.Into < 0 {
+				u.Positional = v.isDef()
+			} else if to, _ := s.p.ref(m, m.file.Refs[h.Into]); to.isDef() {
+				u.Into, u.Prop = to.qn(), h.Prop
+			}
+		}
 		if r.RecvKind == jsts.Bare {
 			switch r.Bind.Kind {
 			case jsts.Loose:
@@ -633,7 +651,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 				u.Value = r.Bind.Kind == jsts.Local
 			}
 		}
-		if u.Target != "" || u.Open || u.On != "" || u.External != "" || u.Builtin || u.Value {
+		if u.Target != "" || u.Open || u.On != "" || u.External != "" || u.Builtin || u.Value || u.Into != "" {
 			uses = append(uses, u)
 		}
 	}

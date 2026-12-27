@@ -11,6 +11,8 @@ import (
 var ioBudget = map[string]map[string]int{
 	// Deliberate: a nil federation.Options.Client falls back to http.DefaultClient (no timeout), see federation.go:119-122.
 	"internal/federation": {"http.DefaultClient": 1},
+	// Not database/sql: the Exec of a tree-sitter query cursor over a tree already in memory.
+	"internal/tstree": {"sql-no-ctx": 1},
 }
 
 // ioRule is one context-less I/O pattern with its AST matcher.

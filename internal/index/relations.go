@@ -40,6 +40,7 @@ type nameTable struct {
 	all   map[string][]string // every element: the word heuristic and grammar seeds
 	funcs map[string][]string // non-method elements: a bare Go identifier's targets
 	runs  map[string]bool     // the elements a call runs
+	types map[string]bool     // qualified names that are Go types
 
 	cross   *crossIndex
 	imports map[string]string // import name -> directory of the imported package
@@ -62,26 +63,31 @@ type pkgNames struct {
 // plat_linux.go and plat_windows.go, share a namespace, so each sees the other's
 // same-named function (a documented ceiling).
 func nameTableOf(els []indexedElem) pkgNames {
-	pn := pkgNames{all: namesOf(els, ""), byPkg: map[string]nameTable{}}
+	pn := pkgNames{all: namesOf(els), byPkg: map[string]nameTable{}}
+	groups := map[string][]indexedElem{}
 	for _, e := range els {
-		if _, seen := pn.byPkg[e.pkg]; e.pkg != "" && !seen {
-			pn.byPkg[e.pkg] = namesOf(els, e.pkg)
+		groups[e.pkg] = append(groups[e.pkg], e)
+	}
+	// One pass per clause over its own elements: a directory of programs has a
+	// clause a file.
+	for pkg, group := range groups {
+		if pkg != "" {
+			pn.byPkg[pkg] = namesOf(append(group, groups[""]...))
 		}
 	}
 	return pn
 }
 
-// namesOf is the name table of namespace pkg: every element when pkg is "", else
-// the elements of pkg and those with no package clause.
-func namesOf(els []indexedElem, pkg string) nameTable {
-	nt := nameTable{all: map[string][]string{}, funcs: map[string][]string{}, runs: map[string]bool{}}
+// namesOf is the name table of els.
+func namesOf(els []indexedElem) nameTable {
+	nt := nameTable{all: map[string][]string{}, funcs: map[string][]string{}, runs: map[string]bool{}, types: map[string]bool{}}
 	for _, e := range els {
-		if pkg != "" && e.pkg != "" && e.pkg != pkg {
-			continue
-		}
 		nt.all[e.name] = append(nt.all[e.name], e.qn)
 		if e.etype == "function" || e.etype == "method" || e.etype == "constructor" {
 			nt.runs[e.qn] = true
+		}
+		if e.etype == "type" && e.lang == "go" {
+			nt.types[e.qn] = true
 		}
 		if e.etype != "method" {
 			nt.funcs[e.name] = append(nt.funcs[e.name], e.qn)
@@ -107,6 +113,15 @@ func (nt nameTable) forFile(cx *crossIndex, fe fileElements) nameTable {
 	out.file = fe.rel
 	out.imports = cx.importDirs(fe.imports)
 	return out
+}
+
+// links reports whether the file the seeds come from can mean the target.
+func (nt nameTable) links(qn string) bool {
+	if nt.cross == nil {
+		return true
+	}
+	to, _, _ := strings.Cut(qn, "::")
+	return nt.cross.linkable(nt.file, to)
 }
 
 // edgeSet is one file's relationship batch under construction. It holds one
@@ -186,6 +201,13 @@ func addQualifiedEdges(set *edgeSet, quals []qualifiedSeed, names nameTable) {
 			rel = "calls"
 		}
 		for _, tqn := range names.cross.qualifiedTargets(dir, q.Name) {
+			if !names.links(tqn) {
+				continue
+			}
+			rel := rel
+			if names.cross.all[q.Name].types[tqn] {
+				rel = "references"
+			}
 			set.add(store.Relationship{
 				Source: q.Source, Target: tqn, RelType: rel, Confidence: qualifiedConf,
 				Metadata: map[string]any{"line": q.Line},
@@ -330,8 +352,12 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 					}
 				}
 				for _, t := range targets {
-					if linked[t.qn] {
+					if linked[t.qn] || !names.links(t.qn) {
 						continue
+					}
+					rel := rel
+					if rel == "calls" && names.types[t.qn] {
+						rel = "references" // a conversion calls nothing
 					}
 					meta := map[string]any{"line": s.Line}
 					if t.resolution != "" {

@@ -292,7 +292,6 @@ concepts:
       - leankg
     code_refs:
       - internal/tstree/calls.go
-      - internal/index/tstree_calls.go
 
   - id: version_source
     type: domain_entity
