@@ -47,7 +47,7 @@ func viaField() {
 }
 
 func untyped(m map[string]*a.Engine) {
-	for _, v := range m {
+	for _, v := range wrap(m) {
 		v.Answer()
 	}
 }

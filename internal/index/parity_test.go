@@ -82,7 +82,7 @@ func TestIncrementalRunMatchesAFreshIndex(t *testing.T) {
 	write("many/many.go", many.String())
 	write("iface/iface.go", "package iface\n\ntype Frobber interface {\n\tFrob()\n\tTag()\n}\n")
 	write("impl/impl.go", "package impl\n\ntype Real struct{}\n\nfunc (Real) Frob() {}\n\nfunc (Real) Tag() {}\n")
-	write("maker/maker.go", "package maker\n\ntype A struct{}\n\nfunc (*A) Spin() {}\n\ntype B struct{}\n\nfunc (*B) Spin() {}\n\nfunc New() *A { return nil }\n")
+	write("maker/maker.go", "package maker\n\ntype A struct{}\n\nfunc (*A) Spin() {}\n\ntype B struct{}\n\nfunc (*B) Spin() {}\n\nfunc New() *A { return nil }\n\ntype Items []*A\n")
 	write("use/use.go", `package use
 
 import (
@@ -94,6 +94,12 @@ import (
 )
 
 func Dispatch(f iface.Frobber) { f.Frob() }
+
+func Each(xs maker.Items) {
+	for _, x := range xs {
+		x.Spin()
+	}
+}
 
 func Typed(x many.T209) { x.Frob() }
 
@@ -152,7 +158,7 @@ func Later() {
 		{"called function added", func() { write("extra/extra.go", "package extra\n\nfunc Early() {}\n\nfunc Later() {}\n") }},
 		{"imported directory added", func() { write("newpkg/n.go", "package newpkg\n\nfunc Fresh() {}\n") }},
 		{"constructor result changed", func() {
-			write("maker/maker.go", "package maker\n\ntype A struct{}\n\nfunc (*A) Spin() {}\n\ntype B struct{}\n\nfunc (*B) Spin() {}\n\nfunc New() *B { return nil }\n")
+			write("maker/maker.go", "package maker\n\ntype A struct{}\n\nfunc (*A) Spin() {}\n\ntype B struct{}\n\nfunc (*B) Spin() {}\n\nfunc New() *B { return nil }\n\ntype Items []*B\n")
 		}},
 		{"implementer added", func() {
 			write("impl/other.go", "package impl\n\ntype Other struct{}\n\nfunc (Other) Frob() {}\n\nfunc (Other) Tag() {}\n")

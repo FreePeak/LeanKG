@@ -112,6 +112,16 @@ var extLang = map[string]string{
 // extraction on them is slow and useless).
 const maxIndexFileBytes = 1 << 20
 
+// maxFileBytes is the largest file of this path that is indexed. A large Go file
+// is generated source that calls into the rest of the program, so leaving it out
+// would make a caller list look complete when it is not.
+func maxFileBytes(rel string) int64 {
+	if strings.HasSuffix(rel, ".go") {
+		return 8 * maxIndexFileBytes
+	}
+	return maxIndexFileBytes
+}
+
 // extOwner resolves a file extension to its language: through the registry
 // when given (lazy activation — only codebase-detected languages own their
 // extensions), else the static map (legacy all-on behavior).
@@ -349,9 +359,11 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 22: //line directives no longer move Go lines, and std-module imports resolve.
 // 23: method expressions (T.M) and method values sent or ranged over make edges,
 // and the per-file edge ceiling no longer drops Go calls.
-// 24: an incremental run re-links the directories a change can answer
+// 24: range and index variables have the element type of what they read;
+// dispatch through another package's interface; Go files up to 8 MiB.
+// 25: an incremental run re-links the directories a change can answer
 // differently, from the records each now keeps.
-const extractorVersion = "24"
+const extractorVersion = "25"
 
 const extractorKVKey = "extractor_version"
 

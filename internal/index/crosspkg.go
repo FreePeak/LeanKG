@@ -462,7 +462,28 @@ func (cx *crossIndex) receiverType(dir string, r recvRef) (typeRef, bool) {
 		}
 		t, ok = cx.decls[dir].structs[t.Name].fields[r.Field]
 	}
+	if ok && r.Elem != "" {
+		t, ok = cx.elemType(dir, t, r.Elem)
+	}
 	return t, ok
+}
+
+// elemType is the element type of container t, written in dir: "[]T" itself, or
+// a named container type.
+func (cx *crossIndex) elemType(dir string, t typeRef, kind string) (typeRef, bool) {
+	if name, ok := strings.CutPrefix(t.Name, kind); ok {
+		return typeRef{Path: t.Path, Name: name}, true
+	}
+	tdir := cx.typeDir(t, dir)
+	if tdir == "" {
+		return typeRef{}, false
+	}
+	cx.use(typeKey(tdir, t.Name))
+	elem, ok := cx.decls[tdir].structs[t.Name].fields[kind]
+	if ok && elem.Path == "" && tdir != dir {
+		elem.Path = t.Path
+	}
+	return elem, ok
 }
 
 // baseType is the type of the value a recvRef starts from, before its method
@@ -557,7 +578,9 @@ func (cx *crossIndex) typedTargets(file, dir string, t typeRef, name string) []m
 func (cx *crossIndex) ifaceTargets(file, dir, tdir, iface, name string) []methodTarget {
 	// An inline literal is local to its file but has no declared name, so it
 	// takes no same-package exemption for a stdlib-common method name.
-	if stdlibCommonMethods[name] && (tdir != dir || isIfaceLiteral(iface)) {
+	// Through another package's interface a common name says little on its own:
+	// it links only when the interface asks for more than that one method.
+	if stdlibCommonMethods[name] && (isIfaceLiteral(iface) || tdir != dir && len(cx.ifaceMethods(tdir, iface, 0)) < 2) {
 		return nil
 	}
 	var out []methodTarget
@@ -662,7 +685,8 @@ func isTestFile(rel string) bool { return strings.HasSuffix(rel, "_test.go") }
 // lines, the form a directory's KV record keeps: "Type\tm\tMethod" for an
 // interface method, "Type\te\tImportPath\tName" for an embedded interface (an
 // empty path for the package's own), "Type\tk\tMethod" for a method of a concrete
-// type and "Func\tr\tIndex\tImportPath\tName" for a named result of a function.
+// type, "Type\tc\tKind\tImportPath\tName" for the element of a named container
+// (read from other packages, unlike the fields of a struct) and "Func\tr\tIndex\tImportPath\tName" for a named result of a function.
 func (d goDecls) declLines() string {
 	var lines []string
 	for t, iface := range d.ifaces {
@@ -676,6 +700,13 @@ func (d goDecls) declLines() string {
 	for t, names := range d.methods {
 		for _, m := range names {
 			lines = append(lines, strings.Join([]string{t, "k", m}, "\t"))
+		}
+	}
+	for t, s := range d.structs {
+		for _, kind := range []string{sliceOf, chanOf} {
+			if e, ok := s.fields[kind]; ok {
+				lines = append(lines, strings.Join([]string{t, "c", kind, e.Path, e.Name}, "\t"))
+			}
 		}
 	}
 	for fn, results := range d.ctors {
@@ -708,6 +739,8 @@ func parseDeclLines(v string) goDecls {
 			d.ifaces[f[0]] = i
 		case len(f) == 3 && f[1] == "k":
 			d.methods[f[0]] = append(d.methods[f[0]], f[2])
+		case len(f) == 5 && f[1] == "c":
+			d.structs[f[0]] = goStruct{fields: map[string]typeRef{f[2]: {Path: f[3], Name: f[4]}}}
 		case len(f) == 5 && f[1] == "r":
 			idx, err := strconv.Atoi(f[2])
 			if err != nil || idx < 0 {
