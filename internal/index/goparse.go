@@ -22,7 +22,7 @@ const elidedType = "expected operand, found '{'"
 // with "_" written before the brace. Lines do not move. A non-nil error leaves
 // a partial tree, as ParseFile does.
 func parseGo(src []byte) (*token.FileSet, *ast.File, error) {
-	for range 8 { // a repair can uncover the next literal behind it
+	for range 64 { // the parser reports one literal per statement and pass
 		fset := token.NewFileSet()
 		f, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution|parser.AllErrors)
 		var list scanner.ErrorList

@@ -15,7 +15,7 @@ func TestGoDefinitionsReadNewerSyntax(t *testing.T) {
 		"func open(o Opts)     {}\n\n" +
 		"func defaults() Opts { return {Max: limit()} }\n\n" +
 		"func limit() int      { return 1 }\n\n" +
-		"func Run(b *Box) {\n\topen({Max: limit()})\n\topen({})\n\tb.Map[int](defaults())\n}\n\n" +
+		"func Run(b *Box) {\n\topen({Max: limit()})\n\topen({})\n\tmany({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})\n\tb.Map[int](defaults())\n}\n\n" +
 		"func (b *Box) Map[T any](v Opts) T { var z T; return z }\n\n" +
 		"type Tail struct {\n\tmax int\n}\n"
 	defs, seeds, _, _, _, _, err := goDefinitions([]byte(src))
@@ -33,7 +33,7 @@ func TestGoDefinitionsReadNewerSyntax(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"open", "limit", "defaults", "Map"} {
+	for _, name := range []string{"open", "many", "limit", "defaults", "Map"} {
 		if !slices.Contains(got["Run"], name) {
 			t.Errorf("Run does not call %s: %v", name, got["Run"])
 		}
