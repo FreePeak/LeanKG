@@ -53,3 +53,17 @@ func TestExternalTestPackageIsNotLinked(t *testing.T) {
 		t.Errorf("callers of the external test method = %v, want none", got)
 	}
 }
+
+// A local's scope starts where its declaration ends: the right side of
+// zero := func() { zero() } still names the package's zero.
+func TestLocalScopeStartsAfterItsDeclaration(t *testing.T) {
+	st := newParityStore(t)
+	index(t, st, writeTree(t, map[string]string{
+		"go.mod": "module ex\n",
+		"p/p.go": "package p\n\nfunc zero(n int) {}\n\nfunc use() {\n\tzero := func(n int) { zero(n) }\n\tzero(1)\n}\n\nfunc before() {\n\tzero(1)\n\tzero := 2\n\t_ = zero\n}\n",
+	}))
+	want := []string{"p/p.go::before", "p/p.go::use"}
+	if got := callersIn(t, st, "p/p.go::zero"); !slices.Equal(got, want) {
+		t.Errorf("callers of zero = %v, want %v", got, want)
+	}
+}
