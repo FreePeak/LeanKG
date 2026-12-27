@@ -120,7 +120,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	for name := range wanted {
 		names = append(names, name)
 	}
-	if err := e.followEdits(ctx, reads, attributed); err != nil {
+	if err := e.followEdits(ctx, e.graphReads(), attributed); err != nil {
 		return out, err
 	}
 	// A function that shadows a predeclared name is called by an unqualified
