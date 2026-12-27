@@ -85,3 +85,29 @@ func TestCallersSayAMethodMayBeCalledFromOutside(t *testing.T) {
 		t.Fatalf("a function satisfies no interface: %q", out)
 	}
 }
+
+// A file too large to index is not searched, so an answer about a name it holds
+// is not complete and says which file.
+func TestCallersNameTheFilesTooLargeToIndex(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"go.mod":   "module ex\n",
+		"a/a.go":   "package a\n\nfunc Inverse() {}\n\nfunc Lonely() {}\n",
+		"a/gen.go": "package a\n\n// " + strings.Repeat("x", 8<<20) + "\nfunc init() { Inverse() }\n",
+	})
+	if _, stderr, code := runCLI(t, "index", dir, "--no-embed"); code != 0 {
+		t.Fatalf("index exit %d: %s", code, stderr)
+	}
+	for _, action := range []string{"callers", "impact"} {
+		out := queryOK(t, dir, "a/a.go::Inverse", "--action", action, "--compress")
+		if !strings.Contains(out, "not searched, too large to index: a/gen.go\n") || strings.Contains(out, ", complete") {
+			t.Fatalf("%s Inverse = %q", action, out)
+		}
+		out = queryOK(t, dir, "a/a.go::Lonely", "--action", action, "--compress")
+		if strings.Contains(out, "not searched") || !strings.Contains(out, ", complete") {
+			t.Fatalf("%s Lonely = %q", action, out)
+		}
+	}
+	if out := queryOK(t, dir, "a/a.go::Inverse", "--action", "callers"); !strings.Contains(out, `"not_searched"`) {
+		t.Fatalf("envelope = %s", out)
+	}
+}

@@ -241,6 +241,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			return out, err
 		}
 	}
+	if missed.Unsearched != "" {
+		out.Note = strings.TrimPrefix(out.Note+"\n"+missed.Unsearched, "\n")
+	}
 
 	changed := <-dirty
 	slices.SortFunc(rows, func(a, b Relation) int {

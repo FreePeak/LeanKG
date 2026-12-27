@@ -420,6 +420,9 @@ func addPossible(resp map[string]any, key string, missed unresolvedSites) {
 	if missed.Note != "" {
 		resp["external"] = missed.Note
 	}
+	if missed.Unsearched != "" {
+		resp["not_searched"] = missed.Unsearched
+	}
 	if missed.Total == 0 {
 		return
 	}

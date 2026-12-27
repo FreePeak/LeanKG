@@ -8,7 +8,10 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -217,4 +220,42 @@ func signatureOf(src string) string {
 		return strings.Join(out, ",")
 	}
 	return "(" + list(fn.Type.Params) + ")" + list(fn.Type.Results)
+}
+
+// unsearched says which files left out of the index hold one of names, "" for
+// none.
+func (e *Engine) unsearched(names []string, keep func(string) bool) (string, error) {
+	if e.projectDir == "" {
+		return "", nil
+	}
+	large, err := index.Oversize(e.projectDir)
+	if err != nil || len(large) == 0 {
+		return "", err
+	}
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = regexp.QuoteMeta(name)
+	}
+	word := regexp.MustCompile(`\b(?:` + strings.Join(quoted, "|") + `)\b`)
+	var hit []string
+	for _, rel := range large {
+		if !keep(rel) {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return "", err
+		}
+		if word.Match(src) {
+			hit = append(hit, rel)
+		}
+	}
+	if len(hit) == 0 {
+		return "", nil
+	}
+	s := "not searched, too large to index: " + strings.Join(hit[:min(len(hit), externalShown)], ", ")
+	if len(hit) > externalShown {
+		s += fmt.Sprintf(" +%d more", len(hit)-externalShown)
+	}
+	return s, nil
 }

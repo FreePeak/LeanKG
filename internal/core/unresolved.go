@@ -35,6 +35,7 @@ type unresolvedSites struct {
 	InTests    int // sites of Total in test files
 	Unverified bool
 	Note       string // the calls that leave the repository, on one line
+	Unsearched string // files that hold an asked name and are not indexed
 }
 
 func (u unresolvedSites) note() string {
@@ -125,7 +126,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	for name := range wanted {
 		names = append(names, name)
 	}
-	return e.scanUses(ctx, files, names, func(file string, u index.GoUse) bool {
+	out, err = e.scanUses(ctx, files, names, func(file string, u index.GoUse) bool {
 		w := wanted[u.Name]
 		if w == nil || attributed[useKey{file, u.Line, u.Name}] {
 			return false
@@ -143,6 +144,13 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 		}
 		return w.dirs[path.Dir(file)]
 	})
+	if err != nil || out.Total > 0 {
+		return out, err
+	}
+	// Nothing open in the indexed files: "complete" also needs the others.
+	out.Unsearched, err = e.unsearched(names, keep)
+	out.Unverified = out.Unverified || out.Unsearched != ""
+	return out, err
 }
 
 // accounted is the sites an edge already explains. An edge to a target, or to
