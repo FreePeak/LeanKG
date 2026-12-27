@@ -579,7 +579,7 @@ It speaks only when the search was for one plain identifier (the `Grep`,
 result was cut, the call sites span 3 or more files, or some are unresolved. It
 is silent when the index is missing, unfinished or behind HEAD, when an
 uncommitted change touches the answer, the second time for one session and
-agent, and after 85 ms. It opens the SQLite store read-only and always exits 0.
+agent, and after 75 ms. It opens the SQLite store read-only and always exits 0.
 `LEANKG_SEARCH_HOOK=off` switches it off. It keeps empty files named by hashes
 under `$LEANKG_HOME/hook-search` (64 sessions, 200 symbols each).
 

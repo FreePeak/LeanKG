@@ -136,6 +136,12 @@ func TestSearchHookGates(t *testing.T) {
 			t.Fatalf("%s cut = %q", name, got)
 		}
 	}
+	// Core cannot check a type's unresolved sites, and the line says so.
+	typed := grepFor("Engine")
+	typed["tool_response"] = map[string]any{"truncated": true}
+	if got := hookOutput(t, searchPayload(t, dir, "type", typed)); !strings.Contains(got, "leankg: type Engine at a/a.go:3;") || !strings.Contains(got, "unresolved not checked") {
+		t.Fatalf("type = %q", got)
+	}
 	got := hookOutput(t, searchPayload(t, dir, "g2", grepFor("Missed")))
 	if !strings.Contains(got, "method Engine.Missed at a/a.go:9; 1 call site in 1 file, 1 unresolved") || strings.Contains(got, "complete") {
 		t.Fatalf("unresolved = %q", got)
@@ -329,5 +335,18 @@ func TestInstallRegistersAndRemovesSearchHook(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".cursor")); !os.IsNotExist(err) {
 		t.Fatalf("a refused install wrote the client config: %v", err)
+	}
+}
+
+// The hook's shortcuts around core.Relations must not change what it counts.
+func TestSearchHookCountsMatchCallersQuery(t *testing.T) {
+	t.Setenv("LEANKG_HOME", t.TempDir())
+	dir := searchFixture(t)
+	out, stderr, code := runCLI(t, "query", "a/a.go::Engine.Missed", "--action", "callers", "--compress", "--project", dir)
+	if code != 0 || !strings.Contains(out, "callers of a/a.go::Engine.Missed: 1, 1 possible") {
+		t.Fatalf("query exit %d: %s %s", code, out, stderr)
+	}
+	if got := hookOutput(t, searchPayload(t, dir, "p", grepFor("Missed"))); !strings.Contains(got, "1 call site in 1 file, 1 unresolved") {
+		t.Fatalf("hook = %q", got)
 	}
 }

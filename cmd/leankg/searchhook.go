@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/gitobj"
+	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -35,7 +37,7 @@ var processStart = time.Now()
 const (
 	// searchHookBudget is the hard deadline from processStart. It leaves room
 	// under 100 ms for loading and leaving the process.
-	searchHookBudget = 85 * time.Millisecond
+	searchHookBudget = 75 * time.Millisecond
 	// searchHookEnv set to off, 0 or false switches the hook off.
 	searchHookEnv = "LEANKG_SEARCH_HOOK"
 	// searchHookMaxLine keeps the line at about 80 tokens.
@@ -164,38 +166,37 @@ var namedKinds = map[string]bool{
 // name is not exactly one function, method or type, the search already showed
 // everything, or a file the answer rests on is not what the index holds.
 func searchFacts(ctx context.Context, st store.Backend, root, name string, cut bool) string {
-	cached := &searchStore{Backend: st, names: map[string][]store.Element{}}
-	els, err := cached.FindExact(ctx, name)
-	if err != nil || len(els) >= 200 {
-		return ""
-	}
-	var named []store.Element
-	for _, el := range els {
-		if _, ok := namedKinds[el.ElementType]; ok && el.Name == name {
-			named = append(named, el)
-		}
-	}
-	if len(named) != 1 || !namedKinds[named[0].ElementType] {
-		return ""
-	}
-	def := named[0]
 	if incomplete, err := store.IndexIncomplete(ctx, st); err != nil || incomplete {
 		return ""
 	}
+	if store.HeadSync(ctx, st) != store.HeadSyncMatch {
+		return ""
+	}
 
-	// The tree and the sources are read beside the graph walk.
+	// The tree is read beside the lookup and the graph walk.
 	changes := make(chan worktreeState, 1)
 	go func() {
 		c, err := gitobj.WorktreeChanges(ctx, root)
 		changes <- worktreeState{c, err}
 	}()
-	cached.sources = make(chan []store.Element, 1)
-	go func() { cached.sources <- filesSpelling(ctx, st, root, name) }()
+	spelling, err := filesSpelling(ctx, st, root, name)
+	if err != nil || len(spelling) == 0 {
+		return ""
+	}
+	cached := &searchStore{Backend: st, name: name, spelling: spelling}
+	named, err := cached.FindExact(ctx, name)
+	if err != nil {
+		return ""
+	}
+	if len(named) != 1 || !namedKinds[named[0].ElementType] {
+		return ""
+	}
+	def := named[0]
 
 	engine := core.New(cached, core.Options{ProjectDir: root})
 	defer engine.Close()
 	res, err := engine.Relations(ctx, "callers", def.QualifiedName, 0, 1<<30)
-	if err != nil || len(res.Candidates) > 0 || res.Partial || res.Head != store.HeadSyncMatch {
+	if err != nil || len(res.Candidates) > 0 || res.Partial {
 		return ""
 	}
 	sites, files := 0, map[string]bool{}
@@ -257,54 +258,88 @@ func touched(root, name string, involved map[string]bool, changes []gitobj.Chang
 	return false
 }
 
-// searchStore spares the two reads of core.Relations that do not fit the
-// deadline: a repeated name lookup, which scans the project, and the listing of
-// every element, which core only uses to find the Go files to parse. The graph
-// walk and the rule for unresolved sites stay core's.
+// searchStore spares what core.Relations does that does not fit the deadline,
+// through the same store roles. The graph walk and the rule for unresolved
+// sites stay core's.
+//
+//   - A name lookup scans every element of the project (FindExact). An element
+//     is declared in a file that spells its name, so the elements of those
+//     files are enough, and a qualified name needs one file.
+//   - Elements lists every element; core only takes the Go files to parse.
+//   - Its own git status: the hook runs one beside it (touched).
 type searchStore struct {
 	store.Backend
-	mu      sync.Mutex
-	names   map[string][]store.Element
-	sources chan []store.Element
+	name     string
+	spelling []string // indexed files that spell name
+
+	mu    sync.Mutex
+	named []store.Element
+	read  bool
 }
 
-func (s *searchStore) FindExact(ctx context.Context, name string) ([]store.Element, error) {
+func (s *searchStore) FindExact(ctx context.Context, query string) ([]store.Element, error) {
+	if file, _, ok := strings.Cut(query, "::"); ok {
+		els, err := s.ElementsInFile(ctx, file)
+		if el, found := graph.ExactQN(els, query); found {
+			return []store.Element{el}, err
+		}
+		return nil, err
+	}
+	if query != s.name {
+		return s.Backend.FindExact(ctx, query)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if els, ok := s.names[name]; ok {
-		return els, nil
+	if s.read {
+		return s.named, nil
 	}
-	els, err := s.Backend.FindExact(ctx, name)
-	if err == nil {
-		s.names[name] = els
+	var named []store.Element
+	for _, file := range s.spelling {
+		els, err := s.ElementsInFile(ctx, file)
+		if err != nil {
+			return nil, err
+		}
+		for _, el := range els {
+			if _, ok := namedKinds[el.ElementType]; ok && el.Name == s.name {
+				named = append(named, el)
+			}
+		}
 	}
-	return els, err
+	s.named, s.read = named, true
+	return named, nil
+}
+
+// KVGet hides the root the index was built from, so core does not ask git for
+// the uncommitted files a second time.
+func (s *searchStore) KVGet(ctx context.Context, namespace, key string) (string, bool, error) {
+	if namespace == store.IndexKVNamespace && key == store.RootKVKey {
+		return "", false, nil
+	}
+	return s.Backend.KVGet(ctx, namespace, key)
 }
 
 // Elements is one stand-in element per Go file that spells the name.
-func (s *searchStore) Elements(ctx context.Context) ([]store.Element, error) {
-	select {
-	case els := <-s.sources:
-		s.sources <- els
-		if els == nil {
-			return nil, fmt.Errorf("sources not read")
+func (s *searchStore) Elements(context.Context) ([]store.Element, error) {
+	var out []store.Element
+	for _, file := range s.spelling {
+		if filepath.Ext(file) == ".go" {
+			out = append(out, store.Element{FilePath: file})
 		}
-		return els, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
 	}
+	return out, nil
 }
 
-// filesSpelling reads the indexed Go files in parallel: one after another they
-// take longer than the whole deadline. nil means they could not all be read.
-func filesSpelling(ctx context.Context, st store.Backend, root, name string) []store.Element {
+// filesSpelling is the indexed files that spell name, read in parallel: one
+// after another they take longer than the whole deadline. Any file it cannot
+// read, or the deadline, is an error: a partial list would miss call sites.
+func filesSpelling(ctx context.Context, st store.Backend, root, name string) ([]string, error) {
 	records, err := st.Files(ctx)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	paths := make(chan string, len(records))
 	for _, r := range records {
-		if filepath.Ext(r.Path) == ".go" && filepath.IsLocal(filepath.FromSlash(r.Path)) {
+		if filepath.IsLocal(filepath.FromSlash(r.Path)) {
 			paths <- r.Path
 		}
 	}
@@ -312,8 +347,8 @@ func filesSpelling(ctx context.Context, st store.Backend, root, name string) []s
 	var (
 		mu     sync.Mutex
 		wg     sync.WaitGroup
-		failed bool
-		out    = []store.Element{}
+		failed error
+		out    []string
 	)
 	want := []byte(name)
 	for range min(runtime.NumCPU(), 8) {
@@ -325,19 +360,19 @@ func filesSpelling(ctx context.Context, st store.Backend, root, name string) []s
 				src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
 				found := err == nil && bytes.Contains(src, want)
 				mu.Lock()
-				failed = failed || err != nil && !os.IsNotExist(err)
+				if err != nil && !os.IsNotExist(err) {
+					failed = err
+				}
 				if found {
-					out = append(out, store.Element{FilePath: p})
+					out = append(out, p)
 				}
 				mu.Unlock()
 			}
 		})
 	}
 	wg.Wait()
-	if failed || ctx.Err() != nil {
-		return nil
-	}
-	return out
+	slices.Sort(out)
+	return out, cmp.Or(failed, ctx.Err())
 }
 
 // gitRoot is the first directory at or above dir with a .git entry, else "".
