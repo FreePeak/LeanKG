@@ -31,6 +31,7 @@ var harnessSynopsis = []string{
 	"leankg harness search <query...> [--kind K] [--harness H] [--limit N] (keyword search)",
 	"leankg harness status [--source DIR]... [--harness H] [--json]",
 	"leankg harness apply [--source DIR]... [--harness H] [--yes] [--adopt PATH]...",
+	"leankg harness undo (restores what the last apply changed)",
 }
 
 var harnessSubcommands = map[string]verbFunc{
@@ -39,6 +40,7 @@ var harnessSubcommands = map[string]verbFunc{
 	"search": cmdHarnessSearch,
 	"status": cmdHarnessStatus,
 	"apply":  cmdHarnessApply,
+	"undo":   cmdHarnessUndo,
 }
 
 func cmdHarness(ctx context.Context, args []string) error {
@@ -187,10 +189,9 @@ func harnessOptions(verb string, flags *flag.FlagSet, args []string) (harnesssou
 	if len(sources) == 0 {
 		sources = stringList{"."}
 	}
-	return harnesssource.Options{
-		Home: home, StateDir: filepath.Join(leankghome.Dir(), "harness-source"),
-		Sources: sources, Harness: *harness,
-	}, nil
+	opts := harnessState(home)
+	opts.Sources, opts.Harness = sources, *harness
+	return opts, nil
 }
 
 // harnessFailed reports an error of a source verb, which is exit status 2.
@@ -248,6 +249,42 @@ func cmdHarnessApply(_ context.Context, args []string) error {
 	if err != nil {
 		return harnessFailed(err)
 	}
+	printHarnessPlan(plan)
+	switch {
+	case len(plan.Steps) == 0:
+		fmt.Println("harness apply: everything is in sync")
+	case !*yes:
+		fmt.Println("harness apply: plan only, nothing written; run again with --yes")
+	}
+	return exitStatus(plan.ExitCode())
+}
+
+func cmdHarnessUndo(_ context.Context, args []string) error {
+	flags := flag.NewFlagSet("harness undo", flag.ContinueOnError)
+	if _, err := parseInterspersed("harness undo", flags, args, 0); err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return harnessFailed(err)
+	}
+	plan, err := harnesssource.Undo(harnessState(home))
+	if err != nil {
+		return harnessFailed(err)
+	}
+	printHarnessPlan(plan)
+	if len(plan.Steps) == 0 {
+		fmt.Println("harness undo: nothing to undo")
+	}
+	return exitStatus(plan.ExitCode())
+}
+
+// harnessState is where the records and backups of the source verbs are.
+func harnessState(home string) harnesssource.Options {
+	return harnesssource.Options{Home: home, StateDir: filepath.Join(leankghome.Dir(), "harness-source")}
+}
+
+func printHarnessPlan(plan harnesssource.Plan) {
 	for _, s := range plan.Steps {
 		line := harnessLine(s.Action, s.Result)
 		if s.Error != "" {
@@ -256,13 +293,6 @@ func cmdHarnessApply(_ context.Context, args []string) error {
 		fmt.Println(line)
 	}
 	printHarnessNotes(plan.Notes)
-	switch {
-	case len(plan.Steps) == 0:
-		fmt.Println("harness apply: everything is in sync")
-	case !*yes:
-		fmt.Println("harness apply: plan only, nothing written; run again with --yes")
-	}
-	return exitStatus(plan.ExitCode())
 }
 
 // harnessLine is one target on one line, led by its state or planned action.

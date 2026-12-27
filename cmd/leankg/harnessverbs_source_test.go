@@ -73,3 +73,26 @@ func TestHarnessApplyVerbPlansThenApplies(t *testing.T) {
 		t.Errorf("status after apply: exit %d: %s", code, out)
 	}
 }
+
+func TestHarnessUndoVerbRestoresAnAdoptedFile(t *testing.T) {
+	home, src := harnessSourceEnv(t, oneRule)
+	target := filepath.Join(home, ".claude", "rules", "db.md")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runHarness(t, "apply", "--source", src, "--yes"); code != 1 || !strings.Contains(out, "needs --adopt") {
+		t.Errorf("apply: exit %d: %s", code, out)
+	}
+	if code, out := runHarness(t, "apply", "--source", src, "--yes", "--adopt", target); code != 0 {
+		t.Fatalf("apply --adopt: exit %d: %s", code, out)
+	}
+	if code, out := runHarness(t, "undo"); code != 0 || !strings.Contains(out, "restore") {
+		t.Errorf("undo: exit %d: %s", code, out)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "mine\n" {
+		t.Errorf("target after undo = %q, %v", data, err)
+	}
+}
