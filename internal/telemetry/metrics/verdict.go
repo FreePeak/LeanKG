@@ -6,6 +6,8 @@ package metrics
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,6 +65,7 @@ type answer struct {
 	count      int
 	unit       string
 	files      []string // files the answer named
+	sites      []Place  // call sites the answer listed
 }
 
 func readAnswer(c telemetry.CallEvent) answer {
@@ -113,15 +116,48 @@ func readAnswer(c telemetry.CallEvent) answer {
 		a.count = max(c.Hits, -1)
 		a.known = a.unresolved || a.incomplete
 	}
+	// A call site reads "<file>:<line> <name> <confidence>".
 	if sites, ok := m["sites"].([]any); ok {
 		for _, s := range sites {
 			line, _ := s.(string)
-			if f, _, ok := strings.Cut(line, ":"); ok {
+			loc, _, _ := strings.Cut(line, " ")
+			if f, n, ok := strings.Cut(loc, ":"); ok {
+				a.files = append(a.files, f)
+				if at, err := strconv.Atoi(n); err == nil {
+					a.sites = append(a.sites, Place{Path: f, Line: at})
+				}
+			}
+		}
+	}
+	// Impact and hit lists name elements; the file is the name's first part.
+	for _, k := range []string{"impact", "hits"} {
+		list, _ := m[k].([]any)
+		for _, it := range list {
+			e, _ := it.(map[string]any)
+			if f, _ := e["file_path"].(string); f != "" {
+				a.files = append(a.files, f)
+			} else if qn, _ := e["qn"].(string); qn != "" {
+				f, _, _ := strings.Cut(qn, "::")
 				a.files = append(a.files, f)
 			}
 		}
 	}
+	slices.Sort(a.files)
+	a.files = slices.Compact(a.files)
 	return a
+}
+
+// Place is one line an answer named.
+type Place struct {
+	Path string
+	Line int
+}
+
+// Named is what a recorded answer named: the call sites and the files. ok is
+// false when the body says nothing readable; incomplete when it was cut.
+func Named(c telemetry.CallEvent) (sites []Place, files []string, incomplete, ok bool) {
+	a := readAnswer(c)
+	return a.sites, a.files, a.incomplete, a.known
 }
 
 func (a answer) empty() bool { return a.unresolved || (a.known && a.count == 0) }

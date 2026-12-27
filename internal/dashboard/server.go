@@ -188,6 +188,7 @@ func (s *Server) usageRoutes() http.Handler {
 	mux.HandleFunc("GET "+p+"sessions/{id}", s.session)
 	mux.HandleFunc("GET "+p+"sessions/{id}/transcript", s.transcript)
 	mux.HandleFunc("GET "+p+"failures", s.failures)
+	mux.HandleFunc("GET "+p+"calls/{id}/compare", s.compare)
 	mux.HandleFunc("GET "+p+"memory", s.memory)
 	mux.HandleFunc("GET "+p+"consent", s.consentGet)
 	mux.HandleFunc("POST "+p+"consent", s.consentPost)
