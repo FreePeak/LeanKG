@@ -4,7 +4,7 @@
 // and time of change are many times cheaper to ask for.
 //
 // For each file it keeps a Bloom filter of the file's words, the runs of ASCII
-// letters, digits and "_", under the size, mode and time the file then had. A
+// letters, digits and "_", under the size, mode and times the file then had. A
 // file that changed is read again, so the sets only ever save work: they answer
 // "may hold" or "does not hold", never "holds". The names in each directory are
 // kept the same way. They are a file under the
@@ -28,19 +28,37 @@ import (
 )
 
 const (
-	magic      = "leankg words 1\n"
+	magic      = "leankg words 2\n"
 	bitsAWord  = 12 // with probes, one word in 300 is taken for held
 	probes     = 4
 	leastBytes = 8
-	// A file changed this short a time ago is not recorded: a file system with
-	// coarse times could change it again and show the same one.
-	settled = 2 * time.Second
 )
 
+// A file changed this short a time ago is not recorded: a file system with
+// coarse times could change it again and show the same ones. A variable for the
+// tests.
+var settled = 2 * time.Second
+
+// stamp is what a record of a file is trusted under. ctime, where the platform
+// has it, moves with every change and cannot be set back, so a replacement that
+// keeps size, mode and mtime is seen (git's core.trustctime).
+type stamp struct {
+	size, mtime, ctime int64
+	mode               fs.FileMode
+}
+
+func stampOf(info fs.FileInfo) stamp {
+	return stamp{size: info.Size(), mtime: info.ModTime().UnixNano(), ctime: changeTime(info), mode: info.Mode()}
+}
+
+// settledAt reports that the file has not changed for long enough to be recorded.
+func (s stamp) settledAt(now time.Time) bool {
+	return now.Sub(time.Unix(0, max(s.mtime, s.ctime))) > settled
+}
+
 type entry struct {
-	size, mtime int64
-	mode        fs.FileMode
-	bits        []byte
+	stamp
+	bits []byte
 }
 
 // Cache is the word sets of one project, safe for concurrent use.
@@ -74,15 +92,15 @@ func (c *Cache) Read(rel string, names []string) (src []byte, skip bool, err err
 	if err != nil {
 		return nil, false, err
 	}
-	now := entry{size: info.Size(), mtime: info.ModTime().UnixNano(), mode: info.Mode()}
+	now := entry{stamp: stampOf(info)}
 	c.mu.RLock()
 	was, known := c.files[rel]
 	c.mu.RUnlock()
-	if known = known && was.size == now.size && was.mtime == now.mtime && was.mode == now.mode; known && len(names) > 0 && !slices.ContainsFunc(names, was.has) {
+	if known = known && was.stamp == now.stamp; known && len(names) > 0 && !slices.ContainsFunc(names, was.has) {
 		return nil, true, nil
 	}
 	src, err = os.ReadFile(full)
-	if err == nil && !known && time.Since(info.ModTime()) > settled {
+	if err == nil && !known && now.settledAt(time.Now()) {
 		now.bits = setOf(src)
 		c.mu.Lock()
 		c.files[rel], c.dirty = now, true
@@ -103,11 +121,11 @@ func (c *Cache) Dir(rel string) ([]string, error) {
 	}
 	// A record of a directory is told from a file's by the "/" after its path.
 	key := rel + "/"
-	now := entry{size: info.Size(), mtime: info.ModTime().UnixNano(), mode: info.Mode()}
+	now := entry{stamp: stampOf(info)}
 	c.mu.RLock()
 	was, known := c.files[key]
 	c.mu.RUnlock()
-	if known && was.size == now.size && was.mtime == now.mtime && was.mode == now.mode {
+	if known && was.stamp == now.stamp {
 		return strings.FieldsFunc(string(was.bits), func(r rune) bool { return r == 0 }), nil
 	}
 	entries, err := os.ReadDir(full)
@@ -123,7 +141,7 @@ func (c *Cache) Dir(rel string) ([]string, error) {
 			names = append(names, d.Name())
 		}
 	}
-	if time.Since(info.ModTime()) > settled {
+	if now.settledAt(time.Now()) {
 		now.bits = []byte(strings.Join(names, "\x00"))
 		c.mu.Lock()
 		c.files[key], c.dirty = now, true
@@ -163,6 +181,7 @@ func (c *Cache) encode() []byte {
 		out = append(out, rel...)
 		out = binary.AppendVarint(out, e.size)
 		out = binary.AppendVarint(out, e.mtime)
+		out = binary.AppendVarint(out, e.ctime)
 		out = binary.AppendUvarint(out, uint64(e.mode))
 		out = binary.AppendUvarint(out, uint64(len(e.bits)))
 		out = append(out, e.bits...)
@@ -202,7 +221,7 @@ func (c *Cache) decode(data []byte) {
 	}
 	for len(data) > 0 {
 		rel := string(bytes())
-		e := entry{size: signed(), mtime: signed(), mode: fs.FileMode(number()), bits: bytes()}
+		e := entry{stamp: stamp{size: signed(), mtime: signed(), ctime: signed(), mode: fs.FileMode(number())}, bits: bytes()}
 		if !whole || !strings.HasSuffix(rel, "/") && len(e.bits) < leastBytes {
 			return
 		}

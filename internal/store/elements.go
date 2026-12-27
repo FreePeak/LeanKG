@@ -915,8 +915,11 @@ func (s *Store) ElementCount(ctx context.Context) (int, error) {
 
 // ElementsByType returns element counts grouped by element_type.
 func (s *Store) ElementsByType(ctx context.Context) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT k.element_type, COUNT(*) FROM elem e JOIN elem_kind k ON k.id = e.kind
-		WHERE e.pj = `+projectSQL+` GROUP BY k.element_type`, s.project)
+	// Counted per kind on the index alone, then named: a join first looks the
+	// kind of every element up, and an index run asks for this at its end.
+	rows, err := s.db.QueryContext(ctx, `SELECT k.element_type, SUM(c.n) FROM
+		(SELECT kind, COUNT(*) AS n FROM elem WHERE pj = `+projectSQL+` GROUP BY kind) c
+		JOIN elem_kind k ON k.id = c.kind GROUP BY k.element_type`, s.project)
 	if err != nil {
 		return nil, err
 	}
