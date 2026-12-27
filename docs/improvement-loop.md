@@ -67,3 +67,4 @@ State on 2026-12-27: all fix branches are merged into `feat/lightweight-agent-hu
 5. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
 6. Shadow router for bounded contexts, only if 3 to 5 leave goal 1 or 2 open.
 7. PostgreSQL migrations have the same first-start race by reading (`internal/store/pgmigrate.go`): waits for the owner's permission to work on PostgreSQL.
+8. A short commit id made only of letters is not recognised as a commit (`internal/core/core.go`, `commitRef`: 7 to 12 characters must hold a digit, so that a word such as "defaced" is not read as one). `TestShortAndFullSHAFindTheCommit` fails when HEAD gets such an id, about 1 run in 1000.
