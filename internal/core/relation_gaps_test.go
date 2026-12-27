@@ -87,8 +87,8 @@ func TestCallersThroughMethodResultsAndUnresolvedSites(t *testing.T) {
 	if want := "[b/b.go::Server.handle b/b.go::viaField]"; got != want {
 		t.Errorf("callers = %s, want %s", got, want)
 	}
-	if got := fmt.Sprint(out["possible_callers"]); got != "[b/b.go:26]" {
-		t.Errorf("possible_callers = %s, want [b/b.go:26]", got)
+	if got := fmt.Sprint(out["possible_callers"]); got != "[b/b.go:26 | v.Answer()]" {
+		t.Errorf("possible_callers = %s, want [b/b.go:26 | v.Answer()]", got)
 	}
 }
 
@@ -112,7 +112,7 @@ func TestImpactOfAFile(t *testing.T) {
 	if out["seeds_used"] != 2 {
 		t.Errorf("seeds_used = %v, want 2", out["seeds_used"])
 	}
-	rel, err := e.Relations(ctx, "impact", "a/a.go", 1, 0)
+	rel, err := e.Relations(ctx, "impact", "a/a.go", 1, 0, "")
 	if err != nil || rel.Total != len(got) {
 		t.Errorf("Relations impact = %d rows (err %v), want %d", rel.Total, err, len(got))
 	}
@@ -124,7 +124,7 @@ func TestImpactOfAFile(t *testing.T) {
 	if g := fmt.Sprint(miss["guidance"]); !strings.Contains(g, "file not in the index") {
 		t.Errorf("unknown file guidance = %q", g)
 	}
-	if _, err := e.Relations(ctx, "impact", "a/nope.go", 1, 0); err == nil || !strings.Contains(err.Error(), "file not in the index") {
+	if _, err := e.Relations(ctx, "impact", "a/nope.go", 1, 0, ""); err == nil || !strings.Contains(err.Error(), "file not in the index") {
 		t.Errorf("unknown file Relations err = %v", err)
 	}
 }

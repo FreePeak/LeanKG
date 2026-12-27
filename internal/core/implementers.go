@@ -17,8 +17,8 @@ import (
 // links none past its candidate cap. implementers reads the method sets
 // instead, so an interface lists its implementers whoever calls them.
 //
-// Method names are compared, not signatures, and a type that gets a method by
-// embedding another is not found.
+// Method names are compared, not signatures. A type that embeds another in a
+// struct gets its methods.
 
 // elementByQN is the element whose qualified name is exactly qn.
 func elementByQN(ctx context.Context, st store.ElementReader, qn string) (store.Element, bool, error) {
@@ -73,19 +73,36 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 	if graph.IsInterfaceSpec(el) {
 		name = el.Name
 	}
-	// methods[name] holds the receivers ("dir owner") that declare name.
+	all, err := e.st.Elements(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	embedders := typeEmbedders(all)
+	// receivers holds, per receiver ("dir owner"), the method named name it
+	// declares or gets by embedding. A spec counts for a struct that embeds its
+	// interface.
 	receivers := func(name string) (map[string]store.Element, error) {
 		els, err := e.st.FindExact(ctx, name)
 		if err != nil {
 			return nil, err
 		}
 		got := map[string]store.Element{}
+		var queue []string
 		for _, m := range els {
-			if m.Name != name || m.Language != "go" || m.ElementType != "method" || graph.IsInterfaceSpec(m) {
+			if m.Name != name || m.Language != "go" || m.ElementType != "method" {
 				continue
 			}
 			if dir, owner, ok := receiverOf(m.QualifiedName); ok {
 				got[dir+" "+owner] = m
+				queue = append(queue, dir+" "+owner)
+			}
+		}
+		for i := 0; i < len(queue); i++ {
+			for _, t := range embedders[queue[i]] {
+				if _, own := got[t]; !own {
+					got[t] = got[queue[i]]
+					queue = append(queue, t)
+				}
 			}
 		}
 		return got, nil
@@ -108,9 +125,16 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 			}
 		}
 	}
-	for _, m := range found {
+	for k, m := range found {
+		dir, owner, _ := strings.Cut(k, " ")
+		if graph.IsInterfaceSpec(m) {
+			// An interface is not its own implementer; a struct that embeds
+			// one implements it with no method of its own to list.
+			if _, declaredOn, _ := receiverOf(m.QualifiedName); declaredOn == owner || graph.IsInterfaceSpec(el) {
+				continue
+			}
+		}
 		if !graph.IsInterfaceSpec(el) {
-			dir, owner, _ := receiverOf(m.QualifiedName)
 			t, ok, err := e.typeNamed(ctx, dir, owner)
 			if err != nil {
 				return nil, false, err
@@ -123,7 +147,88 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 		out = append(out, m)
 	}
 	slices.SortFunc(out, func(a, b store.Element) int { return strings.Compare(a.QualifiedName, b.QualifiedName) })
+	out = slices.CompactFunc(out, func(a, b store.Element) bool { return a.QualifiedName == b.QualifiedName })
 	return out, len(need) == 1 || embedsInterface(iface.Content), nil
+}
+
+// typeEmbedders maps a type ("dir name") to the types whose struct embeds it,
+// read from the stored Go type declarations. A qualified embedded type matches
+// every directory named like its qualifier.
+func typeEmbedders(all []store.Element) map[string][]string {
+	dirsNamed := map[string][]string{}
+	var types []store.Element
+	seen := map[string]bool{}
+	for _, el := range all {
+		if el.Language != "go" || el.ElementType != "type" {
+			continue
+		}
+		types = append(types, el)
+		if d := path.Dir(el.FilePath); !seen[d] {
+			seen[d] = true
+			dirsNamed[path.Base(d)] = append(dirsNamed[path.Base(d)], d)
+		}
+	}
+	out := map[string][]string{}
+	for _, el := range types {
+		if !strings.Contains(el.Content, "struct") {
+			continue
+		}
+		dir := path.Dir(el.FilePath)
+		for _, emb := range embeddedTypes(el.Content) {
+			dirs, name := []string{dir}, emb
+			if pkg, n, ok := strings.Cut(emb, "."); ok {
+				dirs, name = dirsNamed[pkg], n
+			}
+			for _, d := range dirs {
+				out[d+" "+name] = append(out[d+" "+name], dir+" "+el.Name)
+			}
+		}
+	}
+	return out
+}
+
+// embeddedTypes is the types a struct declaration embeds, as "T" or "pkg.T".
+// src is one type declaration, with or without its "type" keyword.
+func embeddedTypes(src string) []string {
+	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+src, parser.SkipObjectResolution)
+	if err != nil {
+		if f, err = parser.ParseFile(token.NewFileSet(), "", "package p\ntype "+src, parser.SkipObjectResolution); err != nil {
+			return nil
+		}
+	}
+	var out []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok {
+			return true
+		}
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok {
+			return false
+		}
+		for _, field := range st.Fields.List {
+			if len(field.Names) > 0 {
+				continue
+			}
+			t := field.Type
+			if star, ok := t.(*ast.StarExpr); ok {
+				t = star.X
+			}
+			if ix, ok := t.(*ast.IndexExpr); ok {
+				t = ix.X
+			}
+			switch x := t.(type) {
+			case *ast.Ident:
+				out = append(out, x.Name)
+			case *ast.SelectorExpr:
+				if base, ok := x.X.(*ast.Ident); ok {
+					out = append(out, base.Name+"."+x.Sel.Name)
+				}
+			}
+		}
+		return false
+	})
+	return out
 }
 
 // typeNamed is the type element called name declared in directory dir.

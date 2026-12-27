@@ -47,8 +47,9 @@ func cmdQuery(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("query", flag.ContinueOnError)
 	kind := fs.String("kind", "name", "query type: name (exact+fuzzy fallback) | impact")
 	action := fs.String("action", "", "envelope action: "+queryActionList())
-	depth := fs.Int("depth", 2, "traversal depth (--kind impact, or args.depth for --action)")
-	compressOut := fs.Bool("compress", false, "compact output, one line per result; with --action callers|callees|impact: path:line symbol relation depth, then a summary line")
+	depth := fs.Int("depth", 2, "traversal depth: --kind impact and --action impact (default 2), --action callers (default 1, transitive above)")
+	scope := fs.String("scope", "", "action callers|callees|impact and search: all (default) | code | prod; prod leaves tests out")
+	compressOut := fs.Bool("compress", false, "compact output, one line per result; a search hit is path:line name | source; with --action callers|callees|impact: path:line symbol relation depth, then a summary line")
 	project := fs.String("project", "", "project directory (default cwd, or LEANKG_PROJECT)")
 	to := fs.String("to", "", "action path: target qualified name")
 	lang := fs.String("lang", "", "action pattern/lsp: language id")
@@ -87,6 +88,24 @@ func cmdQuery(ctx context.Context, args []string) error {
 
 	dir := resolveProjectDir(*project)
 
+	if provided["scope"] && *action == "" {
+		fmt.Fprintln(os.Stderr, "query: --scope needs --action")
+		return cliexit.Code(2)
+	}
+
+	if *action == "" && !provided["kind"] {
+		if a, symbol, target, hint, ok := relationQuery(ctx, dir, q); ok {
+			if hint != "" {
+				fmt.Println(hint)
+				return nil
+			}
+			*action, q = a, symbol
+			if target != "" {
+				*to, provided["to"] = target, true
+			}
+		}
+	}
+
 	if *action != "" {
 		if !cliQueryActions[*action] {
 			fmt.Fprintf(os.Stderr, "query: unknown --action %q\nvalid: %s\n", *action, queryActionList())
@@ -94,13 +113,18 @@ func cmdQuery(ctx context.Context, args []string) error {
 		}
 		if *compressOut && core.IsRelationVerb(*action) {
 			suffix := " --action " + *action + " --compress"
+			asked := 0 // the verb's own default
 			if provided["depth"] {
+				asked = *depth
 				suffix += " --depth " + strconv.Itoa(*depth)
+			}
+			if provided["scope"] {
+				suffix += " --scope " + shellQuote(*scope)
 			}
 			if provided["project"] {
 				suffix += " --project " + shellQuote(*project)
 			}
-			return compactRelations(ctx, dir, *action, q, *depth, *limit, suffix)
+			return compactRelations(ctx, dir, *action, q, asked, *limit, *scope, suffix)
 		}
 		engine, st, err := openEngine(ctx, dir, store.RO)
 		if err != nil {
@@ -112,7 +136,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 		for _, kv := range []struct{ name, value string }{
 			{"to", *to}, {"lang", *lang}, {"pattern", *pattern}, {"cmd", *cmd},
 			{"command", *command}, {"path", *path}, {"mode", *mode}, {"lines", *lines},
-			{"service", *service}, {"env", *env}, {"base", *base}, {"head", *head},
+			{"service", *service}, {"env", *env}, {"base", *base}, {"head", *head}, {"scope", *scope},
 		} {
 			if provided[kv.name] {
 				argMap[kv.name] = kv.value
@@ -152,6 +176,12 @@ func cmdQuery(ctx context.Context, args []string) error {
 		})
 		if err != nil {
 			return fatalJSON(err)
+		}
+		if *compressOut && compactSearchActions[*action] {
+			if s, ok := compactAnswer(out); ok {
+				fmt.Print(s)
+				return nil
+			}
 		}
 		printJSON(out)
 		return nil
@@ -196,9 +226,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 			}
 		}
 		if *compressOut {
-			for _, el := range els {
-				fmt.Printf("%s (%s)\n", el.QualifiedName, el.ElementType)
-			}
+			fmt.Print(compactHits(els))
 			return nil
 		}
 		printJSON(els)

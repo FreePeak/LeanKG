@@ -20,7 +20,7 @@ const compactCandidates = 20
 // line per result and one summary line. It reads the store only, so it starts
 // no language detection and no embedder. suffix completes the command an
 // ambiguous symbol suggests.
-func compactRelations(ctx context.Context, dir, verb, symbol string, depth, limit int, suffix string) error {
+func compactRelations(ctx context.Context, dir, verb, symbol string, depth, limit int, scope, suffix string) error {
 	st, err := openStore(ctx, dir, "", store.RO)
 	if err != nil {
 		return fatalJSON(err)
@@ -28,7 +28,7 @@ func compactRelations(ctx context.Context, dir, verb, symbol string, depth, limi
 	defer st.Close()
 	engine := core.New(st, core.Options{ProjectDir: dir})
 	defer engine.Close()
-	res, err := engine.Relations(ctx, verb, symbol, depth, limit)
+	res, err := engine.Relations(ctx, verb, symbol, depth, limit, scope)
 	var unknown *core.UnknownSymbolError
 	if errors.As(err, &unknown) {
 		fmt.Fprintln(os.Stderr, unknown.Error())
@@ -43,6 +43,13 @@ func compactRelations(ctx context.Context, dir, verb, symbol string, depth, limi
 
 func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 	var b strings.Builder
+	if len(res.Groups) > 0 {
+		fmt.Fprintf(&b, "%d symbols match %s, each answered below:\n", len(res.Groups), symbol)
+		for _, g := range res.Groups {
+			b.WriteString(renderRelations(verb, g.Seed, suffix, g))
+		}
+		return b.String()
+	}
 	if len(res.Candidates) > 0 {
 		fmt.Fprintf(&b, "ambiguous: %d symbols match %s; run one:\n", len(res.Candidates), symbol)
 		for _, qn := range res.Candidates[:min(len(res.Candidates), compactCandidates)] {
@@ -67,10 +74,20 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 		if r.Changed {
 			b.WriteString(" (file changed)")
 		}
+		for i, src := range r.Source {
+			switch {
+			case src == "":
+			case i == 0:
+				b.WriteString(" | " + src)
+			default:
+				fmt.Fprintf(&b, "\n  :%d | %s", r.Lines[i], src)
+			}
+		}
 		b.WriteByte('\n')
 	}
 	for _, site := range res.Possible {
-		fmt.Fprintf(&b, "%s possible (receiver not resolved)\n", site)
+		at, src, _ := strings.Cut(site, " | ")
+		fmt.Fprintf(&b, "%s possible | %s\n", at, src)
 	}
 	if n := res.PossibleTotal - len(res.Possible); n > 0 {
 		fmt.Fprintf(&b, "(%d more possible sites not listed)\n", n)
@@ -79,21 +96,31 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 	if res.SeedsUsed > 0 {
 		seed += fmt.Sprintf(" (%d seeds)", res.SeedsUsed)
 	}
-	fmt.Fprintf(&b, "-- %s of %s: %d, ", verb, seed, res.Total)
+	var walked []string
+	if res.Depth > 0 {
+		walked = append(walked, "depth "+strconv.Itoa(res.Depth))
+	}
+	if res.ProdOnly {
+		walked = append(walked, "tests left out")
+	}
+	if len(walked) > 0 {
+		seed += " (" + strings.Join(walked, ", ") + ")"
+	}
+	fmt.Fprintf(&b, "-- %s of %s: %d%s, ", verb, seed, res.Total, core.InTests(res.InTests))
 	switch {
 	case len(res.Rows) < res.Total:
 		fmt.Fprintf(&b, "cut to %d (--limit %d for all)", len(res.Rows), res.Total)
 	case res.Partial:
 		b.WriteString("partial (traversal budget)")
 	case res.PossibleTotal > 0:
-		fmt.Fprintf(&b, "%d possible, receiver not resolved", res.PossibleTotal)
+		fmt.Fprintf(&b, "%d possible%s, receiver not resolved", res.PossibleTotal, core.InTests(res.PossibleTests))
 	case res.Unverified:
 		b.WriteString("not verified for unresolved call sites")
 	default:
 		b.WriteString("complete")
 	}
 	if res.PossibleTotal > 0 && (len(res.Rows) < res.Total || res.Partial) {
-		fmt.Fprintf(&b, "; %d possible, receiver not resolved", res.PossibleTotal)
+		fmt.Fprintf(&b, "; %d possible%s, receiver not resolved", res.PossibleTotal, core.InTests(res.PossibleTests))
 	}
 	if res.Uncertain > 0 {
 		fmt.Fprintf(&b, "; %d uncertain (?)", res.Uncertain)
