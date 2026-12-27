@@ -519,11 +519,13 @@ func serve(ctx context.Context, args []string) error {
 	// read; an auth gate is added once the store holding the accounts is open.
 	exposed := exposedBy(addr, *restAddr, *rpcAddr, *uiAddr)
 	defer setupcfg.Serving(exposed, nil)()
-	dir = anchorProjectDir(dir)
-
 	eng := *engineName
 	if eng == "" {
 		eng = envOr("LEANKG_DB_ENGINE", "sqlite")
+	}
+	dir, err := serveDir(ctx, dir, eng, *dbFlag, !*stdio)
+	if err != nil {
+		return err
 	}
 	// Exposure gate (RS-03, enforced) before any side effect: a listener that
 	// leaves the loopback interface is REFUSED unless a token gates its

@@ -354,6 +354,11 @@ func ResolveProjectDBDir(dbDir string) string {
 	return at
 }
 
+// Anchor is the .leankg directory the config at <dbDir>/leankg.yaml points at,
+// dbDir itself when it points nowhere else. ResolveProjectDBDir decides whether
+// it is followed.
+func Anchor(dbDir string) string { return anchoredDBDir(dbDir) }
+
 func anchoredDBDir(dbDir string) string {
 	data, err := readConfig(dbDir)
 	if err != nil {
@@ -397,26 +402,34 @@ func anchoredDBDir(dbDir string) string {
 // result is nil — the walk never continues past it. Resolving the connection
 // string itself is PGURL below, not each caller re-deriving the ladder.
 func DBConfigFromDir(dir string) *DBConfig {
+	p := NearestConfig(dir)
+	if p == "" {
+		return nil
+	}
+	data, err := readConfig(filepath.Dir(p))
+	if err != nil {
+		return nil
+	}
+	cfg, err := Parse(data)
+	if err != nil {
+		return nil
+	}
+	return cfg.DB
+}
+
+// NearestConfig is the first leankg.yaml walking up from dir, or "".
+func NearestConfig(dir string) string {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		abs = dir
 	}
 	for d := abs; ; {
-		p := ConfigPath(d)
-		if pathIsFile(p) {
-			data, err := readConfig(d)
-			if err != nil {
-				return nil
-			}
-			cfg, err := Parse(data)
-			if err != nil {
-				return nil
-			}
-			return cfg.DB
+		if p := ConfigPath(d); pathIsFile(p) {
+			return p
 		}
 		parent := filepath.Dir(d)
 		if parent == d {
-			return nil
+			return ""
 		}
 		d = parent
 	}

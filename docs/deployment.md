@@ -33,7 +33,7 @@ should know before adopting it. Setup steps are in
 | Password storage | PBKDF2-HMAC-SHA256 at 600,000 iterations (standard library) | [`internal/auth/accounts.go`](../internal/auth/accounts.go) |
 | Login throttling | After 5 consecutive failures for a username, `authenticate` locks that username for 60 seconds | [`internal/auth/login_throttle.go`](../internal/auth/login_throttle.go) |
 | Exposure guard | A non-loopback `--http`, `--rest` or `--rpc` bind exits unless a bearer token is configured | [`cmd/leankg/main.go`](../cmd/leankg/main.go), [`internal/servebind`](../internal/servebind) |
-| Secret files | No surface reads or imports a file that may hold secrets, also through a symlink or any spelling the filesystem treats as the same name, and not a `.bak`, `.old` or `.orig` copy of one: `.env*` and `*.env` (the `.env.example`, `.sample`, `.template` and `.dist` templates stay readable), key and certificate files, credential files (`.netrc`, `.npmrc`, `.git-credentials`, `.mcp.json`, `secrets.*` and `credentials.*` data files, including `secrets.<word>.yaml`, `.yml`, `.json` and `.toml`), `.git/`, `.ssh/` and similar, and `.leankg/` except `ontology/` and `memory/`. Other dot files stay readable | [`internal/index/secretfile.go`](../internal/index/secretfile.go) |
+| Secret files | No surface reads or imports a file that may hold secrets, also through a symlink or any spelling the filesystem treats as the same name, and also as a copy of one (`~`, `.bak`, `.old`, `.orig`, `.save`, `.swp`, numbered): `.env*` and `*.env` (the `.env.example`, `.sample`, `.template` and `.dist` templates stay readable), key and certificate files, credential files (`.netrc`, `.npmrc`, `.git-credentials`, `.mcp.json`, `secrets.*` and `credentials.*` data files, including `secrets.<word>.yaml`, `.yml`, `.json` and `.toml`, except where the word is `example`, `sample`, `template`, `dist`, `schema`, `scan` or a two-letter language code), `.git/`, `.ssh/` and similar, and `.leankg/` except `ontology/` and `memory/`. Other dot files stay readable | [`internal/index/secretfile.go`](../internal/index/secretfile.go) |
 | File reads and project grants | A caller limited to some projects reads files only below the project it is served; the `LEANKG_PROJECT_DIRS` sibling lookup of `/api/file` is for unlimited callers | [`internal/web/api_file.go`](../internal/web/api_file.go) |
 | Shared memory | Under `--memory-global` a caller limited to some projects reaches only the bank named for the project it is served; other banks, the shared bank, and the memory files and search are refused | [`internal/core/memorybanks.go`](../internal/core/memorybanks.go) |
 | Read-only serving | `serve --read-only` opens the store read-only and skips migrations | [`cmd/leankg/main.go`](../cmd/leankg/main.go), [`internal/errs`](../internal/errs) |
@@ -179,15 +179,25 @@ no marker for this: it applies when the auth gate is on (an env token, a token o
 a site admin exists, also one created while it runs) and when any listener is
 beyond loopback, with one project or many. Such a server starts no language
 server from `leankg.yaml` and refuses repository links that lead out of the
-project; the start log says which state applies. The exception is the choice of
-store (`db.url`, `db.standalone_db_path`, `project.project_path`): a listener
-beyond loopback ignores it, but a gate on loopback keeps it, because the accounts
-live in the store it chooses. Set `LEANKG_PG_URL` or `--db` to fix the store
-yourself. CLI commands, `serve --stdio`, and an open server on loopback with one
+project; the start log says which state applies.
+CLI commands, `serve --stdio`, and an open server on loopback with one
 project trust the repository as before. To get that trust back on a server,
 for example when only you can push to the checkout, set `LEANKG_TRUST_REPO=1`;
 it is ignored when `LEANKG_WEBHOOK_SECRET` is set, and it overrides neither
 `LEANKG_NO_REPO_EXEC`, `LEANKG_SETUP` nor the several-projects rule.
+
+**A listening server takes no store and no root from the repository.** `leankg
+serve` (not `--stdio`) refuses to start, on loopback and with no accounts too,
+when a `leankg.yaml` of the repository sets `db.standalone_db_path` (`db.url`
+with the PostgreSQL engine), when `.leankg/leankg.yaml` sets a
+`project.project_path` or `project.root` that leads out of the repository, or
+when git tracks the store file, its write-ahead log or a link on the way to it.
+It refuses rather than ignores, because the store it would fall back to may have
+no accounts. Decide with `--db`, `LEANKG_DB_PATH` or `LEANKG_PG_URL` (the root:
+`--project` or `LEANKG_DB_PATH`), or remove the setting. `leankg setup` writes a
+`project_path` of the project itself, which starts; a checkout copied or linked
+elsewhere whose config still names the old folder does not. A push that adds
+such a setting therefore stops the next restart until one of those is done.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked
