@@ -84,7 +84,10 @@ the shared store.
 
 Start-up auto-index checks freshness again after it takes the lock. A store that
 mirrors the current HEAD is fresh. A store that was written after the newest
-commit but does not record that commit is indexed again (an unfinished run).
+commit but does not record that commit is indexed again. A run that changes the
+graph marks the store until it finishes: an interrupted, budget-paused or failed
+run makes `status` say `possibly_stale` and the next auto-index resume it. A store
+written before this mark existed reads as finished.
 Under `--stdio` the index summary goes to stderr; stdout carries MCP frames only.
 
 At startup `serve` loads the deny-list `<central root>/scrub.txt` (see

@@ -26,3 +26,13 @@ func TestDecideHeadSync(t *testing.T) {
 		}
 	}
 }
+
+// An unfinished run is resumed whatever the clock and the recorded head say.
+func TestDecideIncomplete(t *testing.T) {
+	for _, head := range []string{store.HeadSyncUnknown, store.HeadSyncMatch} {
+		st := StoreState{Elements: 1, LastWrite: 10_000, LastWriteOK: true, HeadSync: head, Incomplete: true}
+		if got := Decide(gateCfg(), fakeGit{has: true, commit: 1}, st, false, false); got != Index {
+			t.Errorf("head %s: %s, want %s", head, got, Index)
+		}
+	}
+}

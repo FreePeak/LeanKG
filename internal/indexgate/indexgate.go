@@ -88,6 +88,8 @@ type StoreState struct {
 	// HeadSync is store.HeadSync: whether the store was built from the current
 	// HEAD ("" or unknown when that cannot be told).
 	HeadSync string
+	// Incomplete is store.IndexIncomplete: the last index run did not finish.
+	Incomplete bool
 }
 
 // Decide is the gate. Order (Rust):
@@ -97,11 +99,12 @@ type StoreState struct {
 //  3. LEANKG_SKIP_FRESHNESS_CHECK=1|true -> Disabled
 //  4. RequireGitForAutoIndex && !git     -> NoGit
 //  5. elements == 0                      -> Index (nothing indexed yet)
-//  6. store mirrors HEAD                 -> Fresh
-//  7. lastCommit <= lastWrite+threshold  -> Fresh, unless the store does not
-//     mirror HEAD although it was written after that commit: an index run that
-//     did not finish
-//  8. otherwise                          -> Index
+//  6. the last index run did not finish  -> Index
+//  7. store mirrors HEAD                 -> Fresh
+//  8. lastCommit <= lastWrite+threshold  -> Fresh, unless the store does not
+//     mirror HEAD although it was written after that commit (an unfinished run
+//     of a version that left no mark, or another writer)
+//  9. otherwise                          -> Index
 //
 // With RequireGitForAutoIndex false and no git context, the commit time is
 // Rust's i64::MAX ("forcing reindex") — so the freshness comparison always
@@ -128,6 +131,9 @@ func Decide(cfg projectcfg.MCPConfig, git GitProbe, st StoreState, readOnly, ski
 		return Index
 	}
 	if st.Elements == 0 {
+		return Index
+	}
+	if st.Incomplete {
 		return Index
 	}
 	if st.HeadSync == store.HeadSyncMatch {

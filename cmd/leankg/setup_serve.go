@@ -43,11 +43,13 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool) {
 		defer st.Close()
 		elements, eerr := st.ElementCount(ctx)
 		seq, at, werr := st.Watermark(ctx)
+		incomplete, ierr := store.IndexIncomplete(ctx, st)
 		state := indexgate.StoreState{
 			Elements:    elements,
 			LastWrite:   at,
-			LastWriteOK: werr == nil && eerr == nil && seq > 0,
+			LastWriteOK: werr == nil && eerr == nil && ierr == nil && seq > 0,
 			HeadSync:    store.HeadSync(ctx, st),
+			Incomplete:  incomplete,
 		}
 		return indexgate.Decide(cfg, setup.Workspace{Root: dir}, state, readOnly,
 			indexgate.SkipFreshnessFromEnv(os.Getenv)), true

@@ -144,7 +144,8 @@ const (
 )
 
 // Freshness derives the index-freshness label from two DB-resident facts: the
-// write watermark seq and the seq the last inventory snapshot was computed at.
+// write watermark seq and the seq the last inventory snapshot was computed at
+// (and the unfinished-index mark, IndexIncomplete).
 // An index with no elements is cold; anything whose watermark moved past the
 // snapshot — or whose snapshot/watermark cannot be read — is only
 // possibly_stale, because the label is a claim about being able to *prove*
@@ -155,6 +156,9 @@ const (
 func Freshness(ctx context.Context, st Backend, totalElements int) string {
 	if totalElements == 0 {
 		return FreshnessCold
+	}
+	if incomplete, err := IndexIncomplete(ctx, st); err != nil || incomplete {
+		return FreshnessPossiblyStale
 	}
 	inv, err := st.LoadInventory(ctx)
 	if err != nil || inv == nil {
