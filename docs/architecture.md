@@ -120,7 +120,7 @@ Every door calls the same core:
   `authenticate`.
 - **REST** — `/api/v1/*` for scripts, CI and integrations.
 - **ConnectRPC** — gRPC, gRPC-Web and JSON.
-- **Web UI** — the embedded graph explorer and dashboard.
+- **Web UI** — the embedded dashboard.
 - **CLI** — `leankg query`, `impact`, `status` and friends.
 
 Because the engine is shared, the same question returns the same answer

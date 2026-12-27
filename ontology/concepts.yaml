@@ -265,19 +265,19 @@ concepts:
 
   - id: web_ui
     type: service
-    name: Graph explorer UI
+    name: Dashboard UI
     env: local
     aliases:
-      - graph explorer
-      - ui-v2
+      - dashboard
+      - ui-dashboard
       - web ui
-    description: Graph explorer single-page app (Vite and React), built into the Go binary through internal/web/embed.
+    description: Dashboard single-page app (Vite and React), built into the Go binary through internal/dashboard/embed.
     owned_by:
       - leankg
     code_refs:
-      - internal/web/web.go
+      - internal/dashboard/embed.go
       - internal/core/graphread.go
-      - ui-v2
+      - ui-dashboard
 
   - id: tree_sitter_tier
     type: service

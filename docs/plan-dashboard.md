@@ -488,3 +488,16 @@ DS-01..DS-25 as specified. The work was split into eight parallel agents with di
 - ~~`main.go` discards the return of `restauto.RegisterAutoConfig`, so `/api/v1/mcp/auto-config` is never mounted.~~ **FIXED in #463** — the returned mux is now assigned on both call sites.
 - `ui-dashboard` dev dependency `vitest` 3.x carries an advisory via `tinypool` (same range as `ui-v2`); the fix is a major upgrade.
 - Changes needed in other repos (owner rule 10): xdev should export `XDEV_SESSION_ID` to MCP children and send `X-LeanKG-Session`; the Claude Code memory hook should send `X-LeanKG-Session`.
+
+## Dropped with ui-v2
+
+These functions of the old web app have no counterpart in `ui-dashboard` and were removed on purpose:
+
+- whole-repository graph
+- topology drill-down
+- file tree
+- node and edge filters
+- cluster legend
+- graph report page
+- incidents and conflicts pages
+- free query box
