@@ -12,7 +12,6 @@ import (
 	"go/types"
 	"io/fs"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -247,7 +246,8 @@ func (e *Engine) unsearched(ctx context.Context, names []string, keep func(strin
 	if e.projectDir == "" {
 		return "", nil
 	}
-	large, err := index.Oversize(e.projectDir)
+	words := e.words()
+	large, err := index.Oversize(e.projectDir, words.Dir) // holding saves what it learns
 	if err != nil {
 		return "", err
 	}
@@ -305,6 +305,8 @@ func joinLines(lines []string) string {
 
 // holding names, after label, the files keep accepts that hold one of names.
 func (e *Engine) holding(ctx context.Context, label string, files, names []string, keep func(string) bool) (string, error) {
+	words := e.words()
+	defer words.Save()
 	if len(files) == 0 {
 		return "", nil
 	}
@@ -321,9 +323,9 @@ func (e *Engine) holding(ctx context.Context, label string, files, names []strin
 		if !keep(files[i]) {
 			return
 		}
-		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(files[i])))
-		if errors.Is(err, fs.ErrNotExist) {
-			return // gone since it was listed
+		src, skip, err := words.Read(files[i], names)
+		if skip || errors.Is(err, fs.ErrNotExist) {
+			return // it spells none, or is gone since it was listed
 		}
 		failed[i] = err
 		has := func(name string) bool { return bytes.Contains(src, []byte(name)) }

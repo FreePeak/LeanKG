@@ -1,43 +1,54 @@
 package index
 
 import (
+	"errors"
 	"io/fs"
+	"os"
+	"path"
 	"path/filepath"
+	"strings"
 )
 
 // Oversize lists the source files under dir, of the languages whose answers
 // name what was not searched, that an index run leaves out, for their size or
 // their type (.mjs, .cjs, .mts, .cts, and the .vue, .svelte, .astro, .mdx and
-// HTML files that run scripts), as sorted repo-relative paths.
-func Oversize(dir string) ([]string, error) {
+// HTML files that run scripts), as sorted repo-relative paths. names lists a
+// directory of dir as wordset.Cache.Dir does.
+func Oversize(dir string, names func(rel string) ([]string, error)) ([]string, error) {
 	var out []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
+	var walk func(at string) error
+	walk = func(at string) error {
+		list, err := names(at)
+		if err != nil {
 			return err
-		case d.IsDir():
-			if path != dir && skippedDir(d.Name()) {
-				return filepath.SkipDir
+		}
+		for _, name := range list {
+			if sub, ok := strings.CutSuffix(name, "/"); ok {
+				if !skippedDir(sub) {
+					if err := walk(path.Join(at, sub)); err != nil {
+						return err
+					}
+				}
+				continue
 			}
-			return nil
-		case !d.Type().IsRegular() || !searchedSource(path) || dotFile(d.Name()):
-			return nil
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if (info.Size() > maxFileBytes(rel) || unindexedScript(rel)) && !SecretPath(rel) {
-			out = append(out, rel)
+			rel := path.Join(at, name)
+			if !searchedSource(rel) || dotFile(name) {
+				continue
+			}
+			info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // gone since it was listed
+			}
+			if err != nil {
+				return err
+			}
+			if (info.Size() > maxFileBytes(rel) || unindexedScript(rel)) && !SecretPath(rel) {
+				out = append(out, rel)
+			}
 		}
 		return nil
-	})
-	return out, err
+	}
+	return out, walk("")
 }
 
 // searchedSource reports whether an answer looks for a name in the file when the

@@ -43,6 +43,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/session"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/wordset"
 )
 
 // The registry is exactly four tools (product contract; pinned here by the
@@ -76,6 +77,7 @@ type Engine struct {
 	compressor *compress.LeanKGCompressor // context compression (reader/cmd/response paths, Rust parity)
 	hosted     bool                       // hosted mode: no portfolio fan-out
 	worktree   worktreeCache              // uncommitted changes of a git-backed project
+	words      func() *wordset.Cache      // which files may spell a name; read on first use
 
 	// lspMu guards the LSP pool and the closed flag. The pool is created on
 	// the first lsp query and shut down by Close (CX-45).
@@ -143,6 +145,7 @@ func New(st store.Backend, opts Options) *Engine {
 		projectDir: projectDir, compressor: compress.New(), hosted: opts.Hosted,
 		worktree: worktreeCache{check: indexableChanges, ttl: worktreeTTL, backoff: worktreeBackoff},
 	}
+	e.words = sync.OnceValue(func() *wordset.Cache { return wordset.Open(e.projectDir) })
 	if e.embedder != nil {
 		e.wireMemoryVectors()
 	}
