@@ -65,6 +65,37 @@ func TestSeparateProgramsLinkOnlyInsideTheFile(t *testing.T) {
 	check()
 }
 
+// A caller whose build constraints never hold together with the callee's file
+// is not a caller; one declaration a platform makes a generic call real for each.
+func TestBuildConstraintsSeparateCallers(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":            "module ex\n",
+		"sys/sys_js.go":     "package sys\n\ntype E int\n\nfunc (E) Code() {}\n\nfunc Getgid() int { return 0 }\n",
+		"sys/sys_linux.go":  "package sys\n\ntype E int\n\nfunc (E) Code() {}\n\nfunc Getgid() int { return 1 }\n",
+		"sys/other.go":      "//go:build windows || plan9\n\npackage sys\n\nfunc Getgid() int { return 2 }\n",
+		"sys/generic.go":    "package sys\n\nfunc Both() { Getgid() }\n",
+		"sys/own_linux.go":  "package sys\n\nfunc Own(e E) { Getgid(); e.Code() }\n",
+		"sys/help_test.go":  "package sys\n\nfunc helper() {}\n",
+		"sys/plain.go":      "package sys\n\nfunc Plain() { helper() }\n",
+		"use/use_linux.go":  "package use\n\nimport \"ex/sys\"\n\nfunc Use() { sys.Getgid() }\n",
+		"use/unix_thing.go": "//go:build unix && !linux\n\npackage use\n\nimport \"ex/sys\"\n\nfunc Unix() { sys.Getgid() }\n",
+	})
+	st := newParityStore(t)
+	index(t, st, dir)
+	for qn, want := range map[string][]string{
+		"sys/sys_js.go::Getgid":    {"sys/generic.go::Both"},
+		"sys/sys_linux.go::Getgid": {"sys/generic.go::Both", "sys/own_linux.go::Own", "use/use_linux.go::Use"},
+		"sys/other.go::Getgid":     {"sys/generic.go::Both"},
+		"sys/sys_js.go::E.Code":    nil,
+		"sys/sys_linux.go::E.Code": {"sys/own_linux.go::Own"},
+		"sys/help_test.go::helper": nil,
+	} {
+		if got := callersIn(t, st, qn); !slices.Equal(got, want) {
+			t.Errorf("callers of %s = %v, want %v", qn, got, want)
+		}
+	}
+}
+
 // A conversion names a type; it calls nothing.
 func TestConversionIsNoCall(t *testing.T) {
 	dir := writeTree(t, map[string]string{

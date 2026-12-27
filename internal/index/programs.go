@@ -207,7 +207,10 @@ func linkable(from, to string, fd, td goDecls) bool {
 	if td.solo[to] || (fd.solo[from] && dirOf(from) == dirOf(to)) {
 		return false
 	}
-	return true
+	if isTestFile(to) && !isTestFile(from) {
+		return false
+	}
+	return coexist(from, fd.builds[from], to, td.builds[to])
 }
 
 // Linker is linkable over the directory records of an index, for queries.
