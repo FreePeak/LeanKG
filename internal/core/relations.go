@@ -33,7 +33,8 @@ type Relations struct {
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
 type Relation struct {
 	File    string
-	Lines   []int // use lines, or the definition line
+	Lines   []int    // use lines, or the definition line
+	Source  []string // callers: the source of each of Lines, "" when unknown
 	Symbol  string
 	Rel     string
 	Depth   int
@@ -88,6 +89,26 @@ func (r qnReads) FindExact(ctx context.Context, name string) ([]store.Element, e
 		}
 	}
 	return r.ElementReader.FindExact(ctx, name)
+}
+
+// lineAt is the source at file:line, from the smallest element covering it.
+func (r qnReads) lineAt(ctx context.Context, file string, line int) (string, error) {
+	els, read := r.files[file]
+	if !read {
+		var err error
+		if els, err = r.ElementsInFile(ctx, file); err != nil {
+			return "", err
+		}
+		r.files[file] = els
+	}
+	var best store.Element
+	for _, el := range els {
+		if el.LineStart <= line && line <= el.LineEnd && el.Content != "" &&
+			(best.Content == "" || el.LineEnd-el.LineStart < best.LineEnd-best.LineStart) {
+			best = el
+		}
+	}
+	return SourceLine(best, line), nil
 }
 
 // Relations answers callers, callees or impact for symbol. A symbol that names
@@ -192,6 +213,17 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		limit = graphCallerLimit
 	}
 	out.Rows = rows[:min(len(rows), limit)]
+	if verb == "callers" {
+		for i, r := range out.Rows {
+			for _, line := range r.Lines {
+				src, err := reads.lineAt(ctx, r.File, line)
+				if err != nil {
+					return out, err
+				}
+				out.Rows[i].Source = append(out.Rows[i].Source, src)
+			}
+		}
+	}
 	if out.Head = store.HeadSync(ctx, e.st); out.Head == store.HeadSyncUnknown {
 		els, err := e.st.ElementCount(ctx)
 		if err != nil {

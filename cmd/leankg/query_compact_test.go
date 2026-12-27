@@ -72,16 +72,16 @@ func TestQueryCompactRelations(t *testing.T) {
 		return runCLI(t, "query", seed, "--action", action, "--compress", "--project", dir)
 	}
 	for _, tc := range []struct{ seed, action, want string }{
-		{"Engine.IndexDir", "callers", "b/b.go:10,11 useEngine calls d1\n" +
+		{"Engine.IndexDir", "callers", "b/b.go:10,11 useEngine calls d1 | e.IndexDir()\n  :11 | e.IndexDir()\n" +
 			"-- callers of a/a.go::Engine.IndexDir: 1, complete; index fresh\n"},
 		{"b.useEngine", "callees", "a/a.go:5 Engine.IndexDir calls d1\n" +
 			"-- callees of b/b.go::useEngine: 1, complete; index fresh\n"},
 		{"Engine.IndexDir", "impact", "b/b.go:9 useEngine calls d1\n" +
 			"-- impact of a/a.go::Engine.IndexDir: 1, complete; index fresh\n"},
-		{"Sink.Put", "callers", "a/a.go:14 Mem.Put implements d1\n" +
-			"a/a.go:17 Drain calls d1\n" +
+		{"Sink.Put", "callers", "a/a.go:14 Mem.Put implements d1 | func (Mem) Put(v int) {}\n" +
+			"a/a.go:17 Drain calls d1 | func Drain(s Sink) { s.Put(1) }\n" +
 			"-- callers of a/a.go::Sink.Put: 2, complete; index fresh\n"},
-		{"Mem.Put", "callers", "a/a.go:17 Drain calls d1 ?iface\n" +
+		{"Mem.Put", "callers", "a/a.go:17 Drain calls d1 ?iface | func Drain(s Sink) { s.Put(1) }\n" +
 			"-- callers of a/a.go::Mem.Put: 1, complete; 1 uncertain (?); index fresh\n"},
 	} {
 		stdout, stderr, code := compact(tc.seed, tc.action)

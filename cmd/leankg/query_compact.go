@@ -67,6 +67,15 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 		if r.Changed {
 			b.WriteString(" (file changed)")
 		}
+		for i, src := range r.Source {
+			switch {
+			case src == "":
+			case i == 0:
+				b.WriteString(" | " + src)
+			default:
+				fmt.Fprintf(&b, "\n  :%d | %s", r.Lines[i], src)
+			}
+		}
 		b.WriteByte('\n')
 	}
 	for _, site := range res.Possible {

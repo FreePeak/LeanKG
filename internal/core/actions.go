@@ -683,7 +683,17 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	resp["scope_applied"] = true
 	resp["filtered_out"] = len(all) - len(sites)
 	resp[key] = callers
-	resp["sites"] = siteLines(shown, siteSeeds(walk, bySeed), len(walk) > 1)
+	rendered, reads := siteLines(shown, siteSeeds(walk, bySeed), len(walk) > 1), e.graphReads()
+	for i, s := range shown {
+		src, err := reads.lineAt(ctx, s.File, s.Line)
+		if err != nil {
+			return nil, err
+		}
+		if src != "" {
+			rendered[i] += " | " + src
+		}
+	}
+	resp["sites"] = rendered
 	resp["total_sites"] = len(lined)
 	resp["site_limit"] = limit
 	resp["rel_types"] = graph.SiteRelTypes(sites)
@@ -822,7 +832,8 @@ func graphSitesGuidance(seeds []string, counts map[string]int, shown, total int)
 	return strings.Join(parts, " ")
 }
 
-// siteLines renders each call site as "<file>:<line> <qn> <confidence>". A site
+// siteLines renders each call site as "<file>:<line> <qn> <confidence>"; the
+// caller appends " | <source line>". A site
 // also names the seed it reached and the relationship it was read through
 // (" seed=<qn> via=<rel_type>") when the answer spans several seeds or the
 // relationship is not calls (a value use), so a single-seed call answer stays

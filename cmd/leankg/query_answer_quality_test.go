@@ -143,3 +143,15 @@ func TestCompactCallersListsImplementersByEmbedding(t *testing.T) {
 		t.Fatalf("a call through Closer may reach Base.Close: %q", out)
 	}
 }
+
+func TestRelationAnswersCarryTheCallSiteLine(t *testing.T) {
+	dir := answerFixture(t)
+	out := queryOK(t, dir, "cart.round", "--action", "callers", "--compress")
+	if want := "cart/cart.go:7 Total calls d1 | sum += round(p)\n"; !strings.HasPrefix(out, want) {
+		t.Fatalf("compact = %q, want %q", out, want)
+	}
+	out = queryOK(t, dir, "cart.round", "--action", "callers")
+	if !strings.Contains(out, `cart/cart.go::Total 0.5 | sum += round(p)"`) {
+		t.Fatalf("envelope site lines carry the source: %s", out)
+	}
+}
