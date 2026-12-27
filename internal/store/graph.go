@@ -3,9 +3,10 @@ package store
 // The compact code graph of the SQLite store. A full name is written once, as a
 // symbol: a prefix (the text before the first "::", usually a path, shared by
 // every name of a file) and the rest. An element is its symbol's row, an edge
-// is a row of numbers, and the text of the elements is kept deflated, one blob
-// per file. The views code_elements and relationships show the rows with their
-// names, for reading; a statement that must use a key selects by id.
+// is a few numbers in the blob of its source's prefix (relations.go), and the
+// text of the elements is kept deflated, one blob per file. The view
+// code_elements shows the elements with their names, for reading; a statement
+// that must use a key selects by id.
 
 import (
 	"bytes"
@@ -18,7 +19,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,16 +51,6 @@ CREATE INDEX idx_elem_kind ON elem (pj, kind);
 CREATE TABLE source_text (file INTEGER PRIMARY KEY, data BLOB NOT NULL);
 CREATE TABLE edge_rel (id INTEGER PRIMARY KEY, rel_type TEXT NOT NULL UNIQUE);
 CREATE TABLE edge_attr (id INTEGER PRIMARY KEY, confidence REAL NOT NULL, metadata TEXT NOT NULL, UNIQUE (confidence, metadata));
-CREATE TABLE edge (
-	src   INTEGER NOT NULL,
-	dst   INTEGER NOT NULL,
-	rel   INTEGER NOT NULL,
-	pj    INTEGER NOT NULL,
-	attr  INTEGER NOT NULL,
-	lines BLOB,
-	PRIMARY KEY (src, dst, rel)
-) WITHOUT ROWID;
-CREATE INDEX idx_edge_dst ON edge (dst);
 CREATE VIEW code_elements AS
 	SELECT e.id AS id, e.file AS file, g.project_id AS project_id, p.text || s.local AS qualified_name,
 		k.element_type AS element_type, e.name AS name, f.text AS file_path, e.line_start AS line_start, e.line_end AS line_end,
@@ -70,12 +60,6 @@ CREATE VIEW code_elements AS
 		COALESCE(e.metadata, '{}') AS metadata
 	FROM elem e JOIN sym s ON s.id = e.id JOIN str p ON p.id = s.pre JOIN str f ON f.id = e.file
 		JOIN elem_kind k ON k.id = e.kind JOIN graph_project g ON g.id = e.pj;
-CREATE VIEW relationships AS
-	SELECT e.src AS src, e.dst AS dst, g.project_id AS project_id, ap.text || a.local AS source_qualified,
-		bp.text || b.local AS target_qualified, r.rel_type AS rel_type, t.confidence AS confidence,
-		leankg_edge_metadata(t.metadata, e.lines) AS metadata
-	FROM edge e JOIN sym a ON a.id = e.src JOIN str ap ON ap.id = a.pre JOIN sym b ON b.id = e.dst JOIN str bp ON bp.id = b.pre
-		JOIN edge_rel r ON r.id = e.rel JOIN edge_attr t ON t.id = e.attr JOIN graph_project g ON g.id = e.pj;
 CREATE VIRTUAL TABLE elements_fts USING fts5(name, qualified_name, content, content='', contentless_delete=1);
 `
 
@@ -123,7 +107,7 @@ const projectSQL = `(SELECT id FROM graph_project WHERE project_id = ?)`
 const fileByPathSQL = `(SELECT id FROM str WHERE pj = ` + projectSQL + ` AND text = ?)`
 
 // graphWriter writes elements and edges inside one transaction and remembers
-// the ids it has seen there.
+// the ids it has seen there. The edges are written by flush.
 type graphWriter struct {
 	preparedTx
 	pj    int64
@@ -132,6 +116,9 @@ type graphWriter struct {
 	kinds map[[2]string]int64
 	rels  map[string]int64
 	attrs map[edgeAttr]int64
+	pres  map[int64]int64      // symbol -> its prefix
+	files map[int64]*fileEdges // the edges of the prefixes it changes
+	noted int                  // new (target, prefix) pairs
 }
 
 type edgeAttr struct {
@@ -139,9 +126,15 @@ type edgeAttr struct {
 	metadata   string
 }
 
+// newWriter is a writer that names no project: it folds and sweeps.
+func newWriter(tx *sql.Tx) *graphWriter {
+	return &graphWriter{preparedTx: prepared(tx), strs: map[string]int64{}, syms: map[string]int64{},
+		kinds: map[[2]string]int64{}, rels: map[string]int64{}, attrs: map[edgeAttr]int64{},
+		pres: map[int64]int64{}, files: map[int64]*fileEdges{}}
+}
+
 func newGraphWriter(ctx context.Context, tx *sql.Tx, project string) (*graphWriter, error) {
-	w := &graphWriter{preparedTx: prepared(tx), strs: map[string]int64{}, syms: map[string]int64{},
-		kinds: map[[2]string]int64{}, rels: map[string]int64{}, attrs: map[edgeAttr]int64{}}
+	w := newWriter(tx)
 	var err error
 	w.pj, err = w.id(ctx, `SELECT id FROM graph_project WHERE project_id = ?`, `INSERT INTO graph_project (project_id) VALUES (?)`, project)
 	return w, err
@@ -186,7 +179,7 @@ func (w *graphWriter) sym(ctx context.Context, name string) (int64, error) {
 		return 0, err
 	}
 	id, err := w.id(ctx, `SELECT id FROM sym WHERE pre = ? AND local = ?`, `INSERT INTO sym (pre, local) VALUES (?, ?)`, p, local)
-	w.syms[name] = id
+	w.syms[name], w.pres[id] = id, p
 	return id, err
 }
 
@@ -284,7 +277,8 @@ func (w *graphWriter) putText(ctx context.Context, file int64, texts map[int64]s
 	return err
 }
 
-// edge writes one edge. A second (source, target, rel_type) overwrites it.
+// edge puts one edge in the blob of its source's prefix, for flush to write. A
+// second (source, target, rel_type) overwrites it.
 func (w *graphWriter) edge(ctx context.Context, r Relationship) error {
 	src, err := w.sym(ctx, r.Source)
 	if err != nil {
@@ -311,10 +305,16 @@ func (w *graphWriter) edge(ctx context.Context, r Relationship) error {
 		}
 		w.attrs[key] = attr
 	}
-	_, err = w.ExecContext(ctx, `INSERT INTO edge (src, dst, rel, pj, attr, lines) VALUES (?,?,?,?,?,?)
-		ON CONFLICT(src, dst, rel) DO UPDATE SET attr = excluded.attr, lines = excluded.lines`,
-		src, dst, rel, w.pj, attr, lines)
-	return err
+	pre, err := w.preOf(ctx, src)
+	if err != nil {
+		return err
+	}
+	f, err := w.fileEdges(ctx, pre)
+	if err != nil {
+		return err
+	}
+	f.put(packedEdge{src, dst, rel, attr, lines})
+	return nil
 }
 
 // The line numbers differ on almost every edge, so they are kept beside the
@@ -476,7 +476,7 @@ func fileText(data []byte) ([]byte, error) {
 	return out, nil
 }
 
-// The two functions the views read the packed columns with.
+// The function the view reads the text column with.
 func init() {
 	sqlite.MustRegisterDeterministicScalarFunction("leankg_text", 3, func(_ *sqlite.FunctionContext, a []driver.Value) (driver.Value, error) {
 		data, _ := a[0].([]byte)
@@ -490,10 +490,5 @@ func init() {
 			return "", err
 		}
 		return string(text[off : off+n]), nil
-	})
-	sqlite.MustRegisterDeterministicScalarFunction("leankg_edge_metadata", 2, func(_ *sqlite.FunctionContext, a []driver.Value) (driver.Value, error) {
-		meta, _ := a[0].(string)
-		packed, _ := a[1].([]byte)
-		return unpackLines(meta, slices.Clone(packed)), nil
 	})
 }

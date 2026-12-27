@@ -25,6 +25,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	_ "modernc.org/sqlite"
@@ -42,11 +43,14 @@ const (
 
 // Store is a handle to one project's slice of the SQLite store.
 type Store struct {
-	stmts   sync.Map // query -> *sql.Stmt, see read
-	db      *sql.DB
-	mode    Mode
-	path    string
-	project string
+	stmts    sync.Map     // query -> *sql.Stmt, see read
+	decoded  decodedEdges // the edge blobs read
+	noted    atomic.Int64 // new (target, prefix) pairs since the last fold
+	upgraded bool         // this handle converted the relations
+	db       *sql.DB
+	mode     Mode
+	path     string
+	project  string
 }
 
 // Project returns the tenant key this handle reads and writes.
@@ -127,7 +131,7 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 	if mode == RO {
 		// Only a writer can rebuild the older layout, and no query reads it.
 		var old int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'code_elements'`).Scan(&old); err == nil && old > 0 {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('code_elements', 'edge')`).Scan(&old); err == nil && old > 0 {
 			db.Close()
 			return nil, fmt.Errorf("store: %s has the layout of an older leankg: run `leankg index` to rebuild it", path)
 		}
@@ -248,6 +252,7 @@ func (s *Store) applyMigration(ctx context.Context, m migration) error {
 	if err == nil {
 		err = tx.Commit()
 	}
+	s.upgraded = s.upgraded || err == nil && m.version == relationsVersion
 	if err != nil {
 		return fmt.Errorf("store: record migration %03d: %w", m.version, err)
 	}

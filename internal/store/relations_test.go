@@ -1,0 +1,147 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+)
+
+// The relations of a store are kept by the file that states them, and who
+// points at a name in lists an edit does not rewrite. Every read must answer as
+// if each edge were a row, before and after the lists are folded together.
+func TestRelationsAreReadBackThroughEditsAndFolds(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	call := func(from, to string, line int) Relationship {
+		return Relationship{Source: from, Target: to, RelType: "calls", Confidence: 1, Metadata: map[string]any{"line": line}}
+	}
+	callers := func(to string) []string {
+		t.Helper()
+		rels, err := s.Incoming(ctx, to)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, r := range rels {
+			out = append(out, fmt.Sprintf("%s>%s:%v", r.Source, r.Target, r.Metadata["line"]))
+		}
+		return out
+	}
+	want := func(step, to string, rows ...string) {
+		t.Helper()
+		if got := callers(to); !slices.Equal(got, append([]string{}, rows...)) {
+			t.Fatalf("%s: callers of %s = %v, want %v", step, to, got, rows)
+		}
+	}
+	for _, path := range []string{"a.go", "b.go", "c.go"} {
+		if err := s.UpsertElements(ctx, []Element{{QualifiedName: path + "::f", ElementType: "function", Name: "f", FilePath: path, Language: "go"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upsert := func(rels ...Relationship) {
+		t.Helper()
+		if err := s.UpsertRelationships(ctx, rels); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upsert(call("b.go::f", "a.go::f", 3), call("c.go::f", "a.go::f", 4), call("c.go::f", "b.go::f", 5))
+	want("written", "a.go::f", "b.go::f>a.go::f:3", "c.go::f>a.go::f:4")
+	fold := func(step string) {
+		t.Helper()
+		if err := s.foldAll(ctx); err != nil {
+			t.Fatal(step, err)
+		}
+		var left int
+		if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM rel_new) + (SELECT COUNT(*) FROM use_new)`).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("%s: %d overlay rows left, %v", step, left, err)
+		}
+	}
+	fold("first fold")
+	want("folded", "a.go::f", "b.go::f>a.go::f:3", "c.go::f>a.go::f:4")
+
+	// An edit of c.go moves one call and drops the other: the list of who
+	// points at b.go::f still names c.go, and the answer must not.
+	if err := s.ReplaceFileRelationships(ctx, "c.go", []string{"calls"}, []Relationship{call("c.go::f", "a.go::f", 9)}); err != nil {
+		t.Fatal(err)
+	}
+	want("edited", "a.go::f", "b.go::f>a.go::f:3", "c.go::f>a.go::f:9")
+	want("edited", "b.go::f")
+	out, err := s.Outgoing(ctx, "c.go::f")
+	if err != nil || len(out) != 1 || out[0].Target != "a.go::f" {
+		t.Fatalf("callees of c.go::f = %v, %v", out, err)
+	}
+	upsert(call("a.go::f", "b.go::f", 1)) // a new pair: the overlay holds it
+	want("new pair", "b.go::f", "a.go::f>b.go::f:1")
+	fold("second fold")
+	want("folded again", "b.go::f", "a.go::f>b.go::f:1")
+
+	if n, err := s.RelationshipCount(ctx); err != nil || n != 3 {
+		t.Fatalf("count = %d, %v, want 3", n, err)
+	}
+	if err := s.DeleteByFile(ctx, "c.go"); err != nil {
+		t.Fatal(err)
+	}
+	want("deleted", "a.go::f", "b.go::f>a.go::f:3")
+	all, err := s.RelationshipsAll(ctx, 1)
+	if err != nil || len(all) != 1 || all[0].Source != "a.go::f" {
+		t.Fatalf("first of all = %v, %v", all, err)
+	}
+}
+
+// The Go uses of a name come from the folded list, except for a file read again
+// or deleted since.
+func TestGoUsesAreReadBackThroughEditsAndFolds(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	file := func(path, hash string, lines ...int) GoFileUses {
+		f := GoFileUses{Path: path, Hash: hash, Embeds: []GoEmbed{{Struct: "S" + hash, Embedded: "io.Ping"}}}
+		for _, l := range lines {
+			f.Uses = append(f.Uses, GoUse{Name: "Ping", Method: true, Call: true, Line: l})
+		}
+		return f
+	}
+	replace := func(files ...GoFileUses) {
+		t.Helper()
+		if err := s.ReplaceGoUses(ctx, files); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(step string, uses, embeds []string, marks int) {
+		t.Helper()
+		got := []string{}
+		if err := s.EachGoUse(ctx, []string{"Ping", "Absent"}, func(f string, u GoUse) { got = append(got, fmt.Sprintf("%s:%d", f, u.Line)) }); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		by, err := s.GoEmbeddings(ctx, "Ping")
+		if err != nil {
+			t.Fatal(err)
+		}
+		structs := []string{}
+		for _, e := range by {
+			structs = append(structs, e.File+" "+e.Qualifier+"."+e.Struct)
+		}
+		slices.Sort(structs)
+		m, err := s.GoUseMarks(ctx)
+		if err != nil || len(m) != marks || !slices.Equal(got, uses) || !slices.Equal(structs, embeds) {
+			t.Fatalf("%s: uses %v, embeddings %v, marks %v (%v)", step, got, structs, m, err)
+		}
+	}
+	replace(file("a.go", "1", 3, 4), file("b.go", "1", 7))
+	want("written", []string{"a.go:3", "a.go:4", "b.go:7"}, []string{"a.go io.S1", "b.go io.S1"}, 2)
+	if err := s.foldAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want("folded", []string{"a.go:3", "a.go:4", "b.go:7"}, []string{"a.go io.S1", "b.go io.S1"}, 2)
+	replace(file("a.go", "2", 9))
+	want("edited", []string{"a.go:9", "b.go:7"}, []string{"a.go io.S2", "b.go io.S1"}, 2)
+	if err := s.DeleteByFile(ctx, "b.go"); err != nil {
+		t.Fatal(err)
+	}
+	want("deleted", []string{"a.go:9"}, []string{"a.go io.S2"}, 1)
+	if err := s.foldAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want("folded again", []string{"a.go:9"}, []string{"a.go io.S2"}, 1)
+}

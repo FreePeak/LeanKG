@@ -5,10 +5,12 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -479,16 +481,21 @@ func (s *Store) EnvSnapshotGet(ctx context.Context, env, qualifiedName string) (
 // in either endpoint (case-insensitive substring, the Rust
 // regex_matches(lowercase(endpoint), ".*needle.*") report).
 func (s *Store) EnvSnapshotConflictsWith(ctx context.Context, needle string, limit int) ([]Relationship, error) {
-	b := &whereBuilder{ph: func(int) string { return "?" }}
-	where := "project_id = " + b.bind(s.project) + " AND rel_type = 'conflicts_with' AND (LOWER(source_qualified) LIKE " + b.bind(likeContains(needle)) +
-		" ESCAPE '\\' OR LOWER(target_qualified) LIKE " + b.bind(likeContains(needle)) + " ESCAPE '\\')"
-	rows, err := s.db.QueryContext(ctx, `SELECT source_qualified, target_qualified, rel_type, confidence, metadata `+
-		`FROM relationships WHERE `+where+` ORDER BY source_qualified, target_qualified`+limitSQL(limit, b), b.args...)
+	rels, err := s.relationshipsOfType(ctx, "conflicts_with")
 	if err != nil {
 		return nil, fmt.Errorf("store: conflicts_with query: %w", err)
 	}
-	defer rows.Close()
-	return scanRelationships(rows)
+	needle = strings.ToLower(needle)
+	rels = slices.DeleteFunc(rels, func(r Relationship) bool {
+		return !strings.Contains(strings.ToLower(r.Source), needle) && !strings.Contains(strings.ToLower(r.Target), needle)
+	})
+	slices.SortFunc(rels, func(a, b Relationship) int {
+		return cmp.Or(strings.Compare(a.Source, b.Source), strings.Compare(a.Target, b.Target))
+	})
+	if limit > 0 && len(rels) > limit {
+		rels = rels[:limit]
+	}
+	return rels, nil
 }
 
 // EnvSnapshotEnvVariants lists the qualified names snapshotted in more than

@@ -353,6 +353,7 @@ var migrationAppliers = map[int]func(context.Context, migrationConn) error{
 	21: applyTenantMigration,
 	22: applyTypeIndex,
 	25: applyCompactGraph,
+	26: applyRelationsPerFile,
 }
 
 // applyTypeIndex indexes the element types of a project, so the Go type
