@@ -1,0 +1,470 @@
+package core
+
+// The compact form of a query answer: one line per result and a state line. It
+// is the one renderer of every surface: the default of the MCP query tool,
+// `leankg query --compress`, and format=compact on REST, ConnectRPC and the web
+// API.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/FreePeak/LeanKG/internal/budget"
+	"github.com/FreePeak/LeanKG/internal/errs"
+	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// The answer forms a query request may ask for.
+const (
+	FormatCompact = "compact"
+	FormatJSON    = "json"
+)
+
+// Compactable reports whether action has a compact form.
+func Compactable(action string) bool {
+	return isSearchAction(action) || IsRelationVerb(action) || action == "context"
+}
+
+// isSearchAction reports whether action answers with a hit list.
+func isSearchAction(action string) bool {
+	switch action {
+	case "", "search", "exact", "element", "fuzzy", "semantic":
+		return true
+	}
+	return false
+}
+
+// CompactStyle is what differs between surfaces in a compact answer.
+type CompactStyle struct {
+	CLI    bool   // next steps are spelled as commands and flags
+	Suffix string // CLI: completes the command an ambiguous symbol suggests
+	// SnippetOnly leaves a hit's source line out unless the hit's own snippet
+	// covers it, so that no element is read again.
+	SnippetOnly bool
+	maxBytes    int // the token budget; 0 is uncut
+}
+
+func (s CompactStyle) limit(n int) string {
+	if s.CLI {
+		return "--limit " + strconv.Itoa(n)
+	}
+	return "limit=" + strconv.Itoa(n)
+}
+
+func (s CompactStyle) reindex() string {
+	if s.CLI {
+		return "run: leankg index ."
+	}
+	return "run import action=repo"
+}
+
+// ShellQuote returns s as one POSIX shell word. A word of plain path characters
+// is returned unchanged, so ordinary paths keep their command text; any other
+// word is single-quoted.
+func ShellQuote(s string) string {
+	if s != "" && !strings.ContainsFunc(s, needsShellQuote) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// needsShellQuote reports whether r would not be read literally in an unquoted
+// shell word.
+func needsShellQuote(r rune) bool {
+	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-+:,@%", r))
+}
+
+// Compact answers req in the compact form. raw is the structured answer behind
+// the text, for accounting.
+func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, raw map[string]any, err error) {
+	switch {
+	case !Compactable(req.Action):
+		return "", nil, errs.NewError(errs.InvalidParam, fmt.Sprintf("action %q has no compact form", req.Action),
+			"drop format, or send format=json")
+	case IsRelationVerb(req.Action):
+		text, raw, err = e.compactRelations(ctx, req)
+		return text, raw, e.scrubPaths(err)
+	}
+	if req.Action == "context" {
+		return e.compactContext(ctx, req)
+	}
+	return e.compactSearch(ctx, req)
+}
+
+// compactRelations answers callers, callees and impact from the store alone.
+func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string, map[string]any, error) {
+	a, err := decodeArgs[graphArgs](req.Args)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := parseFusionWeight(a.Weight); err != nil {
+		return "", nil, err
+	}
+	depth := 0 // the verb's own default
+	if a.Depth != nil {
+		depth = *a.Depth
+	}
+	res, err := e.Relations(ctx, req.Action, req.Query, depth, req.Limit, a.Scope, a.RelType)
+	var unknown *UnknownSymbolError
+	if errors.As(err, &unknown) && !req.Style.CLI {
+		raw := map[string]any{"hits": []any{}}
+		e.stampAccess(ctx, raw, false)
+		return "-- " + unknown.Error() + "\n", raw, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	text := fitRelations(req.Action, req.Query, req.Style, res)
+	freshness := store.FreshnessFresh
+	var hits []any
+	for _, g := range append([]Relations{res}, res.Groups...) {
+		if g.Head == store.HeadSyncStale || g.Head == store.FreshnessPossiblyStale || g.Dirty > 0 {
+			freshness = store.FreshnessPossiblyStale
+		}
+		for _, r := range g.Rows {
+			hits = append(hits, map[string]any{"file_path": r.File})
+		}
+	}
+	raw := map[string]any{"hits": NonNil(hits), "freshness": freshness,
+		"retrieval": map[string]any{"rung": "graph", "reason": req.Action + " from seed " + res.Seed}}
+	e.stampAccess(ctx, raw, false)
+	return text, raw, nil
+}
+
+// fitRelations renders res, dropping rows from the end until the text is within
+// the style's budget.
+func fitRelations(verb, symbol string, style CompactStyle, res Relations) string {
+	text := renderRelations(verb, symbol, style, res)
+	for style.maxBytes > 0 && len(text) > style.maxBytes && len(res.Rows) > 0 {
+		keep := len(res.Rows) * style.maxBytes / len(text)
+		res.Rows, res.Cut = res.Rows[:min(keep, len(res.Rows)-1)], true
+		text = renderRelations(verb, symbol, style, res)
+	}
+	return text
+}
+
+// HitLines is one line per element, in the order given:
+// "path:line name | source line".
+func HitLines(els []store.Element) string {
+	return strings.Join(hitLines(els, nil), "")
+}
+
+// hitLines is HitLines, marking the hits in changed files.
+func hitLines(els []store.Element, hits []map[string]any) []string {
+	lines := make([]string, 0, len(els))
+	for i, el := range els {
+		line := fmt.Sprintf("%s:%d %s", el.FilePath, el.LineStart, el.Name)
+		if graph.IsInterfaceSpec(el) {
+			line += " (interface spec)"
+		}
+		if i < len(hits) && hits[i]["file_changed"] == true {
+			line += " (file changed)"
+		}
+		if src := SourceLine(el, el.LineStart); src != "" {
+			line += " | " + src
+		}
+		lines = append(lines, line+"\n")
+	}
+	return lines
+}
+
+// compactSearch is one line per hit of the search ladder.
+func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, map[string]any, error) {
+	resp, err := e.Query(ctx, req)
+	if err != nil {
+		return "", resp, err
+	}
+	hits := hitsOf(resp)
+	els, err := e.HitElements(ctx, hits, !req.Style.SnippetOnly)
+	if err != nil {
+		return "", resp, err
+	}
+	lines := hitLines(els, hits)
+	var tail string
+	if len(els) == 0 {
+		guidance, _ := resp["guidance"].(string)
+		tail = strings.TrimSpace("-- no hits. "+guidance) + "\n"
+	}
+	if resp["head_sync"] == store.HeadSyncStale {
+		tail += "-- index behind HEAD, " + req.Style.reindex() + "\n"
+	}
+	kept, _ := fitLines(lines, len(tail), req.Style.maxBytes)
+	return strings.Join(kept, "") + tail, resp, nil
+}
+
+// fitLines is the leading lines that fit maxBytes beside reserved bytes, and
+// whether any were dropped. maxBytes 0 keeps every line.
+func fitLines(lines []string, reserved, maxBytes int) ([]string, bool) {
+	if maxBytes <= 0 {
+		return lines, false
+	}
+	size := reserved
+	for i, l := range lines {
+		if size += len(l); size > maxBytes {
+			return lines[:i], true
+		}
+	}
+	return lines, false
+}
+
+// HitElements is the elements behind search hits, in their order. With full it
+// reads each element again, so its content is whole; else it is the hit's own
+// snippet.
+func (e *Engine) HitElements(ctx context.Context, hits []map[string]any, full bool) ([]store.Element, error) {
+	out := make([]store.Element, 0, len(hits))
+	files := map[string][]store.Element{}
+	for _, h := range hits {
+		el := store.Element{}
+		el.QualifiedName, _ = h["qualified_name"].(string)
+		el.ElementType, _ = h["element_type"].(string)
+		el.Name, _ = h["name"].(string)
+		el.FilePath, _ = h["file_path"].(string)
+		el.LineStart, _ = h["line_start"].(int)
+		el.LineEnd, _ = h["line_end"].(int)
+		el.Language, _ = h["language"].(string)
+		el.ParentQualified, _ = h["parent_qualified"].(string)
+		el.Content, _ = h["content"].(string)
+		if h["interface_spec"] == true {
+			el.Metadata = map[string]any{"interface_spec": true}
+		}
+		if full {
+			els, err := inFile(ctx, files, el.FilePath, e.st.ElementsInFile)
+			if err != nil {
+				return nil, err
+			}
+			for _, one := range els {
+				if one.QualifiedName == el.QualifiedName && one.LineStart == el.LineStart {
+					el = one
+					break
+				}
+			}
+		}
+		out = append(out, el)
+	}
+	return out, nil
+}
+
+// compactContext is an element and one line per direction and edge type.
+func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, map[string]any, error) {
+	ask := req
+	ask.Limit = 0 // every edge; the limit cuts below, where it can be said
+	resp, err := e.Query(ctx, ask)
+	if err != nil {
+		return "", resp, err
+	}
+	el, found := resp["element"].(store.Element)
+	if !found {
+		guidance, _ := resp["guidance"].(string)
+		return strings.TrimSpace("-- no hits. "+guidance) + "\n", resp, nil
+	}
+	head := fmt.Sprintf("%s:%d %s %s", el.FilePath, el.LineStart, el.QualifiedName, el.ElementType)
+	if src := SourceLine(el, el.LineStart); src != "" {
+		head += " | " + src
+	}
+	lines := []string{head + "\n"}
+	cut := false
+	for _, dir := range []struct{ key, arrow string }{{"incoming", "<-"}, {"outgoing", "->"}} {
+		edges, _ := resp[dir.key].(map[string]any)
+		for _, rel := range slices.Sorted(maps.Keys(edges)) {
+			names := Strings(edges[rel])
+			if req.Limit > 0 && len(names) > req.Limit {
+				names, cut = names[:req.Limit], true
+			}
+			if len(names) > 0 {
+				lines = append(lines, fmt.Sprintf("%s %s: %s\n", dir.arrow, rel, strings.Join(names, ", ")))
+			}
+		}
+	}
+	if split, ok := resp["incoming_imports_summary"].(map[string]int); ok {
+		line := fmt.Sprintf("importers: %d non-test, %d test only", split["non_test"], split["test_only"])
+		if only := Strings(resp["incoming_imports_test_only"]); len(only) > 0 {
+			line += " (" + strings.Join(only, ", ") + ")"
+		}
+		lines = append(lines, line+"\n")
+	}
+	if guidance, _ := resp["guidance"].(string); guidance != "" {
+		lines = append(lines, "note: "+guidance+"\n")
+	}
+	state := "complete"
+	kept, dropped := fitLines(lines, 80+len(el.QualifiedName), req.Style.maxBytes)
+	if cut || dropped {
+		state = "cut"
+	}
+	index := "fresh"
+	if resp["head_sync"] == store.HeadSyncStale {
+		index = "behind, " + req.Style.reindex()
+	}
+	return strings.Join(kept, "") + fmt.Sprintf("-- context of %s: %s; index %s\n", el.QualifiedName, state, index), resp, nil
+}
+
+// Strings reads a string list from a []string or a []any.
+func Strings(v any) []string {
+	switch l := v.(type) {
+	case []string:
+		return l
+	case []any:
+		out := make([]string, 0, len(l))
+		for _, item := range l {
+			s, _ := item.(string)
+			out = append(out, s)
+		}
+		return out
+	}
+	return nil
+}
+
+// compactBudget is the byte cap of a compact answer of action: the caller's
+// token_budget, else the action's cap.
+func compactBudget(action string, override int) int {
+	if override == 0 {
+		if action == "" {
+			action = "search"
+		}
+		override = budget.TokenBudget{}.MaxTokensForTool(action)
+	}
+	return override * budget.TokenCharsPerToken
+}
+
+// compactCandidates caps the candidates an ambiguous symbol lists.
+const compactCandidates = 20
+
+func renderRelations(verb, symbol string, style CompactStyle, res Relations) string {
+	var b strings.Builder
+	if len(res.Groups) > 0 {
+		fmt.Fprintf(&b, "%d symbols match %s, each answered below:\n", len(res.Groups), symbol)
+		for _, g := range res.Groups {
+			b.WriteString(renderRelations(verb, g.Seed, style, g))
+		}
+		return b.String()
+	}
+	if len(res.Candidates) > 0 {
+		next := "pass one as query"
+		if style.CLI {
+			next = "run one"
+		}
+		fmt.Fprintf(&b, "ambiguous: %d symbols match %s; %s:\n", len(res.Candidates), symbol, next)
+		for _, qn := range res.Candidates[:min(len(res.Candidates), compactCandidates)] {
+			if style.CLI {
+				qn = "leankg query " + ShellQuote(qn) + style.Suffix
+			}
+			b.WriteString(qn + "\n")
+		}
+		if n := len(res.Candidates) - compactCandidates; n > 0 {
+			fmt.Fprintf(&b, "(%d more: qualify the name)\n", n)
+		}
+		return b.String()
+	}
+	for _, r := range res.Rows {
+		b.WriteString(r.File)
+		sep := ":"
+		for _, line := range r.Lines {
+			b.WriteString(sep + strconv.Itoa(line))
+			sep = ","
+		}
+		fmt.Fprintf(&b, " %s %s d%d", strings.TrimPrefix(r.Symbol, r.File+"::"), r.Rel, r.Depth)
+		if r.Doubt != "" {
+			b.WriteString(" ?" + r.Doubt)
+		}
+		if r.Changed {
+			b.WriteString(" (file changed)")
+		}
+		for i, src := range r.Source {
+			switch {
+			case src == "":
+			case i == 0:
+				b.WriteString(" | " + src)
+			default:
+				fmt.Fprintf(&b, "\n  :%d | %s", r.Lines[i], src)
+			}
+		}
+		b.WriteByte('\n')
+	}
+	for _, site := range res.Possible {
+		at, src, _ := strings.Cut(site, " | ")
+		fmt.Fprintf(&b, "%s possible | %s\n", at, src)
+	}
+	if n := res.PossibleTotal - len(res.Possible); n > 0 {
+		fmt.Fprintf(&b, "(%d more possible sites not listed)\n", n)
+	}
+	if res.Note != "" {
+		b.WriteString(res.Note + "\n")
+	}
+	for _, line := range res.Uncommitted {
+		b.WriteString("uncommitted: " + line + "\n")
+	}
+	if n := res.UncommittedTotal - len(res.Uncommitted); n > 0 {
+		fmt.Fprintf(&b, "(%d more uncommitted lines)\n", n)
+	}
+	if res.Stale > 0 {
+		fmt.Fprintf(&b, "(%d dropped: the uncommitted file no longer holds the name there)\n", res.Stale)
+	}
+	seed := res.Seed
+	if res.SeedsUsed > 0 {
+		seed += fmt.Sprintf(" (%d seeds)", res.SeedsUsed)
+	}
+	var walked []string
+	if res.Depth > 0 {
+		walked = append(walked, "depth "+strconv.Itoa(res.Depth))
+	}
+	if res.ProdOnly {
+		walked = append(walked, "tests left out")
+	}
+	if res.Added {
+		walked = append(walked, "only in uncommitted files")
+	}
+	if len(walked) > 0 {
+		seed += " (" + strings.Join(walked, ", ") + ")"
+	}
+	atLeast := func(lower bool) string {
+		if lower {
+			return "at least "
+		}
+		return ""
+	}
+	fmt.Fprintf(&b, "-- %s of %s: %s%d%s, ", verb, seed, atLeast(res.Partial), res.Total, InTests(res.InTests))
+	switch {
+	case len(res.Rows) < res.Total || res.Cut:
+		fmt.Fprintf(&b, "cut to %d (%s for all)", len(res.Rows), style.limit(res.LineTotal))
+	case res.Partial:
+		b.WriteString("partial (traversal budget)")
+	case res.PossibleTotal > 0:
+		fmt.Fprintf(&b, "%s%d possible%s, receiver not resolved", atLeast(res.PossibleAtLeast), res.PossibleTotal, InTests(res.PossibleTests))
+		// The possible sites may not be all of them either.
+		if res.Unverified {
+			b.WriteString(", not verified")
+		}
+	case res.UncommittedTotal > 0:
+		fmt.Fprintf(&b, "%d uncommitted lines not resolved", res.UncommittedTotal)
+	case res.Unverified:
+		b.WriteString("not verified for unresolved call sites")
+	default:
+		b.WriteString("complete")
+	}
+	if res.PossibleTotal > 0 && (len(res.Rows) < res.Total || res.Cut || res.Partial) {
+		fmt.Fprintf(&b, "; %s%d possible%s, receiver not resolved", atLeast(res.PossibleAtLeast), res.PossibleTotal, InTests(res.PossibleTests))
+	}
+	if res.Uncertain > 0 {
+		fmt.Fprintf(&b, "; %d uncertain (?)", res.Uncertain)
+	}
+	switch {
+	case res.Head == store.HeadSyncStale:
+		b.WriteString("; index behind HEAD, " + style.reindex())
+	case res.UncommittedTotal > 0 || res.Stale > 0:
+		b.WriteString("; uncommitted changes")
+	case res.Dirty > 0:
+		fmt.Fprintf(&b, "; index lacks %d uncommitted files", res.Dirty)
+	case res.Head == store.FreshnessPossiblyStale:
+		b.WriteString("; index possibly stale")
+	default:
+		b.WriteString("; index fresh")
+	}
+	b.WriteByte('\n')
+	return b.String()
+}

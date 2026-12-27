@@ -15,6 +15,7 @@ import (
 // answer before the budget (capture reads it); Stats is the budget accounting.
 type Answer struct {
 	Body  any
+	Text  string // the compact form, set when the request asked for it
 	Raw   map[string]any
 	Stats budget.Stats
 }
@@ -29,6 +30,14 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 	override, err := tokenBudgetArg(req.Args)
 	if err != nil {
 		return Answer{}, err
+	}
+	if req.Format == FormatCompact {
+		req.Style.maxBytes = compactBudget(req.Action, override)
+		text, raw, err := e.Compact(ctx, req)
+		if err != nil {
+			return Answer{Raw: raw}, err
+		}
+		return Answer{Body: map[string]any{"text": text}, Text: text, Raw: raw}, nil
 	}
 	out, err := e.Query(ctx, req)
 	if err != nil {

@@ -146,7 +146,7 @@ func searchHookAnswer(ctx context.Context, in searchHookInput) *searchAnswer {
 		return nil
 	}
 	if filepath.Clean(in.Cwd) != root {
-		line += " --project " + shellQuote(root)
+		line += " --project " + core.ShellQuote(root)
 	}
 	if len(line) > searchHookMaxLine {
 		return nil

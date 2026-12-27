@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -119,12 +120,20 @@ func cmdQuery(ctx context.Context, args []string) error {
 				suffix += " --depth " + strconv.Itoa(*depth)
 			}
 			if provided["scope"] {
-				suffix += " --scope " + shellQuote(*scope)
+				suffix += " --scope " + core.ShellQuote(*scope)
 			}
 			if provided["project"] {
-				suffix += " --project " + shellQuote(*project)
+				suffix += " --project " + core.ShellQuote(*project)
 			}
-			return compactRelations(ctx, dir, *action, q, asked, *limit, *scope, suffix)
+			relArgs := map[string]any{}
+			if asked != 0 {
+				relArgs["depth"] = asked
+			}
+			if provided["scope"] {
+				relArgs["scope"] = *scope
+			}
+			return compactRelations(ctx, dir, core.QueryRequest{Action: *action, Query: q, Limit: *limit, Args: relArgs,
+				Style: core.CompactStyle{CLI: true, Suffix: suffix}})
 		}
 		engine, st, err := openEngine(ctx, dir, store.RO)
 		if err != nil {
@@ -168,20 +177,19 @@ func cmdQuery(ctx context.Context, args []string) error {
 			printJSON(out)
 			return nil
 		}
-		out, err := engine.Query(ctx, core.QueryRequest{
-			Action: *action,
-			Query:  q,
-			Limit:  *limit,
-			Args:   argMap,
-		})
+		req := core.QueryRequest{Action: *action, Query: q, Limit: *limit, Args: argMap}
+		if *compressOut && core.Compactable(*action) {
+			req.Style = core.CompactStyle{CLI: true, SnippetOnly: true}
+			text, _, err := engine.Compact(ctx, req)
+			if err != nil {
+				return fatalJSON(err)
+			}
+			fmt.Print(text)
+			return nil
+		}
+		out, err := engine.Query(ctx, req)
 		if err != nil {
 			return fatalJSON(err)
-		}
-		if *compressOut && compactSearchActions[*action] {
-			if s, ok := compactAnswer(out); ok {
-				fmt.Print(s)
-				return nil
-			}
 		}
 		printJSON(out)
 		return nil
@@ -226,7 +234,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 			}
 		}
 		if *compressOut {
-			fmt.Print(compactHits(els))
+			fmt.Print(core.HitLines(els))
 			return nil
 		}
 		printJSON(els)
@@ -256,4 +264,27 @@ func fatalJSON(err error) error {
 	b, _ := json.Marshal(map[string]string{"error": err.Error()})
 	fmt.Fprintln(os.Stderr, string(b))
 	return cliexit.Code(1)
+}
+
+// compactRelations is `query --action callers|callees|impact --compress`. It
+// reads the store only, so it starts no language detection and no embedder.
+func compactRelations(ctx context.Context, dir string, req core.QueryRequest) error {
+	st, err := openStore(ctx, dir, "", store.RO)
+	if err != nil {
+		return fatalJSON(err)
+	}
+	defer st.Close()
+	engine := core.New(st, core.Options{ProjectDir: dir})
+	defer engine.Close()
+	text, _, err := engine.Compact(ctx, req)
+	var unknown *core.UnknownSymbolError
+	if errors.As(err, &unknown) {
+		fmt.Fprintln(os.Stderr, unknown.Error())
+		return cliexit.Code(1)
+	}
+	if err != nil {
+		return fatalJSON(err)
+	}
+	fmt.Print(text)
+	return nil
 }

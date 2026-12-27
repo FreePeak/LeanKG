@@ -23,6 +23,8 @@ type Relations struct {
 	Groups     []Relations // one answer per symbol, when it names a few
 	Rows       []Relation  // production files first, then depth, file and line
 	Total      int         // rows before the limit cut
+	LineTotal  int         // lines of those rows: the unit the limit counts
+	Cut        bool        // rows or lines were left out
 	InTests    int         // rows of Total in test files
 	Partial    bool        // a traversal budget stopped the walk
 	Uncertain  int         // rows of Total with a Doubt
@@ -158,9 +160,11 @@ const answeredCandidates = 3
 // Relations answers callers, callees or impact for symbol. A symbol that names
 // a few elements is answered for each, and one that names more gets the
 // candidates; never their union.
-// depth applies to callers (<=0 means 1) and impact (<=0 means 2); limit <=0
-// means graphCallerLimit; scope is args.scope (all, code, prod).
-func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limit int, scope string) (Relations, error) {
+// depth applies to callers (<=0 means 1) and impact (<=0 means 2); limit counts
+// the lines listed, <=0 meaning graphSiteLimit for callers and callees, as the
+// JSON answer lists, and graphCallerLimit for impact; scope is args.scope (all,
+// code, prod); relType is args.rel_type, read by callers and callees.
+func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limit int, scope string, relType ...string) (Relations, error) {
 	var out Relations
 	if !IsRelationVerb(verb) {
 		return out, fmt.Errorf("relations: unknown verb %q", verb)
@@ -180,6 +184,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	dirty := make(chan []string, 1)
 	go func() { dirty <- e.changedFiles(ctx) }()
 
+	rel := strings.Join(relType, "")
 	reads := e.graphReads()
 	switch {
 	case depth > graph.MaxDepth:
@@ -217,7 +222,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 		if len(seeds) > 1 {
 			for _, qn := range seeds {
-				one, err := e.Relations(ctx, verb, qn, depth, limit, scope)
+				one, err := e.Relations(ctx, verb, qn, depth, limit, scope, relType...)
 				if err != nil {
 					return out, err
 				}
@@ -256,7 +261,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		case "impact":
 			rows, missed, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
 		case "callers":
-			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true); err == nil {
+			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true, rel); err == nil {
 				rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
 				more, expanded, cut, ferr := e.furtherCallers(ctx, reads, []string{out.Seed}, rows, depth, keep)
 				if ferr != nil {
@@ -269,7 +274,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 				}
 			}
 		default:
-			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, false); err == nil {
+			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, false, rel); err == nil {
 				missed, err = e.possibleCallees(ctx, out.Seed)
 			}
 		}
@@ -336,10 +341,12 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 	}
 	out.Total, out.Dirty = len(rows), len(changed)
-	if limit <= 0 {
+	if limit <= 0 && verb == "impact" {
 		limit = graphCallerLimit
+	} else if limit <= 0 {
+		limit = graphSiteLimit
 	}
-	out.Rows = rows[:min(len(rows), limit)]
+	out.Rows, out.LineTotal, out.Cut = limitLines(rows, limit)
 	if verb == "callers" {
 		for i, r := range out.Rows {
 			if r.Source != nil {
@@ -362,6 +369,25 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		out.Head = e.freshness(ctx, els)
 	}
 	return out, nil
+}
+
+// limitLines is the leading rows that hold limit lines, the last one cut to fit,
+// how many lines all rows hold, and whether any was left out.
+func limitLines(rows []Relation, limit int) (kept []Relation, total int, cut bool) {
+	n := len(rows)
+	for i := range rows {
+		lines := max(len(rows[i].Lines), 1)
+		if total+lines > limit && i < n {
+			n = i
+			if room := limit - total; room > 0 {
+				n = i + 1
+				rows[i].Lines = rows[i].Lines[:room]
+				rows[i].Source = rows[i].Source[:min(len(rows[i].Source), room)]
+			}
+		}
+		total += lines
+	}
+	return rows[:n], total, total > limit
 }
 
 // dropStale brings the direct rows up to the changed files: a caller row's lines
@@ -439,7 +465,7 @@ func (e *Engine) furtherCallers(ctx context.Context, reads qnReads, seeds []stri
 				continue
 			}
 			expanded = append(expanded, via.Symbol)
-			rows, cut, err := e.siteRows(ctx, reads, el, via.Symbol, true)
+			rows, cut, err := e.siteRows(ctx, reads, el, via.Symbol, true, "")
 			if err != nil {
 				return nil, nil, false, err
 			}
@@ -521,8 +547,8 @@ func fileOfQN(qn string) string {
 
 // siteRows is the callers or callees of seed: one row per caller with its use
 // lines, or per callee at its definition.
-func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element, qn string, incoming bool) ([]Relation, bool, error) {
-	walk, bySeed, truncated, err := e.walkSites(ctx, []string{qn}, incoming, "")
+func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element, qn string, incoming bool, relType string) ([]Relation, bool, error) {
+	walk, bySeed, truncated, err := e.walkSites(ctx, []string{qn}, incoming, relType)
 	if err != nil {
 		return nil, false, err
 	}
@@ -603,7 +629,7 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 	slices.SortFunc(out, func(a, b Relation) int {
 		return cmp.Or(cmp.Compare(a.Symbol, b.Symbol), byStrength(a, b))
 	})
-	if incoming {
+	if incoming && relType == "" {
 		impls, loose, err := e.implementers(ctx, seed)
 		if err != nil {
 			return nil, false, err

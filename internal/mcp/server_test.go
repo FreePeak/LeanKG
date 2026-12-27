@@ -149,7 +149,7 @@ func TestCallQueryRoundTrip(t *testing.T) {
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "query",
-		Arguments: map[string]any{"query": "anything"},
+		Arguments: map[string]any{"query": "anything", "format": "json"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +219,7 @@ func TestGraphActionOverMCPWire(t *testing.T) {
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "query",
 		Arguments: map[string]any{
-			"action": "impact", "query": "does.not.exist",
+			"action": "impact", "query": "does.not.exist", "format": "json",
 			"args": map[string]any{"depth": "2"},
 		},
 	})

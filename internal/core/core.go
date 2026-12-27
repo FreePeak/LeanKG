@@ -774,6 +774,9 @@ type QueryRequest struct {
 	Query  string         `json:"query"`
 	Limit  int            `json:"limit,omitempty"`
 	Args   map[string]any `json:"args,omitempty"` // action params (to, depth, command, lang, pattern…)
+	// Format is compact or json; empty is the surface's default.
+	Format string       `json:"format,omitempty"`
+	Style  CompactStyle `json:"-"` // how the asking surface spells a compact answer
 }
 
 // Query handles the query tool. action "" routes down the ladder
@@ -821,8 +824,12 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	if limit <= 0 {
 		limit = 10
 	}
+	// A search asks for one hit more than it lists, to say whether it was cut.
+	search := isSearchAction(req.Action)
 	if demote {
 		req.Limit = limit * 2 // a wider window so implementations below the cut can move up
+	} else if search {
+		req.Limit = limit + 1
 	}
 	// git status takes as long as the rest of a search: run it beside.
 	changed := func() []string { return e.changedFiles(ctx) }
@@ -853,9 +860,15 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 			}
 		}
 	}
-	if demote && out != nil {
+	if search && out != nil && err == nil {
 		if hits := hitsOf(out); len(hits) > 0 {
-			out["hits"] = demoteTestHits(hits, limit, demoteTest, demoteDoc)
+			if len(hits) > limit {
+				out["truncated"] = true
+			}
+			if demote {
+				hits = demoteTestHits(hits, limit, demoteTest, demoteDoc)
+			}
+			out["hits"] = hits[:min(len(hits), limit)]
 		}
 		out["limit"] = limit
 	}

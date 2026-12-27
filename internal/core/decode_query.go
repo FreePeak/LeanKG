@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -30,6 +31,28 @@ func DecodeQuery(fields map[string]any) (QueryRequest, error) {
 	if q.Args, err = argsField(fields, "args"); err != nil {
 		return QueryRequest{}, err
 	}
+	if q.Format, err = stringField(fields, "format"); err != nil {
+		return QueryRequest{}, err
+	}
+	// The proto wire has no format field: args.format is its alias.
+	if _, ok := q.Args["format"]; ok {
+		if q.Format == "" {
+			if q.Format, err = stringField(q.Args, "format"); err != nil {
+				return QueryRequest{}, err
+			}
+		}
+		q.Args = maps.Clone(q.Args)
+		delete(q.Args, "format")
+	}
+	switch q.Format {
+	case "", FormatJSON:
+	case FormatCompact:
+		if !Compactable(q.Action) {
+			return QueryRequest{}, errs.NewError(errs.InvalidParam, fmt.Sprintf("action %q has no compact form", q.Action), "drop format, or send format=json")
+		}
+	default:
+		return QueryRequest{}, errs.NewError(errs.InvalidParam, fmt.Sprintf("unknown format %q", q.Format), "send format=compact or format=json")
+	}
 	return q, nil
 }
 
@@ -46,7 +69,7 @@ func DecodeQueryParams(query string, params map[string]any) (QueryRequest, error
 		args = nil
 	}
 	fields := map[string]any{"query": query, "args": args}
-	for _, key := range []string{"action", "limit"} {
+	for _, key := range []string{"action", "limit", "format"} {
 		if v, ok := lookup(params, key); ok {
 			fields[key] = v
 		}
@@ -55,7 +78,7 @@ func DecodeQueryParams(query string, params map[string]any) (QueryRequest, error
 }
 
 func isFlatReserved(key string) bool {
-	return strings.EqualFold(key, "action") || strings.EqualFold(key, "limit")
+	return strings.EqualFold(key, "action") || strings.EqualFold(key, "limit") || strings.EqualFold(key, "format")
 }
 
 // lookup returns the value of key: an exact match first, else the first key

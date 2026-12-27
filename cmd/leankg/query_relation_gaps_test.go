@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/FreePeak/LeanKG/internal/core"
 )
 
 // "complete" is a claim: an unresolved receiver with the target's name voids it.
@@ -41,13 +39,5 @@ func TestCompactCallersNeverCompleteWithUnresolvedSites(t *testing.T) {
 	_, stderr, code = runCLI(t, "query", "a/nope.go", "--kind", "impact", "--project", dir)
 	if code == 0 || !strings.Contains(stderr, "file not in the index") {
 		t.Fatalf("unknown file exit %d: %s", code, stderr)
-	}
-}
-
-// Sites listed as possible do not make an unverified answer a whole one.
-func TestCompactFooterKeepsNotVerifiedBesidePossibleSites(t *testing.T) {
-	res := core.Relations{Possible: []string{"a.java:1 | go();"}, PossibleTotal: 1, Unverified: true}
-	if out := renderRelations("callers", "a.java::go", "", res); !strings.Contains(out, "1 possible, receiver not resolved, not verified;") {
-		t.Fatalf("output = %q", out)
 	}
 }

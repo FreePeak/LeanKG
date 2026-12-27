@@ -44,7 +44,7 @@ func relationQuery(ctx context.Context, dir, text string) (action, symbol, to, h
 	case len(words) == 3:
 		to = words[2]
 	case action == "path":
-		hint = "for a call path run: leankg query " + shellQuote(symbol) + " --action path --to <target>"
+		hint = "for a call path run: leankg query " + core.ShellQuote(symbol) + " --action path --to <target>"
 	}
 	return action, symbol, to, hint, true
 }
