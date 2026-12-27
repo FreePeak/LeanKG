@@ -7,6 +7,14 @@ import (
 	"testing"
 )
 
+// update is the webhook's two steps, fetch then fast-forward.
+func update(ctx context.Context, dir string) (string, error) {
+	if head, err := Fetch(ctx, dir); err != nil {
+		return head, err
+	}
+	return FastForward(ctx, dir)
+}
+
 // remoteAndClone is a bare remote, a writer checkout that feeds it, and the
 // checkout under test.
 func remoteAndClone(t *testing.T) (writer, checkout string) {
@@ -28,7 +36,7 @@ func TestFastForwardMovesACleanCheckoutToItsUpstream(t *testing.T) {
 	gitOut(t, writer, "push", "-q", "origin", "HEAD")
 	writeFile(t, checkout, "untracked.txt", "left alone")
 
-	got, err := FastForward(context.Background(), checkout)
+	got, err := update(context.Background(), checkout)
 	if err != nil || got != want {
 		t.Fatalf("FastForward = %q, %v; want %q", got, err, want)
 	}
@@ -48,7 +56,7 @@ func TestFastForwardLeavesACheckoutItCannotMove(t *testing.T) {
 			before := gitOut(t, checkout, "rev-parse", "HEAD")
 			status := gitOut(t, checkout, "status", "--porcelain")
 
-			got, err := FastForward(context.Background(), checkout)
+			got, err := update(context.Background(), checkout)
 			if err == nil || got != before {
 				t.Fatalf("FastForward = %q, %v; want an error and the unchanged %q", got, err, before)
 			}
@@ -96,7 +104,7 @@ func TestFastForwardRunsNothingTheRepositoryNames(t *testing.T) {
 		gitOut(t, checkout, "config", key, value)
 	}
 
-	got, err := FastForward(context.Background(), checkout)
+	got, err := update(context.Background(), checkout)
 	if err != nil || got != want {
 		t.Fatalf("FastForward = %q, %v; want %q", got, err, want)
 	}

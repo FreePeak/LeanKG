@@ -110,8 +110,11 @@ What a signal does:
 
 1. Answers `202` at once. One run per project at a time; signals that arrive
    during a run add one more run.
-2. Takes the index lock, runs `git fetch`, and fast-forwards the checkout's
-   current branch to its upstream. A dirty tree (untracked files aside), a
+2. Runs `git fetch`, then takes the index lock and fast-forwards the checkout's
+   current branch to its upstream. Git runs no hook, fsmonitor program,
+   submodule or filter driver of the checkout's own configuration (global filter
+   drivers, `core.sshCommand` and credential helpers are the operator's and
+   stay). A dirty tree (untracked files aside), a
    detached HEAD or a diverged branch changes nothing.
 3. Runs `leankg index <checkout>` as a child process.
 4. Logs one line with the project, the commit, and `ok` or the reason it failed:

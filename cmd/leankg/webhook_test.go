@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
@@ -151,6 +152,57 @@ func TestWebhookChildEnvCarriesNoSecrets(t *testing.T) {
 	needed := []string{"LEANKG_PG_URL=u", "PGPASSWORD=p", "LEANKG_DB_ENGINE=postgres", "LEANKG_LLM_API_KEY=k", "LEANKG_SUMMARIZE_AFTER_INDEX=1"}
 	if got := webhookChildEnv(needed); !slices.Equal(got, append(slices.Clone(needed), "LEANKG_NO_REPO_EXEC=1")) {
 		t.Errorf("postgres env = %v", got)
+	}
+}
+
+// A fetch can hang for the whole git deadline. The index lock is not held over
+// it, or every other writer of the store gives up meanwhile.
+func TestWebhookFetchesWithoutTheIndexLock(t *testing.T) {
+	gittest.SkipWithoutGit(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	base := t.TempDir()
+	remote, checkout := filepath.Join(base, "remote.git"), filepath.Join(base, "alpha")
+	gittest.Git(t, base, "init", "--bare", remote)
+	gittest.Git(t, base, "clone", remote, checkout)
+	gittest.WriteFile(t, checkout, "a.txt", "one")
+	gittest.Git(t, checkout, "add", "a.txt")
+	gittest.Git(t, checkout, "commit", "-m", "one")
+	gittest.Git(t, checkout, "push", "-u", "origin", "HEAD")
+
+	// The remote's upload-pack waits, the way a hanging ssh would.
+	started, release := filepath.Join(base, "started"), filepath.Join(base, "release")
+	script := filepath.Join(base, "upload-pack.sh")
+	body := "#!/bin/sh\n: > '" + started + "'\nwhile [ ! -f '" + release + "' ]; do sleep 0.05; done\nexec git upload-pack \"$@\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Git(t, checkout, "config", "remote.origin.uploadpack", script)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := updateAndIndex("true", func(string) []string { return nil })(t.Context(), checkout)
+		done <- err
+	}()
+	let := func() { gittest.WriteFile(t, base, "release", "") }
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			let()
+			t.Fatalf("the fetch never started: %v", <-done)
+		}
+	}
+	unlock, err := index.TryLock(checkout)
+	if err != nil {
+		t.Errorf("index lock during the fetch: %v", err)
+	} else {
+		unlock()
+	}
+	let()
+	if err := <-done; err != nil {
+		t.Fatalf("update: %v", err)
 	}
 }
 

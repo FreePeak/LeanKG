@@ -53,6 +53,11 @@ func registeredProject(router *projects.Router) func(string) (string, bool) {
 // process.
 func updateAndIndex(exe string, env func(dir string) []string) func(context.Context, string) (string, error) {
 	return func(ctx context.Context, dir string) (string, error) {
+		// The fetch runs without the index lock: a remote that hangs must
+		// not stop every other writer of this store.
+		if commit, err := sources.Fetch(ctx, dir); err != nil {
+			return commit, err
+		}
 		commit, err := fastForwardLocked(ctx, dir)
 		if err != nil {
 			return commit, err
