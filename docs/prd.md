@@ -10,6 +10,10 @@
 
 ## Changelog
 
+### embed-config-gate: `"embed": false` turns automatic embedding off (2026-12-27)
+
+`"embed": false` in the project's `.leankg/config.json`, else in `$LEANKG_HOME/config.json`, stops every automatic embed path and names the file on the `embed skipped` line; `--no-embed` and `setup --embed` win over both, `leankg-embed` always embeds, and query-time embedding in `serve` is unaffected. A `false` that an earlier release wrote unasked (next to `setup`, without `config_version`) is ignored. An empty backlog spawns no sidecar while the collection identity and sidecar command line are unchanged. Acceptance: `TestIndexEmbedConfigGate`, `TestRefreshEmbedConfigGate`, `TestIndexNothingToEmbedStartsNoSidecar` (`cmd/leankg/index_embedoff_test.go`), `TestSaveNeverInventsEmbed` (`internal/setupcfg`).
+
 ### graph-accuracy: callers and callees answer per call site; the Go extractor reads the AST (2026-11-20)
 
 **Trigger:** callers returned a name list with no call lines, a bare name shared by several functions answered for one of them only, and the Go regex tier missed package-level constants, variables and interface methods.

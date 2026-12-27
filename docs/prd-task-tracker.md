@@ -568,6 +568,12 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 | FR-GRAPH-04 | Go files are extracted by the `go/parser` AST tier: constants, variables, types, exact ranges, call-site lines, cross-package edges (0.8 / 0.4 / 0.3), `package` elements with `imports` edges | **DONE** | `internal/index/goast.go`, `internal/index/crosspkg.go`, `internal/index/packages.go`. Tests `internal/index/goast_test.go`, `goast_cross_test.go`, `goast_calls_test.go`, `packages_test.go`. |
 | FR-GRAPH-05 | The index keeps stored counts equal to `status`: same-named elements get `name (n)`, orphan edges are swept | **DONE** | `internal/index/index.go` (orphan sweep next to `DeleteOrphanVectors`), `internal/index/extract.go` (`uniqueQNs`). Test `internal/index/count_parity_test.go`. |
 
+## embed-config-gate — `"embed": false` turns automatic embedding off (2026-12-27, branch fix/embed-config-gate)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-EMBED-GATE | `config.json` `embed` gates index, hook, refresh, setup pipeline and auto-config; an empty backlog spawns no sidecar | **DONE** (branch `fix/embed-config-gate`, unmerged) | `internal/setupcfg/setupcfg.go` (`EmbedOffBy`), `internal/refresh/refresh.go` (`EmbedStage`), `internal/embed/idle.go`. Tests `cmd/leankg/index_embedoff_test.go`. |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |

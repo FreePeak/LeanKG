@@ -21,6 +21,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/sources"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -55,6 +56,18 @@ type Options struct {
 	// skipped with a reason. The caller (cmd/, the server) builds it from the
 	// configuration it read, so this package never reads the environment.
 	Start func(context.Context) (embed.Provider, func(), error)
+	// Policy decides whether the embed stage calls Start at all.
+	Policy EmbedPolicy
+}
+
+// EmbedPolicy is what EmbedStage weighs before it starts a provider.
+type EmbedPolicy struct {
+	// Requested: the user asked for embedding by name (`setup --embed`), so
+	// `"embed": false` in config.json does not apply.
+	Requested bool
+	// Config is the configuration Start was built from. With it, an empty
+	// backlog spawns no sidecar (embed.SpawnIdle); nil always calls Start.
+	Config *embed.Config
 }
 
 // Result summarizes one refresh run.
@@ -140,7 +153,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if start == nil {
 		start = noProvider
 	}
-	res.Embed, res.EmbedSkipped, err = EmbedStage(ctx, st, project, start, mode)
+	res.Embed, res.EmbedSkipped, err = EmbedStage(ctx, st, project, start, mode, opts.Policy)
 	if err != nil {
 		return res, fmt.Errorf("refresh: embed: %w", err)
 	}
@@ -164,10 +177,15 @@ func noProvider(context.Context) (embed.Provider, func(), error) {
 // what made the embed stage die with "open .../.leankg/embed.lock: no such
 // file or directory" the moment the store moved out of the project.
 //
-// A run that cannot happen is a skip, not an error: an unavailable provider or a
-// lock another embed run holds comes back as a non-empty skip reason with a zero
+// A run that cannot happen is a skip, not an error: `"embed": false` in
+// config.json, an unavailable provider or a lock another embed run holds comes back as a non-empty skip reason with a zero
 // report. The error is set only when embed.Run itself fails.
-func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func(context.Context) (embed.Provider, func(), error), mode string) (embed.Report, string, error) {
+func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func(context.Context) (embed.Provider, func(), error), mode string, policy EmbedPolicy) (embed.Report, string, error) {
+	if !policy.Requested {
+		if path := setupcfg.EmbedOffBy(storeDir); path != "" {
+			return embed.Report{}, "turned off by " + path, nil
+		}
+	}
 	lockDir := filepath.Dir(store.SQLitePath(storeDir))
 	if lockDir == "" || lockDir == "." {
 		lockDir = filepath.Join(storeDir, ".leankg")
@@ -184,6 +202,9 @@ func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func
 		return embed.Report{}, "", err
 	}
 	defer unlock()
+	if mode == "incremental" && policy.Config != nil && embed.SpawnIdle(ctx, st, *policy.Config) {
+		return embed.Report{Mode: mode, Backend: st.Engine()}, "", nil
+	}
 	provider, release, err := start(ctx)
 	if err != nil {
 		// Rust parity (main.rs maybe_run_embed): an unavailable embedder is a
@@ -193,6 +214,9 @@ func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func
 	}
 	defer release()
 	rep, err := embed.Run(ctx, st, provider, mode)
+	if err == nil && policy.Config != nil {
+		err = embed.RecordSpawn(ctx, st, *policy.Config)
+	}
 	return rep, "", err
 }
 
