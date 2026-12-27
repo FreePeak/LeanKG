@@ -88,10 +88,44 @@ func assertDirty(t *testing.T, e *Engine, paths ...string) {
 		if wt["dirty"] != true || wt["files"] != len(paths) || !slices.Equal(sample, paths[:min(len(paths), 5)]) || wt["guidance"] == "" {
 			t.Fatalf("worktree = %v; want %v", wt, paths)
 		}
-		if out["freshness"] != store.FreshnessFresh || out["head_sync"] != wantHeadSyncMatch {
-			t.Fatalf("freshness/head_sync changed: %v/%v", out["freshness"], out["head_sync"])
+		if out["head_sync"] != wantHeadSyncMatch {
+			t.Fatalf("head_sync changed: %v", out["head_sync"])
 		}
 	}
+	// status speaks for the whole index; a query only for the files it names.
+	if s["freshness"] != store.FreshnessPossiblyStale {
+		t.Fatalf("status freshness = %v on a dirty tree", s["freshness"])
+	}
+	want := store.FreshnessFresh
+	for _, h := range hitsOf(q) {
+		if path, _ := h["file_path"].(string); slices.Contains(paths, path) {
+			want = store.FreshnessPossiblyStale
+		}
+	}
+	if q["freshness"] != want {
+		t.Fatalf("query freshness = %v; want %s", q["freshness"], want)
+	}
+}
+
+// An answer is not fresh when a file it names changed, whatever the shape it
+// names it in; an unrelated edit leaves it fresh.
+func TestFreshnessFollowsTheFilesOfTheAnswer(t *testing.T) {
+	e, dir := worktreeFixture(t)
+	gittest.WriteFile(t, dir, "other.go", "package main\n\nfunc Other() { _ = 1 }\n")
+	ask := func(req QueryRequest, want string) {
+		t.Helper()
+		out, err := e.Query(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out["freshness"] != want {
+			t.Errorf("%+v: freshness = %v; want %s", req, out["freshness"], want)
+		}
+	}
+	ask(QueryRequest{Query: "Main"}, store.FreshnessFresh)
+	ask(QueryRequest{Query: "Other"}, store.FreshnessPossiblyStale)
+	// Named only inside a qualified name, not in a file_path.
+	ask(QueryRequest{Action: "context", Query: "other.go::Other"}, store.FreshnessPossiblyStale)
 }
 
 func TestWorktreeCleanTreeOmitsTheField(t *testing.T) {

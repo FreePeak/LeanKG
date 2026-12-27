@@ -2,9 +2,12 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +17,8 @@ import (
 )
 
 // The graph of a git-backed project holds HEAD, so an uncommitted change is not
-// in it. freshness and head_sync cannot say so; the worktree field does.
+// in it: the worktree field says so, and an answer that relies on a changed file
+// is not fresh.
 const (
 	worktreeTTL     = 3 * time.Second // how long one git status answers for
 	worktreeTimeout = time.Second     // the bound on one git status
@@ -92,11 +96,12 @@ func indexableChanges(ctx context.Context, root string) ([]string, error) {
 }
 
 // stampWorktree adds the worktree field to resp when the tree has changes, and
-// marks every hit that lies in a changed file: its line numbers may be wrong.
-func (e *Engine) stampWorktree(ctx context.Context, resp map[string]any) {
+// marks every hit that lies in a changed file: its line numbers may be wrong. It
+// returns the changed files.
+func (e *Engine) stampWorktree(ctx context.Context, resp map[string]any) []string {
 	files := e.changedFiles(ctx)
 	if len(files) == 0 {
-		return
+		return nil
 	}
 	resp["worktree"] = map[string]any{
 		"dirty":    true,
@@ -110,4 +115,46 @@ func (e *Engine) stampWorktree(ctx context.Context, resp map[string]any) {
 			h["file_changed"] = true
 		}
 	}
+	return files
+}
+
+// demoteFreshness turns a fresh answer into a possibly_stale one.
+func demoteFreshness(resp map[string]any) {
+	if resp["freshness"] == store.FreshnessFresh {
+		resp["freshness"] = store.FreshnessPossiblyStale
+	}
+}
+
+// namesAny reports whether resp names one of files (sorted): as a path, or as
+// the head of a qualified name ("path::symbol") or of a site ("path:line ...").
+// It reads the answer as the client gets it, so every shape counts. The echo of
+// the request and the worktree field are not part of what the answer relies on.
+func namesAny(resp map[string]any, files []string) bool {
+	body := maps.Clone(resp)
+	delete(body, "query")
+	delete(body, "worktree")
+	raw, err := json.Marshal(body)
+	var v any
+	if err != nil || json.Unmarshal(raw, &v) != nil {
+		return true // unreadable: freshness cannot be proven
+	}
+	var walk func(any) bool
+	walk = func(v any) bool {
+		switch t := v.(type) {
+		case string:
+			path, _, _ := strings.Cut(t, ":")
+			_, found := slices.BinarySearch(files, path)
+			return found
+		case []any:
+			return slices.ContainsFunc(t, walk)
+		case map[string]any:
+			for k, c := range t {
+				if walk(k) || walk(c) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(v)
 }

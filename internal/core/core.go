@@ -30,6 +30,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/federation"
+	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/harnessdocs"
 	"github.com/FreePeak/LeanKG/internal/index"
@@ -613,7 +614,10 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 		"tools":      []string{ToolImport, ToolQuery, ToolStatus, ToolAuthenticate},
 		"embeddings": emb,
 	}
-	e.stampWorktree(ctx, out)
+	// status speaks for the whole index, so any uncommitted change counts.
+	if len(e.stampWorktree(ctx, out)) > 0 {
+		demoteFreshness(out)
+	}
 	if embErr != nil {
 		// The embeddings state could not be read. Say so in the payload
 		// instead of letting an empty list pass for "nothing is embedded":
@@ -839,7 +843,9 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	// Only an index-backed answer carries freshness, and so the tree signal.
 	if _, ok := out["freshness"]; ok && err == nil {
-		e.stampWorktree(ctx, out)
+		if files := e.stampWorktree(ctx, out); len(files) > 0 && namesAny(out, files) {
+			demoteFreshness(out)
+		}
 	}
 	return out, e.scrubPaths(err)
 }
@@ -2155,6 +2161,24 @@ func commitRef(q string) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(q), true
+}
+
+// queryCommitRef is commitRef plus what only the repository can tell: a short
+// word of hex letters is a commit exactly when a commit starts with it.
+func (e *Engine) queryCommitRef(ctx context.Context, q string) (string, bool) {
+	if sha, ok := commitRef(q); ok {
+		return sha, true
+	}
+	if e.projectDir == "" || !commitRefRe.MatchString(q) {
+		return "", false
+	}
+	sha := strings.ToLower(q)
+	// A branch or tag of that name resolves too, hence the prefix check.
+	full, ok, err := gitobj.ResolveCommit(ctx, e.projectRoot(), sha)
+	if err != nil || !ok || !strings.HasPrefix(full, sha) {
+		return "", false
+	}
+	return sha, true
 }
 
 // addCommitRows is the commit-reference arm of the keyword rung. The keyword
