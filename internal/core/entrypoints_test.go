@@ -508,6 +508,9 @@ function run() {}
 const program = new Command()
 function add(name: string) { return program.command(name) }
 add('go').action(run)
+const setup = program.command('setup')
+function under(name: string) { return setup.command(name) }
+under('next').action(run)
 const group = program.command('contact')
 group.command('add').action(run)
 const late = program.command('late')
@@ -525,9 +528,10 @@ int main(void) { return 0; }
 		"queue mails use.ts:9 first",
 		"command {name} reg.ts:7 inline in unused (unresolved)",
 		"command go cli.ts:5 run",
-		"command contact add cli.ts:7 run",
-		"command late cli.ts:8 run at :9",
-		"command two cli.ts:11 run at :12",
+		"command setup next cli.ts:8 run",
+		"command contact add cli.ts:10 run",
+		"command late cli.ts:11 run at :12",
+		"command two cli.ts:14 run at :15",
 	})
 	if !strings.Contains(state, "only TypeScript and JavaScript are read") {
 		t.Errorf("state %q", state)
@@ -558,6 +562,7 @@ export class Bus { private readonly events = new EventEmitter()
   start() { this.events.on('saved', () => {}) } }
 const other = { on(n: string, f: any) {} }
 other.on('nothing', () => {})
+export const ready = (s: Socket) => new Promise((resolve) => s.once('open', resolve))
 -- gate.ts --
 import { WebSocketGateway } from '@nestjs/websockets'
 @WebSocketGateway()

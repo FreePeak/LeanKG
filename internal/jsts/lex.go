@@ -44,8 +44,9 @@ type lexer struct {
 }
 
 // attr is a JSX attribute of a component element whose value is an expression.
-// substituted marks, in lexer.plain, the text of a template with substitutions.
-const substituted = "\x00"
+// substituted marks, in lexer.plain, the text of a template with substitutions:
+// no other text of a template starts with it.
+const substituted = "`"
 
 type attr struct {
 	group, tag int // tokens: the "(" around the value, the component's name
@@ -302,7 +303,7 @@ func (l *lexer) template() {
 				if l.plain == nil {
 					l.plain = map[int]string{}
 				}
-				l.plain[at] = substituted + l.src[start:l.pos]
+				l.plain[at] = l.src[start-1 : l.pos] // with its "`": no copy
 			}
 			l.pos++
 			return

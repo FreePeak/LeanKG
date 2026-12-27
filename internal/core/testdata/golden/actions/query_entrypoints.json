@@ -7,6 +7,7 @@
   },
   "entrypoints": [],
   "files_not_parsed": 0,
+  "files_not_read": 0,
   "freshness": "possibly_stale",
   "indexed_at": "<AT>",
   "mounts_not_joined": false,
@@ -18,8 +19,10 @@
     "scope": "all"
   },
   "tests_left_out": 0,
+  "timers_not_proven": 0,
   "total": 0,
   "truncated": false,
+  "unproven_listeners": 0,
   "unproven_receivers": 0,
   "unresolved": 0
 }

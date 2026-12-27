@@ -167,6 +167,11 @@ func entryWant(unread *[]string, src []byte, cli *bool) jsts.Want {
 			}
 			return names
 		}
+		// Most files of a project that uses Effect repeat nothing: their sites
+		// are not worth the room they take.
+		if spec == "effect" && !bytes.Contains(src, []byte(".repeat(")) && !bytes.Contains(src, []byte(".schedule(")) {
+			return nil
+		}
 		switch moduleObject(spec) {
 		case objCLI, objCommand, objYargs:
 			*cli = true
@@ -814,7 +819,11 @@ func (e *entryReader) calls(sites []jsts.Site) {
 				f.Kind = EntryWebsocket
 			}
 			f.Parts = []entryPart{e.part(e.m, at(0))}
-			e.add(e.handled(f, at(1), s.Def))
+			// Waiting once for an event with a value from elsewhere, as for a
+			// promise, registers no code of the repository.
+			if f = e.handled(f, at(1), s.Def); seg.Name != "once" || f.Open == "" {
+				e.add(f)
+			}
 		case o.obj == objMCP && len(args) > 1:
 			f.Kind = EntryMessage
 			switch seg.Name {
@@ -1120,6 +1129,7 @@ type registrar struct {
 	Name    int // the place of the parameter that is the name
 	Handler int // of the one that is the handler; 0: given inside
 	Open    string
+	Prefix  []entryPart // the commands that the name is under
 }
 
 // madeCall is a call of a registrar.
@@ -1160,6 +1170,7 @@ func (p *tsProject) findWrappers(m *tsModule) {
 			continue
 		}
 		var kind string
+		var prefix []entryPart
 		handler := jsts.Arg{}
 		at := func(i int) {
 			if i < len(seg.Args) {
@@ -1177,14 +1188,14 @@ func (p *tsProject) findWrappers(m *tsModule) {
 			kind = EntryQueue
 			at(1)
 		case o.obj == objCommand && seg.Name == "command":
-			kind, handler = EntryCommand, action(s.Chain, s.Seg)
+			kind, handler, prefix = EntryCommand, action(s.Chain, s.Seg), o.prefix
 		case o.obj == objYargs && seg.Name == "command":
 			kind = EntryCommand
 			at(3)
 		default:
 			continue
 		}
-		r := registrar{Kind: kind, Name: seg.Args[0].Param, Handler: handler.Param}
+		r := registrar{Kind: kind, Name: seg.Args[0].Param, Handler: handler.Param, Prefix: prefix}
 		switch {
 		case handler.Param > 0 || handler.Kind == jsts.ArgFunc:
 		case handler.Kind == jsts.ArgName:
@@ -1247,7 +1258,7 @@ func (e *entryReader) registered(made []madeCall) {
 		if c.Kind == EntryCommand {
 			part = firstWord(part)
 		}
-		f := entryFact{Kind: c.Kind, Line: seg.Line, Parts: []entryPart{part}, Via: c.qn}
+		f := entryFact{Kind: c.Kind, Line: seg.Line, Parts: append(slices.Clip(c.Prefix), part), Via: c.qn}
 		switch then := action(s.Chain, s.Seg); {
 		case c.Handler > 0 && c.Handler <= len(seg.Args):
 			f = e.handled(f, seg.Args[c.Handler-1], s.Def)
