@@ -1,0 +1,361 @@
+package core
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// Relations is the structured answer of one relation verb, for callers that
+// render it themselves (the CLI's --compress). It reads the same graph the
+// query envelope does.
+type Relations struct {
+	Seed       string     // the qualified name answered for
+	Candidates []string   // set instead of an answer when the symbol names several
+	Rows       []Relation // production files first, then depth, file and line
+	Total      int        // rows before the limit cut
+	Partial    bool       // a traversal budget stopped the walk
+	Uncertain  int        // rows of Total with a Doubt
+	Head       string     // freshness against HEAD, or the store's freshness label
+	Dirty      int        // uncommitted indexable files the index does not hold
+}
+
+// Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
+type Relation struct {
+	File    string
+	Lines   []int // use lines, or the definition line
+	Symbol  string
+	Rel     string
+	Depth   int
+	Doubt   string // why the row is not certain, "" when it is
+	Changed bool   // File has uncommitted changes, so the lines may be off
+}
+
+// UnknownSymbolError reports a symbol that names no indexed element.
+type UnknownSymbolError struct {
+	Symbol      string
+	Suggestions []string
+}
+
+func (e *UnknownSymbolError) Error() string {
+	msg := "unknown symbol " + e.Symbol
+	if len(e.Suggestions) > 0 {
+		msg += "; did you mean " + strings.Join(e.Suggestions, ", ") + "?"
+	}
+	return msg
+}
+
+// IsRelationVerb reports whether Relations answers verb.
+func IsRelationVerb(verb string) bool {
+	return verb == "callers" || verb == "callees" || verb == "impact"
+}
+
+// qnReads answers a qualified-name lookup from the file's elements, one indexed
+// read per file. FindExact scans every element of the project, and a site query
+// does one lookup per caller.
+type qnReads struct {
+	store.ElementReader
+	store.GraphReader
+	files map[string][]store.Element
+}
+
+func (e *Engine) graphReads() qnReads {
+	return qnReads{ElementReader: e.st, GraphReader: e.st, files: map[string][]store.Element{}}
+}
+
+func (r qnReads) FindExact(ctx context.Context, name string) ([]store.Element, error) {
+	if file, _, ok := strings.Cut(name, "::"); ok {
+		els, read := r.files[file]
+		if !read {
+			var err error
+			if els, err = r.ElementsInFile(ctx, file); err != nil {
+				return nil, err
+			}
+			r.files[file] = els
+		}
+		if el, ok := graph.ExactQN(els, name); ok {
+			return []store.Element{el}, nil
+		}
+	}
+	return r.ElementReader.FindExact(ctx, name)
+}
+
+// Relations answers callers, callees or impact for symbol. A symbol that names
+// several elements is answered with the candidates, never with their union.
+// depth applies to impact (<=0 means 2); limit <=0 means graphCallerLimit.
+func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limit int) (Relations, error) {
+	var out Relations
+	if !IsRelationVerb(verb) {
+		return out, fmt.Errorf("relations: unknown verb %q", verb)
+	}
+	// git status takes about as long as the rest of the answer: run it beside.
+	dirty := make(chan []string, 1)
+	go func() { dirty <- e.changedFiles(ctx) }()
+
+	reads := e.graphReads()
+	seeds, err := e.relationSeeds(ctx, symbol)
+	if err != nil {
+		return out, err
+	}
+	if len(seeds) > 1 {
+		out.Candidates = seeds
+		return out, nil
+	}
+	out.Seed = seeds[0]
+	known, err := graph.Known(ctx, reads, out.Seed)
+	if err != nil {
+		return out, err
+	}
+	if !known {
+		names, err := e.didYouMean(ctx, symbol)
+		if err != nil {
+			return out, err
+		}
+		return out, &UnknownSymbolError{Symbol: symbol, Suggestions: names}
+	}
+	seed, _, err := elementByQN(ctx, reads, out.Seed)
+	if err != nil {
+		return out, err
+	}
+
+	var rows []Relation
+	switch verb {
+	case "impact":
+		rows, out.Partial, err = e.impactRows(ctx, reads, out.Seed, depth)
+	default:
+		rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, verb == "callers")
+	}
+	if err != nil {
+		return out, err
+	}
+
+	changed := <-dirty
+	slices.SortFunc(rows, func(a, b Relation) int {
+		return cmp.Or(
+			boolCompare(isTestPath(a.File), isTestPath(b.File)),
+			cmp.Compare(a.Depth, b.Depth),
+			boolCompare(a.Rel != relImplements, b.Rel != relImplements),
+			cmp.Compare(a.File, b.File),
+			slices.Compare(a.Lines, b.Lines),
+			cmp.Compare(a.Symbol, b.Symbol),
+		)
+	})
+	for i := range rows {
+		_, rows[i].Changed = slices.BinarySearch(changed, rows[i].File)
+		if rows[i].Doubt != "" {
+			out.Uncertain++
+		}
+	}
+	out.Total, out.Dirty = len(rows), len(changed)
+	if limit <= 0 {
+		limit = graphCallerLimit
+	}
+	out.Rows = rows[:min(len(rows), limit)]
+	if out.Head = store.HeadSync(ctx, e.st); out.Head == store.HeadSyncUnknown {
+		els, err := e.st.ElementCount(ctx)
+		if err != nil {
+			return out, err
+		}
+		out.Head = e.freshness(ctx, els)
+	}
+	return out, nil
+}
+
+const relImplements = "implements"
+
+func boolCompare(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case b:
+		return -1
+	}
+	return 1
+}
+
+// relationSeeds is the elements symbol names: one, or the candidates to pick
+// from. A bare name shared by types as well as callables is ambiguous too.
+func (e *Engine) relationSeeds(ctx context.Context, symbol string) ([]string, error) {
+	symbol = strings.TrimSpace(symbol)
+	if !strings.ContainsAny(symbol, "./:") {
+		els, err := e.st.FindExact(ctx, symbol)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := graph.ExactQN(els, symbol); ok {
+			return []string{symbol}, nil
+		}
+		var named []string
+		for _, el := range els {
+			if el.Name == symbol && aliasElementTypes[el.ElementType] {
+				named = append(named, el.QualifiedName)
+			}
+		}
+		if len(named) > 0 {
+			slices.SortFunc(named, func(a, b string) int {
+				return cmp.Or(boolCompare(isTestPath(fileOfQN(a)), isTestPath(fileOfQN(b))), cmp.Compare(a, b))
+			})
+			return named, nil
+		}
+	}
+	seeds, _, _, err := e.resolveGraphSeeds(ctx, symbol)
+	return seeds, err
+}
+
+func fileOfQN(qn string) string {
+	file, _, _ := strings.Cut(qn, "::")
+	return file
+}
+
+// siteRows is the callers or callees of seed: one row per caller with its use
+// lines, or per callee at its definition.
+func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element, qn string, incoming bool) ([]Relation, bool, error) {
+	walk, bySeed, truncated, err := e.walkSites(ctx, []string{qn}, incoming, "")
+	if err != nil {
+		return nil, false, err
+	}
+	spec := graph.IsInterfaceSpec(seed)
+	// One entry per use: a certain edge wins over a doubtful one.
+	type use struct {
+		qn   string
+		line int
+	}
+	best := map[use]graph.Site{}
+	rel := map[use]Relation{}
+	for _, s := range walk {
+		for _, site := range bySeed[s] {
+			r := Relation{Rel: site.RelType, Depth: 1}
+			static := spec && s == qn
+			if !incoming {
+				el, ok, err := elementByQN(ctx, reads, site.QN)
+				if err != nil {
+					return nil, false, err
+				}
+				static = ok && graph.IsInterfaceSpec(el)
+			}
+			r.Doubt = siteDoubt(site.File, site.Confidence, static)
+			// A direct call of an implementation is not a call of the interface.
+			if spec && incoming && s != qn && r.Doubt == "" {
+				r.Rel = "calls-impl"
+			}
+			k := use{site.QN, site.Line}
+			if !incoming {
+				k.line = 0 // a callee is listed once, whatever it is called from
+			}
+			old, seen := rel[k]
+			if seen && (old.Doubt == "" && (r.Doubt != "" || old.Rel != "calls-impl")) {
+				continue
+			}
+			best[k], rel[k] = site, r
+		}
+	}
+	type group struct{ qn, rel, doubt string }
+	rows := map[group]*Relation{}
+	for k, r := range rel {
+		g := group{k.qn, r.Rel, r.Doubt}
+		row := rows[g]
+		if row == nil {
+			r.File, r.Symbol = best[k].File, k.qn
+			// The definition: the callee's place, and the fallback for a
+			// caller whose edge carries no use line.
+			if !incoming || k.line == 0 {
+				el, ok, err := elementByQN(ctx, reads, k.qn)
+				if err != nil {
+					return nil, false, err
+				}
+				if !incoming {
+					r.File = fileOfQN(k.qn)
+				}
+				if ok {
+					r.File, r.Lines = el.FilePath, []int{el.LineStart}
+				}
+			}
+			row = &r
+			rows[g] = row
+		}
+		if incoming && k.line > 0 {
+			row.Lines = append(row.Lines, k.line)
+		}
+	}
+	out := make([]Relation, 0, len(rows))
+	for _, r := range rows {
+		slices.Sort(r.Lines)
+		r.Lines = slices.Compact(r.Lines)
+		out = append(out, *r)
+	}
+	if incoming {
+		impls, loose, err := e.implementers(ctx, seed)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, m := range impls {
+			r := Relation{File: m.FilePath, Lines: []int{m.LineStart}, Symbol: m.QualifiedName, Rel: relImplements, Depth: 1}
+			if loose {
+				r.Doubt = doubtName
+			}
+			out = append(out, r)
+		}
+	}
+	return out, truncated, nil
+}
+
+// impactRows is the dependents of qn (graph.Impact), each with the edge it was
+// reached through. A row reached only through a doubtful edge is doubtful.
+func (e *Engine) impactRows(ctx context.Context, reads qnReads, qn string, depth int) ([]Relation, bool, error) {
+	if depth <= 0 {
+		depth = 2
+	}
+	hits, bounds, err := graph.Impact(ctx, reads, qn, depth)
+	if err != nil {
+		return nil, false, err
+	}
+	at := map[string]int{}
+	for _, h := range hits {
+		at[h.QN] = h.Depth
+	}
+	doubt := map[string]string{}
+	var out []Relation
+	// graph.Impact lists the hits level by level, so a parent's doubt is known.
+	for _, h := range hits {
+		if h.Depth == 0 {
+			continue
+		}
+		el, found, err := elementByQN(ctx, reads, h.QN)
+		if err != nil {
+			return nil, false, err
+		}
+		r := Relation{Symbol: h.QN, File: fileOfQN(h.QN), Depth: h.Depth}
+		if found {
+			r.File, r.Lines = el.FilePath, []int{el.LineStart}
+		}
+		edges, err := reads.Outgoing(ctx, h.QN)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, edge := range edges {
+			if d, ok := at[edge.Target]; !ok || d != h.Depth-1 {
+				continue
+			}
+			target, ok, err := elementByQN(ctx, reads, edge.Target)
+			if err != nil {
+				return nil, false, err
+			}
+			why := siteDoubt(r.File, edge.Confidence, ok && graph.IsInterfaceSpec(target))
+			if edge.RelType == "contains" {
+				why = ""
+			}
+			why = cmp.Or(why, doubt[edge.Target])
+			if r.Rel == "" || r.Doubt != "" && why == "" {
+				r.Rel, r.Doubt = edge.RelType, why
+			}
+		}
+		doubt[h.QN] = r.Doubt
+		out = append(out, r)
+	}
+	return out, bounds.Truncated, nil
+}

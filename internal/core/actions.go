@@ -674,14 +674,14 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 // dispatches through (graph.ExpandSpecSeeds); truncated reports that the
 // expansion was capped.
 func (e *Engine) walkSites(ctx context.Context, seeds []string, incoming bool, relType string) (walk []string, bySeed map[string][]graph.Site, truncated bool, err error) {
-	walk = seeds
+	walk, reads := seeds, e.graphReads()
 	if incoming {
-		walk, truncated, err = graph.ExpandSpecSeeds(ctx, e.st, seeds)
+		walk, truncated, err = graph.ExpandSpecSeeds(ctx, reads, seeds)
 		if err != nil {
 			return nil, nil, false, err
 		}
 	}
-	bySeed, err = graph.SitesBySeed(ctx, e.st, walk, incoming, relType)
+	bySeed, err = graph.SitesBySeed(ctx, reads, walk, incoming, relType)
 	return walk, bySeed, truncated, err
 }
 
