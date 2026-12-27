@@ -597,13 +597,29 @@ func (cx *crossIndex) baseType(dir string, r recvRef) (typeRef, bool) {
 		if t.Path == "" {
 			t.Path = r.Qual
 		}
+		if !ok && cx.isType(dir, r.Ctor) {
+			return typeRef{Path: r.Qual, Name: r.Ctor}, true // a conversion
+		}
 		return t, ok
 	case r.Ctor != "":
-		return cx.resultOf(dir, r.Ctor, r.Index)
+		t, ok := cx.resultOf(dir, r.Ctor, r.Index)
+		if !ok && cx.isType(dir, r.Ctor) {
+			return typeRef{Name: r.Ctor}, true
+		}
+		return t, ok
 	case r.Type.Name != "":
 		return r.Type, true
 	}
 	return typeRef{}, false
+}
+
+// isType reports whether name is a type of dir that a receiver can be converted
+// to: one with methods, or whose members are known.
+func (cx *crossIndex) isType(dir, name string) bool {
+	cx.use(typeKey(dir, name))
+	d := cx.decls[dir]
+	_, isStruct := d.structs[name]
+	return isStruct || len(d.methods[name]) > 0
 }
 
 // methodResult is result index of method name of type t, written in dir.

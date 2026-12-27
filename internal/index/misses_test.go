@@ -23,6 +23,7 @@ func TestReceiverTypesAcrossPackages(t *testing.T) {
 		t.Helper()
 		for qn, want := range map[string][]string{
 			"types/types.go::Type.Kind":  {"use/use.go::viaField", "use/use.go::viaIface", "use/use.go::viaPromoted"},
+			"types/types.go::Header.Set": {"use/use.go::viaConv", "use/use.go::viaMake"},
 			"types/types.go::Other.Kind": nil,
 			"types/types.go::Other.Set":  nil,
 		} {

@@ -576,9 +576,17 @@ func (w *seedWalker) callRef(e ast.Expr, index int) recvRef {
 	case *ast.CallExpr:
 		switch fn := instantiated(x.Fun).(type) {
 		case *ast.Ident:
-			if _, declared := w.env[fn.Name]; !declared {
-				return recvRef{Ctor: fn.Name, Index: index}
+			if _, declared := w.env[fn.Name]; declared {
+				break
 			}
+			// make(T) is a T and new(T) a *T, with the methods of T.
+			if (fn.Name == "make" || fn.Name == "new") && len(x.Args) > 0 {
+				if t, ok := w.typeOf(x.Args[0]); ok {
+					return recvRef{Type: t}
+				}
+				break
+			}
+			return recvRef{Ctor: fn.Name, Index: index}
 		case *ast.SelectorExpr:
 			if alias, ok := w.qualifiedAlias(fn); ok {
 				return recvRef{Ctor: fn.Sel.Name, Qual: w.imports[alias], Index: index}
