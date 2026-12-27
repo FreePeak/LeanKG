@@ -114,6 +114,9 @@ func (r *run) open() error {
 // its step and the others go on. What was there is backed up and journalled
 // first, so Undo or a second Apply repairs a run that stopped in the middle.
 func Apply(o Options, adopt []string) (Plan, error) {
+	if o.Manifest != "" {
+		return Plan{}, errors.New("a separate manifest only previews: commit it to the source as " + ManifestName + " to apply it")
+	}
 	release, err := o.lock()
 	if err != nil {
 		return Plan{}, err

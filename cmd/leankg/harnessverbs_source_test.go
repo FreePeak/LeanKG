@@ -176,3 +176,25 @@ func TestHarnessMCPEntriesAndCanarySecrets(t *testing.T) {
 		t.Errorf("a canary secret reached the output or the state folder")
 	}
 }
+
+// A manifest kept outside the repository previews it; only a committed one is
+// applied.
+func TestHarnessManifestFlagPreviewsOnly(t *testing.T) {
+	home, src := harnessSourceEnv(t, "version: 1\nentries: []\n")
+	draft := filepath.Join(home, "draft.yaml")
+	if err := os.WriteFile(draft, []byte(oneRule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runHarness(t, "status", "--source", src, "--manifest", draft); code != 1 || !strings.Contains(out, "rules/db.md") {
+		t.Errorf("status --manifest: exit %d: %s", code, out)
+	}
+	if code, out := runHarness(t, "apply", "--source", src, "--manifest", draft); code != 1 || !strings.Contains(out, "create") {
+		t.Errorf("plan --manifest: exit %d: %s", code, out)
+	}
+	if code, out := runHarness(t, "apply", "--source", src, "--manifest", draft, "--yes"); code != 2 {
+		t.Errorf("apply --manifest --yes: exit %d: %s", code, out)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".claude")); err == nil {
+		t.Error("a preview wrote")
+	}
+}

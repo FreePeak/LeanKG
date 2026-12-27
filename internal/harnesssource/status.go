@@ -52,6 +52,7 @@ type Options struct {
 	StateDir string   // records, journals and backups
 	Sources  []string // source repositories, the team one first
 	Harness  string   // empty means every harness
+	Manifest string   // a manifest outside its one source, for a preview only
 	MCP      MCPConfig
 }
 
@@ -129,8 +130,11 @@ func (o Options) load() ([]*item, []string, []*Source, ledger, error) {
 	if len(o.Sources) == 0 {
 		return nil, nil, nil, ledger{}, errors.New("no source repository named")
 	}
+	if o.Manifest != "" && len(o.Sources) != 1 {
+		return nil, nil, nil, ledger{}, errors.New("a separate manifest goes with exactly one source")
+	}
 	for _, dir := range o.Sources {
-		s, err := Load(dir)
+		s, err := load(dir, o.Manifest)
 		if err != nil {
 			return nil, nil, nil, ledger{}, err
 		}

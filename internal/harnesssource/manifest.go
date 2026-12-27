@@ -77,7 +77,11 @@ var (
 
 // Load reads and validates the manifest of dir, which must be in a git work
 // tree. No error repeats a value from the manifest: it may be a secret.
-func Load(dir string) (*Source, error) {
+func Load(dir string) (*Source, error) { return load(dir, "") }
+
+// load reads manifest, a file outside the repository used for a preview, or
+// else the repository's own. Its paths are relative to dir either way.
+func load(dir, manifest string) (*Source, error) {
 	root, err := filepath.Abs(dir)
 	if err == nil {
 		root, err = filepath.EvalSymlinks(root)
@@ -88,9 +92,11 @@ func Load(dir string) (*Source, error) {
 	if _, ok := ccmemory.WorktreeRoot(root); !ok {
 		return nil, fmt.Errorf("source %s is not in a git work tree", dir)
 	}
-	path, _, err := pathguard.Resolve(root, ManifestName)
-	if err != nil {
-		return nil, fmt.Errorf("source %s: %w", dir, err)
+	path := manifest
+	if path == "" {
+		if path, _, err = pathguard.Resolve(root, ManifestName); err != nil {
+			return nil, fmt.Errorf("source %s: %w", dir, err)
+		}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

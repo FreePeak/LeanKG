@@ -32,8 +32,8 @@ var harnessSynopsis = []string{
 	"leankg harness sync [--project DIR] [--dry-run] [--json]",
 	"leankg harness list [--harness H] [--kind K]",
 	"leankg harness search <query...> [--kind K] [--harness H] [--limit N] (keyword search)",
-	"leankg harness status [--source DIR]... [--harness H] [--json]",
-	"leankg harness apply [--source DIR]... [--harness H] [--yes] [--adopt PATH]...",
+	"leankg harness status [--source DIR]... [--harness H] [--manifest FILE] [--json]",
+	"leankg harness apply [--source DIR]... [--harness H] [--manifest FILE] [--yes] [--adopt PATH]...",
 	"leankg harness undo (restores what the last apply changed)",
 }
 
@@ -182,6 +182,7 @@ func harnessOptions(verb string, flags *flag.FlagSet, args []string) (harnesssou
 	var sources stringList
 	flags.Var(&sources, "source", "source repository with a harness.yaml (default: the current directory); repeatable, team first")
 	harness := flags.String("harness", "", "only this harness ("+strings.Join(harnessdocs.Harnesses, ", ")+")")
+	manifest := flags.String("manifest", "", "preview with this manifest instead of the source's harness.yaml (never applied)")
 	if _, err := parseInterspersed(verb, flags, args, 0); err != nil {
 		return harnesssource.Options{}, err
 	}
@@ -193,7 +194,7 @@ func harnessOptions(verb string, flags *flag.FlagSet, args []string) (harnesssou
 		sources = stringList{"."}
 	}
 	opts := harnessState(home)
-	opts.Sources, opts.Harness = sources, *harness
+	opts.Sources, opts.Harness, opts.Manifest = sources, *harness, *manifest
 	return opts, nil
 }
 
