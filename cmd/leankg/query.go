@@ -292,13 +292,7 @@ func compactRelations(ctx context.Context, dir string, req core.QueryRequest) er
 // printNotFound answers a name `--kind impact` does not hold: a result, not an
 // error. The JSON form stays a list, with the notice beside it.
 func printNotFound(ctx context.Context, engine *core.Engine, name string, unknown *core.UnknownSymbolError, compact bool) error {
-	var suggestions []string
-	if unknown == nil {
-		name += " is not in the index"
-	} else {
-		suggestions = unknown.Suggestions
-	}
-	notice, err := engine.Miss(ctx, name, suggestions, nil, core.CompactStyle{CLI: true})
+	notice, err := engine.MissName(ctx, name, unknown, nil, core.CompactStyle{CLI: true})
 	if err != nil {
 		return fatalJSON(err)
 	}

@@ -492,6 +492,13 @@ func (e *Engine) graphUnresolved(ctx context.Context, resp map[string]any, req Q
 	resp["guidance"] = fmt.Sprintf(
 		"No indexed element matches the %s %q; resolve it with query (action empty) to a qualified_name, then retry %s with that exact QN.",
 		what, value, req.Action)
+	truth, err := e.whatExists(ctx, value)
+	if err != nil {
+		return nil, err
+	}
+	if truth != "" {
+		resp["guidance"] = truth + "."
+	}
 	return graphDone(resp, req)
 }
 
@@ -513,6 +520,11 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(req.Query) {
 		resp["hits"], resp["resolved"], resp["reachable"] = []any{}, false, false
 		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", ErrFileNotIndexed, req.Query)
+		if truth, err := e.whatExists(ctx, req.Query); err != nil {
+			return nil, err
+		} else if truth != "" {
+			resp["guidance"] = truth + "."
+		}
 		return graphDone(resp, req)
 	}
 	if errors.Is(err, graph.ErrUnknownNode) && e.answeredFromChanges(ctx, resp, seed, "impact") {
@@ -1015,6 +1027,13 @@ func (e *Engine) graphUnknownSeed(ctx context.Context, req QueryRequest, seeds [
 		guidance += fmt.Sprintf(" Did you mean %s? Retry %s with one of those qualified names.", strings.Join(candidates, ", "), req.Action)
 	} else {
 		guidance += fmt.Sprintf(" Resolve it with query (action empty) to a qualified_name, then retry %s with that exact QN.", req.Action)
+	}
+	truth, err := e.whatExists(ctx, seeds[0])
+	if err != nil {
+		return nil, err
+	}
+	if truth != "" {
+		guidance = truth + "."
 	}
 	resp["guidance"] = guidance
 	return graphDone(resp, req)

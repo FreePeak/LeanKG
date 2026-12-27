@@ -73,7 +73,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 				return "", nil, err
 			}
 			raw["hits"] = []any{}
-			text, err := e.Miss(ctx, name, names, nil, req.Style)
+			text, err := e.MissName(ctx, name, &UnknownSymbolError{Suggestions: names}, nil, req.Style)
 			return text, raw, err
 		case 1:
 			named[i] = ends[i][0]

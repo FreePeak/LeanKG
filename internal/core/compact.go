@@ -156,16 +156,9 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	res, err := e.Relations(ctx, req.Action, req.Query, depth, req.Limit, a.Scope, a.RelType)
 	var unknown *UnknownSymbolError
 	if errors.As(err, &unknown) || errors.Is(err, ErrFileNotIndexed) {
-		var names []string
-		what := req.Query
-		if unknown != nil {
-			names = unknown.Suggestions
-		} else {
-			what += " is not in the index"
-		}
 		raw := map[string]any{"hits": []any{}}
 		e.stampAccess(ctx, raw, false)
-		text, err := e.Miss(ctx, what, names, nil, req.Style)
+		text, err := e.MissName(ctx, req.Query, unknown, nil, req.Style)
 		return text, raw, err
 	}
 	if err != nil {
@@ -407,7 +400,8 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	}
 	el, found := resp["element"].(store.Element)
 	if !found {
-		text, err := e.Miss(ctx, req.Query, Strings(resp["did_you_mean"]), resp, req.Style)
+		unknown := &UnknownSymbolError{Suggestions: Strings(resp["did_you_mean"])}
+		text, err := e.MissName(ctx, req.Query, unknown, resp, req.Style)
 		return text, resp, err
 	}
 	env, err := decodeKnownArgs[envelopeArgs](req.Args)
