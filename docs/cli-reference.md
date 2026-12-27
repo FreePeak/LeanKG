@@ -61,9 +61,18 @@ of the store is running. It runs under a time budget (`--hook-budget`, else
 `--hook`), `refresh`, the `serve` setup pipeline and auto-config. Nothing is
 spawned or contacted, and one `embed skipped: turned off by <file>` line names
 the file. Precedence: `--no-embed` or `setup --embed`, then the project file,
-then the home file, then on. `leankg-embed run|full` always embeds. The key is
-about writing vectors: a `serve` started with `LEANKG_EMBED_PROVIDER` still
-uses the provider for query-time semantic search.
+then the home file, then on. `leankg-embed run|full` always embeds.
+
+The key covers queries too: `serve` (also with `--embed-provider` or
+`LEANKG_EMBED_PROVIDER`) and the one-shot query verbs then start, contact and
+wait for no provider. Semantic search degrades with its reason and memory
+recall answers from the text index; `serve` logs `embed provider not used:
+turned off by <file>`. A routed project whose own file says `false` gets no
+provider either.
+
+With a provider on, a served memory recall waits at most 500 ms for it, then
+answers from the text index; the provider call finishes in the background, and
+no other starts while one is late.
 
 `index` reads and writes the setup config of the directory whose store it writes
 (`--project`, else the path argument, else the current directory), never another one.
