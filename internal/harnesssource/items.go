@@ -24,6 +24,7 @@ type item struct {
 	From                      []string // absolute source paths
 	sources                   []string // source-relative names, for the marker
 	content                   []byte   // copy and render
+	rules                     int      // how many of From are rules folded into an instruction
 	server                    *Entry   // mcp
 	unsupported               string
 }
@@ -111,7 +112,7 @@ func items(home string, sources []*Source) ([]*item, []string, error) {
 			it.Target, it.root, _ = harnessdocs.Target(home, h, harnessdocs.KindInstruction, "")
 			out = append(out, it)
 		}
-		it.Mode = ModeRender
+		it.Mode, it.rules = ModeRender, len(combined[h])
 		for _, c := range combined[h] {
 			it.From = append(it.From, c.entry.path)
 			it.sources = append(it.sources, filepath.ToSlash(filepath.Clean(c.entry.From)))
@@ -154,11 +155,13 @@ func (it *item) render() ([]byte, error) {
 	body := parts[0]
 	// One combined file: the instruction, then every rule without its
 	// frontmatter, which has no meaning inside another file.
-	if len(parts) > 1 || (it.Kind == harnessdocs.KindInstruction && it.sources[0] != "" && strings.HasPrefix(it.sources[0], "rules/")) {
+	if it.rules > 0 {
 		var b bytes.Buffer
 		for i, p := range parts {
-			if i > 0 {
+			if i >= len(parts)-it.rules {
 				p = frontmatter.ReplaceAll(p, nil)
+			}
+			if i > 0 {
 				b.WriteString("\n")
 			}
 			b.Write(bytes.TrimRight(p, "\n"))
