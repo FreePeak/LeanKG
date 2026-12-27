@@ -1,0 +1,109 @@
+package auth
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// hubFixture is a gated hub with one low-privilege account that owns its own
+// bootstrap org, and a second account whose org the first does not belong to.
+type hubFixture struct {
+	st                 store.Backend
+	h                  http.Handler
+	low, other         store.Account
+	lowOrg, foreignOrg string
+}
+
+func newHubFixture(t *testing.T) hubFixture {
+	t.Helper()
+	clearTokenEnv(t)
+	ctx := context.Background()
+	st := openAuthStore(t)
+	f := hubFixture{st: st, h: newAuthServer(t, st)}
+	for _, a := range []struct {
+		email   string
+		account *store.Account
+		org     *string
+	}{{"low@example.com", &f.low, &f.lowOrg}, {"other@example.com", &f.other, &f.foreignOrg}} {
+		account, err := Register(ctx, st, a.email, "password123", "x")
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		orgs, err := st.OrgsByOwner(ctx, account.ID)
+		if err != nil || len(orgs) != 1 {
+			t.Fatalf("orgs = %+v, %v", orgs, err)
+		}
+		*a.account, *a.org = account, orgs[0].ID
+	}
+	return f
+}
+
+func (f hubFixture) mint(t *testing.T, req MintRequest) string {
+	t.Helper()
+	secret, _, err := Mint(context.Background(), f.st, req)
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	return secret
+}
+
+// issue posts to the token endpoint and returns the status and, on success,
+// the new token's resolved identity.
+func (f hubFixture) issue(t *testing.T, bearer string, body map[string]any) (int, AuthContext) {
+	t.Helper()
+	code, resp := doJSON(t, f.h, "POST", "/api/v1/auth/token", bearer, body)
+	if code != http.StatusOK {
+		return code, AuthContext{}
+	}
+	secret, _ := dataMap(t, resp)["access_token"].(string)
+	ac, err := Resolve(f.st, reqWith(secret))
+	if err != nil {
+		t.Fatalf("resolve issued token: %v", err)
+	}
+	return code, ac
+}
+
+// An org is something any account can create and own, so owning one must not
+// raise a token above the role it was minted with.
+func TestOrgRoleNeverRaisesTheTokenRole(t *testing.T) {
+	f := newHubFixture(t)
+	viewer := f.mint(t, MintRequest{Name: "v", Role: "viewer", AccountID: f.low.ID, OrgID: f.lowOrg})
+	ac, err := Resolve(f.st, reqWith(viewer))
+	if err != nil || ac.Role != Viewer {
+		t.Fatalf("own-org viewer token = %v, %v; want viewer", ac.Role, err)
+	}
+	if _, child := f.issue(t, viewer, map[string]any{"account_id": f.low.ID, "role": "admin"}); child.Role != Viewer {
+		t.Fatalf("viewer minted %v; want viewer", child.Role)
+	}
+}
+
+func TestMintForAnOrgNeedsMembership(t *testing.T) {
+	f := newHubFixture(t)
+	tok := f.mint(t, MintRequest{Name: "v", Role: "viewer", AccountID: f.low.ID})
+	if code, _ := f.issue(t, tok, map[string]any{"account_id": f.low.ID, "org_id": f.foreignOrg}); code != http.StatusForbidden {
+		t.Fatalf("mint for a foreign org = %d; want 403", code)
+	}
+	code, ac := f.issue(t, tok, map[string]any{"account_id": f.low.ID, "org_id": f.lowOrg})
+	if code != http.StatusOK || ac.OrgID != f.lowOrg {
+		t.Fatalf("mint for own org = %d org %q; want 200 and %q", code, ac.OrgID, f.lowOrg)
+	}
+}
+
+func TestOrgScopedTokenCannotWidenItsOrg(t *testing.T) {
+	f := newHubFixture(t)
+	scoped := f.mint(t, MintRequest{Name: "s", Role: "viewer", AccountID: f.low.ID, OrgID: f.lowOrg})
+	code, ac := f.issue(t, scoped, map[string]any{"account_id": f.low.ID})
+	if code != http.StatusOK || ac.OrgID != f.lowOrg {
+		t.Fatalf("child without org_id = %d org %q; want inherited %q", code, ac.OrgID, f.lowOrg)
+	}
+	// Membership in the other org does not let an org-scoped token leave its own.
+	if _, err := AddOrgMember(context.Background(), f.st, f.foreignOrg, f.low.ID, OrgRoleViewer); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.issue(t, scoped, map[string]any{"account_id": f.low.ID, "org_id": f.foreignOrg}); code != http.StatusForbidden {
+		t.Fatalf("org-scoped mint for another org = %d; want 403", code)
+	}
+}

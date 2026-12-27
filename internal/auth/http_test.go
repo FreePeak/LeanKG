@@ -271,14 +271,9 @@ func TestAuthRoutesDenied(t *testing.T) {
 		}
 	})
 
-	t.Run("org ownership lifts a viewer-labeled token", func(t *testing.T) {
-		// Deliberate divergence from the Rust issue_token check, which compared
-		// the TOKEN role against can_write. The port gates on the resolved role
-		// (owner > org role > token role), and Rust's own doc comment for this
-		// handler says the caller must be "an org admin or the account owner" —
-		// which is exactly what the resolution implements. An org owner can
-		// always re-mint a token for itself anyway, so the token-role check was
-		// a speed bump, not a boundary.
+	t.Run("org ownership does not lift a viewer-labeled token", func(t *testing.T) {
+		// Any account can create an org, so ownership of one cannot raise the
+		// role a token was minted with: it may not issue for another account.
 		ownerViewer, _, err := Mint(context.Background(), st, MintRequest{
 			Name: "owner-viewer", Role: "viewer", AccountID: ownerID, OrgID: orgID,
 		})
@@ -289,14 +284,14 @@ func TestAuthRoutesDenied(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
-		if ctx.Via != ViaOwner || ctx.Role != Admin {
-			t.Fatalf("ctx = %+v; want owner/Admin", ctx)
+		if ctx.Via != ViaToken || ctx.Role != Viewer || ctx.OrgRole != OrgRoleOwner {
+			t.Fatalf("ctx = %+v; want token/Viewer with the owner org role", ctx)
 		}
 		code, resp := doJSON(t, h, "POST", "/api/v1/auth/token", ownerViewer, map[string]any{
 			"account_id": outsiderID, "name": "issued-by-owner",
 		})
-		if code != http.StatusOK || resp["success"] != true {
-			t.Fatalf("= %d %v", code, resp)
+		if code != http.StatusBadRequest {
+			t.Fatalf("= %d %v; want the admin-required refusal", code, resp)
 		}
 	})
 

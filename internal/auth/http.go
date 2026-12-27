@@ -113,6 +113,28 @@ func Routes(st Store) http.Handler {
 		if want, known := RoleFromString(role); !known || want > ctx.Role {
 			role = ctx.Role.String()
 		}
+		// The org scope is inherited like the project grant: an org-scoped token
+		// mints only inside its org, and below admin an org may be named only by
+		// an account that belongs to it.
+		orgID := req.OrgID
+		switch {
+		case ctx.OrgID != "":
+			if orgID != "" && orgID != ctx.OrgID {
+				httpx.WriteMessage(w, http.StatusForbidden, "an org-scoped token mints tokens for its own org only")
+				return
+			}
+			orgID = ctx.OrgID
+		case orgID != "" && !ctx.CanAdmin():
+			member, err := OrgRoleSufficient(r.Context(), st, orgID, ctx.AccountID, OrgRoleViewer)
+			if err != nil {
+				httpx.WriteErrorAs(w, http.StatusBadRequest, err)
+				return
+			}
+			if !member {
+				httpx.WriteMessage(w, http.StatusForbidden, "minting a token for an org needs membership in it")
+				return
+			}
+		}
 		// ttl_secs is client input: convert through time.Duration only within
 		// its whole-second range. Beyond it the multiply wraps and a token
 		// meant to expire could be minted as never-expiring (TTL 0).
@@ -132,7 +154,7 @@ func Routes(st Store) http.Handler {
 			Name:      req.Name,
 			Role:      role,
 			AccountID: req.AccountID,
-			OrgID:     req.OrgID,
+			OrgID:     orgID,
 			Scopes:    ctx.ProjectScopes(),
 			TTL:       ttl,
 		})

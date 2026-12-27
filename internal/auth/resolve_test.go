@@ -115,8 +115,8 @@ func TestResolvePrecedence(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
-		if ctx.Via != ViaOwner || ctx.Role != Admin || ctx.OrgRole != OrgRoleOwner {
-			t.Fatalf("ctx = %+v; want Admin/owner (ownership beats viewer membership)", ctx)
+		if ctx.Via != ViaToken || ctx.Role != Viewer || ctx.OrgRole != OrgRoleOwner {
+			t.Fatalf("ctx = %+v; want Viewer/token with the owner org role (no lift)", ctx)
 		}
 	})
 

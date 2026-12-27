@@ -4,10 +4,11 @@
 //
 // Precedence, highest first:
 //
-//	owner      the caller's account owns the targeted resource, or owns the
-//	           org the token is scoped to
+//	owner      the caller's account owns the targeted resource
 //	org        the caller's org membership role, mapped onto the capability
-//	           Role (owner/admin -> Admin, member -> Contributor, viewer -> Viewer)
+//	           Role (owner/admin -> Admin, member -> Contributor, viewer ->
+//	           Viewer), when it is BELOW the token's own role: an org role only
+//	           narrows, because any account can create an org and own it
 //	token      the bearer token's own minted role
 //	env        a static LEANKG_TOKEN_{ADMIN,CONTRIBUTOR,VIEWER} token
 //
@@ -37,9 +38,9 @@ var errUnknownToken = errors.New("auth: unknown token")
 
 // Via names the source that decided the resolved role, in precedence order.
 const (
-	// ViaOwner means resource or org ownership decided the role.
+	// ViaOwner means resource ownership decided the role.
 	ViaOwner = "owner"
-	// ViaOrg means an org membership role decided the role.
+	// ViaOrg means an org membership role lowered the token's role.
 	ViaOrg = "org"
 	// ViaToken means the bearer token's own role decided the role.
 	ViaToken = "token"
@@ -250,9 +251,8 @@ func (reg *registry) tokensConfigured(ctx context.Context, st Store) (bool, erro
 	return admin, nil
 }
 
-// resolveGrant applies the owner > org role > token role ladder to a verified
-// token. A token with no account label has nothing to resolve and keeps its
-// minted role.
+// resolveGrant applies the ladder above to a verified token. A token with no
+// account label has nothing to resolve and keeps its minted role.
 func resolveGrant(ctx context.Context, st Store, g Grant, target Target) (AuthContext, error) {
 	ac := AuthContext{
 		AccountID: g.AccountID,
@@ -290,23 +290,25 @@ func resolveGrant(ctx context.Context, st Store, g Grant, target Target) (AuthCo
 	if g.OrgID == "" {
 		return ac, nil
 	}
-	// Org ownership (orgs.owner_account_id) outranks a membership row.
+	// Org ownership (orgs.owner_account_id) outranks a membership row, and
+	// leaves the token's role as minted.
 	org, found, err := st.OrgByID(ctx, g.OrgID)
 	if err != nil {
 		return AuthContext{}, store.Fail("org by id", err)
 	}
 	if found && org.OwnerAccountID == g.AccountID {
-		ac.OrgRole, ac.Role, ac.Via = OrgRoleOwner, Admin, ViaOwner
+		ac.OrgRole = OrgRoleOwner
 		return ac, nil
 	}
-	// A membership role outranks the token's own role.
 	member, found, err := st.OrgMemberOf(ctx, g.OrgID, g.AccountID)
 	if err != nil {
 		return AuthContext{}, store.Fail("org member", err)
 	}
 	if found && ValidOrgRole(member.Role) {
-		ac.OrgRole, ac.Role, ac.Via = member.Role, OrgRoleToRole(member.Role), ViaOrg
-		return ac, nil
+		ac.OrgRole = member.Role
+		if role := OrgRoleToRole(member.Role); role < ac.Role {
+			ac.Role, ac.Via = role, ViaOrg
+		}
 	}
 	return ac, nil
 }
