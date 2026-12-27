@@ -1,0 +1,77 @@
+package core
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// scanEngine indexes files and answers over them.
+func scanEngine(t *testing.T, files map[string]string) *Engine {
+	t.Helper()
+	dir := t.TempDir()
+	for name, src := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	st, err := store.OpenBackend(ctx, store.OpenOptions{DBPath: filepath.Join(t.TempDir(), "s.db"), Mode: store.RW})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.IndexDir(ctx, st, dir); err != nil {
+		t.Fatal(err)
+	}
+	return New(st, Options{ProjectDir: dir})
+}
+
+// A question keeps of the files it parses only the uses that can be a site of
+// its answer: what a large project's files use is many times that.
+func TestScriptUsesKeepsOnlyUsesThatCanMatter(t *testing.T) {
+	e := scanEngine(t, map[string]string{
+		"pot.ts": "export function brew() {}\nexport function steep() {}\n",
+		"one.ts": "import { brew, steep } from './pot'\nexport function one(x: any) {\n  brew()\n  steep()\n  steep()\n  x.other()\n  x.brew()\n}\n",
+		"two.ts": "import { steep } from './pot'\n// brew\nexport function two(x: any) {\n  steep()\n  x.more()\n}\n",
+	})
+	ctx := context.Background()
+	scan, files, err := e.scriptScan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, uses, _, err := e.scriptUses(ctx, scan, files, func(string) bool { return true },
+		map[string]bool{"brew": true}, map[string]bool{"pot.ts::brew": true}, map[useKey]bool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(uses["one.ts"]) != 2 || len(uses["two.ts"]) != 0 || uses["two.ts"] == nil {
+		t.Errorf("held %+v of one.ts, %+v of two.ts; want the call of brew and x.brew", uses["one.ts"], uses["two.ts"])
+	}
+}
+
+// A name under which a target is stored is found after files that call it have
+// been read: they are asked again for their uses under it.
+func TestNameFoundLaterReachesFilesReadBefore(t *testing.T) {
+	e := scanEngine(t, map[string]string{
+		"pot.ts":  "export function brew() {}\n",
+		"both.ts": "import { brew } from './pot'\nexport function both(x: any) {\n  brew()\n  x.pourIt()\n}\n",
+		"menu.ts": "import { brew } from './pot'\nexport const menu = { pourIt: brew }\n",
+	})
+	got, err := e.Relations(context.Background(), "callers", "pot.ts::brew", 0, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(got.Possible, func(s string) bool { return strings.HasPrefix(s, "both.ts:4 ") }) {
+		t.Errorf("possible %q, want x.pourIt() of both.ts", got.Possible)
+	}
+}

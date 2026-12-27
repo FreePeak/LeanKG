@@ -228,8 +228,16 @@ func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[
 // the next.
 const storeRounds = 3
 
+// matters reports whether u can be a site of the answer or give a target another
+// name: what it uses is asked, or it spells an asked name on what the resolver
+// cannot tell or on a class.
+func matters(u index.TSUse, names, wanted map[string]bool) bool {
+	return wanted[u.Target] || names[u.Name] && (u.Open || u.On != "")
+}
+
 // scriptUses reads the uses of the files that spell one of names or hold an edge
-// to a target. A wanted function that one of them stores under a property name
+// to a target, and keeps those that matter: all of them together are most of a
+// large project's memory. A wanted function that one of them stores under a property name
 // is searched under that name too, which is added to names and stored. holds is
 // the files read; one that could not be read has no entry in uses.
 func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []string, keep func(string) bool,
@@ -242,13 +250,22 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 		bound[k.file] = true
 	}
 	read := map[string]bool{}
+	templates := map[string][]index.TSUse{}
+	// keepUses holds of file what matters under the names known now, copied to
+	// its own size: the list it comes from holds every use of the file.
+	keepUses := func(file string) {
+		if found, ok := scan.Uses(file); ok {
+			found = slices.DeleteFunc(append(found, templates[file]...), func(u index.TSUse) bool { return !matters(u, names, wanted) })
+			uses[file] = append(make([]index.TSUse, 0, len(found)), found...)
+		}
+	}
 	sets := e.words()
 	defer sets.Save()
 	search := names
 	for round := 0; len(search) > 0 && round < storeRounds; round++ {
 		// Reading and parsing are most of the time, so those run side by side.
 		parsed := make([]*index.ParsedScript, len(files)) // the files to read
-		templates := make([][]index.TSUse, len(files))
+		inTemplate := make([][]index.TSUse, len(files))
 		sought := slices.Collect(maps.Keys(search))
 		sideBySide(ctx, len(files), func(i int) {
 			if read[files[i]] || !keep(files[i]) {
@@ -266,17 +283,18 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 			// A file that cannot be read is kept: the scan reports it.
 			if src := string(data); err != nil || all || spells(src, search) {
 				p := scan.Parse(files[i], []byte(src))
-				parsed[i], templates[i] = &p, templateUses(src, search)
+				parsed[i], inTemplate[i] = &p, templateUses(src, search)
 			}
 		})
 		var added []string
-		inTemplate := map[string][]index.TSUse{}
 		for i, file := range files {
 			if parsed[i] != nil {
 				added = append(added, file)
 				read[file] = true
 				scan.Add(*parsed[i])
-				inTemplate[file] = templates[i]
+				if inTemplate[i] != nil {
+					templates[file] = inTemplate[i]
+				}
 			}
 		}
 		holds = append(holds, added...)
@@ -284,9 +302,7 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 			if err := ctx.Err(); err != nil {
 				return nil, nil, nil, err
 			}
-			if found, ok := scan.Uses(file); ok {
-				uses[file] = append(append(make([]index.TSUse, 0, len(found)), found...), inTemplate[file]...)
-			}
+			keepUses(file)
 		}
 		next := map[string]bool{}
 		add := func(name string) {
@@ -310,6 +326,15 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 				if wanted[target] {
 					add(name)
 				}
+			}
+		}
+		// What was read before a name was found did not keep its uses under it.
+		if len(next) > 0 {
+			for _, file := range holds {
+				if err := ctx.Err(); err != nil {
+					return nil, nil, nil, err
+				}
+				keepUses(file)
 			}
 		}
 		search = next
