@@ -604,6 +604,13 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 | FR-LOCK-04 | An unfinished index run, a first one included, is not fresh and is resumed | **DONE** | Mark set and cleared in `internal/index/index.go`, read by `store.Freshness` and the auto-index gate. Tests `TestAutoIndexResumesAnInterruptedFirstIndex`, `TestCompletedNonGitIndexIsFresh`, `TestDecideIncomplete`. |
 | FR-LOCK-03 | Two projects write the shared store at once without `SQLITE_BUSY` | **DONE** | `_txlock=immediate` in `internal/store/store.go`. Test `TestTwoProjectsWriteTheSharedStoreConcurrently`. |
 
+## hub-merge - the interactions of the hub slices (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-HUB-MERGE-01 | The embed stage runs outside the index lock; a received push and its commit run inside it | **DONE** (unmerged) | `cmd/leankg/main.go`, `internal/federation/server.go`. Tests `TestIndexReleasesIndexLockBeforeEmbed`, `TestFederationWritesTakeTheIndexLock`, `TestWebhookUpdateWaitsForTheIndexLock` |
+| FR-HUB-MERGE-02 | A held bank lock cannot hang a session start; harness rows are masked by the central deny-list under `LEANKG_HOME`; memory commands leave harness banks alone | **DONE** (unmerged) | `internal/memory/banklock.go`, `internal/harnessdocs/sync.go`. Tests `TestBankWritersGiveUpOnAHeldLock`, `TestHarnessSyncMasksWithTheCentralDenyListUnderLeanKGHome`, `TestHarnessBanksSurviveMemoryMaintenanceAndWrites` |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |
