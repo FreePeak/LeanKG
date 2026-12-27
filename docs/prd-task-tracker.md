@@ -63,6 +63,7 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 | HUB-02 | Push is batched under the 1 MiB cap, sends changed files only and removes what was deleted locally from the same source | **DONE** | `internal/federation/sync.go`, `internal/store/elements.go` (`DeleteRows`). Tests `internal/federation/sync_test.go`, `cmd/leankg/push_project_test.go`. `TestPGDeleteRows` needs `LEANKG_TEST_PG_URL`. |
 | HUB-03 | A signed git webhook fast-forwards a registered project's checkout and reindexes it | **DONE** | `internal/webhook`, `internal/sources/fastforward.go`, `cmd/leankg/webhook.go`. Tests `internal/webhook/webhook_test.go`, `internal/sources/fastforward_test.go`, `cmd/leankg/webhook_test.go`. |
 | HUB-SEC | Security review fixes for the webhook, federation, memory forget and telemetry | **DONE** | `internal/index`, `internal/federation`, `internal/sources`, `internal/telemetry`, `cmd/leankg/{webhook,federation}.go`. PostgreSQL paths not verified. |
+| HUB-SEC-02 | A pushed repository chooses no store and reaches nothing outside its checkout | **DONE** | `internal/setupcfg`, `internal/pathguard`, `internal/projectcfg`, `internal/index/lock.go`. Tests `cmd/leankg/{webhook_repoconfig,sharedserve,repolink}_test.go`. PostgreSQL not verified. |
 
 ## In Progress
 
@@ -636,6 +637,12 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 | ID | Title | Status | Evidence |
 |----|-------|--------|----------|
 | FR-STORE-MODE-01 | New store files are `0600` in `0700` directories; existing ones are tightened only in LeanKG's own home, never by a reader | **DONE** (unmerged) | `internal/store/filemode.go`. Test `internal/store/filemode_test.go`. |
+
+## hub-files - a shared server serves no secrets and runs no repository tool (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-HUBFILE-01 | A shared server serves no secret file, keeps callers inside their project grants and memory banks, keeps a memory tree's links inside it, and runs no repository tool | **DONE** | `internal/index/secretfile.go`, `internal/memory/confine.go`, `internal/core/memorybanks.go`, `internal/setupcfg/setupcfg.go`. Tests `internal/core/{secretread,patternsecret,repoexec,repoexec_serve}_test.go`, `internal/memory/confine_test.go`, `internal/rest/shared_memory_test.go`, `internal/web/api_file_{secret,grant}_test.go`, `internal/docindex/secretfile_test.go`. PostgreSQL not verified. |
 
 ## Repo hygiene (non-PRD)
 

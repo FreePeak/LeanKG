@@ -10,6 +10,12 @@
 
 ## Changelog
 
+### hub-files: a shared server keeps files, memory and tools inside the caller's reach (FR-HUBFILE-01) (2026-12-27)
+
+**Trigger:** a review of commit 3591fab: a viewer could read a project's `.env`, which holds the admin password, and host files through pushed memory links.
+
+**Acceptance:** (1) No read, import or index path takes a secret-bearing file, also through a symlink or another letter case. (2) A caller limited to some projects reads only its project's files and, under `--memory-global`, only that project's bank. (3) A link inside a repository's memory tree that leaves the tree is refused on every run; a memory folder link leaving the project is refused on an untrusted server and followed on a local run. (4) A server that indexes pushed content or serves several projects runs no repository tool at index or query time.
+
 ### store-file-modes: the store is its owner's alone (FR-STORE-MODE-01) (2026-12-27)
 
 **Trigger:** `leankg.db` was created `0644` in a `0755` home, so other local users could read the indexed source.
@@ -52,6 +58,8 @@
 **HUB-03, git webhook.** `POST /api/v1/webhook/git?project=<name>` on the REST listener fetches and fast-forwards that project's checkout, then runs `leankg index` as a child process. It is off unless `LEANKG_WEBHOOK_SECRET` is set, verifies a GitHub HMAC or GitLab token, takes nothing from the payload, answers 202 and coalesces signals per project. A dirty or diverged checkout is left alone and logged. Acceptance: `internal/webhook/webhook_test.go`, `internal/sources/fastforward_test.go`, `cmd/leankg/webhook_test.go`. Setup: `docs/deployment.md`.
 
 **HUB-SEC, content and callers a hub does not trust.** An index on a server runs no command the repository names, the webhook fetches without the index lock and runs no hook or checkout-configured command, a push writes only its own source (bound to a repository and an owner, with a checked `push_id`), an empty or half-indexed store is not pushed, pull writes under the index lock, `forget` refuses where `supersede` does, and telemetry masks the text of memory writes. Acceptance: `internal/index/repoexec_test.go`, `internal/federation/sync_test.go`, `internal/federation/server_test.go`, `internal/sources/fastforward_test.go`, `cmd/leankg/webhook_test.go`, `cmd/leankg/federation_test.go`, `internal/ccmemory/notes_test.go`, `internal/telemetry/writer_isolated_test.go`.
+
+**HUB-SEC-02, a pushed repository chooses no store.** On a server that indexes pushed content or serves several projects, `db.standalone_db_path`, `db.url` and anchors leaving the project are ignored and logged without values; `.leankg` and config links leading outside it are refused or not followed. Local runs are unchanged. Acceptance: `cmd/leankg/webhook_repoconfig_test.go`, `cmd/leankg/sharedserve_test.go`, `cmd/leankg/repolink_test.go`, `internal/projectcfg/projectcfg_test.go`.
 
 ### graph-accuracy: callers and callees answer per call site; the Go extractor reads the AST (2026-11-20)
 
