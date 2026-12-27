@@ -977,6 +977,9 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 		}
 	}
 	matches = admit(matches, matchElement, keep, limit)
+	if arm == store.ArmFTS5 && len(strings.Fields(q)) > 1 {
+		matches = strongHits(matches)
+	}
 	if note != "" {
 		resp["guidance"] = note
 	}
@@ -993,6 +996,11 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 		hits = append(hits, h)
 	}
 	resp["hits"] = hits
+	if commit == "" {
+		if err := e.addWords(ctx, q, resp); err != nil {
+			return nil, err
+		}
+	}
 	if pin {
 		return withEmptyHint(resp, nil)
 	}
@@ -1007,6 +1015,7 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 // commit is passed to the keyword rung when L3 degrades. The fused and vector
 // arms search the full text only: a SHA has no meaning as a vector query.
 func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map[string]any, pin bool, keep store.ElementFilter, env envelopeArgs, commit string) (map[string]any, error) {
+	delete(resp, "words") // a keyword miss above; this rung answers instead
 	degrade := func(reason string) (map[string]any, error) {
 		// A cancelled caller is not a provider failure: it ends the rung with
 		// ctx.Err() instead of an L2 answer that would be cached as a result.

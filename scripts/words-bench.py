@@ -59,7 +59,7 @@ def rank_of(hits, expect):
 
 
 def offered(words_part):
-    return list((words_part or {}).get("near", []))
+    return list((words_part or {}).get("similar", []))
 
 
 def store(home):

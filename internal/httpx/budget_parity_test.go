@@ -136,7 +136,7 @@ func withoutMCPTrim(t *testing.T, body any) any {
 	t.Helper()
 	out := maps.Clone(body.(map[string]any))
 	retrieval := maps.Clone(out["retrieval"].(map[string]any))
-	if out["query"] != "Widget" || out["limit"] == nil || retrieval["scope"] != "all" {
+	if out["query"] == nil || out["limit"] == nil || retrieval["scope"] != "all" {
 		t.Fatalf("REST must keep the fields that MCP trims, got query %v, limit %v, scope %v", out["query"], out["limit"], retrieval["scope"])
 	}
 	delete(out, "query")
@@ -173,18 +173,21 @@ func TestSameQueryReturnsOneBodyOnEveryTransport(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		budget int
+		action string
+		query  string
 	}{
-		{"table default", 0},
-		{"token_budget 60", 60},
+		{"table default", 0, "exact", "Widget"},
+		{"token_budget 60", 60, "exact", "Widget"},
+		{"words part", 0, "fuzzy", "widget quantumPipeline"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bodies := map[string]any{}
 
 			// REST: POST /api/v1/query, the query fields at the top level.
 			restArgs := `{}`
-			webParams := `{"action":"exact"`
+			webParams := fmt.Sprintf(`{"action":%q`, tc.action)
 			rpcArgs := map[string]string{}
-			mcpArgs := map[string]any{"action": "exact", "query": "Widget"}
+			mcpArgs := map[string]any{"action": tc.action, "query": tc.query}
 			if tc.budget > 0 {
 				restArgs = fmt.Sprintf(`{"token_budget":%d}`, tc.budget)
 				webParams += fmt.Sprintf(`,"token_budget":%d`, tc.budget)
@@ -194,11 +197,11 @@ func TestSameQueryReturnsOneBodyOnEveryTransport(t *testing.T) {
 			webParams += "}"
 
 			_, rb := post(t, restSrv.URL+"/api/v1/query",
-				fmt.Sprintf(`{"action":"exact","query":"Widget","args":%s}`, restArgs))
+				fmt.Sprintf(`{"action":%q,"query":%q,"args":%s}`, tc.action, tc.query, restArgs))
 			bodies["REST"] = decodeBody(t, "REST", []byte(rb))
 
 			_, wb := post(t, webSrv.URL+"/api/query",
-				fmt.Sprintf(`{"query":"Widget","params":%s}`, webParams))
+				fmt.Sprintf(`{"query":%q,"params":%s}`, tc.query, webParams))
 			var env struct {
 				Success bool `json:"success"`
 				Data    struct {
@@ -211,7 +214,7 @@ func TestSameQueryReturnsOneBodyOnEveryTransport(t *testing.T) {
 			bodies["web"] = decodeBody(t, "web", env.Data.Result)
 
 			rres, err := client.Query(context.Background(), connect.NewRequest(&leankgv1.QueryRequest{
-				Action: "exact", Query: "Widget", Args: rpcArgs,
+				Action: tc.action, Query: tc.query, Args: rpcArgs,
 			}))
 			if err != nil {
 				t.Fatalf("rpc: %v", err)
@@ -244,6 +247,10 @@ func TestSameQueryReturnsOneBodyOnEveryTransport(t *testing.T) {
 				if !bytes.Equal(b, want) {
 					t.Errorf("%s body differs from REST:\n got  %s\n want %s", name, b, want)
 				}
+			}
+
+			if _, ok := bodies["REST"].(map[string]any)["words"]; ok != (tc.query != "Widget") {
+				t.Errorf("words part present = %v for query %q", ok, tc.query)
 			}
 
 			marker, _ := bodies["REST"].(map[string]any)[budget.BudgetMarkerKey].(map[string]any)

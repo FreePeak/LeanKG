@@ -103,18 +103,6 @@ func TestKeywordFallsBackForAGuessedNameThatDoesNotExist(t *testing.T) {
 	}
 }
 
-func TestKeywordDropsTheWeakTail(t *testing.T) {
-	bodies := map[string]string{"best": "socket deadline retry backoff"}
-	for i := range 8 {
-		bodies["weak"+strconv.Itoa(i)] = "socket " + "one two three four five six seven eight nine ten eleven twelve"
-	}
-	s := keywordStore(t, filler(bodies))
-	got := found(t, s, "socket deadline retry backoff")
-	if len(got) != minRankedHits || got[0] != "best" {
-		t.Fatalf("hits = %v, want best plus the minimum of %d", got, minRankedHits)
-	}
-}
-
 func TestQueryWordsNamesTheGuessesThatAreNotThere(t *testing.T) {
 	s := keywordStore(t, filler(map[string]string{
 		"TryFileLock": "take it without waiting",

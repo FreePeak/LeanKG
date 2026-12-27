@@ -18,10 +18,8 @@ import (
 // whole-file scoring did not help there and are not here.
 
 const (
-	rankPool      = 60  // matches re-ranked, whatever the caller's limit
-	weakTail      = 0.3 // a hit below this fraction of the top score is dropped
-	minRankedHits = 3   // hits the tail cut always leaves
-	maxHintWords  = 6   // entries in each list of QueryWords
+	rankPool     = 60 // matches re-ranked, whatever the caller's limit
+	maxHintWords = 6  // entries in each list of QueryWords
 )
 
 // functionWords are dropped from a query with nameStopWords: they rank nothing
@@ -74,7 +72,7 @@ func functionWord(low string) bool { return functionWords[low] || nameStopWords[
 // also matches its split words, and one no element holds matches the nearest
 // existing name and its longest word. The score is bm25 times the share of the
 // query's word weight the element holds, so two different words beat one word
-// repeated; the weak tail is then dropped.
+// repeated.
 func (s *Store) rankFuzzy(ctx context.Context, query string, limit int) ([]FuzzyMatch, Arm, error) {
 	terms := keywordTerms(query)
 	var all []string
@@ -149,12 +147,6 @@ func (s *Store) rankFuzzy(ctx context.Context, query string, limit int) ([]Fuzzy
 		}
 		return 0
 	})
-	for i := minRankedHits; i < len(matches); i++ {
-		if matches[i].Score > weakTail*matches[0].Score {
-			matches = matches[:i]
-			break
-		}
-	}
 	return matches[:min(limit, len(matches))], ArmFTS5, nil
 }
 
