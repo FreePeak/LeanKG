@@ -46,6 +46,97 @@ Admin.
 | Shared database | PostgreSQL with pgvector, schema per project, per-model HNSW index |
 | Shared SQLite (default) | `$LEANKG_HOME/leankg.db` with WAL, partitioned by `project_id`; no server process. `LEANKG_STORE_LAYOUT=project` restores per-repository `.leankg/leankg.db` |
 
+## Keeping a hub current
+
+A hub is a shared server that answers for several repositories. `leankg push`
+sends a repository's graph to it:
+
+```bash
+leankg index .
+leankg push --remote 'https://leankg.example.com?project=my-repo' --token "$LEANKG_PUSH_TOKEN"
+```
+
+- The token needs the Contributor role. `?project=` picks a registered project
+  on the hub and follows the same project grant as every other request.
+- The graph travels in requests under the 1 MiB body cap, and only the files the
+  hub does not already hold are sent. A single row larger than a request is
+  named in the output and the push exits 1.
+- A symbol or file deleted locally is removed on the hub after every batch has
+  arrived. A push that stops halfway removes nothing; run it again.
+- The hub removes only rows that came from a push by the same source, which is
+  the repository's directory name. It never removes rows from a file it indexed
+  itself, rows another source or its own index also wrote, or rows from a newer
+  push. Two repositories with the same directory name count as one source.
+- A hosted server's routed projects, and any `serve --read-only` server, refuse
+  a push.
+- An older server takes the whole graph in batches and cannot remove anything;
+  the client says so. An older client against a newer server still works for a
+  graph under 1 MiB and is otherwise told to upgrade.
+
+## Updating a hub from git (webhook)
+
+The other direction needs no client at all: the hub keeps its own checkout of a
+repository, and a push to the git host tells it to update that checkout and
+reindex.
+
+```text
+POST /api/v1/webhook/git?project=<name>     on the --rest listener
+```
+
+Set the secret in the server's environment and restart. Without it the route
+answers 404.
+
+```bash
+export LEANKG_WEBHOOK_SECRET="$(openssl rand -hex 32)"
+leankg serve --rest 127.0.0.1:8080
+```
+
+`<name>` is the directory name of a registered project. Put the listener behind
+your TLS proxy and point the git host at it:
+
+- **GitHub**: repository Settings, Webhooks, Add webhook. Payload URL
+  `https://leankg.example.com/api/v1/webhook/git?project=my-repo`, content type
+  `application/json`, Secret set to the value of `LEANKG_WEBHOOK_SECRET`, event
+  "Just the push event".
+- **GitLab**: project Settings, Webhooks. URL as above, Secret token set to the
+  same value, trigger "Push events".
+
+What a signal does:
+
+1. Answers `202` at once. One run per project at a time; signals that arrive
+   during a run add one more run.
+2. Takes the index lock, runs `git fetch`, and fast-forwards the checkout's
+   current branch to its upstream. A dirty tree (untracked files aside), a
+   detached HEAD or a diverged branch changes nothing.
+3. Runs `leankg index <checkout>` as a child process.
+4. Logs one line with the project, the commit, and `ok` or the reason it failed:
+   `webhook: project "my-repo" ok at commit "..."`.
+
+Security: the route is outside the bearer gate because a git host cannot send a
+bearer token. It authenticates with GitHub's `X-Hub-Signature-256` HMAC over the
+raw body or GitLab's `X-Gitlab-Token`, both compared in constant time, and reads
+nothing else from the payload: no URL, ref, path or command. One secret covers
+every registered project, and whoever holds it can only ask for this update. The
+body is limited to 5 MiB.
+
+The hub's checkout needs its own read access to the remote (deploy key or
+credential helper; git never prompts). Keep it clean: if a tracked
+`leankg.yaml` has a `project:` block without `project_path`, the first index
+adds that line, so commit it upstream.
+
+On a hosted server the serving process still opens routed stores read-only: the
+child `leankg index` is the writer, the same command a worker runs, under the
+same index lock. `leankg writer` takes that lock too
+([one index run per store](cli-reference.md#one-index-run-per-store)), so a
+writer loop on the same checkout waits for the run instead of overlapping it.
+
+**Cron fallback**, for a git host that cannot reach the hub, or to catch a
+missed delivery:
+
+```cron
+*/10 * * * * cd /srv/repos/my-repo && git pull --ff-only --quiet && leankg index . >> /var/log/leankg-index.log 2>&1
+```
+
 ## Operations
 
 | Capability | How it works |

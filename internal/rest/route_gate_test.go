@@ -52,6 +52,8 @@ func TestWriteRoutesRefuseViewer(t *testing.T) {
 		{http.MethodPost, "/api/v1/memory/banks/b1/memories", `{"content":"x"}`},
 		{http.MethodPost, "/api/v1/memory/session/retain", "{}"},
 		{http.MethodPost, "/api/v2/graph/push", "{}"},
+		{http.MethodGet, "/api/v2/graph/manifest?service=s", ""},
+		{http.MethodPost, "/api/v2/graph/commit", "{}"},
 		{http.MethodPost, "/v1/default/banks/b1/memories", `{"items":[{"content":"x"}]}`},
 		{http.MethodPut, "/v1/default/banks/b1", "{}"},
 		{http.MethodDelete, "/v1/default/banks/b1/documents/d1", ""},

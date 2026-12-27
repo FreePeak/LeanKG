@@ -56,6 +56,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"github.com/FreePeak/LeanKG/internal/web"
+	"github.com/FreePeak/LeanKG/internal/webhook"
 )
 
 // verbFunc is the handler shape of every verb: the root context from main, the
@@ -830,9 +831,31 @@ afterSidecars:
 		// bootstrap (the handlers enforce their own caller/account checks), and
 		// Rust registered them outside the auth middleware for the same reason.
 		// Everything else sits behind the bearer gate.
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve the leankg binary: %w", err)
+		}
+		hook := webhook.Handler(webhook.Config{
+			Secret:  os.Getenv(webhook.SecretEnv),
+			Resolve: registeredProject(router),
+			// The child index must reach the stores this server reads, which
+			// flags may have chosen rather than the environment.
+			Run: updateAndIndex(exe, func(project string) []string {
+				env := append(os.Environ(), "LEANKG_DB_ENGINE="+eng)
+				if url := projectcfg.PGURL(dir); url != "" {
+					env = append(env, "LEANKG_PG_URL="+url)
+				}
+				if *dbFlag != "" && project == router.Default() {
+					env = append(env, store.StandalonePathEnv+"="+*dbFlag)
+				}
+				return env
+			}),
+			Go:   jobs.Go,
+			Logf: log.Printf,
+		})
 		root := restRoot(st, *hosted, projectAdminRoute(st, router, portfolioreg.Options{
 			Engine: eng, PGURL: projectcfg.PGURL(dir),
-		}), h)
+		}), hook, h)
 		log.Printf("leankg serve (REST) on %s", *restAddr)
 		eps = append(eps, endpoint{addr: *restAddr, h: root})
 	}

@@ -204,8 +204,8 @@ func TestPushSendsRustPayload(t *testing.T) {
 	}
 }
 
-// TestPushFailureIsReportedNotReturned pins the Rust exit-code semantics: a
-// rejected request is printed to stderr and still exits 0 (no error).
+// TestPushFailureIsReportedNotReturned: a rejected request is a failed result
+// printed to stderr, not a returned error; the command turns it into exit 1.
 func TestPushFailureIsReportedNotReturned(t *testing.T) {
 	st := openStore(t)
 	seedGraph(t, st)
@@ -215,7 +215,7 @@ func TestPushFailureIsReportedNotReturned(t *testing.T) {
 		Remote: srv.URL, Token: "bad", Env: "local", ProjectDir: "/tmp/demo",
 	})
 	if err != nil {
-		t.Fatalf("push returned an error for a 401 (Rust exited 0): %v", err)
+		t.Fatalf("push returned an error for a 401: %v", err)
 	}
 	if !res.Failed() || res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("result = %+v, want Failed 401", res)

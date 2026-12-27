@@ -348,6 +348,8 @@ func runGitEnv(ctx context.Context, dir string, env []string, args ...string) (s
 	ctx, cancel := gitContext(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
+	// A cancelled git may leave a helper (ssh) holding the pipes.
+	cmd.WaitDelay = 5 * time.Second
 	if dir != "" {
 		cmd.Dir = dir
 	}

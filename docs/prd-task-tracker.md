@@ -55,6 +55,14 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 
 ---
 
+## hub-incremental-sync - a hub stays in step with its repositories (2026-12-27, branch feat/hub-incremental-sync)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| HUB-01 | A rejected push or pull exits 1 with the reason on stderr | **DONE** | `cmd/leankg/federation.go`. Test `cmd/leankg/federation_test.go`. |
+| HUB-02 | Push is batched under the 1 MiB cap, sends changed files only and removes what was deleted locally from the same source | **DONE** | `internal/federation/sync.go`, `internal/store/elements.go` (`DeleteRows`). Tests `internal/federation/sync_test.go`, `cmd/leankg/push_project_test.go`. `TestPGDeleteRows` needs `LEANKG_TEST_PG_URL`. |
+| HUB-03 | A signed git webhook fast-forwards a registered project's checkout and reindexes it | **DONE** | `internal/webhook`, `internal/sources/fastforward.go`, `cmd/leankg/webhook.go`. Tests `internal/webhook/webhook_test.go`, `internal/sources/fastforward_test.go`, `cmd/leankg/webhook_test.go`. |
+
 ## In Progress
 
 | ID | Title | Started | Notes |

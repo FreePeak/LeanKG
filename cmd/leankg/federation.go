@@ -59,8 +59,10 @@ func cmdPush(ctx context.Context, args []string) error {
 	if err != nil {
 		return verbFatal(err) // Rust's `?`: a transport failure exits 1
 	}
-	// Like Rust, a rejected push is reported on stderr and still exits 0.
 	res.Report(os.Stdout, os.Stderr)
+	if res.Failed() {
+		return cliexit.Code(1) // the reason is already on stderr
+	}
 	return nil
 }
 
@@ -98,6 +100,9 @@ func cmdPull(ctx context.Context, args []string) error {
 		return verbFatal(err)
 	}
 	res.Report(os.Stdout, os.Stderr)
+	if res.Failed() {
+		return cliexit.Code(1) // the reason is already on stderr
+	}
 	// A real pull upserts a remote graph locally; keep the freshness snapshot
 	// in step with what this writer changed (the connectivity-probe fallback
 	// applies nothing, so it needs no refresh).

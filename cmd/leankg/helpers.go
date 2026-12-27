@@ -32,6 +32,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/sources"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/summarize"
+	"github.com/FreePeak/LeanKG/internal/webhook"
 )
 
 // httpMux wraps the MCP handler with a /health endpoint for supervision.
@@ -59,12 +60,16 @@ func gateAutoConfig(st store.Backend, mcp, autoConfig http.Handler) http.Handler
 
 // restRoot mounts the REST listener's routes around its gated handler. The
 // auth bootstrap is public by design (its handlers enforce their own checks).
+// The git webhook is public to the gate because a git host cannot send a
+// bearer token: internal/webhook authenticates every call with its own secret
+// and answers 404 while none is set.
 // On a hosted listener /health answers ahead of the gate, so an orchestrator
 // probe needs no token, and the project registry is mounted with its own Admin
 // check. Everything else sits behind the bearer gate.
-func restRoot(st auth.Store, hosted bool, projectAdmin, api http.Handler) http.Handler {
+func restRoot(st auth.Store, hosted bool, projectAdmin, gitHook, api http.Handler) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("/api/v1/auth/", auth.Public(auth.Routes(st)))
+	root.Handle("POST "+webhook.Path, auth.Public(gitHook))
 	if hosted {
 		root.Handle("GET /health", auth.Public(rest.HealthHandler()))
 		root.Handle("/api/v1/projects", auth.Public(projectAdmin))

@@ -85,6 +85,11 @@ leankg serve --memory                   # enable the agent memory layer
 leankg serve --embed-provider local     # embedding provider for query vectors
 ```
 
+With `LEANKG_WEBHOOK_SECRET` set, the REST listener also serves
+`POST /api/v1/webhook/git?project=<name>`, which fast-forwards that project's
+checkout and reindexes it. See
+[Updating a hub from git](deployment.md#updating-a-hub-from-git-webhook).
+
 With neither `--stdio` nor an address, the default is
 `--http 127.0.0.1:9699`. `--project` defaults to the working directory.
 
@@ -121,6 +126,23 @@ Fail-open: a `scrub.txt` with an invalid line, or one that cannot be read, does
 not stop the server. It logs one line that names the file and the reason, then
 starts with no deny-list, so writes are not masked until the file is fixed and
 `serve` is restarted.
+
+## Push and pull
+
+```bash
+leankg push --remote URL --token TOKEN [--env local] [--project DIR]
+leankg pull --remote URL --token TOKEN [--env production] [--project DIR]
+```
+
+Both exit 0 on success, 1 when the remote cannot be reached or refuses the
+request (the reason goes to stderr), and 2 when `--remote` or `--token` is
+missing.
+
+`push` sends only the files the remote does not already hold, in requests under
+1 MiB, and then removes on the remote what you deleted locally. A query on the
+remote URL selects the project on a multi-project server
+(`--remote 'https://leankg.example.com?project=my-repo'`). See
+[Keeping a hub current](deployment.md#keeping-a-hub-current).
 
 ## Authentication
 

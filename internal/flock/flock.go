@@ -33,8 +33,9 @@ func Lock(path string) (func(), error) {
 // pollInterval is how often LockContext retries a held lock.
 const pollInterval = 100 * time.Millisecond
 
-// LockContext is Lock that gives up when ctx is done. Its error then matches
-// both ErrHeld and ctx.Err().
+// LockContext is Lock that gives up when ctx is done. flock(2) cannot be
+// interrupted, so it retries TryLock. Its error then matches both ErrHeld and
+// ctx.Err().
 func LockContext(ctx context.Context, path string) (func(), error) {
 	for {
 		unlock, err := TryLock(path)

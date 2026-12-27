@@ -20,6 +20,14 @@
 
 **Acceptance:** (1) every writer of a project's graph takes `.leankg/index.lock`; start-up auto-index never waits, and re-checks freshness once it has the lock. (2) Concurrent auto-index on a stale store ends with the element and relationship counts of one run. (3) A `--stdio` start on a stale store writes only JSON-RPC to stdout. (4) Two projects writing the shared store at once do not fail with `SQLITE_BUSY` (RW transactions take the write lock at begin). Who waits and who skips: [CLI reference](cli-reference.md#one-index-run-per-store). `leankg gc` and `leankg vacuum` wait for it before they sweep. (5) A run that changes the graph and does not finish, a first index included, reads `possibly_stale` and is resumed by auto-index. Open limits: a first index interrupted by an older version carries no mark; a project without git is auto-indexed only with `require_git_for_auto_index: false`.
 
+### hub-incremental-sync - a hub stays in step with its repositories (HUB-01..HUB-03) (2026-12-27)
+
+**HUB-01, exit status.** A rejected `leankg push` or `leankg pull` exits 1 with the reason on stderr. Before this a `413` or `401` exited 0 and looked like a success. Acceptance: `TestPushAndPullExitNonZeroWhenTheRemoteRefuses` (`cmd/leankg/federation_test.go`).
+
+**HUB-02, batched push with deletes.** `leankg push` compares a hash per file with the receiver (`GET /api/v2/graph/manifest`), sends the changed files in requests under the unchanged 1 MiB cap (`POST /api/v2/graph/push`), and then removes stale rows (`POST /api/v2/graph/commit`). Provenance stays in row metadata (`federation_source`, `federation_push`, `federation_shared`), so there is no migration. Acceptance: a symbol and a file deleted locally leave the hub; rows the hub indexed, or another source wrote, stay; an interrupted push removes nothing and repeating it converges; `?project=` obeys the project grant; a read-only project refuses (`internal/federation/sync_test.go`, `cmd/leankg/push_project_test.go`).
+
+**HUB-03, git webhook.** `POST /api/v1/webhook/git?project=<name>` on the REST listener fetches and fast-forwards that project's checkout, then runs `leankg index` as a child process. It is off unless `LEANKG_WEBHOOK_SECRET` is set, verifies a GitHub HMAC or GitLab token, takes nothing from the payload, answers 202 and coalesces signals per project. A dirty or diverged checkout is left alone and logged. Acceptance: `internal/webhook/webhook_test.go`, `internal/sources/fastforward_test.go`, `cmd/leankg/webhook_test.go`. Setup: `docs/deployment.md`.
+
 ### graph-accuracy: callers and callees answer per call site; the Go extractor reads the AST (2026-11-20)
 
 **Trigger:** callers returned a name list with no call lines, a bare name shared by several functions answered for one of them only, and the Go regex tier missed package-level constants, variables and interface methods.

@@ -26,6 +26,7 @@ type Backend interface {
 	Mode() Mode // how the store was opened (RW or RO)
 
 	IndexWriter
+	RowDeleter
 	ElementReader
 	GraphReader
 	Searcher

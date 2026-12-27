@@ -36,6 +36,14 @@ type IndexWriter interface {
 	DeleteFileRecord(ctx context.Context, path string) error
 }
 
+// RowDeleter removes single graph rows by identity in one transaction: the
+// elements named by qualified name (with their keyword index rows) and the
+// edges matching (source, target, rel_type). A row that is not there is not an
+// error. Vectors are left to the orphan sweep, as in DeleteByFile.
+type RowDeleter interface {
+	DeleteRows(ctx context.Context, qualifiedNames []string, edges []Relationship) error
+}
+
 // ElementReader reads indexed elements and their counts.
 type ElementReader interface {
 	FindExact(ctx context.Context, name string) ([]Element, error)
