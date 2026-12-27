@@ -63,7 +63,7 @@ func AppendMissing(path string, pairs []Pair) error {
 	if content != "" && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	return writeAtomic(path, content+added.String())
+	return WriteAtomic(path, content+added.String(), 0o600)
 }
 
 func parse(data string) map[string]string {
@@ -113,9 +113,9 @@ func isPlain(v string) bool {
 	return true
 }
 
-// writeAtomic writes content to a temp file beside path, sets mode 0600, and
-// renames it over path, so a reader sees either the old or the new file.
-func writeAtomic(path, content string) error {
+// WriteAtomic writes content to a temp file beside path, syncs it, sets mode,
+// and renames it over path, so a reader sees either the old or the new file.
+func WriteAtomic(path, content string, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".envfile-*")
 	if err != nil {
@@ -135,7 +135,7 @@ func writeAtomic(path, content string) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("envfile: close %s: %w", tmpName, err)
 	}
-	if err := os.Chmod(tmpName, 0o600); err != nil {
+	if err := os.Chmod(tmpName, mode); err != nil {
 		return fmt.Errorf("envfile: chmod %s: %w", tmpName, err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {

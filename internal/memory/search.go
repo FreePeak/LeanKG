@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/unicode/norm"
 	_ "modernc.org/sqlite"
 )
 
@@ -93,7 +94,7 @@ func insertFileRows(ctx context.Context, tx *sql.Tx, key, data string) error {
 		if line == "" {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts(kind, path, bank, entry_id, doc, body) VALUES ('file', ?, '', '', '', ?)`, key, line); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts(kind, path, bank, entry_id, doc, body) VALUES ('file', ?, '', '', ?, ?)`, key, line, searchFold(line)); err != nil {
 			return err
 		}
 	}
@@ -130,7 +131,7 @@ func (m *Memory) Search(ctx context.Context, query string, limit int) ([]Hit, er
 		limit = 10
 	}
 	rows, err := m.fts.QueryContext(ctx, `
-		SELECT path, body, bm25(memory_fts) AS score
+		SELECT path, doc, bm25(memory_fts) AS score
 		FROM memory_fts
 		WHERE memory_fts MATCH ? AND kind = 'file'
 		ORDER BY score
@@ -169,14 +170,16 @@ func init() {
 // matchQuery turns free text into a safe FTS5 OR expression of quoted terms,
 // stopwords removed. "" when nothing searchable remains.
 func matchQuery(query string) string {
-	words := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
+	words := strings.FieldsFunc(strings.ToLower(norm.NFC.String(query)), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
 	var kept, all []string
 	for _, w := range words {
-		all = append(all, `"`+w+`"`)
+		// Stopwords are matched before the fold: "đo" is not "do".
+		term := `"` + searchFold(w) + `"`
+		all = append(all, term)
 		if !stopwords[w] {
-			kept = append(kept, `"`+w+`"`)
+			kept = append(kept, term)
 		}
 	}
 	if len(kept) == 0 {

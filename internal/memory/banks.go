@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/FreePeak/LeanKG/internal/envfile"
 	"github.com/FreePeak/LeanKG/internal/memory/reserved"
 )
 
@@ -451,8 +452,11 @@ func (m *Memory) RetainReplacing(ctx context.Context, bank string, entries []Ent
 	}
 	start := time.Now()
 	applyEntryDefaults(entries)
-	m.bankMu.Lock()
-	defer m.bankMu.Unlock()
+	unlock, err := m.lockBanks()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	replaced := 0
 	if len(replaceDocs) > 0 {
 		drop := make(map[string]bool, len(replaceDocs))
@@ -503,8 +507,11 @@ func (m *Memory) DeleteDocuments(ctx context.Context, bank string, ids []string)
 		return 0, nil
 	}
 	start := time.Now()
-	m.bankMu.Lock()
-	defer m.bankMu.Unlock()
+	unlock, err := m.lockBanks()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	n, err := m.rewriteBankLocked(ctx, bank, func(e Entry) bool { return drop[entryDocumentID(e)] || drop[e.ID] })
 	if err != nil {
 		return 0, err
@@ -568,7 +575,7 @@ func rowKey(e Entry) string {
 // rewriteBankLocked drops the rows drop selects and atomically replaces the
 // bank file (temp file + rename, so a crash leaves the old bank intact).
 // Lines that fail to parse are kept verbatim: a rewrite must never be the
-// thing that loses data. Callers hold bankMu.
+// thing that loses data. Callers hold lockBanks.
 func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(Entry) bool) (int, error) {
 	path := m.bankPath(bank)
 	data, err := os.ReadFile(path)
@@ -604,15 +611,12 @@ func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(E
 	return removed, nil
 }
 
-// writeBankFile replaces a bank file atomically: the new content goes to a
-// temp file next to it and a rename puts it in place. A crash leaves the
-// old bank intact — a compaction must never be the thing that loses data.
+// writeBankFile replaces a bank file atomically and durably: the new content
+// goes to a synced temp file next to it and a rename puts it in place. A crash
+// leaves the old bank intact — a compaction must never be the thing that loses
+// data.
 func writeBankFile(path, content string) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("memory: rewrite bank %s: %w", path, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := envfile.WriteAtomic(path, content, 0o644); err != nil {
 		return fmt.Errorf("memory: rewrite bank %s: %w", path, err)
 	}
 	return nil
@@ -640,9 +644,12 @@ func (m *Memory) compactBanks(ctx context.Context, prefix string) error {
 		if !strings.HasPrefix(bank, prefix) {
 			continue
 		}
-		m.bankMu.Lock()
-		_, err := m.compactBankLocked(ctx, bank)
-		m.bankMu.Unlock()
+		unlock, err := m.lockBanks()
+		if err != nil {
+			return err
+		}
+		_, err = m.compactBankLocked(ctx, bank)
+		unlock()
 		if err != nil {
 			return err
 		}
@@ -744,8 +751,11 @@ func (m *Memory) compactBankLocked(ctx context.Context, bank string) (int, error
 // appendBank writes rows to the bank's JSONL, creating the banks dir on
 // first use. Raw append, no cursor logic — callers own idempotency.
 func (m *Memory) appendBank(ctx context.Context, bank string, entries []Entry) error {
-	m.bankMu.Lock()
-	defer m.bankMu.Unlock()
+	unlock, err := m.lockBanks()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return m.appendBankLocked(ctx, bank, entries)
 }
 

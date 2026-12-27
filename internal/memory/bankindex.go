@@ -17,7 +17,10 @@ import (
 //
 // "3": index rows pass through Redact, so memory written before write-side
 // redaction is masked when the index is rebuilt.
-const indexVersion = "3"
+//
+// "4": the body column holds searchFold text (NFC, đ as d), and a file row
+// carries its original line in doc.
+const indexVersion = "4"
 
 // ensureIndex rebuilds index.db when it was built by another version.
 func (m *Memory) ensureIndex(ctx context.Context) error {
@@ -34,8 +37,11 @@ func (m *Memory) ensureIndex(ctx context.Context) error {
 
 // rebuildIndex re-derives every index row and cursor from the source files.
 func (m *Memory) rebuildIndex(ctx context.Context) error {
-	m.bankMu.Lock()
-	defer m.bankMu.Unlock()
+	unlock, err := m.lockBanks()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	tx, err := m.fts.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -93,7 +99,7 @@ func insertBankRows(ctx context.Context, tx *sql.Tx, bank string, entries []Entr
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO memory_fts(kind, path, bank, entry_id, doc, body) VALUES ('bank', '', ?, ?, ?, ?)`,
-			bank, e.ID, string(doc), e.Content); err != nil {
+			bank, e.ID, string(doc), searchFold(e.Content)); err != nil {
 			return fmt.Errorf("memory: index bank row: %w", err)
 		}
 		turn, ok := intOf(e.Metadata["retained_through_user_turn"])
