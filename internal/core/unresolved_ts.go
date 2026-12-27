@@ -281,8 +281,11 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 				return
 			}
 			// A file that cannot be read is kept: the scan reports it.
+			if data == nil {
+				data = []byte{}
+			}
 			if src := string(data); err != nil || all || spells(src, search) {
-				p := scan.Parse(files[i], []byte(src))
+				p := scan.Parse(files[i], data)
 				parsed[i], inTemplate[i] = &p, templateUses(src, search)
 			}
 		})
