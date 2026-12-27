@@ -366,7 +366,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 26: the uses of each Go file are stored by name (go_uses).
 // 27: the files a grammar refuses are recorded as not parsed; Java, Kotlin and
 // Swift overloads, Swift initializers and protocol functions are elements.
-const extractorVersion = "27"
+// The build's tier is part of the version: the two builds extract differently.
+const extractorVersion = "27" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
