@@ -2,6 +2,7 @@ package index
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -59,4 +60,56 @@ func canElide(before []byte) bool {
 	before = bytes.TrimRight(before, " \t\r\n")
 	n := len(before)
 	return n > 0 && (strings.IndexByte("(,=:[{&", before[n-1]) >= 0 || bytes.HasSuffix(before, []byte("return")))
+}
+
+// goPartial is goDefinitions' reading of a file the parser rejects.
+type goPartial struct {
+	defs    []indexDef
+	seeds   [][]goSeed
+	imports map[string]string
+	bare    bareImports
+	decls   goDecls
+	pkg     string
+}
+
+// merge completes the tree's definitions with those only the regex tier found
+// (the parser's recovery drops declarations). After an error the tree's ends are
+// not to be trusted: a definition takes the regex tier's end when that tier found
+// it too, else it ends before the next added one, and either way it keeps only
+// the uses inside its lines. The added ones are unseeded, so their calls come
+// from their text as in the regex tier.
+func (p *goPartial) merge(ctx context.Context, rel string, src []byte, lines []string, regex []indexDef) (fileElements, error) {
+	held, ends := map[string]bool{}, map[int]int{}
+	for _, d := range p.defs {
+		held[d.Owner+"."+d.Name] = true
+	}
+	defs, seeds := p.defs, p.seeds
+	parsed := len(defs)
+	for _, r := range regex {
+		ends[r.StartLine] = r.EndLine
+		if !held[r.Owner+"."+r.Name] {
+			defs, seeds = append(defs, r), append(seeds, nil)
+		}
+	}
+	for i := range parsed {
+		d := &defs[i]
+		if end, ok := ends[d.StartLine]; ok && !d.Spec {
+			d.EndLine = end
+		} else {
+			for _, r := range defs[parsed:] {
+				if d.StartLine < r.StartLine && d.EndLine >= r.StartLine {
+					d.EndLine = r.StartLine - 1
+				}
+			}
+		}
+		// Cloned: the specs of one declaration share their list.
+		seeds[i] = slices.DeleteFunc(slices.Clone(seeds[i]), func(s goSeed) bool { return s.Line < d.StartLine || s.Line > d.EndLine })
+	}
+	fe, err := finishDefinitions(ctx, rel, src, lines, "go", defs, p.imports, seeds)
+	for i := parsed; i < len(fe.elements); i++ {
+		fe.elements[i].seeded = false
+	}
+	fe.bareImports, fe.decls = p.bare, p.decls
+	fe.setPackage(p.pkg)
+	return fe, err
 }

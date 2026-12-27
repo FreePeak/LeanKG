@@ -120,7 +120,7 @@ func (d *goDecls) merge(o goDecls) {
 // separate elements.
 func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
 	fset, f, err := parseGo(src)
-	if err != nil {
+	if f == nil {
 		return nil, nil, nil, bareImports{}, goDecls{}, "", err
 	}
 	imports = importPaths(f)
@@ -196,7 +196,7 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 	}
 	maps.Copy(decls.ifaces, w.lits)
 	bare.dynamic = w.dynamic
-	return defs, seeds, imports, bare, decls, f.Name.Name, nil
+	return defs, seeds, imports, bare, decls, f.Name.Name, err
 }
 
 // ifaceLiteralPrefix starts the synthetic name of an inline interface literal.
