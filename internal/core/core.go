@@ -613,7 +613,10 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 		"tools":      []string{ToolImport, ToolQuery, ToolStatus, ToolAuthenticate},
 		"embeddings": emb,
 	}
-	e.stampWorktree(ctx, out)
+	// status speaks for the whole index, so any uncommitted change counts.
+	if len(e.stampWorktree(ctx, out)) > 0 {
+		demoteFreshness(out)
+	}
 	if embErr != nil {
 		// The embeddings state could not be read. Say so in the payload
 		// instead of letting an empty list pass for "nothing is embedded":
@@ -839,7 +842,9 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	// Only an index-backed answer carries freshness, and so the tree signal.
 	if _, ok := out["freshness"]; ok && err == nil {
-		e.stampWorktree(ctx, out)
+		if files := e.stampWorktree(ctx, out); len(files) > 0 && namesAny(out, files) {
+			demoteFreshness(out)
+		}
 	}
 	return out, e.scrubPaths(err)
 }

@@ -24,12 +24,13 @@ _None. The Go registry's tool count shrank from 76 Rust tools to 3, which is a r
 
 ## Uncommitted changes (`worktree`)
 
-A git-backed project is indexed from HEAD, so uncommitted work is not in the graph, while `freshness` and `head_sync` still read `fresh` and `match`. When indexable files differ from HEAD (modified, staged, deleted, or untracked and not ignored), `status` and every `query` answer that carries `freshness` add:
+A git-backed project is indexed from HEAD, so uncommitted work is not in the graph; `head_sync` still reads `match`. When indexable files differ from HEAD (modified, staged, deleted, or untracked and not ignored), `status` and every `query` answer that carries `freshness` add:
 
 `"worktree": {"dirty": true, "files": 2, "sample": ["a.go", "b.go"], "guidance": "..."}`
 
 - `files` is the total; `sample` holds up to 5 repo-relative paths.
 - A search hit (`hits[].file_path`) in a changed file has `file_changed: true`: its line numbers may be wrong. Graph verb answers carry the block only.
+- `freshness` reads `possibly_stale` instead of `fresh` on `status` whenever the field is present, and on a `query` answer only when the answer names a changed file (a path, qualified name or site). An edit to any other file leaves the answer `fresh`, even if a new result would come from it.
 - The index's file rules apply, so ignored files, build output directories and other unindexed files do not count.
 - The field is absent on a clean tree, on a non-git project, and when git is missing, fails or takes over 1 s. One `git status` answers for 3 s per project, without taking the index lock; after a failed or timed-out run the next one waits 60 s.
 
