@@ -173,6 +173,8 @@ type crossIndex struct {
 	// refsScanned counts the work of the name lookups: one per methodOf or
 	// qualifiedTargets call, one per method ref implementers visits (test seam).
 	refsScanned int
+
+	ts *tsProject // the run's TypeScript and JavaScript files (tsgraph.go)
 }
 
 // newCrossIndex builds the cross-package view of a run. changed are the

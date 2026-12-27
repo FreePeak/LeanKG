@@ -6,9 +6,10 @@ package langs
 // grammar is bundled for this language. objc, dart and perl use the grammars
 // vendored under internal/tstree/{objc,dart,perl}; markdown and the rest of
 // the expanded set have none — they stay on the regex tier even under the tag.
+// TypeScript and JavaScript are read by internal/jsts in every build.
 func TreeSitterEnabled(l Language) bool {
 	switch l {
-	case Go, Rust, TypeScript, TSX, JavaScript, JSX, Python, Java, Kotlin, Swift, ObjC, Dart, Perl:
+	case Go, Rust, Python, Java, Kotlin, Swift, ObjC, Dart, Perl:
 		return true
 	}
 	return false

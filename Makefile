@@ -30,11 +30,15 @@ go-vet:
 
 # The tree-sitter tier is opt-in: `tstree` guards the CGO grammar bindings, so
 # the default build stays CGO_ENABLED=0 (CI asserts both shapes).
+# -O2 is set because a CGO_CFLAGS from the environment (an include path, say)
+# replaces Go's default and left the C parser unoptimised; a later flag wins.
+TSTREE_CGO = CGO_ENABLED=1 CGO_CFLAGS="-O2 -g $$CGO_CFLAGS"
+
 go-build-tstree:
-	go build -tags tstree ./...
+	$(TSTREE_CGO) go build -tags tstree ./...
 
 go-test-tstree:
-	go test -tags tstree ./... -count=1
+	$(TSTREE_CGO) go test -tags tstree ./... -count=1
 
 # Build the ui-dashboard SPA (DS-22/DS-25) and sync it into the dashboard
 # embed dir (`internal/dashboard/embed`). ui-build.json records a content
