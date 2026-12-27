@@ -285,11 +285,20 @@ func embedStart(cfg embed.Config, cfgErr error) func(context.Context) (embed.Pro
 	}
 }
 
-// embedStartFromEnv is embedStart over the environment, for verbs that refresh
-// the index and embed in one pass.
-func embedStartFromEnv() func(context.Context) (embed.Provider, func(), error) {
+// embedFromEnv is embedStart and its policy over the environment, for verbs
+// that refresh the index and embed in one pass.
+func embedFromEnv() (func(context.Context) (embed.Provider, func(), error), refresh.EmbedPolicy) {
 	cfg, err := embedConfigFromEnv()
-	return embedStart(cfg, err)
+	return embedStart(cfg, err), embedPolicy(cfg, err)
+}
+
+// embedPolicy lets the embed stage skip a sidecar with nothing to do; a
+// malformed configuration is left for the start function to report.
+func embedPolicy(cfg embed.Config, cfgErr error) refresh.EmbedPolicy {
+	if cfgErr != nil {
+		return refresh.EmbedPolicy{}
+	}
+	return refresh.EmbedPolicy{Config: &cfg}
 }
 
 // hookEmbedStart is the hook's provider policy for the embed stage. It attaches
@@ -464,11 +473,11 @@ func indexEmbed(ctx context.Context, storeDir string, hook bool) {
 	}
 	defer st.Close()
 	cfg, cfgErr := embedConfigFromEnv()
-	start := embedStart(cfg, cfgErr)
+	start, policy := embedStart(cfg, cfgErr), embedPolicy(cfg, cfgErr)
 	if hook {
 		start = hookEmbedStart(st, storeDir, cfg, cfgErr)
 	}
-	rep, skipped, err := refresh.EmbedStage(ctx, st, storeDir, start, "incremental")
+	rep, skipped, err := refresh.EmbedStage(ctx, st, storeDir, start, "incremental", policy)
 	switch {
 	case err != nil:
 		fmt.Printf("embed skipped: %v\n", err)

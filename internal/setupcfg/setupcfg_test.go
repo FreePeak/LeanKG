@@ -10,10 +10,35 @@ import (
 
 func mode(m SetupMode) *SetupMode { return &m }
 
+func flag(b bool) *bool { return &b }
+
+// A file saved without a choice carries no `embed`, and a choice made before
+// the first index survives the mode being stored next to it, and a reset.
+func TestSaveNeverInventsEmbed(t *testing.T) {
+	dir := t.TempDir()
+	if err := Save(dir, Config{Setup: mode(ModeAuto)}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := Load(dir); cfg.Embed != nil || cfg.InventedEmbed {
+		t.Fatalf("unchosen embed was written: %+v", cfg)
+	}
+	chosen, err := Parse([]byte(`{"embed":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chosen.Setup = mode(ModeManual)
+	if err := Save(dir, chosen); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := Load(dir); cfg.Embed == nil || *cfg.Embed {
+		t.Fatalf("chosen false lost: %+v", cfg)
+	}
+}
+
 func TestRoundTripAutoAndManual(t *testing.T) {
 	dir := t.TempDir()
 	for _, m := range []SetupMode{ModeAuto, ModeManual} {
-		cfg := Config{Setup: mode(m), Embed: true}
+		cfg := Config{Setup: mode(m), Embed: flag(true)}
 		if err := Save(dir, cfg); err != nil {
 			t.Fatalf("save %s: %v", m, err)
 		}
@@ -24,7 +49,7 @@ func TestRoundTripAutoAndManual(t *testing.T) {
 		if loaded.Setup == nil || *loaded.Setup != m {
 			t.Fatalf("round-trip %s: setup = %v, want %s", m, loaded.Setup, m)
 		}
-		if !loaded.Embed {
+		if loaded.Embed == nil || !*loaded.Embed {
 			t.Fatalf("round-trip %s: embed lost", m)
 		}
 	}
@@ -34,7 +59,7 @@ func TestSaveWritesSetupOmittedWhenUnset(t *testing.T) {
 	// Rust `#[serde(skip_serializing_if = "Option::is_none")]`: a NotConfigured
 	// config file must not carry a `"setup": null` pair.
 	dir := t.TempDir()
-	if err := Save(dir, Config{Embed: true}); err != nil {
+	if err := Save(dir, Config{Embed: flag(true)}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(PathFor(dir))
@@ -60,7 +85,7 @@ func TestMissingFileIsNotConfigured(t *testing.T) {
 	if outcome != OutcomeMissing {
 		t.Fatalf("outcome = %v, want Missing", outcome)
 	}
-	if cfg.Setup != nil || cfg.Embed {
+	if cfg.Setup != nil || cfg.Embed != nil {
 		t.Fatalf("missing file must yield the zero config, got %+v", cfg)
 	}
 }
@@ -77,7 +102,7 @@ func TestCorruptJSONDegradesToDefault(t *testing.T) {
 	if outcome != OutcomeCorrupt {
 		t.Fatalf("outcome = %v, want Corrupt", outcome)
 	}
-	if cfg.Setup != nil || cfg.Embed {
+	if cfg.Setup != nil || cfg.Embed != nil {
 		t.Fatalf("corrupt file must yield the zero config, got %+v", cfg)
 	}
 }
@@ -110,8 +135,8 @@ func TestUnknownFieldsAreKeptNotDropped(t *testing.T) {
 	if cfg.Setup == nil || *cfg.Setup != ModeManual {
 		t.Fatalf("setup = %v, want manual", cfg.Setup)
 	}
-	if cfg.Embed {
-		t.Fatal("embed must be false")
+	if cfg.Embed != nil || !cfg.InventedEmbed {
+		t.Fatal("an unasked false next to setup is no choice")
 	}
 	dir := t.TempDir()
 	if err := Save(dir, cfg); err != nil {
@@ -140,12 +165,12 @@ func TestLegacyShapes(t *testing.T) {
 	// Legacy shape 3: a bare "embed" file with no stored choice.
 	legacy := map[string]struct {
 		setup *SetupMode
-		embed bool
+		embed *bool
 	}{
-		`{"setup":"auto"}`:                 {mode(ModeAuto), false},
-		`{"setup":null,"embed":false}`:     {nil, false},
-		`{"embed":true}`:                   {nil, true},
-		`{"setup":"manual","embed":false}`: {mode(ModeManual), false},
+		`{"setup":"auto"}`:                 {mode(ModeAuto), nil},
+		`{"setup":null,"embed":false}`:     {nil, flag(false)},
+		`{"embed":true}`:                   {nil, flag(true)},
+		`{"setup":"manual","embed":false}`: {mode(ModeManual), nil},
 	}
 	for raw, want := range legacy {
 		cfg, err := Parse([]byte(raw))
@@ -155,7 +180,7 @@ func TestLegacyShapes(t *testing.T) {
 		if !reflect.DeepEqual(cfg.Setup, want.setup) {
 			t.Fatalf("legacy %q: setup = %v, want %v", raw, cfg.Setup, want.setup)
 		}
-		if cfg.Embed != want.embed {
+		if !reflect.DeepEqual(cfg.Embed, want.embed) {
 			t.Fatalf("legacy %q: embed = %v, want %v", raw, cfg.Embed, want.embed)
 		}
 	}
@@ -172,7 +197,7 @@ func TestResetClearsSetupKeepsEmbed(t *testing.T) {
 		t.Fatal("reset on a missing file must not create one")
 	}
 
-	if err := Save(dir, Config{Setup: mode(ModeAuto), Embed: true}); err != nil {
+	if err := Save(dir, Config{Setup: mode(ModeAuto), Embed: flag(true)}); err != nil {
 		t.Fatal(err)
 	}
 	reset, err = ResetSetupChoice(dir)
@@ -186,7 +211,7 @@ func TestResetClearsSetupKeepsEmbed(t *testing.T) {
 	if cfg.Setup != nil {
 		t.Fatalf("setup choice must be cleared, got %v", *cfg.Setup)
 	}
-	if !cfg.Embed {
+	if cfg.Embed == nil || !*cfg.Embed {
 		t.Fatal("embed must survive the reset")
 	}
 }

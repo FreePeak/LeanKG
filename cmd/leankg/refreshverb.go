@@ -31,6 +31,7 @@ func cmdRefresh(ctx context.Context, args []string) error {
 	if len(positional) == 1 {
 		path = positional[0]
 	}
+	start, policy := embedFromEnv()
 	res, err := refresh.Run(ctx, refresh.Options{
 		Project: *project,
 		Path:    path,
@@ -39,7 +40,8 @@ func cmdRefresh(ctx context.Context, args []string) error {
 		Source:  *source,
 		RefName: *refName,
 		Auth:    sourceAuth(*authFlag),
-		Start:   embedStartFromEnv(),
+		Start:   start,
+		Policy:  policy,
 	})
 	if err != nil {
 		return verbFatal(err)

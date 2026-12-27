@@ -24,6 +24,26 @@ leankg doctor --deep                    # extended checks
 of the store is running. It runs under a time budget (`--hook-budget`, else
 `LEANKG_HOOK_BUDGET`, default 10s) and resumes on the next run.
 
+### Turning embedding off
+
+`{"embed": false}` in `<project>/.leankg/config.json` or
+`$LEANKG_HOME/config.json` stops every automatic embed: `index` (also
+`--hook`), `refresh`, the `serve` setup pipeline and auto-config. Nothing is
+spawned or contacted, and one `embed skipped: turned off by <file>` line names
+the file. Precedence: `--no-embed` or `setup --embed`, then the project file,
+then the home file, then on. `leankg-embed run|full` always embeds. The key is
+about writing vectors: a `serve` started with `LEANKG_EMBED_PROVIDER` still
+uses the provider for query-time semantic search.
+
+Earlier releases wrote `"embed": false` next to `"setup"` without being asked,
+so that pair is ignored unless the file also has `"config_version": 2`, which
+LeanKG adds to every file it writes (the next `index` removes the unasked key
+from the project file and says so).
+
+With embedding on, an `index` or `refresh` with nothing to embed does not spawn
+the sidecar. It still does when the configured model, dimensions, sidecar
+command line or a model file it names changed since the last embed.
+
 ## Query actions
 
 An empty action routes down the ladder: L1 exact identifier, L2 keyword, then

@@ -51,7 +51,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 	res, err := setup.RunSetup(ctx, setup.Options{
 		Clone: *clone, Index: *index, Embed: *embed, Status: *status,
 		Env:    os.Getenv("LEANKG_ENV"),
-		Stages: cliStages{},
+		Stages: cliStages{embedRequested: true}, // only --embed reaches EmbedOne
 		Logf:   log.Printf,
 	})
 	if err != nil {
@@ -77,7 +77,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 // cliStages adapts the existing CLI flows to setup.Stages. IndexOne reuses
 // runIndex verbatim (identical to `leankg index <dir>`); EmbedOne mirrors
 // the refresh verb's embed stage.
-type cliStages struct{}
+type cliStages struct{ embedRequested bool }
 
 func (cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool) (int, error) {
 	if err := runIndex(ctx, "", dir, "", "", ""); err != nil {
@@ -95,8 +95,10 @@ func (cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool) 
 	return n, nil
 }
 
-func (cliStages) EmbedOne(ctx context.Context, dir string) error {
-	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: embedStartFromEnv()})
+func (s cliStages) EmbedOne(ctx context.Context, dir string) error {
+	start, policy := embedFromEnv()
+	policy.Requested = s.embedRequested
+	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy})
 	if err != nil {
 		return err
 	}

@@ -803,7 +803,7 @@ afterSidecars:
 		// except /api/v1/mcp/auto-config. Auto-config is the one write route on
 		// this listener, so it alone is gated (CX-02).
 		autoConfig := restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
-			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr)))
+			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr), embedPolicy(embedCfg, embedCfgErr)))
 		h = gateAutoConfig(st, h, autoConfig)
 		eps = append(eps, endpoint{addr: addr, h: h})
 	}
@@ -818,7 +818,7 @@ afterSidecars:
 			return rest.Handler(p.Engine, p.Memory, restOpts...)
 		})
 		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
-			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr)))
+			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr), embedPolicy(embedCfg, embedCfgErr)))
 		// The REST capture handler is built explicitly so a consent reload can
 		// re-point its sink (a level raise that reached nobody was the bug).
 		cap := rest.NewCaptureHandler(rec, telemetry.TransportREST)
@@ -1179,6 +1179,11 @@ func cmdIndex(ctx context.Context, args []string) error {
 		envPtr = &envMode
 	}
 	stored, _ := setupcfg.Load(root)
+	if stored.InventedEmbed {
+		log.Printf(`setup: removed "embed": false from %s: an earlier release wrote it unasked; add it again to turn embedding off`, setupcfg.PathFor(root))
+	} else if home, _ := setupcfg.LoadHome(); home.InventedEmbed && !*hook {
+		log.Printf(`setup: ignoring "embed": false in %s: an earlier release wrote it unasked; add "config_version": 2 to that file to turn embedding off`, setupcfg.HomePath())
+	}
 	decision := setupcfg.ResolveMode(flagMode, envPtr, stored.Setup, setupcfg.Interactive(), promptSetupMode)
 	if decision.Source == setupcfg.SourcePrompt {
 		log.Printf("setup mode: %s (asked once, stored in %s)", decision.Mode, setupcfg.PathFor(root))

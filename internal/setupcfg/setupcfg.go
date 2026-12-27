@@ -2,7 +2,12 @@
 // (src/setup_config.rs, FR-ZCP-13): `<project>/.leankg/config.json` is the
 // persisted auto/manual choice
 //
-//	{"setup": "auto" | "manual", "embed": bool}
+//	{"setup": "auto" | "manual", "embed": bool, "config_version": 2}
+//
+// `embed` gates the automatic embed (see EmbedOffBy). Releases before
+// `config_version` wrote `"embed": false` on every `index` without being asked,
+// so that value next to `setup` and without `config_version` is nobody's choice
+// and is ignored.
 //
 // Read semantics (never panic / never error out the setup flow):
 //
@@ -26,7 +31,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
 
 // ConfigName is the persisted file name under `<project>/.leankg`.
@@ -76,17 +84,23 @@ const (
 )
 
 // Config is the persisted per-project setup contract. Setup == nil means
-// NotConfigured (the next run re-asks); Embed says whether auto setup should
-// chain an embedding pass after indexing.
+// NotConfigured (the next run re-asks); Embed is the user's choice about
+// embedding after an index, nil when they made none. InventedEmbed marks a
+// file whose `"embed": false` an earlier release wrote on its own; Embed is
+// then nil and Save removes the key.
 //
 // Raw is the whole decoded JSON object, so a rewrite preserves keys this
 // package does not model. It is nil only for a Config that never came from
 // Load/Parse.
 type Config struct {
-	Setup *SetupMode
-	Embed bool
-	Raw   map[string]json.RawMessage
+	Setup         *SetupMode
+	Embed         *bool
+	InventedEmbed bool
+	Raw           map[string]json.RawMessage
 }
+
+// versionKey marks a file written by a release that never invents `embed`.
+const versionKey = "config_version"
 
 // Outcome is the result of reading a setup config.
 type Outcome int
@@ -130,9 +144,6 @@ func Parse(raw []byte) (Config, error) {
 		}
 		cfg.Setup = &mode
 	}
-	if typed.Embed != nil {
-		cfg.Embed = *typed.Embed
-	}
 	rawMap := map[string]json.RawMessage{}
 	if err := json.Unmarshal(raw, &rawMap); err != nil {
 		return Config{}, err
@@ -141,13 +152,46 @@ func Parse(raw []byte) (Config, error) {
 		return Config{}, fmt.Errorf("setup config must be a JSON object")
 	}
 	cfg.Raw = rawMap
+	_, versioned := rawMap[versionKey]
+	cfg.InventedEmbed = typed.Embed != nil && !*typed.Embed && typed.Setup != nil && !versioned
+	if !cfg.InventedEmbed {
+		cfg.Embed = typed.Embed
+	}
 	return cfg, nil
 }
 
 // Load reads the setup config for projectRoot. Missing/corrupt degrade to the
 // zero Config with the outcome reported — never an error.
 func Load(projectRoot string) (Config, Outcome) {
-	raw, err := os.ReadFile(PathFor(projectRoot))
+	return loadFile(PathFor(projectRoot))
+}
+
+// HomePath is the per-user setup config, the fallback for every project.
+func HomePath() string { return filepath.Join(leankghome.Dir(), ConfigName) }
+
+// LoadHome is Load for HomePath.
+func LoadHome() (Config, Outcome) { return loadFile(HomePath()) }
+
+// EmbedOffBy returns the config file that turns the automatic embed off for
+// projectRoot, or "" when embedding is on. The project's file decides over the
+// home file; with no choice in either, embedding is on.
+func EmbedOffBy(projectRoot string) string {
+	for _, path := range []string{PathFor(projectRoot), HomePath()} {
+		if cfg, _ := loadFile(path); cfg.Embed != nil {
+			if *cfg.Embed {
+				return ""
+			}
+			if abs, err := filepath.Abs(path); err == nil {
+				return abs
+			}
+			return path
+		}
+	}
+	return ""
+}
+
+func loadFile(path string) (Config, Outcome) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, OutcomeMissing
 	}
@@ -161,7 +205,7 @@ func Load(projectRoot string) (Config, Outcome) {
 // Save persists the config (creating `.leankg/` when missing). Every key the
 // document already carried is written back; `setup` is omitted entirely when
 // no choice is stored, matching the Rust `skip_serializing_if`. `embed` is
-// always written, mirroring the Rust `#[serde(default)]` field.
+// written only when the user chose it.
 func Save(projectRoot string, cfg Config) error {
 	path := PathFor(projectRoot)
 	if parent := filepath.Dir(path); parent != "" && parent != "." {
@@ -176,11 +220,11 @@ func Save(projectRoot string, cfg Config) error {
 	// The typed fields are authoritative: Raw may predate this Config (a
 	// caller that built one by hand carries no Raw at all), and a rewrite
 	// must never lose the decision it was asked to store.
-	embed, err := json.Marshal(cfg.Embed)
-	if err != nil {
-		return err
+	delete(out, "embed")
+	if cfg.Embed != nil {
+		out["embed"] = json.RawMessage(strconv.FormatBool(*cfg.Embed))
 	}
-	out["embed"] = embed
+	out[versionKey] = json.RawMessage("2")
 	if cfg.Setup != nil {
 		encoded, merr := json.Marshal(string(*cfg.Setup))
 		if merr != nil {

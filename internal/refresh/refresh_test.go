@@ -278,7 +278,7 @@ func TestEmbedStageSkipsWhenEmbedLockHeld(t *testing.T) {
 	}
 	defer unlock()
 
-	rep, skip, err := EmbedStage(context.Background(), st, dir, detStart, "incremental")
+	rep, skip, err := EmbedStage(context.Background(), st, dir, detStart, "incremental", EmbedPolicy{})
 	if err != nil {
 		t.Fatalf("EmbedStage = %v, want a skip", err)
 	}
