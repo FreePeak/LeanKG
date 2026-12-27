@@ -183,6 +183,18 @@ One run each on golang/go (72 MB of source), measured by us, with the developmen
 - **Not the fastest first index:** codebase-memory-mcp takes half the wall time, with almost twice the CPU.
 - **Correctness:** CodeGraph finds fewer callers, but an estimated 96% of its call pairs are right. LeanKG's answers are 91.8% confirmed by the Go type checker in a different test, and it finds 422 of 500 direct callers.
 
+Store size of LeanKG after a first index, without embeddings:
+
+| Repository | Languages | Source | Store before | Store after indexing | Store / source |
+| --- | --- | --- | --- | --- | --- |
+| golang/go | Go | 72 MiB | 870 MiB | **151 MiB** | 2.1 |
+| opencode | TypeScript, Rust | 112 MiB | 674 MiB | **120 MiB** | 1.1 |
+| vscode | TypeScript | 241 MiB | 626 MiB | **192 MiB** | 0.8 |
+| novu (NestJS) | TypeScript | 49 MiB | 134 MiB | **46 MiB** | 0.9 |
+| flutter | Dart | 122 MiB | 1,391 MiB | **175 MiB** | 1.4 |
+| Signal-Android | Java, Kotlin | 38 MiB | 342 MiB | **58 MiB** | 1.5 |
+| WordPress-iOS | Swift, Objective-C | 20 MiB | 158 MiB | **26 MiB** | 1.3 |
+
 Method, all figures and limits: [benchmark/code-graphs.md](benchmark/code-graphs.md).
 
 ## Comparison with context-mode (2026-11-24)

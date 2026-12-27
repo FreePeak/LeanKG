@@ -28,6 +28,30 @@ golang/go at go1.26.11 (commit 26b4433, 72 MB of source), 10 cores, 16 GiB, macO
 
 Store is every file a tool writes. The edit adds one function to `src/net/http/server.go`, commits it and updates the index.
 
+## Store size after indexing, seven repositories
+
+LeanKG only, first index with the default build at `23e1e55`, no embeddings. Source is the bytes of the indexed files. "Before" is a build of the same day, before names, relations and texts were stored once. Figures: [store-sizes-2026-12-27.json](store-sizes-2026-12-27.json).
+
+| Repository | Commit | Files | Source | Store before | Store | Store / source | Elements | Relations | CPU | Peak memory |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| golang/go | 26b4433 | 10,389 | 71.7 MiB | 870 MiB | **150.6 MiB** | 2.1 | 237,873 | 611,256 | 62.2 s | 517 MiB |
+| opencode | 508d36bd73 | 10,086 | 112.3 MiB | 674 MiB | **120.4 MiB** | 1.07 | 144,036 | 525,106 | 50.8 s | 283 MiB |
+| vscode | 62f5d870 | 16,524 | 241.3 MiB | 626 MiB | **192.4 MiB** | 0.8 | 229,663 | 599,867 | 94.5 s | 440 MiB |
+| novu (NestJS) | 01a73de | 11,005 | 49.4 MiB | 134 MiB | **45.5 MiB** | 0.92 | 44,481 | 90,875 | 33.1 s | 216 MiB |
+| flutter | dda27c2a | 12,002 | 122.2 MiB | 1,391 MiB | **174.9 MiB** | 1.43 | 225,083 | 1,337,208 | 63.9 s | 183 MiB |
+| Signal-Android | 860446e | 7,350 | 37.6 MiB | 342 MiB | **57.6 MiB** | 1.53 | 66,654 | 240,879 | 33.9 s | 108 MiB |
+| WordPress-iOS | 393bb50 | 4,002 | 19.6 MiB | 158 MiB | **25.9 MiB** | 1.32 | 30,007 | 112,534 | 13.0 s | 91 MiB |
+
+"Before" held fewer TypeScript relations (vscode 252,591, novu 37,763) and more wrong Go ones, so the two stores do not hold the same rows. Memory is above the limit of 256 MiB on golang/go, vscode and opencode.
+
+With the tree-sitter tier (build tag `tstree`), which finds more relations in these languages:
+
+| Repository | Store | Store / source | Relations | CPU | Peak memory |
+| --- | --- | --- | --- | --- | --- |
+| flutter | 139.3 MiB | 1.14 | 916,578 | 119.5 s | 249 MiB |
+| Signal-Android | 75.6 MiB | 2.01 | 444,122 | 58.8 s | 137 MiB |
+| WordPress-iOS | 36.4 MiB | 1.86 | 268,378 | 27.2 s | 107 MiB |
+
 ## Correctness of the call graph
 
 Call pairs are calling function to called function, Go files without testdata and vendor. This was measured on an older LeanKG (`d4d6bd4`) and is **not** the state of the table above.
