@@ -44,7 +44,7 @@ LeanKG only, first index with the default build at `23e1e55`, no embeddings. Sou
 
 "Before" held fewer TypeScript relations (vscode 252,591, novu 37,763) and more wrong Go ones, so the two stores do not hold the same rows. Memory is above the limit of 256 MiB on golang/go, vscode and opencode.
 
-With the tree-sitter tier (build tag `tstree`), which finds more relations in these languages:
+With the tree-sitter tier (build tag `tstree`), which reads these languages with a grammar (more relations for Java, Kotlin, Swift and Objective-C, fewer for Dart):
 
 | Repository | Store | Store / source | Relations | CPU | Peak memory |
 | --- | --- | --- | --- | --- | --- |
