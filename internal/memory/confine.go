@@ -3,7 +3,6 @@ package memory
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,29 +35,18 @@ func repositoryOf(projectDir string, global bool) string {
 // banks of many repositories, rather than one repository's tree.
 func (m *Memory) Shared() bool { return m.repo == "" }
 
-// confineBelow refuses rel when it leaves root through a symlink, in the file
-// or in any folder above it. A missing file is not a refusal.
-func confineBelow(root, rel string) error {
-	_, _, err := pathguard.Resolve(root, rel)
-	// A root that does not exist yet has nothing to follow.
-	if err == nil || errors.Is(err, pathguard.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-		return nil
+// file is the path of rel in the tree, refused when a repository tree would
+// follow a symlink out of it, in the file or in any folder above it.
+func (m *Memory) file(rel string) (string, error) {
+	path := filepath.Join(m.real, rel)
+	if m.repo != "" && pathguard.Escapes(path, m.real) {
+		return "", linkOut(rel)
 	}
-	if !pathguard.IsOutside(err) {
-		return err
-	}
-	return fmt.Errorf("%w: %q is a symlink out of the tree", ErrOutsideRoot, filepath.ToSlash(rel))
+	return path, nil
 }
 
-// file is the path of rel in the tree, refused when a repository tree would
-// follow a symlink out of it.
-func (m *Memory) file(rel string) (string, error) {
-	if m.repo != "" {
-		if err := confineBelow(m.real, rel); err != nil {
-			return "", err
-		}
-	}
-	return filepath.Join(m.real, rel), nil
+func linkOut(rel string) error {
+	return fmt.Errorf("%w: %q is a symlink out of the tree", ErrOutsideRoot, filepath.ToSlash(rel))
 }
 
 // bankRel is the tree-relative path of one bank's JSONL.

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -140,9 +141,11 @@ func openPrepared(ctx context.Context, root, repo string) (*Memory, error) {
 // written index.db; prepare does that.
 func openTree(ctx context.Context, root, repo string) (*Memory, error) {
 	// Before anything is created: a repository tree stays inside its project.
+	// A project that does not exist yet has no link to follow.
 	if repo != "" {
-		if err := confineBelow(repo, filepath.Join(".leankg", "memory", "topics")); err != nil {
-			return nil, fmt.Errorf("memory: %w", err)
+		topics := filepath.Join(".leankg", "memory", "topics")
+		if _, err := os.Lstat(repo); err == nil && pathguard.Escapes(filepath.Join(repo, topics), repo) {
+			return nil, fmt.Errorf("memory: %w", linkOut(topics))
 		}
 	}
 	if err := os.MkdirAll(filepath.Join(root, "topics"), 0o755); err != nil {
@@ -150,7 +153,7 @@ func openTree(ctx context.Context, root, repo string) (*Memory, error) {
 	}
 	for _, core := range []string{"MEMORY.md", "USER.md"} {
 		p := filepath.Join(root, core)
-		if repo != "" && confineBelow(root, core) != nil {
+		if repo != "" && pathguard.Escapes(p, root) {
 			continue // left for the read to refuse
 		}
 		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
