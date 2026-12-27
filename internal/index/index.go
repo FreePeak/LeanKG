@@ -620,6 +620,31 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	}
 
 	cx.ts = newTSProject(repoReader(dir, blobs, rd), scriptFiles(dirCands))
+	// Whether the script files this run does not change need linking again
+	// (tsrelink.go). A first index links them all anyway.
+	relinkAll := false
+	if len(prev) > 0 {
+		relinkAll = resumed || slices.ContainsFunc(missing, IsScriptPath)
+		if !relinkAll {
+			var changed []string
+			for _, d := range dirOrder {
+				for _, f := range byDir[d] {
+					if isScriptLang(f.lang) {
+						changed = append(changed, f.rel)
+					}
+				}
+			}
+			if relinkAll, err = scriptsStale(ctx, st, cx.ts, changed); err != nil {
+				return res, err
+			}
+		}
+		if relinkAll {
+			if err := mark(); err != nil {
+				return res, err
+			}
+		}
+	}
+	linked := map[string]bool{} // files whose edges this run wrote
 
 	// pendingFile pairs each extracted file with its own record: a specialist
 	// file that writes itself is dropped here, so later files must not shift.
@@ -749,6 +774,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			if err := st.ReplaceFileRelationships(wctx, fe.rel, callEdgeTypes, rels); err != nil {
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
+			linked[fe.rel] = true
 		}
 		// The package of a Go directory is written before its files, like the
 		// sibling edges: a cut run leaves the files' records stale, so the rerun
@@ -791,6 +817,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				}}); err != nil {
 					return err
 				}
+				linked[f.rel] = true
 				res.Files++
 				res.Elements += len(p.fe.elements)
 				res.Relationships += len(rels)
@@ -813,6 +840,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			if err := st.KVSet(wctx, rootKVNamespace, reextractKVKey, extractorVersion+"\n"+d); err != nil {
 				return res, err
 			}
+		}
+	}
+	if relinkAll {
+		if err := relinkScripts(ctx, st, cx.ts, cands, linked, rd, spent); err != nil {
+			return res, err
 		}
 	}
 	// Two sweeps, once per run that changed anything, instead of cascading
@@ -875,6 +907,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		if err := st.KVSet(ctx, rootKVNamespace, goneGoKVKey, ""); err != nil {
 			return res, err
 		}
+	}
+	if err := saveScriptState(ctx, st, cx.ts, missing, relinkAll); err != nil {
+		return res, err
 	}
 	if marked {
 		if err := store.SetIndexIncomplete(ctx, st, false); err != nil {

@@ -114,13 +114,14 @@ type tsProject struct {
 	// found holds finished export lookups, asked the ones of the lookup now
 	// running: re-export cycles are walked once, not once per path.
 	found, asked map[tsKey]tsValue
+	probed       map[string]string // configuration file -> hash of what was read
 	// keepUses keeps each parsed file's uses for TSScan. A run drops them once
 	// linked, so its memory holds definitions and exports only.
 	keepUses bool
 }
 
 func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
-	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, confs: map[string][]tsConfig{}, found: map[tsKey]tsValue{}}
+	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, confs: map[string][]tsConfig{}, found: map[tsKey]tsValue{}, probed: map[string]string{}}
 }
 
 // repoReader reads any repo file the way the run reads its candidates.
@@ -573,7 +574,7 @@ var trailingComma = regexp.MustCompile(`,(\s*[}\]])`)
 
 // readJSON decodes a JSON file that may hold comments and trailing commas.
 func (p *tsProject) readJSON(rel string, into any) bool {
-	src, ok := p.read(rel)
+	src, ok := p.probe(rel)
 	if !ok {
 		return false
 	}
@@ -622,7 +623,7 @@ func (p *tsProject) config(rel string, depth int) []tsConfig {
 		}
 		f := path.Join(dir, n)
 		if path.Ext(f) != ".json" {
-			if _, ok := p.read(f + ".json"); ok {
+			if _, ok := p.probe(f + ".json"); ok {
 				f += ".json"
 			} else {
 				f = path.Join(f, "tsconfig.json")
