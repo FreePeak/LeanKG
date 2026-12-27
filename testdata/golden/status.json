@@ -1,5 +1,6 @@
 {
   "backend": "sqlite",
+  "contract": 1,
   "elements": 2,
   "elements_by_type": {
     "function": 2

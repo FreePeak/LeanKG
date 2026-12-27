@@ -184,7 +184,8 @@ func TestSameQueryReturnsOneBodyOnEveryTransport(t *testing.T) {
 			restArgs := `{}`
 			webParams := `{"action":"exact"`
 			rpcArgs := map[string]string{}
-			mcpArgs := map[string]any{"action": "exact", "query": "Widget"}
+			// MCP answers compact unless asked for the full structure.
+			mcpArgs := map[string]any{"action": "exact", "query": "Widget", "format": "json"}
 			if tc.budget > 0 {
 				restArgs = fmt.Sprintf(`{"token_budget":%d}`, tc.budget)
 				webParams += fmt.Sprintf(`,"token_budget":%d`, tc.budget)
