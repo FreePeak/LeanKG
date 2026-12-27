@@ -612,7 +612,7 @@ export default Runtime.handlers({}, {})
 		"command up cli/index.ts:4 cli/up.ts::up",
 		"command auth login cli/index.ts:5 cli/login.ts",
 	})
-	if !strings.Contains(state, "1 timer not proven to last as long as the process") {
+	if !strings.Contains(state, "1 timer not judged") {
 		t.Errorf("state %q", state)
 	}
 }

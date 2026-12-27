@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"log"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -243,18 +244,18 @@ type entryRecord struct {
 	Mounted  bool `json:"m,omitempty"`
 	// Failed: the registrations of the file were not read to their end.
 	Failed bool `json:"x,omitempty"`
-	// Timers counts intervals not proven to last as long as the process,
-	// Unheard listeners on objects that no import proves.
+	// Seen is the forms that are seen and not read, Timers the intervals not
+	// proven to last as long as the process.
+	Seen []string `json:"f,omitempty"`
 	// Classes are the classes that register by a name given to their
 	// constructor, Supers the constants passed to a base class.
 	Classes []classFact `json:"c,omitempty"`
 	Supers  []superFact `json:"p,omitempty"`
 	Timers  int         `json:"t,omitempty"`
-	Unheard int         `json:"l,omitempty"`
 }
 
 func (r entryRecord) encode() string {
-	if len(r.Entries)+len(r.Handles)+len(r.Unread)+r.Unproven+r.Timers+r.Unheard+len(r.Classes)+len(r.Supers) == 0 && !r.Mounted && !r.Failed {
+	if len(r.Entries)+len(r.Handles)+len(r.Unread)+r.Unproven+r.Timers+len(r.Seen)+len(r.Classes)+len(r.Supers) == 0 && !r.Mounted && !r.Failed {
 		return ""
 	}
 	b, err := json.Marshal(r)
@@ -858,7 +859,9 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			}
 			e.registration(e.handled(f, last, s.Def), at(0), s.Def)
 		case o.obj == "" && heard && (seg.Name == "on" || seg.Name == "once") && len(args) > 1 && at(0).Kind == jsts.ArgString && (last.Kind == jsts.ArgFunc || last.Kind == jsts.ArgName):
-			e.rec.Unheard++
+			if !slices.Contains(e.rec.Seen, seenBuses) {
+				e.rec.Seen = append(e.rec.Seen, seenBuses)
+			}
 		case e.lazy(s, args):
 		case web && slices.Contains(routeVerbs, seg.Name):
 			chained := o.obj == objExpress && slices.ContainsFunc(c.Segs[o.rest:s.Seg], func(x jsts.Seg) bool { return x.Name == "route" })
@@ -1211,6 +1214,47 @@ func (m *tsModule) fieldPlace(a jsts.Arg, def int) int {
 }
 
 // madeCall is a call of a registrar.
+// The forms that register and are not read, as the state line names them.
+const (
+	seenServers = "net/http servers"
+	seenProcess = "process.on"
+	seenBuses   = "project event buses"
+)
+
+var serverModules = []string{"net", "node:net", "http", "node:http", "https", "node:https", "http2", "node:http2"}
+
+// seenForm is the form that the use r shows and that is not read, "" for none;
+// v is what it names.
+func (p *tsProject) seenForm(m *tsModule, r jsts.Ref, v tsValue) string {
+	if !r.Call {
+		return ""
+	}
+	switch r.Name {
+	case "createServer":
+		if r.Bind.Kind == jsts.Imported && slices.Contains(serverModules, r.Bind.Spec) {
+			return seenServers
+		}
+	case "on", "once", "subscribe", "listen":
+		if m.onProcess && r.RecvKind == jsts.Named && r.Bind.Kind == jsts.Unbound && r.Via == "" && (r.Name == "on" || r.Name == "once") {
+			return seenProcess
+		}
+		// A method of the repository that takes listeners, on what its name
+		// calls a bus, and that no rule reads.
+		if !v.isDef() {
+			return ""
+		}
+		d := v.mod.file.Defs[v.def]
+		if _, read := p.wrappers(v.mod)[v.def]; read {
+			return ""
+		}
+		of := strings.ToLower(d.Owner + " " + path.Base(v.mod.rel))
+		if slices.ContainsFunc([]string{"bus", "emitter", "pubsub", "event"}, func(w string) bool { return strings.Contains(of, w) }) {
+			return seenBuses
+		}
+	}
+	return ""
+}
+
 type madeCall struct {
 	line int
 	name string // as the caller writes it
@@ -1460,8 +1504,8 @@ func (e *entryReader) registered(made []madeCall) {
 // entries is the record of m, unread being the frameworks of its imports that
 // are not read. A fault in reading it costs the entries of this file, never the
 // index run.
-func (p *tsProject) entries(m *tsModule, unread []string, made []madeCall) string {
-	e := &entryReader{p: p, m: m, rec: entryRecord{Unread: unread, Failed: m.file.SitesLost}}
+func (p *tsProject) entries(m *tsModule, unread []string, made []madeCall, seen []string) string {
+	e := &entryReader{p: p, m: m, rec: entryRecord{Unread: unread, Failed: m.file.SitesLost, Seen: seen}}
 	if err := recoverExtract(func() { readFileEntries(e); e.registered(made) }); err != nil {
 		log.Printf("index: %s: entry points not read: %v", m.rel, err)
 		return entryRecord{Unread: unread, Failed: true}.encode()

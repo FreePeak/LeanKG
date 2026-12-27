@@ -74,7 +74,7 @@ func (e *Engine) queryEntrypoints(ctx context.Context, req QueryRequest, a entry
 	resp := map[string]any{"total": len(points), "truncated": len(points) > limit, "unresolved": unresolved,
 		"tests_left_out": tests, "not_read": report.NotRead, "unproven_receivers": report.Unproven,
 		"mounts_not_joined": report.Mounted, "files_not_parsed": notParsed, "other_languages": otherLanguages,
-		"files_not_read": report.Failed, "timers_not_proven": report.Timers, "unproven_listeners": report.Unheard}
+		"files_not_read": report.Failed, "timers_not_judged": report.Timers, "forms_not_read": report.Seen}
 	points = points[:min(limit, len(points))]
 	resp["entrypoints"] = points
 	changed := e.changedFiles(ctx)
@@ -186,8 +186,9 @@ func entryState(resp map[string]any, style CompactStyle, cut []string) string {
 		add(strings.Join(names, " and ") + " not read")
 	}
 	add(count("unproven_receivers", "route-like call on an unproven receiver", "route-like calls on unproven receivers"))
-	add(count("unproven_listeners", "listener on an unproven object", "listeners on unproven objects"))
-	add(count("timers_not_proven", "timer not proven to last as long as the process", "timers not proven to last as long as the process"))
+	if forms := Strings(resp["forms_not_read"]); len(forms) > 0 {
+		add("seen, not read: " + strings.Join(forms, ", "))
+	}
 	add(count("files_not_parsed", "file not parsed whole", "files not parsed whole"))
 	add(count("files_not_read", "file not read whole for entry points", "files not read whole for entry points"))
 	if resp["mounts_not_joined"] == true {
@@ -213,6 +214,10 @@ func entryState(resp map[string]any, style CompactStyle, cut []string) string {
 		words = append(words, stateUnverified)
 	case len(words) == 0:
 		words = append(words, stateComplete+" for known forms")
+	}
+	// One interval that may end does not make the list unverified.
+	if s := count("timers_not_judged", "timer not judged", "timers not judged"); s != "" {
+		words = append(words, s)
 	}
 	if n, _ := resp["unresolved"].(int); n > 0 {
 		words = append(words, fmt.Sprintf("unresolved=%d", n))

@@ -312,8 +312,9 @@ type fileElements struct {
 	script *jsts.File
 	// unread is the frameworks a script file imports that are not read.
 	unread []string
-	// cli: a script file imports a command line library.
-	cli bool
+	// cli: a script file imports a command line library; onProcess: it listens
+	// to the process.
+	cli, onProcess bool
 }
 
 // setPackage records the Go package clause of fe and of each of its elements.

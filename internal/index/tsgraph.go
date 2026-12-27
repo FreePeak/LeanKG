@@ -65,6 +65,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 	var unread []string
 	jsx, typed := scriptFlags(lang)
 	var cli bool
+	onProcess := bytes.Contains(src, []byte("process.on(")) || bytes.Contains(src, []byte("process.once("))
 	want := entryWant(&unread, src, &cli)
 	if minified(src) {
 		want = nil // a bundle registers nothing of the repository's own
@@ -99,7 +100,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 			}
 		}
 	}
-	fe.script, fe.unread, fe.cli = file, unread, cli
+	fe.script, fe.unread, fe.cli, fe.onProcess = file, unread, cli, onProcess
 	if file.Incomplete {
 		fe.fallbackErr = errors.New("not parsed to its end, so no answer about a name in it is complete")
 	}
@@ -118,6 +119,8 @@ type tsModule struct {
 	named   map[string][]int
 	wraps   map[int]registrar // see wrappers
 	cli     bool              // imports a command line library
+	// onProcess: the text calls process.on or process.once.
+	onProcess bool
 }
 
 // A member is told apart by its owner's definition, at: two objects of one
@@ -200,7 +203,7 @@ func scriptFiles(dirCands map[string][]candidate) map[string]string {
 }
 
 func (p *tsProject) add(rel string, fe fileElements) *tsModule {
-	m := &tsModule{rel: rel, file: fe.script, cli: fe.cli}
+	m := &tsModule{rel: rel, file: fe.script, cli: fe.cli, onProcess: fe.onProcess}
 	for i := range fe.elements {
 		if fe.elements[i].etype == tsModuleKind {
 			m.top = fe.elements[i].qn
@@ -531,6 +534,7 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 	}
 	var made []madeCall
+	var seen []string
 	for _, r := range m.file.Refs {
 		v, conf := p.ref(m, r)
 		src, kind := m.source(r)
@@ -538,6 +542,9 @@ func (p *tsProject) link(fe *fileElements) {
 			if reg, ok := p.wrappers(v.mod)[v.def]; ok {
 				made = append(made, madeCall{r.Line, r.Name, v.qn(), reg})
 			}
+		}
+		if form := p.seenForm(m, r, v); form != "" && !slices.Contains(seen, form) {
+			seen = append(seen, form)
 		}
 		if !v.isDef() || src == "" {
 			continue
@@ -548,7 +555,7 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 		set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
 	}
-	p.records[m.rel] = p.entries(m, fe.unread, made)
+	p.records[m.rel] = p.entries(m, fe.unread, made, seen)
 	// What other files still ask of m is its wrappers and its Made: the sites,
 	// which hold every argument, are dropped with the uses.
 	p.wrappers(m)

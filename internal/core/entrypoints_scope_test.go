@@ -62,3 +62,31 @@ export function serve() {
 		"websocket connection a.ts:17 inline in serve",
 	})
 }
+
+// The state line names what is seen and not read; a timer that is not judged
+// leaves the rest complete.
+func TestEntryPointsSeenForms(t *testing.T) {
+	timer := "export function poll() { setInterval(() => {}, 5) }\n"
+	e := engineOver(t, map[string]string{"a.ts": timer})
+	if _, state := entryLines(t, e, "", nil); state != "-- complete for known forms, 1 timer not judged; index fresh" {
+		t.Errorf("one timer: state %q", state)
+	}
+	e = engineOver(t, map[string]string{"bus.ts": "export class EventBus { subscribe(n: string, f: any) {} }\n", "a.ts": `import { createServer } from 'node:http'
+import { of } from 'rxjs'
+import { EventBus } from './bus'
+process.on('SIGINT', () => {})
+createServer(() => {})
+export function w(bus: EventBus) { bus.subscribe('x', () => {}) }
+const own = { createServer() {}, on(n: string) {} }
+own.createServer()
+own.on('y')
+of(1).subscribe(() => {})
+`})
+	if _, state := entryLines(t, e, "", nil); state != "-- not verified: seen, not read: net/http servers, process.on, project event buses; index fresh" {
+		t.Errorf("seen forms: state %q", state)
+	}
+	e = engineOver(t, map[string]string{"a.ts": "const own = { createServer() {}, on(n: string, f: any) {} }\nown.createServer()\nown.on('exit', () => {})\nprocess.stdout.on('data', () => {})\n"})
+	if _, state := entryLines(t, e, "", nil); state != "-- complete for known forms; index fresh" {
+		t.Errorf("look-alikes: state %q", state)
+	}
+}

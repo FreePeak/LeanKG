@@ -41,7 +41,7 @@ type EntryReport struct {
 	Mounted  bool     // a router of another file is mounted: its prefix is not joined
 	Failed   int      // files whose registrations were not read to their end
 	Timers   int      // intervals not proven to last as long as the process
-	Unheard  int      // listeners on objects that no import proves
+	Seen     []string // forms seen outside tests and not read
 }
 
 // ReadEntryPoints joins the records of the files that have holds. read gives
@@ -80,13 +80,21 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 			}
 		}
 		out.Unproven += r.Unproven
-		out.Timers, out.Unheard = out.Timers+r.Timers, out.Unheard+r.Unheard
+		if !isTest(file) {
+			out.Timers += r.Timers
+			for _, form := range r.Seen {
+				if !slices.Contains(out.Seen, form) {
+					out.Seen = append(out.Seen, form)
+				}
+			}
+		}
 		out.Mounted = out.Mounted || r.Mounted
 		if r.Failed {
 			out.Failed++
 		}
 	}
 	slices.Sort(out.NotRead)
+	slices.Sort(out.Seen)
 	constants := map[string]map[string]string{}
 	lookup := func(part entryPart) (string, bool) {
 		of, ok := constants[part.File]
