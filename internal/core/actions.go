@@ -445,7 +445,19 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if a.Depth != nil {
 		depth = *a.Depth
 	}
-	hits, bounds, err := graph.Impact(ctx, e.st, seed, depth)
+	file, seeds, err := e.fileSeeds(ctx, req.Query)
+	if err != nil {
+		return nil, err
+	}
+	if file == "" {
+		seeds = []string{seed}
+	}
+	hits, bounds, err := e.walkImpact(ctx, e.graphReads(), seeds, depth)
+	if errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(req.Query) {
+		resp["hits"], resp["resolved"], resp["reachable"] = []any{}, false, false
+		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", errFileNotIndexed, req.Query)
+		return graphDone(resp, req)
+	}
 	if errors.Is(err, graph.ErrUnknownNode) {
 		candidates, derr := e.didYouMean(ctx, seed)
 		if derr != nil {
@@ -456,6 +468,12 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	}
 	if err != nil {
 		return nil, err
+	}
+	if file != "" {
+		// The count stands for the seeds: listing them would spend the budget
+		// on the file the caller already named.
+		resp["file"], resp["seeds_used"] = file, len(seeds)
+		hits = slices.DeleteFunc(hits, func(h graph.Hit) bool { return h.Depth == 0 })
 	}
 	keep, scope, err := graphScope(a.Scope)
 	if err != nil {

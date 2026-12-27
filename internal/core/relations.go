@@ -23,6 +23,7 @@ type Relations struct {
 	Uncertain  int        // rows of Total with a Doubt
 	Head       string     // freshness against HEAD, or the store's freshness label
 	Dirty      int        // uncommitted indexable files the index does not hold
+	SeedsUsed  int        // elements seeded from a file; 0 for a symbol
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
@@ -98,42 +99,61 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	go func() { dirty <- e.changedFiles(ctx) }()
 
 	reads := e.graphReads()
-	seeds, err := e.relationSeeds(ctx, symbol)
-	if err != nil {
-		return out, err
+	if depth <= 0 {
+		depth = graph.DefaultDepth
 	}
-	if len(seeds) > 1 {
-		out.Candidates = seeds
-		return out, nil
+	var file string
+	var fileSet []string
+	var err error
+	if verb == "impact" {
+		if file, fileSet, err = e.fileSeeds(ctx, symbol); err != nil {
+			return out, err
+		}
 	}
-	out.Seed = seeds[0]
-	known, err := graph.Known(ctx, reads, out.Seed)
-	if err != nil {
-		return out, err
-	}
-	if !known {
-		names, err := e.didYouMean(ctx, symbol)
+	var rows []Relation
+	if file != "" {
+		out.Seed, out.SeedsUsed = file, len(fileSet)
+		if rows, out.Partial, err = e.impactRows(ctx, reads, fileSet, depth); err != nil {
+			return out, err
+		}
+	} else {
+		seeds, err := e.relationSeeds(ctx, symbol)
 		if err != nil {
 			return out, err
 		}
-		return out, &UnknownSymbolError{Symbol: symbol, Suggestions: names}
+		if len(seeds) > 1 {
+			out.Candidates = seeds
+			return out, nil
+		}
+		out.Seed = seeds[0]
+		known, err := graph.Known(ctx, reads, out.Seed)
+		if err != nil {
+			return out, err
+		}
+		if !known {
+			if verb == "impact" && e.looksLikeFile(symbol) {
+				return out, fmt.Errorf("%w: %s", errFileNotIndexed, symbol)
+			}
+			names, err := e.didYouMean(ctx, symbol)
+			if err != nil {
+				return out, err
+			}
+			return out, &UnknownSymbolError{Symbol: symbol, Suggestions: names}
+		}
+		seed, _, err := elementByQN(ctx, reads, out.Seed)
+		if err != nil {
+			return out, err
+		}
+		switch verb {
+		case "impact":
+			rows, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth)
+		default:
+			rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, verb == "callers")
+		}
+		if err != nil {
+			return out, err
+		}
 	}
-	seed, _, err := elementByQN(ctx, reads, out.Seed)
-	if err != nil {
-		return out, err
-	}
-
-	var rows []Relation
-	switch verb {
-	case "impact":
-		rows, out.Partial, err = e.impactRows(ctx, reads, out.Seed, depth)
-	default:
-		rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, verb == "callers")
-	}
-	if err != nil {
-		return out, err
-	}
-
 	changed := <-dirty
 	slices.SortFunc(rows, func(a, b Relation) int {
 		return cmp.Or(
@@ -304,13 +324,10 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 	return out, truncated, nil
 }
 
-// impactRows is the dependents of qn (graph.Impact), each with the edge it was
-// reached through. A row reached only through a doubtful edge is doubtful.
-func (e *Engine) impactRows(ctx context.Context, reads qnReads, qn string, depth int) ([]Relation, bool, error) {
-	if depth <= 0 {
-		depth = 2
-	}
-	hits, bounds, err := graph.Impact(ctx, reads, qn, depth)
+// impactRows is the dependents of the seeds, each with the edge it was reached
+// through. A row reached only through a doubtful edge is doubtful.
+func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth int) ([]Relation, bool, error) {
+	hits, bounds, err := e.walkImpact(ctx, reads, seeds, depth)
 	if err != nil {
 		return nil, false, err
 	}

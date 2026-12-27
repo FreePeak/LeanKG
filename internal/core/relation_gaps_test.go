@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -83,5 +86,42 @@ func TestCallersThroughMethodResultsAndUnresolvedSites(t *testing.T) {
 	got := fmt.Sprint(out["callers"])
 	if want := "[b/b.go::Server.handle b/b.go::viaField]"; got != want {
 		t.Errorf("callers = %s, want %s", got, want)
+	}
+}
+
+func TestImpactOfAFile(t *testing.T) {
+	e := gapsEngine(t)
+	ctx := context.Background()
+	out, err := e.Query(ctx, core.QueryRequest{Action: "impact", Query: "a/a.go", Args: map[string]any{"depth": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	hits, _ := out["impact"].([]graph.Hit)
+	for _, h := range hits {
+		got = append(got, h.QN)
+	}
+	for _, want := range []string{"b/b.go::Server.handle", "b/b.go::viaField"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("impact of a/a.go = %v, missing %s", got, want)
+		}
+	}
+	if out["seeds_used"] != 2 {
+		t.Errorf("seeds_used = %v, want 2", out["seeds_used"])
+	}
+	rel, err := e.Relations(ctx, "impact", "a/a.go", 1, 0)
+	if err != nil || rel.Total != len(got) {
+		t.Errorf("Relations impact = %d rows (err %v), want %d", rel.Total, err, len(got))
+	}
+
+	miss, err := e.Query(ctx, core.QueryRequest{Action: "impact", Query: "a/nope.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := fmt.Sprint(miss["guidance"]); !strings.Contains(g, "file not in the index") {
+		t.Errorf("unknown file guidance = %q", g)
+	}
+	if _, err := e.Relations(ctx, "impact", "a/nope.go", 1, 0); err == nil || !strings.Contains(err.Error(), "file not in the index") {
+		t.Errorf("unknown file Relations err = %v", err)
 	}
 }

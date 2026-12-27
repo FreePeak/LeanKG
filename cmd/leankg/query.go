@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -167,7 +166,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 
 	switch *kind {
 	case "impact":
-		hits, truncated, err := impactFrom(ctx, st, q, *depth)
+		hits, truncated, err := engine.ImpactHits(ctx, q, *depth)
 		if err != nil {
 			return fatalJSON(err)
 		}
@@ -229,69 +228,4 @@ func fatalJSON(err error) error {
 	b, _ := json.Marshal(map[string]string{"error": err.Error()})
 	fmt.Fprintln(os.Stderr, string(b))
 	return cliexit.Code(1)
-}
-
-// impactFrom runs graph.Impact from an element QN seed, or — Rust
-// `impact <FILE>` parity — aggregates the impact of every element in a file
-// when the seed is a path with no matching element. The file path resolves
-// through the element census (O(n) scan; documented ceiling: fine for
-// CLI-sized indexes).
-//
-// truncated reports that the node budget stopped at least one walk, so the
-// hits are a partial answer.
-func impactFrom(ctx context.Context, st store.Backend, seed string, depth int) (hits []graph.Hit, truncated bool, err error) {
-	if direct, bounds, err := graph.Impact(ctx, st, seed, depth); err == nil {
-		return direct, bounds.Truncated, nil
-	}
-	els, err := st.Elements(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	prefix := seed + "::"
-	seen := map[string]int{}
-	for _, el := range els {
-		if !seedMatchesFile(el, seed, prefix) {
-			continue
-		}
-		elHits, bounds, err := graph.Impact(ctx, st, el.QualifiedName, depth)
-		if err != nil {
-			continue
-		}
-		truncated = truncated || bounds.Truncated
-		for _, h := range elHits {
-			if d, ok := seen[h.QN]; !ok || h.Depth < d {
-				seen[h.QN] = h.Depth
-			}
-		}
-	}
-	if len(seen) == 0 {
-		return nil, false, fmt.Errorf("graph: unknown node %q (not an element QN or indexed file)", seed)
-	}
-	var out []graph.Hit
-	for qn, d := range seen {
-		out = append(out, graph.Hit{QN: qn, Depth: d})
-	}
-	// Map iteration is random: order by (depth, qn), as graph.Impact does for
-	// an element seed, so the output is stable across runs.
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Depth != out[j].Depth {
-			return out[i].Depth < out[j].Depth
-		}
-		return out[i].QN < out[j].QN
-	})
-	return out, truncated, nil
-}
-
-// seedMatchesFile decides whether an element belongs to the seed when the seed
-// is a file path rather than a QN: the stored QN prefix, the stored relative
-// FilePath, or the seed being an absolute path ending in that FilePath.
-func seedMatchesFile(el store.Element, seed, prefix string) bool {
-	if strings.HasPrefix(el.QualifiedName, prefix) || el.FilePath == seed {
-		return true
-	}
-	if filepath.IsAbs(seed) {
-		rel := filepath.ToSlash(el.FilePath)
-		return strings.HasSuffix(seed, "/"+rel)
-	}
-	return false
 }
