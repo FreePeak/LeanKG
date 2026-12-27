@@ -74,6 +74,10 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if foreignPage(r) {
+		httpx.WriteMessage(w, http.StatusForbidden, "cross-origin request refused")
+		return
+	}
 	select {
 	case s.comparing <- struct{}{}:
 		defer func() { <-s.comparing }()
@@ -130,6 +134,18 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 	}
 	s.remember(c.ID, out)
 	respondJSON(w, http.StatusOK, out)
+}
+
+// foreignPage reports a browser request made for a page of another origin. A
+// client that is no browser sends none of these headers.
+func foreignPage(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return false
+	case "":
+		return (r.Header.Get("Origin") != "" || r.Header.Get("Referer") != "") && !sameOrigin(r)
+	}
+	return true
 }
 
 // remember keeps what a comparison showed, so every page reads the same

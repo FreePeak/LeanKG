@@ -140,3 +140,26 @@ func TestCompareConfirmsOnlyWhatItChecked(t *testing.T) {
 		}
 	}
 }
+
+// A comparison works and changes a verdict, so no other site may start one,
+// though a GET needs no preflight. A script that is no browser still may.
+func TestCompareNeedsTheSameOrigin(t *testing.T) {
+	srv := compareServer(t)
+	const path = "/api/dashboard/v1/calls/recorded/compare"
+	for name, c := range map[string]struct {
+		hdr  map[string]string
+		want int
+	}{
+		"cross site image":   {map[string]string{"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors"}, http.StatusForbidden},
+		"other local port":   {map[string]string{"Sec-Fetch-Site": "same-site"}, http.StatusForbidden},
+		"foreign origin":     {map[string]string{"Origin": "http://evil.example"}, http.StatusForbidden},
+		"foreign referrer":   {map[string]string{"Referer": "http://evil.example/page"}, http.StatusForbidden},
+		"the dashboard":      {map[string]string{"Sec-Fetch-Site": "same-origin"}, http.StatusOK},
+		"typed in by a user": {map[string]string{"Sec-Fetch-Site": "none"}, http.StatusOK},
+		"not a browser":      {nil, http.StatusOK},
+	} {
+		if rec := do(t, srv.Handler(), http.MethodGet, path, c.hdr, ""); rec.Code != c.want {
+			t.Errorf("%s: %d, want %d %s", name, rec.Code, c.want, rec.Body.String())
+		}
+	}
+}
