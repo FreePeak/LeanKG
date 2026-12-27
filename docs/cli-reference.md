@@ -101,6 +101,9 @@ the shared store. The lock covers the graph only: the embed stage of `index`,
 `refresh` and `setup` runs after it is released and takes `embed.lock` instead,
 so a long embed does not hold off another index.
 
+The opt-in post-index summarize pass (`LEANKG_SUMMARIZE_AFTER_INDEX`) calls the LLM
+after the lock is released, and takes it again only to write its nodes.
+
 | Writer | When the lock is held |
 | --- | --- |
 | `leankg index`, `refresh`, `setup`, the `LEANKG_SETUP=1` pipeline, `writer`, the watcher | waits |

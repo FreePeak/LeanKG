@@ -34,6 +34,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"gopkg.in/yaml.v3"
 )
@@ -197,6 +198,12 @@ func existingSlugs(dir string) (map[string]string, error) {
 // SOURCED at the cleared elements, so interleaving clears with writes would wipe
 // the edges of nodes written earlier in the same pass.
 func (p *pipeline) persist(ctx context.Context, nodes []Node) error {
+	// An index running meanwhile would sweep the edges between these writes.
+	unlock, err := index.Lock(ctx, p.dir)
+	if err != nil {
+		return fmt.Errorf("summarize: lock the index: %w", err)
+	}
+	defer unlock()
 	live := make(map[string]Node, len(nodes))
 	for _, n := range nodes {
 		live[n.Slug] = n

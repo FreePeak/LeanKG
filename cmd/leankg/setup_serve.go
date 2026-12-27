@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/flock"
@@ -55,6 +56,7 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool) {
 			indexgate.SkipFreshnessFromEnv(os.Getenv)), true
 	}
 
+	release := func() {}
 	decision, ok := decide()
 	if !ok {
 		return
@@ -71,7 +73,9 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool) {
 			log.Printf("auto-index failed: %v", err)
 			return
 		}
+		unlock = sync.OnceFunc(unlock)
 		defer unlock()
+		release = unlock
 		// The holder of a moment ago may have done this work.
 		if decision, ok = decide(); !ok {
 			return
@@ -83,7 +87,10 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool) {
 	}
 	if err := runIndex(ctx, log.Writer(), "", dir, "", "", ""); err != nil {
 		log.Printf("auto-index failed: %v", err)
+		return
 	}
+	release()
+	summarizeAfterIndex(ctx, log.Writer(), indexStoreDir("", dir))
 }
 
 // maybeRunServeSetup ports the Rust LEANKG_SETUP=1 trigger (main.rs:462-494):

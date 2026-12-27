@@ -1233,6 +1233,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 		return fmt.Errorf("index: %w", err)
 	}
 	unlock()
+	summarizeAfterIndex(indexCtx, os.Stdout, storeDir)
 	if !*noEmbed {
 		indexEmbed(hardCtx, storeDir, *hook)
 	}

@@ -449,16 +449,6 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 		fmt.Fprintf(os.Stderr, "index: portfolio registry: %v\n", rerr)
 	}
 
-	// Optional LLM-meaning pass (issue #297): OFF unless opted in —
-	// summarizing spends tokens and indexing must never start calling an
-	// LLM just because one is configured for the query tier.
-	if sr, ran, serr := summarize.RunAfterIndex(ctx, st, dir); ran {
-		if serr != nil {
-			fmt.Fprintf(os.Stderr, "index: post-index summarize skipped: %v\n", serr)
-		} else {
-			fmt.Fprintln(out, sr.Summary())
-		}
-	}
 	// Freshness bookkeeping: status/doctor compare the watermark against this
 	// snapshot, and the CLI writer path bypasses the Engine — without it a
 	// freshly indexed project reads as possibly_stale forever.
@@ -466,6 +456,35 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 		fmt.Fprintf(os.Stderr, "%s: inventory snapshot: %v\n", "index", ierr)
 	}
 	return nil
+}
+
+// summarizeAfterIndex is the optional LLM-meaning pass (issue #297) after a
+// successful runIndex: OFF unless opted in — summarizing spends tokens and
+// indexing must never start calling an LLM just because one is configured for
+// the query tier. Call it after releasing the index lock: the pass waits on the
+// LLM for minutes, and takes the lock itself to write its nodes.
+func summarizeAfterIndex(ctx context.Context, out io.Writer, dir string) {
+	if !summarize.AfterIndexEnabled() {
+		return
+	}
+	st, err := openStore(ctx, dir, "", store.RW)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "index: post-index summarize skipped: open store: %v\n", err)
+		return
+	}
+	defer st.Close()
+	sr, ran, serr := summarize.RunAfterIndex(ctx, st, dir)
+	switch {
+	case !ran:
+		return
+	case serr != nil:
+		fmt.Fprintf(os.Stderr, "index: post-index summarize skipped: %v\n", serr)
+	default:
+		fmt.Fprintln(out, sr.Summary())
+	}
+	if _, ierr := store.RefreshInventory(ctx, st); ierr != nil {
+		fmt.Fprintf(os.Stderr, "index: inventory snapshot: %v\n", ierr)
+	}
 }
 
 // indexEmbed runs the incremental embed that follows a successful index, on the
