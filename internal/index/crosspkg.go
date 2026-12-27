@@ -482,7 +482,9 @@ func (cx *crossIndex) typedTargets(file, dir string, t typeRef, name string) []m
 func (cx *crossIndex) ifaceTargets(file, dir, tdir, iface, name string) []methodTarget {
 	// An inline literal is local to its file but has no declared name, so it
 	// takes no same-package exemption for a stdlib-common method name.
-	if stdlibCommonMethods[name] && (tdir != dir || isIfaceLiteral(iface)) {
+	// Through another package's interface a common name says little on its own:
+	// it links only when the interface asks for more than that one method.
+	if stdlibCommonMethods[name] && (isIfaceLiteral(iface) || tdir != dir && len(cx.ifaceMethods(tdir, iface, 0)) < 2) {
 		return nil
 	}
 	var out []methodTarget

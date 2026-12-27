@@ -45,7 +45,7 @@ func gitCandidates(blobs []gitobj.Blob, owner extOwnerFunc, res *Result) []candi
 		if !ok {
 			continue
 		}
-		if b.Size > maxIndexFileBytes {
+		if b.Size > maxFileBytes(b.Path) {
 			res.SkippedLarge++
 			continue
 		}
@@ -114,7 +114,7 @@ func walkCandidates(ctx context.Context, dir string, owner extOwnerFunc, res *Re
 		if err != nil {
 			return err
 		}
-		if info.Size() > maxIndexFileBytes {
+		if info.Size() > maxFileBytes(rel) {
 			res.SkippedLarge++ // vendored/minified bundles: not index material
 			return nil
 		}
