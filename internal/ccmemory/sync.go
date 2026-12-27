@@ -243,7 +243,7 @@ func syncPass(ctx context.Context, mem *memory.Memory, opts SyncOptions, after f
 	}
 	// A dry run only reads, so it takes no lock and creates no file under the root.
 	if !opts.DryRun && !opts.locked {
-		release, err := takeLock(opts)
+		release, err := flock.Acquire(filepath.Join(opts.CentralRoot, syncLockFile), opts.WaitForLock, ErrLockHeld)
 		if err != nil {
 			return res, syncState{}, err
 		}
@@ -408,20 +408,6 @@ func slugOf(projectsRoot, path string) string {
 	}
 	slug, _, _ := strings.Cut(rel, string(filepath.Separator))
 	return slug
-}
-
-// takeLock returns the release func for the sync lock. Without WaitForLock a
-// busy lock is ErrLockHeld.
-func takeLock(opts SyncOptions) (func(), error) {
-	path := filepath.Join(opts.CentralRoot, syncLockFile)
-	if opts.WaitForLock {
-		return flock.Lock(path)
-	}
-	release, err := flock.TryLock(path)
-	if errors.Is(err, flock.ErrHeld) {
-		return nil, ErrLockHeld
-	}
-	return release, err
 }
 
 // desiredSet maps each discovered document to its key and source hash, and

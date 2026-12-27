@@ -107,9 +107,9 @@ var sources = func() []source {
 
 	// opencode, which also reads the Claude Code and ~/.agents skill folders.
 	add(rows(HarnessOpenCode, baseOpenCode, KindInstruction, "AGENTS.md"))
-	add(rows(HarnessOpenCode, baseOpenCode, KindSkill, "skill/**/SKILL.md", "skills/**/SKILL.md"))
-	add(rows(HarnessOpenCode, baseOpenCode, KindAgent, "agent/**/*.md", "agents/**/*.md"))
-	add(rows(HarnessOpenCode, baseOpenCode, KindCommand, "command/**/*.md", "commands/**/*.md"))
+	add(rows(HarnessOpenCode, baseOpenCode, KindSkill, "skills/**/SKILL.md", "skill/**/SKILL.md"))
+	add(rows(HarnessOpenCode, baseOpenCode, KindAgent, "agents/**/*.md", "agent/**/*.md"))
+	add(rows(HarnessOpenCode, baseOpenCode, KindCommand, "commands/**/*.md", "command/**/*.md"))
 	add(rows(HarnessOpenCode, baseHome, KindSkill, ".claude/skills/*/SKILL.md", ".agents/skills/**/SKILL.md"))
 	add(rows(HarnessOpenCode, baseProject, KindInstruction, "AGENTS.md"))
 	add(rows(HarnessOpenCode, baseProject, KindSkill, ".opencode/skill/**/SKILL.md", ".opencode/skills/**/SKILL.md",
