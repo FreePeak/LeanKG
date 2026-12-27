@@ -17,6 +17,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/rest"
 	restauto "github.com/FreePeak/LeanKG/internal/rest/auto"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 // grantRig is one serving process over three registered projects behind one
@@ -78,13 +79,20 @@ func (r grantRig) mint(role string, scopes ...string) string {
 
 // mcpHandler mounts the MCP listener the way serve does: ?project= routing
 // over a project-scoped server, the default server behind it.
-func (r grantRig) mcpHandler() http.Handler {
+func (r grantRig) mcpHandler(rec ...telemetry.Recorder) http.Handler {
 	srv := leankgmcp.New(engineOver(r.t, r.gamma), leankgmcp.WithProjectRequired(true))
 	srv.SetProjectRouter(r.router)
 	srv.SetAuthStore(r.st)
+	record := func(s *leankgmcp.Server) {
+		for _, x := range rec {
+			s.SetRecorder(x)
+		}
+	}
+	record(srv)
 	return routeByProject(r.router, r.st, resolveCaller(r.st), srv.HTTPHandler(), func(p *projects.Project) http.Handler {
 		pSrv := newScopedMCPServer(p.Engine, r.router)
 		pSrv.SetAuthStore(r.st)
+		record(pSrv)
 		return pSrv.HTTPHandler()
 	})
 }

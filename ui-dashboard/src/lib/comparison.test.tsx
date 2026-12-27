@@ -15,14 +15,14 @@ describe('the comparison of a look-up', () => {
   ])('is not asked for when the look-up says it cannot be: %s', (why, shown) => {
     const fetch = vi.fn(() => new Promise<Response>(() => {}));
     vi.stubGlobal('fetch', fetch);
-    render(<Comparison view={view} lookup={{ id: 'c1', no_compare: why }} />);
+    render(<Comparison view={view} lookup={{ id: 'c1', no_compare: why, verdict: 'full' }} />);
     expect(screen.getByText(shown)).toBeTruthy();
     expect(fetch).not.toHaveBeenCalled();
   });
   it('is asked for otherwise', () => {
     const fetch = vi.fn(() => new Promise<Response>(() => {}));
     vi.stubGlobal('fetch', fetch);
-    render(<Comparison view={view} lookup={{ id: 'c2' }} />);
+    render(<Comparison view={view} lookup={{ id: 'c2', verdict: 'full' }} />);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

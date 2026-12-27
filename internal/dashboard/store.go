@@ -103,8 +103,8 @@ func (l *ledger) close() {
 	}
 }
 
-// purge stops linking, closes the store and deletes the ledger files.
-func (l *ledger) purge() error {
+// purge stops linking, closes the store and deletes the ledger.
+func (l *ledger) purge(ctx context.Context) error {
 	l.stopLinker()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -112,14 +112,7 @@ func (l *ledger) purge() error {
 		_ = l.st.Close()
 		l.st = nil
 	}
-	db := telemetry.DBPath(l.home)
-	var firstErr error
-	for _, p := range []string{db, db + "-wal", db + "-shm", db + "-journal"} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return telemetry.Delete(ctx, l.home)
 }
 
 var errReadOnly = errors.New("dashboard: the ledger is read-only here")

@@ -381,6 +381,24 @@ type callerCtx struct {
 	transport string
 }
 
+type projectKey struct{}
+
+// WithProjectSlot returns ctx with room for the project a request resolves to,
+// and the reader of it. The capture layers record only what is noted there: a
+// path a caller sent is not a project until a resolver found its index.
+func WithProjectSlot(ctx context.Context) (context.Context, func() string) {
+	dir := new(string)
+	return context.WithValue(ctx, projectKey{}, dir), func() string { return *dir }
+}
+
+// NoteProject records dir as the project of the request ctx belongs to. The
+// resolver of project selectors calls it.
+func NoteProject(ctx context.Context, dir string) {
+	if slot, ok := ctx.Value(projectKey{}).(*string); ok {
+		*slot = dir
+	}
+}
+
 // IdentityFrom returns the identity WithIdentity attached, if any.
 func IdentityFrom(ctx context.Context) (Identity, string, bool) {
 	if ctx == nil {

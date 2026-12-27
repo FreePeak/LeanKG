@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"sync"
@@ -25,6 +24,8 @@ type liveRecorder struct {
 	cmu sync.Mutex // guards the parsed consent file
 	raw []byte
 	cfg Config
+
+	opened []func(context.Context) // Open's, run for each ledger built
 
 	mu            sync.Mutex  // guards everything below
 	ceiling       Level       // SetLevel can only lower what consent grants
@@ -154,6 +155,9 @@ func (l *liveRecorder) build() error {
 	l.rec = newRecorder(l.ctx, st, Bodies, maxBody, l.Level)
 	h := startRetention(l.ctx, st, cfg.RetentionDays)
 	l.stopRetention, l.swept = h.stop, h.swept
+	for _, fn := range l.opened {
+		fn(l.ctx)
+	}
 	return nil
 }
 
@@ -194,9 +198,11 @@ func Replaced(home string, was os.FileInfo) bool {
 // Open returns the process Recorder for home. It records nothing, and creates
 // no file, until the consent file grants a level above Off; a ledger that
 // opens is swept for expired rows at once and then daily (DS-02). On an error
-// the recorder is still returned and still follows the consent file.
-func Open(ctx context.Context, home string) (Recorder, error) {
-	l := &liveRecorder{ctx: ctx, home: home, ceiling: Bodies}
+// the recorder is still returned and still follows the consent file. opened runs
+// each time the recorder opens a ledger to record into; it must not use the
+// recorder.
+func Open(ctx context.Context, home string, opened ...func(context.Context)) (Recorder, error) {
+	l := &liveRecorder{ctx: ctx, home: home, ceiling: Bodies, opened: opened}
 	cfg, err := LoadConfig(home)
 	if err != nil {
 		return l, err
@@ -220,38 +226,4 @@ func OpenStore(ctx context.Context, home string, readOnly bool) (Store, error) {
 		return nil, err
 	}
 	return st, nil
-}
-
-// Projects lists the directories the ledger of home holds rows about: whose
-// data is in it. A home without a ledger has none.
-func Projects(ctx context.Context, home string) ([]string, error) {
-	st, err := OpenSQLite(ctx, DBPath(home), true)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer st.Close()
-	return st.projects(ctx)
-}
-
-// projects is the distinct directories calls, sessions and memory events name.
-func (s *SQLiteStore) projects(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT project FROM calls WHERE project <> ''
-		UNION SELECT project FROM sessions WHERE project <> ''
-		UNION SELECT cwd FROM memory_events WHERE cwd <> ''`)
-	if err != nil {
-		return nil, fmt.Errorf("telemetry: projects: %w", err)
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			return nil, fmt.Errorf("telemetry: projects: %w", err)
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
 }

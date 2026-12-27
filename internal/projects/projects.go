@@ -28,6 +28,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 // ParseDirs parses LEANKG_PROJECT_DIRS (comma-separated) into a sorted,
@@ -691,6 +692,7 @@ func (r *Router) OpenAs(ctx context.Context, selector string, visible func(dir s
 	p.refs++
 	r.mu.Unlock()
 	r.notifyEvicted(evicted...)
+	telemetry.NoteProject(ctx, p.Dir)
 	var once sync.Once
 	return p, func() { once.Do(func() { r.release(p) }) }, nil
 }
