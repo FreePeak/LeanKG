@@ -38,7 +38,7 @@ func (r *run) doMCP(it *item, target string) error {
 		return err
 	}
 	r.l.Targets[key] = change.Made
-	return writeJSON(r.o.statePath(), r.l)
+	return writeRecords(r.o.statePath(), r.l)
 }
 
 // undoMCP takes the entry out, or writes the previous one back.

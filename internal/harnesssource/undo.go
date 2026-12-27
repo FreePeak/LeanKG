@@ -74,7 +74,7 @@ func Undo(o Options) (Plan, error) {
 			} else {
 				r.l.Targets[key] = *change.Before
 			}
-			if err := writeJSON(o.statePath(), r.l); err != nil {
+			if err := writeRecords(o.statePath(), r.l); err != nil {
 				return p, err
 			}
 			for _, dir := range change.Dirs {
@@ -90,7 +90,7 @@ func Undo(o Options) (Plan, error) {
 		return p, os.RemoveAll(r.dir)
 	}
 	slices.Reverse(left)
-	return p, writeJSON(filepath.Join(r.dir, "journal.json"), journal{Ops: left})
+	return p, writeRecords(filepath.Join(r.dir, "journal.json"), journal{Ops: left})
 }
 
 // undoFile puts back what change replaced. It is false, and writes nothing,

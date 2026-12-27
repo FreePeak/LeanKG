@@ -61,7 +61,7 @@ func (o Options) lock() (func(), error) {
 	return flock.Lock(filepath.Join(o.StateDir, "lock"))
 }
 
-func writeJSON(path string, v any) error {
+func writeRecords(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
@@ -216,13 +216,13 @@ func (r *run) do(it *item, target string) error {
 		return err
 	}
 	r.l.Targets[target] = change.Made
-	return writeJSON(r.o.statePath(), r.l)
+	return writeRecords(r.o.statePath(), r.l)
 }
 
 // note adds change to the journal on disk before it is made.
 func (r *run) note(change op) error {
 	r.j.Ops = append(r.j.Ops, change)
-	return writeJSON(filepath.Join(r.dir, "journal.json"), r.j)
+	return writeRecords(filepath.Join(r.dir, "journal.json"), r.j)
 }
 
 // replaceWithLink renames a new link over target.
