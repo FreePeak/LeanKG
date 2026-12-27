@@ -69,14 +69,31 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 		}
 		b.WriteByte('\n')
 	}
-	fmt.Fprintf(&b, "-- %s of %s: %d, ", verb, res.Seed, res.Total)
+	for _, site := range res.Possible {
+		fmt.Fprintf(&b, "%s possible (receiver not resolved)\n", site)
+	}
+	if n := res.PossibleTotal - len(res.Possible); n > 0 {
+		fmt.Fprintf(&b, "(%d more possible sites not listed)\n", n)
+	}
+	seed := res.Seed
+	if res.SeedsUsed > 0 {
+		seed += fmt.Sprintf(" (%d seeds)", res.SeedsUsed)
+	}
+	fmt.Fprintf(&b, "-- %s of %s: %d, ", verb, seed, res.Total)
 	switch {
 	case len(res.Rows) < res.Total:
 		fmt.Fprintf(&b, "cut to %d (--limit %d for all)", len(res.Rows), res.Total)
 	case res.Partial:
 		b.WriteString("partial (traversal budget)")
+	case res.PossibleTotal > 0:
+		fmt.Fprintf(&b, "%d possible, receiver not resolved", res.PossibleTotal)
+	case res.Unverified:
+		b.WriteString("not verified for unresolved call sites")
 	default:
 		b.WriteString("complete")
+	}
+	if res.PossibleTotal > 0 && (len(res.Rows) < res.Total || res.Partial) {
+		fmt.Fprintf(&b, "; %d possible, receiver not resolved", res.PossibleTotal)
 	}
 	if res.Uncertain > 0 {
 		fmt.Fprintf(&b, "; %d uncertain (?)", res.Uncertain)

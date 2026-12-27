@@ -24,6 +24,10 @@ type Relations struct {
 	Head       string     // freshness against HEAD, or the store's freshness label
 	Dirty      int        // uncommitted indexable files the index does not hold
 	SeedsUsed  int        // elements seeded from a file; 0 for a symbol
+
+	Possible      []string // "<file>:<line>" sites with an unresolved receiver, capped
+	PossibleTotal int
+	Unverified    bool // unresolved sites could not be checked
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
@@ -111,9 +115,10 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 	}
 	var rows []Relation
+	var missed unresolvedSites
 	if file != "" {
 		out.Seed, out.SeedsUsed = file, len(fileSet)
-		if rows, out.Partial, err = e.impactRows(ctx, reads, fileSet, depth); err != nil {
+		if rows, missed, out.Partial, err = e.impactRows(ctx, reads, fileSet, depth); err != nil {
 			return out, err
 		}
 	} else {
@@ -146,14 +151,25 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 		switch verb {
 		case "impact":
-			rows, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth)
+			rows, missed, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth)
+		case "callers":
+			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true); err == nil {
+				var walk []string
+				if walk, _, _, err = e.walkSites(ctx, []string{out.Seed}, true, ""); err == nil {
+					missed, err = e.possibleCallers(ctx, walk)
+				}
+			}
 		default:
-			rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, verb == "callers")
+			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, false); err == nil {
+				missed, err = e.possibleCallees(ctx, out.Seed)
+			}
 		}
 		if err != nil {
 			return out, err
 		}
 	}
+	out.Possible, out.PossibleTotal, out.Unverified = missed.Sites, missed.Total, missed.Unverified
+
 	changed := <-dirty
 	slices.SortFunc(rows, func(a, b Relation) int {
 		return cmp.Or(
@@ -325,11 +341,16 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 }
 
 // impactRows is the dependents of the seeds, each with the edge it was reached
-// through. A row reached only through a doubtful edge is doubtful.
-func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth int) ([]Relation, bool, error) {
+// through, and the unresolved sites that could add more. A row reached only
+// through a doubtful edge is doubtful.
+func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth int) ([]Relation, unresolvedSites, bool, error) {
+	var missed unresolvedSites
 	hits, bounds, err := e.walkImpact(ctx, reads, seeds, depth)
 	if err != nil {
-		return nil, false, err
+		return nil, missed, false, err
+	}
+	if missed, err = e.impactPossible(ctx, hits, bounds.Depth); err != nil {
+		return nil, missed, false, err
 	}
 	at := map[string]int{}
 	for _, h := range hits {
@@ -344,7 +365,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		}
 		el, found, err := elementByQN(ctx, reads, h.QN)
 		if err != nil {
-			return nil, false, err
+			return nil, missed, false, err
 		}
 		r := Relation{Symbol: h.QN, File: fileOfQN(h.QN), Depth: h.Depth}
 		if found {
@@ -352,7 +373,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		}
 		edges, err := reads.Outgoing(ctx, h.QN)
 		if err != nil {
-			return nil, false, err
+			return nil, missed, false, err
 		}
 		for _, edge := range edges {
 			if d, ok := at[edge.Target]; !ok || d != h.Depth-1 {
@@ -360,7 +381,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 			}
 			target, ok, err := elementByQN(ctx, reads, edge.Target)
 			if err != nil {
-				return nil, false, err
+				return nil, missed, false, err
 			}
 			why := siteDoubt(r.File, edge.Confidence, ok && graph.IsInterfaceSpec(target))
 			if edge.RelType == "contains" {
@@ -374,5 +395,5 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		doubt[h.QN] = r.Doubt
 		out = append(out, r)
 	}
-	return out, bounds.Truncated, nil
+	return out, missed, bounds.Truncated, nil
 }

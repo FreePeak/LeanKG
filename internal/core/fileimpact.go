@@ -84,6 +84,18 @@ func (e *Engine) walkImpact(ctx context.Context, reads qnReads, seeds []string, 
 	return out, bounds, nil
 }
 
+// impactPossible is the unresolved sites that could add a dependent: callers of
+// the seeds, and of every hit the walk would still have expanded.
+func (e *Engine) impactPossible(ctx context.Context, hits []graph.Hit, depth int) (unresolvedSites, error) {
+	var targets []string
+	for _, h := range hits {
+		if h.Depth < depth {
+			targets = append(targets, h.QN)
+		}
+	}
+	return e.possibleCallers(ctx, targets)
+}
+
 // ImpactHits is the blast radius of a symbol, or of every element defined in a
 // file; the seeds are listed at depth 0.
 func (e *Engine) ImpactHits(ctx context.Context, query string, depth int) (hits []graph.Hit, truncated bool, err error) {

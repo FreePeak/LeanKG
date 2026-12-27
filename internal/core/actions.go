@@ -414,6 +414,15 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 	})
 }
 
+// addPossible reports the unresolved sites of an answer, when there are any.
+func addPossible(resp map[string]any, key string, missed unresolvedSites) {
+	if missed.Total == 0 {
+		return
+	}
+	resp[key], resp["possible_total"] = missed.Sites, missed.Total
+	withGuidance(resp, []string{missed.note()})
+}
+
 // graphDone stamps the verb name on a finished graph answer.
 func graphDone(resp map[string]any, req QueryRequest) (map[string]any, error) {
 	resp["action"] = req.Action
@@ -469,6 +478,11 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if err != nil {
 		return nil, err
 	}
+	missed, err := e.impactPossible(ctx, hits, bounds.Depth)
+	if err != nil {
+		return nil, err
+	}
+	addPossible(resp, "possible_callers", missed)
 	if file != "" {
 		// The count stands for the seeds: listing them would spend the budget
 		// on the file the caller already named.
@@ -641,6 +655,16 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		resp[key+"_truncated"] = true
 	}
 	counts := seedCounts(walk, bySeed)
+	var missed unresolvedSites
+	switch {
+	case incoming:
+		missed, err = e.possibleCallers(ctx, walk)
+	case len(seeds) == 1:
+		missed, err = e.possibleCallees(ctx, seeds[0])
+	}
+	if err != nil {
+		return nil, err
+	}
 	// A site without a use line is still a caller (callers above), but it has
 	// no line to list, so the site list and its total count only lined sites.
 	lined := graph.LinedSites(sites)
@@ -684,6 +708,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		g, _ := resp["guidance"].(string)
 		resp["guidance"] = strings.TrimSpace("Some implementers of this interface spec were not expanded (seeds_truncated is true), so the answer covers the expanded seeds only. " + g)
 	}
+	addPossible(resp, "possible_"+key, missed)
 	return graphDone(resp, req)
 }
 
