@@ -737,7 +737,7 @@ func (s *Server) handleQuery(ctx context.Context, req *mcp.CallToolRequest) (*mc
 	if ans.Text != "" {
 		text := ans.Text
 		if access, ok := ans.Raw["access"].(map[string]any); ok && s.projectRequired {
-			text += fmt.Sprintf("-- project %v\n", access["project"])
+			text += core.OneLine(fmt.Sprintf("-- project %v", access["project"])) + "\n"
 		}
 		s.finishCall(ctx, eng, req, started, in.Action, ans.Raw, text, ans.Stats, nil)
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil

@@ -84,6 +84,27 @@ func needsShellQuote(r rune) bool {
 	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-+:,@%", r))
 }
 
+// OneLine is s with every line break and control character blanked. An answer
+// is read line by line, so a break inside a value from outside (a query, a
+// path, a name, a line of source) could forge a line of it.
+func OneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\t' && (unicode.IsControl(r) || r == '\u2028' || r == '\u2029') {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// answerText is a compact answer under construction. It is written a whole line
+// at a time, and OneLine keeps each value inside its line.
+type answerText struct{ strings.Builder }
+
+func (a *answerText) line(format string, args ...any) {
+	a.WriteString(OneLine(fmt.Sprintf(format, args...)))
+	a.WriteByte('\n')
+}
+
 // Compact answers req in the compact form. raw is the structured answer behind
 // the text, for accounting.
 func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, raw map[string]any, err error) {
@@ -191,7 +212,7 @@ func hitLines(els []store.Element, hits []map[string]any) []string {
 		if src := SourceLine(el, el.LineStart); src != "" {
 			line += " | " + src
 		}
-		lines = append(lines, line+"\n")
+		lines = append(lines, OneLine(line)+"\n")
 	}
 	return lines
 }
@@ -294,7 +315,9 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	if src := SourceLine(el, el.LineStart); src != "" {
 		head += " | " + src
 	}
-	lines := []string{head + "\n"}
+	var lines []string
+	add := func(line string) { lines = append(lines, OneLine(line)+"\n") }
+	add(head)
 	cut := false
 	for _, dir := range []struct{ key, arrow string }{{"incoming", "<-"}, {"outgoing", "->"}} {
 		edges, _ := resp[dir.key].(map[string]any)
@@ -304,7 +327,7 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 				names, cut = names[:req.Limit], true
 			}
 			if len(names) > 0 {
-				lines = append(lines, fmt.Sprintf("%s %s: %s\n", dir.arrow, rel, strings.Join(names, ", ")))
+				add(fmt.Sprintf("%s %s: %s", dir.arrow, rel, strings.Join(names, ", ")))
 			}
 		}
 	}
@@ -313,17 +336,19 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 		if only := Strings(resp["incoming_imports_test_only"]); len(only) > 0 {
 			line += " (" + strings.Join(only, ", ") + ")"
 		}
-		lines = append(lines, line+"\n")
+		add(line)
 	}
 	if guidance, _ := resp["guidance"].(string); guidance != "" {
-		lines = append(lines, "note: "+guidance+"\n")
+		add("note: " + guidance)
 	}
 	kept, dropped := fitLines(lines, stateRoom+len(el.QualifiedName), req.Style.maxBytes)
 	var words []string
 	if cut || dropped {
 		words = append(words, "cut")
 	}
-	return strings.Join(kept, "") + fmt.Sprintf("-- context of %s: %s\n", el.QualifiedName, state(words, "", answerIndex(resp), req.Style)), resp, nil
+	var foot answerText
+	foot.line("-- context of %s: %s", el.QualifiedName, state(words, "", answerIndex(resp), req.Style))
+	return strings.Join(kept, "") + foot.String(), resp, nil
 }
 
 // Strings reads a string list from a []string or a []any.
@@ -402,11 +427,11 @@ func notFound(what string, suggestions []string, index string, style CompactStyl
 	}
 	switch index {
 	case indexFresh: // unsaid, as for a whole search answer
-		return line + "\n"
+		return OneLine(line) + "\n"
 	case indexBehind:
 		index += ", " + style.reindex()
 	}
-	return line + "; index " + index + "\n"
+	return OneLine(line+"; index "+index) + "\n"
 }
 
 // emptyIndexNote says that there was nothing to search.
@@ -450,9 +475,9 @@ func searchState(resp map[string]any, style CompactStyle) string {
 const compactCandidates = 20
 
 func renderRelations(verb, symbol string, style CompactStyle, res Relations) string {
-	var b strings.Builder
+	var b answerText
 	if len(res.Groups) > 0 {
-		fmt.Fprintf(&b, "%d symbols match %s, each answered below:\n", len(res.Groups), symbol)
+		b.line("%d symbols match %s, each answered below:", len(res.Groups), symbol)
 		for _, g := range res.Groups {
 			b.WriteString(renderRelations(verb, g.Seed, style, g))
 		}
@@ -463,61 +488,63 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		if style.CLI {
 			next = "run one"
 		}
-		fmt.Fprintf(&b, "ambiguous: %d symbols match %s; %s:\n", len(res.Candidates), symbol, next)
+		b.line("ambiguous: %d symbols match %s; %s:", len(res.Candidates), symbol, next)
 		for _, qn := range res.Candidates[:min(len(res.Candidates), compactCandidates)] {
 			if style.CLI {
 				qn = "leankg query " + ShellQuote(qn) + style.Suffix
 			}
-			b.WriteString(qn + "\n")
+			b.line("%s", qn)
 		}
 		if n := len(res.Candidates) - compactCandidates; n > 0 {
-			fmt.Fprintf(&b, "(%d more: qualify the name)\n", n)
+			b.line("(%d more: qualify the name)", n)
 		}
 		return b.String()
 	}
 	for _, r := range res.Rows {
-		b.WriteString(r.File)
+		var row strings.Builder
+		row.WriteString(r.File)
 		sep := ":"
 		for _, line := range r.Lines {
-			b.WriteString(sep + strconv.Itoa(line))
+			row.WriteString(sep + strconv.Itoa(line))
 			sep = ","
 		}
-		fmt.Fprintf(&b, " %s %s d%d", strings.TrimPrefix(r.Symbol, r.File+"::"), r.Rel, r.Depth)
+		fmt.Fprintf(&row, " %s %s d%d", strings.TrimPrefix(r.Symbol, r.File+"::"), r.Rel, r.Depth)
 		if r.Doubt != "" {
-			b.WriteString(" ?" + r.Doubt)
+			row.WriteString(" ?" + r.Doubt)
 		}
 		if r.Changed {
-			b.WriteString(" (file changed)")
+			row.WriteString(" (file changed)")
 		}
-		for i, src := range r.Source {
-			switch {
-			case src == "":
-			case i == 0:
-				b.WriteString(" | " + src)
-			default:
-				fmt.Fprintf(&b, "\n  :%d | %s", r.Lines[i], src)
+		if len(r.Source) > 0 && r.Source[0] != "" {
+			row.WriteString(" | " + r.Source[0])
+		}
+		b.line("%s", row.String())
+		for i := 1; i < len(r.Source); i++ {
+			if r.Source[i] != "" {
+				b.line("  :%d | %s", r.Lines[i], r.Source[i])
 			}
 		}
-		b.WriteByte('\n')
 	}
 	for _, site := range res.Possible {
 		at, src, _ := strings.Cut(site, " | ")
-		fmt.Fprintf(&b, "%s possible | %s\n", at, src)
+		b.line("%s possible | %s", at, src)
 	}
 	if n := res.PossibleTotal - len(res.Possible); n > 0 {
-		fmt.Fprintf(&b, "(%d more possible sites not listed)\n", n)
+		b.line("(%d more possible sites not listed)", n)
 	}
 	if res.Note != "" {
-		b.WriteString(res.Note + "\n")
+		for note := range strings.SplitSeq(res.Note, "\n") {
+			b.line("%s", note)
+		}
 	}
 	for _, line := range res.Uncommitted {
-		b.WriteString("uncommitted: " + line + "\n")
+		b.line("uncommitted: %s", line)
 	}
 	if n := res.UncommittedTotal - len(res.Uncommitted); n > 0 {
-		fmt.Fprintf(&b, "(%d more uncommitted lines)\n", n)
+		b.line("(%d more uncommitted lines)", n)
 	}
 	if res.Stale > 0 {
-		fmt.Fprintf(&b, "(%d dropped: the uncommitted file no longer holds the name there)\n", res.Stale)
+		b.line("(%d dropped: the uncommitted file no longer holds the name there)", res.Stale)
 	}
 	seed := res.Seed
 	if res.SeedsUsed > 0 {
@@ -542,7 +569,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		}
 		return ""
 	}
-	fmt.Fprintf(&b, "-- %s of %s: %s%d%s, ", verb, seed, atLeast(res.Partial, "at least "), res.Total, InTests(res.InTests))
+	counted := fmt.Sprintf("-- %s of %s: %s%d%s, ", verb, seed, atLeast(res.Partial, "at least "), res.Total, InTests(res.InTests))
 	var words []string
 	switch {
 	case len(res.Rows) < res.Total || res.Cut:
@@ -579,7 +606,6 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		}
 		uncertain = recursion + uncertain
 	}
-	b.WriteString(state(words, uncertain, index, style))
-	b.WriteByte('\n')
+	b.line("%s%s", counted, state(words, uncertain, index, style))
 	return b.String()
 }

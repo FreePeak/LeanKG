@@ -218,7 +218,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 		if *compressOut {
 			// RTK-style: one line per affected node — "qn depth"
 			for _, h := range hits {
-				fmt.Printf("%s %d\n", h.QN, h.Depth)
+				fmt.Printf("%s %d\n", core.OneLine(h.QN), h.Depth)
 			}
 			return nil
 		}

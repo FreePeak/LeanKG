@@ -146,7 +146,7 @@ func (o *outbound) note() string {
 		})
 		parts = append(parts, fmt.Sprintf("%s through a value (%s)", plural(n, "call"), strings.Join(sites[:min(n, externalShown)], ", ")))
 	}
-	return strings.Join(parts, "; ")
+	return OneLine(strings.Join(parts, "; "))
 }
 
 func plural(n int, what string) string {
@@ -359,7 +359,7 @@ func someFiles(label string, files []string) string {
 	if len(files) > externalShown {
 		s += fmt.Sprintf(" +%d more", len(files)-externalShown)
 	}
-	return s
+	return OneLine(s)
 }
 
 // seedNote is what an answer about callers of qn has to add: that code outside
@@ -374,7 +374,7 @@ func (e *Engine) seedNote(ctx context.Context, reads qnReads, qn string) (note s
 	el, ok, err := elementByQN(ctx, reads, qn)
 	if err == nil && ok && el.ElementType == "method" && index.IsScriptPath(el.FilePath) && e.projectDir != "" {
 		if by := index.NewTSScan(e.projectDir, []string{el.FilePath}).FrameworkCall(el.FilePath, qn); by != "" {
-			return "the framework calls it through " + by, true, nil
+			return "the framework calls it through " + OneLine(by), true, nil
 		}
 	}
 	if err != nil || !ok || el.Language != "go" || graph.IsInterfaceSpec(el) {

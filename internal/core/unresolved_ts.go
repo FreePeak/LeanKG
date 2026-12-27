@@ -357,7 +357,7 @@ func unreadNote(files map[string]bool) string {
 	if len(list) > externalShown {
 		s += fmt.Sprintf(" +%d more", len(list)-externalShown)
 	}
-	return s
+	return OneLine(s)
 }
 
 // addSites records the lines of file; listSites reads the text of those shown.
