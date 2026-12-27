@@ -13,7 +13,7 @@ import (
 )
 
 // cmdTelemetryImportAB implements `leankg telemetry import-ab <dir>`: it loads
-// cross_tool run rows, judge scores and benchmark/ab trials under <dir> into
+// cross_tool run rows, judge scores and pinned trials under <dir> into
 // the telemetry ledger as controlled A/B runs (plan v4.15 DS-18).
 func cmdTelemetryImportAB(ctx context.Context, args []string) error {
 	if len(args) != 1 || args[0] == "" {

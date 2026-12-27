@@ -10,8 +10,8 @@ import (
 // The keyword rung for a query of several words, without embeddings. The caller
 // (an agent) writes a question plus the identifiers it expects; ranking counts
 // how many of those words one element holds, and a guessed name that does not
-// exist still searches. Measured on the tuning half of
-// scripts/testdata/words-devset.json with scripts/words-bench.py; stemming,
+// exist still searches. Measured on the tuning half of an
+// earlier question set (git history); stemming,
 // column weights, a split-name column, a definitions-only second query and
 // whole-file scoring did not help there and are not here.
 

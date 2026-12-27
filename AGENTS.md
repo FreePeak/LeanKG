@@ -10,7 +10,6 @@ make go-test             # go test ./... -count=1  (54 packages)
 go test ./internal/store/ -count=1                # one package
 go test ./internal/store/ -run TestWatermark -v   # one test; -run is an unanchored regex, so this matches TestWatermarkBumpsOnWrite (internal/store/store_test.go:215)
 make go-vet              # go vet ./...
-make go-bench            # benchmark/ab suite
 make go-build-tstree     # build with the tree-sitter tier (-tags tstree, CGO)
 make go-test-tstree      # test that same tier
 make dual-engine         # sqlite + live-PostgreSQL acceptance gate (needs :5433 pgvector)
@@ -24,8 +23,8 @@ Test-layer policy (owner decision, 2026-09-14): **unit tests stay in-process
 and fast** — no real provider/network calls, no sleeps; `go test ./...` is
 the gate. Anything making a real embedding/LLM/PG call or measuring timing is
 an **integration/e2e test** gated on an env var (`LEANKG_TEST_PG_URL`, live
-sidecar) or its own job (`ttfv`); **benchmarks (`make go-bench`,
-`benchmark/ab`) never run in CI** — they are explicit local/nightly tools.
+sidecar) or its own job (`ttfv`); **benchmarks
+([`benchmark/`](benchmark/README.md)) never run in CI** — they are explicit local tools.
 The `go-engine` CI job runs only the in-process suite (both tag sets) with a
 300 s budget.
 
@@ -153,7 +152,7 @@ follow-up workflow (that is how v0.28.1–v0.30.0 shipped with no binaries).
 |`internal/dashboard/`, `ui-dashboard/`|`leankg dashboard` server + SPA (`make go-ui-assets` builds and embeds it)|
 |`internal/tstree/`|vendored generated grammars (objc/dart/perl) — build-tag gated|
 |`internal/langs/`|language registry: which languages are indexed, and lazy activation per codebase|
-|`benchmark/ab/`|A/B benchmark harness (seeded `testing.B` suites, run with `make go-bench`)|
+|`benchmark/`|the one benchmark: rules in `benchmark/README.md`, `leakcheck.py`|
 |`internal/archtest/`|ratchet tests: store roles take ctx, context.Background/TODO and ctx-less I/O budgets (plan: docs/plan-context-and-interfaces-refactor.md)|
 
 ## Multi-project setup

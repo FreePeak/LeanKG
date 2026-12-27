@@ -53,7 +53,7 @@ The agent-facing registry is pinned at exactly four tools — `import`, `query`,
 2. Ensure the output is **token-optimized** (we aim for high signal-to-noise ratios).
 
 ### Benchmarking
-Performance is a core feature. If you contribute a feature, please run the Go benchmarks in [`benchmark/ab`](benchmark/ab) (see its REPORT.md) to ensure no significant regression in indexing speed or token usage.
+Performance is a core feature. If you contribute a feature, check that indexing speed and token use do not get worse; [`benchmark/`](benchmark/README.md) says how LeanKG is measured.
 
 ---
 

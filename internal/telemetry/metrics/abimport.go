@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/FreePeak/LeanKG/benchmark/ab"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -26,7 +25,8 @@ type ABImport struct {
 	Warnings []string // unreadable files and unrecognised records
 }
 
-// crossRun is one row of benchmarks/cross_tool/run_one.sh output (JSONL).
+// crossRun is one "cross_tool" run row (JSONL); benchmark/README.md lists the
+// fields.
 type crossRun struct {
 	Repo          string  `json:"repo"`
 	Arm           string  `json:"arm"`
@@ -45,7 +45,7 @@ type crossRun struct {
 	FileReads     int     `json:"file_reads"`
 }
 
-// scoreRow is one judge-blind score from benchmarks/cross_tool/score.py.
+// scoreRow is one judge-blind score of a cross_tool run.
 type scoreRow struct {
 	Repo   string   `json:"repo"`
 	Arm    string   `json:"arm"`
@@ -61,7 +61,7 @@ type record struct {
 }
 
 // ParseABDir reads every .json and .jsonl file under dir and maps the
-// cross_tool run rows and benchmark/ab trials to telemetry.ABRun. A run is
+// cross_tool run rows and pinned trials to telemetry.ABRun. A run is
 // Valid only when its pins are present and its leak checks pass; invalid runs
 // are kept (with Valid=false) so the paper trail survives. ids are derived
 // from the file and record bytes, so re-importing the same directory upserts
@@ -179,7 +179,7 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 	}
 
 	for _, r := range trialRecs {
-		var t ab.Trial
+		var t abTrial
 		if err := json.Unmarshal(r.raw, &t); err != nil {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s#%d: %v", r.file, r.index, err))
 			continue
@@ -205,7 +205,7 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 			ToolCalls:  t.ToolCalls,
 			JudgeScore: score,
 			Level:      runLevel(keys.Level, r, &out.Warnings),
-			Valid:      t.Validate() == nil && !leak && armKnown(t.Arm),
+			Valid:      t.validate() == nil && !leak && armKnown(t.Arm),
 			ImportedAt: now,
 		})
 	}
