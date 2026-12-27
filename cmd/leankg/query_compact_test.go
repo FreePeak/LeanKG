@@ -90,10 +90,13 @@ func TestQueryCompactRelations(t *testing.T) {
 		}
 	}
 
+	// Two or three symbols of one name are all answered, one group each.
 	stdout, _, code := compact("IndexDir", "callers")
-	want := "ambiguous: 2 symbols match IndexDir; run one:\n" +
-		"leankg query a/a.go::Engine.IndexDir --action callers --compress --project " + shellQuote(dir) + "\n" +
-		"leankg query b/b.go::Other.IndexDir --action callers --compress --project " + shellQuote(dir) + "\n"
+	want := "2 symbols match IndexDir, each answered below:\n" +
+		"b/b.go:10,11 useEngine calls d1 | e.IndexDir()\n  :11 | e.IndexDir()\n" +
+		"-- callers of a/a.go::Engine.IndexDir: 1, complete; index fresh\n" +
+		"b/b.go:14 useOther calls d1 | func useOther(o *Other) { o.IndexDir() }\n" +
+		"-- callers of b/b.go::Other.IndexDir: 1, complete; index fresh\n"
 	if code != 0 || stdout != want {
 		t.Errorf("ambiguous: exit %d\ngot:\n%swant:\n%s", code, stdout, want)
 	}

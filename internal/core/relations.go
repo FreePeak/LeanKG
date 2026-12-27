@@ -16,17 +16,18 @@ import (
 // render it themselves (the CLI's --compress). It reads the same graph the
 // query envelope does.
 type Relations struct {
-	Seed       string     // the qualified name answered for
-	Candidates []string   // set instead of an answer when the symbol names several
-	Rows       []Relation // production files first, then depth, file and line
-	Total      int        // rows before the limit cut
-	Partial    bool       // a traversal budget stopped the walk
-	Uncertain  int        // rows of Total with a Doubt
-	Head       string     // freshness against HEAD, or the store's freshness label
-	Dirty      int        // uncommitted indexable files the index does not hold
-	SeedsUsed  int        // elements seeded from a file; 0 for a symbol
-	Depth      int        // levels of callers walked, when more than one
-	ProdOnly   bool       // the scope left test files out
+	Seed       string      // the qualified name answered for
+	Candidates []string    // set instead of an answer when the symbol names many
+	Groups     []Relations // one answer per symbol, when it names a few
+	Rows       []Relation  // production files first, then depth, file and line
+	Total      int         // rows before the limit cut
+	Partial    bool        // a traversal budget stopped the walk
+	Uncertain  int         // rows of Total with a Doubt
+	Head       string      // freshness against HEAD, or the store's freshness label
+	Dirty      int         // uncommitted indexable files the index does not hold
+	SeedsUsed  int         // elements seeded from a file; 0 for a symbol
+	Depth      int         // levels of callers walked, when more than one
+	ProdOnly   bool        // the scope left test files out
 
 	Possible      []string // "<file>:<line> | <source>" sites no edge explains, capped
 	PossibleTotal int
@@ -114,8 +115,12 @@ func (r qnReads) lineAt(ctx context.Context, file string, line int) (string, err
 	return SourceLine(best, line), nil
 }
 
+// answeredCandidates is the most symbols of one name that are each answered.
+const answeredCandidates = 3
+
 // Relations answers callers, callees or impact for symbol. A symbol that names
-// several elements is answered with the candidates, never with their union.
+// a few elements is answered for each, and one that names more gets the
+// candidates; never their union.
 // depth applies to callers (<=0 means 1) and impact (<=0 means 2); limit <=0
 // means graphCallerLimit; scope is args.scope (all, code, prod).
 func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limit int, scope string) (Relations, error) {
@@ -166,8 +171,18 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		if err != nil {
 			return out, err
 		}
-		if len(seeds) > 1 {
+		if len(seeds) > answeredCandidates {
 			out.Candidates = seeds
+			return out, nil
+		}
+		if len(seeds) > 1 {
+			for _, qn := range seeds {
+				one, err := e.Relations(ctx, verb, qn, depth, limit, scope)
+				if err != nil {
+					return out, err
+				}
+				out.Groups = append(out.Groups, one)
+			}
 			return out, nil
 		}
 		out.Seed = seeds[0]

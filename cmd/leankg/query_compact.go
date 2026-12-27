@@ -43,6 +43,13 @@ func compactRelations(ctx context.Context, dir, verb, symbol string, depth, limi
 
 func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 	var b strings.Builder
+	if len(res.Groups) > 0 {
+		fmt.Fprintf(&b, "%d symbols match %s, each answered below:\n", len(res.Groups), symbol)
+		for _, g := range res.Groups {
+			b.WriteString(renderRelations(verb, g.Seed, suffix, g))
+		}
+		return b.String()
+	}
 	if len(res.Candidates) > 0 {
 		fmt.Fprintf(&b, "ambiguous: %d symbols match %s; run one:\n", len(res.Candidates), symbol)
 		for _, qn := range res.Candidates[:min(len(res.Candidates), compactCandidates)] {

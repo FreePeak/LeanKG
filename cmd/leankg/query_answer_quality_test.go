@@ -181,3 +181,18 @@ func TestCallersDepthWalksCallersByLevel(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactRelationsListsMoreThanThreeCandidates(t *testing.T) {
+	src := "package p\n"
+	for _, typ := range []string{"A", "B", "C", "D"} {
+		src += "\ntype " + typ + " struct{}\n\nfunc (" + typ + ") Close() {}\n"
+	}
+	dir := writeFiles(t, map[string]string{"go.mod": "module ex\n", "p.go": src})
+	if _, stderr, code := runCLI(t, "index", dir, "--no-embed"); code != 0 {
+		t.Fatalf("index exit %d: %s", code, stderr)
+	}
+	out := queryOK(t, dir, "Close", "--action", "callers", "--compress")
+	if !strings.HasPrefix(out, "ambiguous: 4 symbols match Close; run one:\n") {
+		t.Fatalf("output = %q", out)
+	}
+}
