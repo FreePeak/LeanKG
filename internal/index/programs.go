@@ -39,6 +39,9 @@ func buildLine(src []byte) string {
 func nameTags(rel string) []string {
 	base := rel[strings.LastIndex(rel, "/")+1:]
 	base = strings.TrimSuffix(strings.TrimSuffix(base, ".go"), "_test")
+	if !strings.Contains(base, "_") {
+		return nil // asked for every link: no allocation for the common name
+	}
 	parts := strings.Split(base, "_")
 	if len(parts) < 2 {
 		return nil
@@ -113,14 +116,15 @@ var coexistCache sync.Map // [4]string -> bool
 
 // coexist reports whether some build takes both files.
 func coexist(a, aBuild, b, bBuild string) bool {
-	ra, rb := ruleOf(a, aBuild), ruleOf(b, bBuild)
-	if (ra.expr == nil && ra.name == nil) && (rb.expr == nil && rb.name == nil) {
+	na, nb := nameTags(a), nameTags(b)
+	if aBuild == "" && bBuild == "" && na == nil && nb == nil {
 		return true
 	}
-	key := [4]string{strings.Join(ra.name, "_"), aBuild, strings.Join(rb.name, "_"), bBuild}
+	key := [4]string{strings.Join(na, "_"), aBuild, strings.Join(nb, "_"), bBuild}
 	if v, ok := coexistCache.Load(key); ok {
 		return v.(bool)
 	}
+	ra, rb := ruleOf(a, aBuild), ruleOf(b, bBuild)
 	free := freeTags(ra, rb)
 	free = free[:min(len(free), 8)]
 	found := false

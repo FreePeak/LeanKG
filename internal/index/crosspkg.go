@@ -256,7 +256,13 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 			if err != nil {
 				return err
 			}
-			files = append(files, fe)
+			// Only names and declarations are read below; a directory of many
+			// programs would otherwise be held whole.
+			for i := range fe.elements {
+				e := &fe.elements[i]
+				*e = indexedElem{qn: e.qn, name: e.name, etype: e.etype}
+			}
+			files = append(files, fileElements{rel: fe.rel, pkg: fe.pkg, build: fe.build, decls: fe.decls, elements: fe.elements})
 		}
 		solo := separatePrograms(files)
 		for _, fe := range files {
