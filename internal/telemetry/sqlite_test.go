@@ -257,8 +257,9 @@ func TestSQLiteLinksAndUnlinkedCalls(t *testing.T) {
 func TestSQLiteABRunsRoundTrip(t *testing.T) {
 	st := openTestLedger(t)
 	ctx := context.Background()
+	score := 4.5
 	r := ABRun{ID: "ab1", Source: "ab_harness", Task: "t", Arm: "with", Repo: "r", Tokens: 9, Turns: 3,
-		DurationS: 1.5, ToolCalls: 4, FileReads: 2, CostUSD: 0.01, JudgeScore: 4.5, Valid: true, ImportedAt: t0}
+		DurationS: 1.5, ToolCalls: 4, FileReads: 2, CostUSD: 0.01, JudgeScore: &score, Valid: true, ImportedAt: t0}
 	if err := st.InsertABRuns(ctx, []ABRun{r}); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +267,7 @@ func TestSQLiteABRunsRoundTrip(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Fatalf("ABRuns: n=%d err=%v", len(got), err)
 	}
-	if got[0].Tokens != 9 || !got[0].Valid || got[0].JudgeScore != 4.5 || got[0].Arm != "with" {
+	if got[0].Tokens != 9 || !got[0].Valid || got[0].JudgeScore == nil || *got[0].JudgeScore != 4.5 || got[0].Arm != "with" {
 		t.Fatalf("ab run = %+v", got[0])
 	}
 }

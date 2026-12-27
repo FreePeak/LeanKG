@@ -346,7 +346,11 @@ func (v View) measureAll(ctx context.Context, st telemetry.Store, all []judgedSe
 		if err != nil {
 			return err
 		}
+		b.Levels = benchLevels(runs, rules)
 		for _, r := range rules {
+			if r.Level != "" {
+				continue
+			}
 			b.Rules = append(b.Rules, report.PassRule{Group: r.Group, TokenChangePct: r.TokenChangePct, TargetPct: r.TargetPct,
 				Score: r.Score, ScoreTarget: r.ScoreTarget, Met: r.Met})
 		}

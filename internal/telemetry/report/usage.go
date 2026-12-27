@@ -124,6 +124,22 @@ type Benchmark struct {
 	Note       string       `json:"note"`
 	Metrics    []ArmCompare `json:"metrics"`
 	Rules      []PassRule   `json:"rules"`
+	// Levels is absent when nothing imported carries a difficulty level.
+	Levels []BenchLevel `json:"levels,omitempty"`
+}
+
+// BenchLevel is one row of the benchmark by difficulty: an imported pass rule
+// result of that level, or, without one, the figures of its runs (no verdict).
+type BenchLevel struct {
+	Level     string `json:"level"`
+	Group     string `json:"group,omitempty"`
+	Questions int    `json:"questions"`
+	// DirectionOnly: too few questions to read more than which way it points.
+	DirectionOnly  bool     `json:"direction_only"`
+	TokenChangePct *float64 `json:"token_change_pct"`
+	Score          *float64 `json:"score"`
+	ScoreTarget    *float64 `json:"score_target"`
+	Met            *bool    `json:"met"`
 }
 
 // PassRule is the imported verdict of the benchmark's pass rule for one group

@@ -215,7 +215,12 @@ func controlledPanel(runs []telemetry.ABRun) []report.ArmCompare {
 		{"tool_calls", "calls", func(r telemetry.ABRun) (float64, bool) { return float64(r.ToolCalls), true }},
 		{"file_reads", "reads", func(r telemetry.ABRun) (float64, bool) { return float64(r.FileReads), true }},
 		{"cost_usd", "USD", func(r telemetry.ABRun) (float64, bool) { return r.CostUSD, true }},
-		{"judge_score", "score", func(r telemetry.ABRun) (float64, bool) { return r.JudgeScore, r.JudgeScore != 0 }},
+		{"judge_score", "score", func(r telemetry.ABRun) (float64, bool) {
+			if r.JudgeScore == nil {
+				return 0, false
+			}
+			return *r.JudgeScore, true
+		}},
 	}
 	out := make([]report.ArmCompare, 0, len(metrics))
 	for _, m := range metrics {

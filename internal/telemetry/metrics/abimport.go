@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -29,6 +30,7 @@ type ABImport struct {
 type crossRun struct {
 	Repo          string  `json:"repo"`
 	Arm           string  `json:"arm"`
+	Level         string  `json:"level"`
 	RunIdx        int     `json:"run_idx"`
 	RepoSHA       string  `json:"repo_sha"`
 	PromptSHA     string  `json:"prompt_sha256"`
@@ -45,11 +47,11 @@ type crossRun struct {
 
 // scoreRow is one judge-blind score from benchmarks/cross_tool/score.py.
 type scoreRow struct {
-	Repo   string  `json:"repo"`
-	Arm    string  `json:"arm"`
-	RunIdx int     `json:"run_idx"`
-	Judge  string  `json:"judge_model"`
-	Score  float64 `json:"score"`
+	Repo   string   `json:"repo"`
+	Arm    string   `json:"arm"`
+	RunIdx int      `json:"run_idx"`
+	Judge  string   `json:"judge_model"`
+	Score  *float64 `json:"score"` // nil: the judge gave none
 }
 
 type record struct {
@@ -132,6 +134,11 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 				out.Warnings = append(out.Warnings, fmt.Sprintf("%s#%d: unreadable pass rule result", r.file, r.index))
 				continue
 			}
+			// An unknown level would replace the group's overall result.
+			if rule.Level != "" && !levelKnown(rule.Level) {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("%s#%d: pass rule result with unknown level %q skipped", r.file, r.index, rule.Level))
+				continue
+			}
 			rule.ImportedAt = now
 			out.Rules = append(out.Rules, rule)
 		case hasTask && hasPins:
@@ -164,6 +171,7 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 			Valid:      c.Valid && c.RepoSHA != "" && c.PromptSHA != "" && armKnown(c.Arm),
 			ImportedAt: now,
 		}
+		run.Level = runLevel(c.Level, r, &out.Warnings)
 		if s, ok := scores[scoreKey(c.Repo, c.Arm, c.RunIdx)]; ok {
 			run.JudgeScore = s.Score
 		}
@@ -176,6 +184,17 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s#%d: %v", r.file, r.index, err))
 			continue
 		}
+		// A score of 0 is omitted when a trial is written, so "judged" or
+		// the key itself says that there is one.
+		var keys struct {
+			Score *float64 `json:"judge_score"`
+			Level string   `json:"level"`
+		}
+		_ = json.Unmarshal(r.raw, &keys) // r.raw already decoded into t
+		score := keys.Score
+		if score == nil && t.Judged {
+			score = new(float64)
+		}
 		leak := t.Arm == "without" && t.MCPAttached
 		out.Runs = append(out.Runs, telemetry.ABRun{
 			ID:         recordID("ab_harness", r),
@@ -184,12 +203,24 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 			Arm:        t.Arm,
 			Tokens:     int64(t.Tokens),
 			ToolCalls:  t.ToolCalls,
-			JudgeScore: float64(t.JudgeScore),
+			JudgeScore: score,
+			Level:      runLevel(keys.Level, r, &out.Warnings),
 			Valid:      t.Validate() == nil && !leak && armKnown(t.Arm),
 			ImportedAt: now,
 		})
 	}
 	return out, nil
+}
+
+func levelKnown(level string) bool { return slices.Contains(telemetry.Levels(), level) }
+
+// runLevel is the run's level, or none with a warning when it is not one.
+func runLevel(level string, r record, warnings *[]string) string {
+	if level == "" || levelKnown(level) {
+		return level
+	}
+	*warnings = append(*warnings, fmt.Sprintf("%s#%d: unknown level %q ignored", r.file, r.index, level))
+	return ""
 }
 
 func armKnown(arm string) bool { return arm == "with" || arm == "without" }

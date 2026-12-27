@@ -244,6 +244,10 @@ type SessionLink struct {
 	LinkedAt   time.Time `json:"linked_at"`
 }
 
+// Levels are the difficulty levels of a benchmark question, easiest first.
+// (Capture levels are the Level type.)
+func Levels() []string { return []string{"easy", "medium", "hard"} }
+
 // ABRun is one imported controlled A/B trial (DS-18).
 type ABRun struct {
 	ID         string    `json:"id"`
@@ -257,7 +261,8 @@ type ABRun struct {
 	ToolCalls  int       `json:"tool_calls"`
 	FileReads  int       `json:"file_reads"`
 	CostUSD    float64   `json:"cost_usd"`
-	JudgeScore float64   `json:"judge_score"`
+	JudgeScore *float64  `json:"judge_score"` // nil: not scored
+	Level      string    `json:"level"`       // easy | medium | hard | "" (none)
 	Valid      bool      `json:"valid"`
 	ImportedAt time.Time `json:"imported_at"`
 }
@@ -266,6 +271,7 @@ type ABRun struct {
 // questions.
 type ABRule struct {
 	Group          string    `json:"group"`
+	Level          string    `json:"level"` // as ABRun.Level
 	TokenChangePct float64   `json:"token_change_pct"`
 	TargetPct      float64   `json:"target_pct"`
 	Score          *float64  `json:"score"`

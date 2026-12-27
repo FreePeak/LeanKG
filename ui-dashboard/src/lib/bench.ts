@@ -8,8 +8,9 @@ export const metricName = (m: string) => NAMES[m] ?? m.replace(/_/g, ' ');
 export function benchValue(metric: string, v: number): string {
   if (metric === 'cost' || metric === 'cost_usd') return `$${v.toFixed(2)}`;
   if (metric === 'seconds' || metric === 'duration_s') return `${v.toFixed(1)} s`;
-  if (metric === 'score' || metric === 'judge_score') return String(Math.round(v * 100) / 100);
-  return Math.round(v).toLocaleString('en');
+  // Averages of small counts: 0.08 against 0.5 must not read "0 against 1".
+  const places = v === 0 || Math.abs(v) >= 10 ? 0 : Math.abs(v) < 1 ? 2 : 1;
+  return v.toLocaleString('en', { minimumFractionDigits: places, maximumFractionDigits: places });
 }
 
 type Arms = { metric: string; with: { n: number }; without: { n: number } };
