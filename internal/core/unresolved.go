@@ -10,8 +10,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/index"
@@ -180,38 +183,61 @@ func eachSite(ctx context.Context, reads qnReads, qns []string, incoming bool, v
 }
 
 // scanUses parses the files that spell one of names (all files when names is
-// nil) and collects the uses match accepts.
+// nil) and collects the uses match accepts. Files are read and parsed side by
+// side, most of the time being file opens; match runs one call at a time.
 func (e *Engine) scanUses(ctx context.Context, files, names []string, match func(string, index.GoUse) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	found := map[string]bool{}
 	read := 0
-	for _, file := range files {
-		if err := ctx.Err(); err != nil {
-			return out, err
-		}
+	var mu sync.Mutex // guards out, found, read and match
+	unverified := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		out.Unverified = true
+	}
+	scan := func(file string) {
 		if e.projectDir == "" || !filepath.IsLocal(filepath.FromSlash(file)) {
-			out.Unverified = true
-			continue
+			unverified()
+			return
 		}
 		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file)))
 		if err != nil {
-			out.Unverified = out.Unverified || !errors.Is(err, fs.ErrNotExist)
-			continue
+			if !errors.Is(err, fs.ErrNotExist) {
+				unverified()
+			}
+			return
 		}
+		mu.Lock()
 		read++
+		mu.Unlock()
 		if names != nil && !slices.ContainsFunc(names, func(n string) bool { return bytes.Contains(src, []byte(n)) }) {
-			continue
+			return
 		}
 		uses, err := index.GoUses(src)
 		if err != nil {
-			out.Unverified = true
-			continue
+			unverified()
+			return
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		for _, u := range uses {
 			if match(file, u) {
 				found[fmt.Sprintf("%s:%d", file, u.Line)] = true
 			}
 		}
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(len(files), runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < len(files) && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
+				scan(files[i])
+			}
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return out, err
 	}
 	out.Unverified = out.Unverified || read == 0
 	for site := range found {
