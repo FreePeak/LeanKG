@@ -137,6 +137,16 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	if err != nil {
 		return out, err
 	}
+	// The recursion of a target is no possible caller of it.
+	own, err := e.selfCalls(ctx, reads, targets)
+	if err != nil {
+		return out, err
+	}
+	for qn, lines := range own {
+		for _, line := range lines {
+			attributed[useKey{fileOfQN(qn), line, qn[strings.LastIndexAny(qn, ".:")+1:]}] = true
+		}
+	}
 	// Every indexed file, not only those with elements: a file of blank
 	// declarations has none.
 	records, err := e.st.Files(ctx)

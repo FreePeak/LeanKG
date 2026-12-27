@@ -163,11 +163,17 @@ func compareCall(ctx context.Context, code Code, c telemetry.CallEvent, action, 
 	sites, files, cut, ok := metrics.Named(c)
 	out.Leankg.Tokens = c.OutTokensPost
 	if !ok {
+		var again int64
 		var err error
-		if sites, files, cut, out.Leankg.Tokens, err = runAgain(ctx, code, c, action, query); err != nil {
+		if sites, files, cut, again, err = runAgain(ctx, code, c, action, query); err != nil {
 			return out, err
 		}
 		out.Leankg.Source = sourceAgain
+		// The record says what the agent received; a new answer only
+		// estimates it where nothing was counted.
+		if out.Leankg.Tokens == 0 {
+			out.Leankg.Tokens = again
+		}
 	}
 
 	els, err := code.GraphElements(ctx)
@@ -249,17 +255,26 @@ func compareCall(ctx context.Context, code Code, c telemetry.CallEvent, action, 
 	return out, nil
 }
 
-// runAgain asks the recorded question of the index as it is now.
+// runAgain asks the recorded question of the index as it is now, in the form
+// the agent is answered in: compact over MCP, where it has one.
 func runAgain(ctx context.Context, code Code, c telemetry.CallEvent, action, query string) ([]metrics.Place, []string, bool, int64, error) {
-	ans, err := code.QueryAnswer(ctx, core.QueryRequest{Action: action, Query: query})
+	req := core.QueryRequest{Action: action, Query: query}
+	if c.Method == telemetry.MethodToolsCall && core.Compactable(action) {
+		req.Format = core.FormatCompact
+	}
+	ans, err := code.QueryAnswer(ctx, req)
 	if err != nil {
 		return nil, nil, false, 0, err
 	}
-	body, err := json.Marshal(ans.Body)
-	if err != nil {
-		return nil, nil, false, 0, err
+	body := ans.Text
+	if body == "" {
+		raw, err := json.Marshal(ans.Body)
+		if err != nil {
+			return nil, nil, false, 0, err
+		}
+		body = string(raw)
 	}
-	c.BodyRedacted, c.HitFiles = string(body), ""
+	c.Action, c.BodyRedacted, c.HitFiles = action, body, ""
 	sites, files, cut, ok := metrics.Named(c)
 	if !ok && len(files) == 0 {
 		cut = true

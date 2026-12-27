@@ -19,10 +19,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
@@ -62,12 +64,25 @@ const deprecatedSubCommandNote = "args.cmd is deprecated; send args.command"
 // here, and the handler receives them. An unknown key or a wrong type is
 // refused before the handler runs.
 func queryAction[A any](h func(*Engine, context.Context, QueryRequest, A) (map[string]any, error)) actionHandler[QueryRequest] {
+	noteArgNames[A]()
 	return func(e *Engine, ctx context.Context, req QueryRequest) (map[string]any, error) {
 		a, err := decodeArgs[A](req.Args)
 		if err != nil {
 			return nil, err
 		}
 		return h(e, ctx, req, a)
+	}
+}
+
+// queryArgNames holds every args key some query action reads, so that one sent
+// at the top level can be told where it belongs.
+var queryArgNames sync.Map
+
+func noteArgNames[A any]() {
+	fields := map[string]reflect.Value{}
+	collectArgFields(reflect.ValueOf(new(A)).Elem(), fields)
+	for name := range fields {
+		queryArgNames.Store(name, true)
 	}
 }
 
@@ -104,6 +119,7 @@ func importNoArgs(h func(*Engine, context.Context, ImportRequest) (map[string]an
 var queryActions map[string]actionHandler[QueryRequest]
 
 func init() {
+	noteArgNames[queryMemoryArgs]()
 	queryActions = map[string]actionHandler[QueryRequest]{
 		"":                queryAction((*Engine).queryLadder),
 		"search":          queryAction((*Engine).queryLadder),
@@ -222,7 +238,7 @@ type searchScope struct {
 // limit, the freshness of the element count and the population rule.
 func (e *Engine) searchPrelude(ctx context.Context, req QueryRequest, env envelopeArgs) (searchScope, error) {
 	if req.Query == "" {
-		return searchScope{}, fmt.Errorf("query requires query text")
+		return searchScope{}, missing("query requires query text", "send query: the search text or a symbol")
 	}
 	limit := req.Limit
 	if limit <= 0 {
@@ -315,7 +331,7 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 	// Identifier-shaped queries keep L1 → L2 → L3.
 	if e.embedder != nil && isProse(req.Query) {
 		delete(resp, "guidance")
-		return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
+		return e.withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
 	}
 	// pin=true: the rung knows which keyword arm served the hits, so it owns
 	// the reason (an L2 miss is overwritten by L3 below, which always sets one).
@@ -327,7 +343,7 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 	// The empty L2 pass above left "No keyword match…" guidance; L3 sets its
 	// own (an outage reads as an outage, not as a phrasing problem — RS-15).
 	delete(resp, "guidance")
-	return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
+	return e.withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
 }
 
 // graphArgs are the args of the connection verbs: depth (impact and path) and
@@ -384,6 +400,14 @@ func withGuidance(resp map[string]any, notes []string) {
 // graphFanQuery is graphQuery for a verb that walks every resolved seed.
 func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 	return queryAction(func(e *Engine, ctx context.Context, req QueryRequest, a graphArgs) (map[string]any, error) {
+		if IsRelationVerb(req.Action) || req.Action == "context" {
+			if err := needSymbol(req.Action, req.Query); err != nil {
+				return nil, err
+			}
+		}
+		if err := checkRelType(a.RelType); err != nil {
+			return nil, err
+		}
 		s, err := e.searchPrelude(ctx, req, a.envelopeArgs)
 		if err != nil {
 			return nil, err
@@ -448,7 +472,12 @@ func graphDone(resp map[string]any, req QueryRequest) (map[string]any, error) {
 // reached the agent as a failed tool call reading `graph: unknown node`,
 // naming neither the verb nor the seed nor a next step, and it made the same
 // typo look like a broken verb.
-func graphUnresolved(resp map[string]any, req QueryRequest, what, value string) (map[string]any, error) {
+func (e *Engine) graphUnresolved(ctx context.Context, resp map[string]any, req QueryRequest, what, value string) (map[string]any, error) {
+	names, err := e.didYouMean(ctx, value)
+	if err != nil {
+		return nil, err
+	}
+	resp["did_you_mean"] = names
 	resp["hits"] = []any{}
 	resp["reachable"] = false
 	resp["guidance"] = fmt.Sprintf(
@@ -474,19 +503,14 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	hits, bounds, err := graph.ImpactFrom(ctx, e.graphReads(), seeds, depth, nil)
 	if errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(req.Query) {
 		resp["hits"], resp["resolved"], resp["reachable"] = []any{}, false, false
-		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", errFileNotIndexed, req.Query)
+		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", ErrFileNotIndexed, req.Query)
 		return graphDone(resp, req)
 	}
 	if errors.Is(err, graph.ErrUnknownNode) && e.answeredFromChanges(ctx, resp, seed, "impact") {
 		return graphDone(resp, req)
 	}
 	if errors.Is(err, graph.ErrUnknownNode) {
-		candidates, derr := e.didYouMean(ctx, seed)
-		if derr != nil {
-			return nil, derr
-		}
-		resp["did_you_mean"] = candidates
-		return graphUnresolved(resp, req, "seed", req.Query)
+		return e.graphUnresolved(ctx, resp, req, "seed", req.Query)
 	}
 	if err != nil {
 		return nil, err
@@ -550,7 +574,7 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	toRaw := a.To
 	if toRaw == "" {
-		return nil, fmt.Errorf("query path requires args.to (target qualified name)")
+		return nil, missing("query path requires args.to (target qualified name)", "send args.to: the symbol the path ends at")
 	}
 	tos, _, _, err := e.resolveGraphSeeds(ctx, toRaw)
 	if err != nil {
@@ -578,7 +602,7 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 				return nil, ferr
 			}
 			if len(els) == 0 {
-				return graphUnresolved(resp, req, end.label, end.qn)
+				return e.graphUnresolved(ctx, resp, req, end.label, end.qn)
 			}
 		}
 	}
@@ -760,6 +784,15 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	shown := productionFirst(lined)
 	if len(shown) > limit {
 		shown = shown[:limit]
+	}
+	if incoming {
+		own, err := e.selfCallSites(ctx, e.graphReads(), seeds)
+		if err != nil {
+			return nil, err
+		}
+		if own != nil {
+			resp["self_calls"] = own
+		}
 	}
 	resp["seeds"] = walk
 	resp["resolved"] = true
@@ -1005,7 +1038,7 @@ func siteSeeds(walk []string, bySeed map[string][]graph.Site) map[graph.Site]str
 func (e *Engine) graphContext(ctx context.Context, req QueryRequest, _ graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	out, err := graph.Context(ctx, e.st, seed, req.Limit)
 	if errors.Is(err, graph.ErrUnknownNode) {
-		return graphUnresolved(resp, req, "seed", req.Query)
+		return e.graphUnresolved(ctx, resp, req, "seed", req.Query)
 	}
 	if err != nil {
 		return nil, err
@@ -1019,7 +1052,7 @@ func (e *Engine) graphContext(ctx context.Context, req QueryRequest, _ graphArgs
 func (e *Engine) graphExplain(ctx context.Context, req QueryRequest, _ graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	out, err := graph.Explain(ctx, e.st, seed)
 	if errors.Is(err, graph.ErrUnknownNode) {
-		return graphUnresolved(resp, req, "seed", req.Query)
+		return e.graphUnresolved(ctx, resp, req, "seed", req.Query)
 	}
 	if err != nil {
 		return nil, err
@@ -1071,7 +1104,7 @@ func queryMemoryAction(e *Engine, ctx context.Context, req QueryRequest) (map[st
 func (e *Engine) queryMemory(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
 	h, ok := queryMemoryCommands[a.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search, agent_recall, harness_search)", a.Command)
+		return nil, badValue(fmt.Sprintf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search, agent_recall, harness_search)", a.Command), "send one of them as args.command")
 	}
 	out, err := h(e, ctx, req, a)
 	if err != nil {
@@ -1086,6 +1119,25 @@ func (e *Engine) queryMemory(ctx context.Context, req QueryRequest, a queryMemor
 
 func (e *Engine) querySessionMemory(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
 	return e.SessionMemoryRead(ctx, a.Command, req.Query, req.Limit, a.Scope, a.Cwd, a.Bank)
+}
+
+// memoryOff is a memory request to a server started without the memory layer.
+func memoryOff() error {
+	return badValue("memory not initialized", "start the server with `leankg serve --memory`")
+}
+
+// noProjectDir is a session request to a server that has no project directory.
+func noProjectDir(what string) error {
+	return badValue(what+" requires a project directory", "start the server with --project <dir>")
+}
+
+// parseScope is memory.ParseScope as a caller's mistake.
+func parseScope(name string) (memory.Scope, error) {
+	scope, err := memory.ParseScope(name)
+	if err != nil {
+		return scope, badValue(err.Error(), "send args.scope as per-project, global or per-project-tagged, or drop it")
+	}
+	return scope, nil
 }
 
 // checkMemoryBank refuses a reserved (isolated) bank named in args.bank. The
@@ -1113,7 +1165,8 @@ func (e *Engine) queryAgentRecall(ctx context.Context, req QueryRequest, a query
 		return nil, err
 	}
 	if e.agentMem == nil {
-		return nil, errors.New("agent_recall: central memory is not configured on this server")
+		return nil, badValue("agent_recall: central memory is not configured on this server",
+			"ask the operator to run `leankg serve` without --hosted, on a loopback address or with an auth token")
 	}
 	mem, err := e.agentMem.Get(ctx)
 	if err != nil {
@@ -1259,7 +1312,7 @@ func (e *Engine) queryOntology(ctx context.Context, req QueryRequest, a ontology
 	}
 	h, ok := ontologyCommands[cmd]
 	if !ok {
-		return nil, fmt.Errorf("unknown ontology cmd (valid: matches, trace, status, concept_search, feature_flow, traceability)")
+		return nil, badValue("unknown ontology cmd (valid: matches, trace, status, concept_search, feature_flow, traceability)", "send one of them as args.command")
 	}
 	out, err := h(e, ctx, req)
 	if err == nil && alias && out != nil {
@@ -1389,7 +1442,7 @@ func (e *Engine) queryServiceContext(ctx context.Context, _ QueryRequest, a serv
 
 func (e *Engine) importDocs(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import docs requires path")
+		return nil, missing("import docs requires path", "send path: the docs directory inside the project")
 	}
 	dir, _, err := e.projectPath(req.Path)
 	if err != nil {
@@ -1414,7 +1467,7 @@ type prdArgs struct {
 
 func (e *Engine) importPRD(ctx context.Context, req ImportRequest, a prdArgs) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import prd requires path (a PRD markdown document)")
+		return nil, missing("import prd requires path", "send path: a PRD markdown document inside the project")
 	}
 	env := a.Environment
 	if env == "" {
@@ -1442,7 +1495,7 @@ var importLockWait = index.LockWait
 // importIndex serves import{action:"repo"} and import{action:"dir"}.
 func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import %s requires path", req.Action)
+		return nil, missing(fmt.Sprintf("import %s requires path", req.Action), `send path: "." for the project root`)
 	}
 	target, terr := e.resolveIndexTarget(req.Path)
 	if terr != nil {
@@ -1492,6 +1545,7 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 	if res.ParseFallbacks > 0 {
 		indexed["parse_fallbacks"] = res.ParseFallbacks
 	}
+	delete(status, "contract") // stated by status itself, not by each answer
 	out := map[string]any{"indexed": indexed, "status": status}
 	if serr != nil {
 		// Named, not dropped: the index is already written, only the status
@@ -1503,7 +1557,7 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 
 func (e *Engine) importOntology(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import ontology requires path (ontology dir or concept catalog JSON)")
+		return nil, missing("import ontology requires path", "send path: an ontology directory or a concept catalog JSON file")
 	}
 	opath, _, err := e.projectPath(req.Path)
 	if err != nil {
@@ -1524,14 +1578,14 @@ func (e *Engine) importOntology(ctx context.Context, req ImportRequest) (map[str
 
 // importMissingAction is the refusal for an import with no action.
 func importMissingAction(_ *Engine, _ context.Context, _ ImportRequest) (map[string]any, error) {
-	return nil, fmt.Errorf("import requires action (repo, dir, docs, prd, git, memory, session, ontology, read)")
+	return nil, missing("import requires action", "send action: repo, dir, docs, prd, git, memory, session, ontology or read")
 }
 
 // importCompressRead serves import{action:"read"}: the path is required here,
 // and the reader's args are the typed compressReadArgs.
 func importCompressRead(e *Engine, _ context.Context, req ImportRequest, a compressReadArgs) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import read requires path")
+		return nil, missing("import read requires path", "send path: the file to read")
 	}
 	return e.compressRead(req.Path, a)
 }
@@ -1570,11 +1624,12 @@ type memoryArgs struct {
 func (e *Engine) memoryWrite(ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
 	// The central memory writes do not use the markdown memory layer.
 	if e.mem == nil && !ccmemory.IsWriteCommand(req.Command) {
-		return nil, fmt.Errorf("memory not initialized")
+		return nil, memoryOff()
 	}
 	h, ok := memoryWriteCommands[req.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory command %q (valid: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain, remember, forget, supersede)", req.Command)
+		return nil, badValue(fmt.Sprintf("unknown memory command %q", req.Command),
+			"send command: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain, remember, forget or supersede")
 	}
 	return h(e, ctx, req, a)
 }
@@ -1596,7 +1651,7 @@ func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memo
 	if err := checkMemoryBank(a.Bank); err != nil {
 		return nil, err
 	}
-	scope, serr := memory.ParseScope(a.Scope)
+	scope, serr := parseScope(a.Scope)
 	if serr != nil {
 		return nil, serr
 	}
@@ -1644,9 +1699,9 @@ func (e *Engine) memDeleteDocument(ctx context.Context, _ ImportRequest, a memor
 	}
 	docID := strings.TrimSpace(a.DocumentID)
 	if docID == "" {
-		return nil, fmt.Errorf("memory: delete_document requires a document_id")
+		return nil, missing("memory: delete_document requires a document_id", "send args.document_id: the id of the memory row to delete")
 	}
-	scope, serr := memory.ParseScope(a.Scope)
+	scope, serr := parseScope(a.Scope)
 	if serr != nil {
 		return nil, serr
 	}
@@ -1718,11 +1773,11 @@ var sessionWriteCommands = map[string]sessionWriteHandler{
 // bit-for-bit by session_recall (Rust session/mod.rs parity).
 func (e *Engine) sessionWrite(ctx context.Context, req ImportRequest, a sessionWriteArgs) (map[string]any, error) {
 	if e.projectDir == "" {
-		return nil, fmt.Errorf("session offload requires a project directory")
+		return nil, noProjectDir("session")
 	}
 	h, ok := sessionWriteCommands[req.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown session command %q (valid: offload, lesson)", req.Command)
+		return nil, badValue(fmt.Sprintf("unknown session command %q", req.Command), "send command: offload or lesson")
 	}
 	return h(e, ctx, session.New(e.projectDir), a)
 }
@@ -1745,7 +1800,7 @@ func (e *Engine) sessionLesson(ctx context.Context, s *session.Store, a sessionW
 		text = a.Summary
 	}
 	if strings.TrimSpace(text) == "" {
-		return nil, fmt.Errorf("session lesson requires text (or summary) — an empty lesson is unrecallable")
+		return nil, missing("session lesson requires text: an empty lesson is unrecallable", "send args.text (or args.summary): the lesson")
 	}
 	deduped, err := s.AddLessonCtx(ctx, a.SessionID, text)
 	if err != nil {

@@ -73,7 +73,7 @@ func TestSearchHookAnswersOncePerSessionAndAgent(t *testing.T) {
 	dir := searchFixture(t)
 
 	got := hookOutput(t, searchPayload(t, dir, "s1", nil))
-	want := "leankg: function Spread at a/a.go:5; 3 call sites in 3 files, 0 unresolved. Transitive impact: leankg query Spread --action impact --compress\n"
+	want := "leankg: function Spread at a/a.go:5; 3 call sites in 3 files, possible=0. Transitive impact: leankg query Spread --action impact --compress\n"
 	if got != want {
 		t.Fatalf("plain shape:\n got %q\nwant %q", got, want)
 	}
@@ -139,11 +139,11 @@ func TestSearchHookGates(t *testing.T) {
 	// Core cannot check a type's unresolved sites, and the line says so.
 	typed := grepFor("Engine")
 	typed["tool_response"] = map[string]any{"truncated": true}
-	if got := hookOutput(t, searchPayload(t, dir, "type", typed)); !strings.Contains(got, "leankg: type Engine at a/a.go:3;") || !strings.Contains(got, "unresolved not checked") {
+	if got := hookOutput(t, searchPayload(t, dir, "type", typed)); !strings.Contains(got, "leankg: type Engine at a/a.go:3;") || !strings.Contains(got, "not verified") {
 		t.Fatalf("type = %q", got)
 	}
 	got := hookOutput(t, searchPayload(t, dir, "g2", grepFor("Missed")))
-	if !strings.Contains(got, "method Engine.Missed at a/a.go:9; 1 call site in 1 file, 1 unresolved") || strings.Contains(got, "complete") {
+	if !strings.Contains(got, "method Engine.Missed at a/a.go:9; 1 call site in 1 file, possible=1") || strings.Contains(got, "complete") {
 		t.Fatalf("unresolved = %q", got)
 	}
 	for _, pattern := range []string{"Twin", "Nothing", "Spread|Lonely", "func Spread", "Spr.*", "spread"} {
@@ -343,10 +343,10 @@ func TestSearchHookCountsMatchCallersQuery(t *testing.T) {
 	t.Setenv("LEANKG_HOME", t.TempDir())
 	dir := searchFixture(t)
 	out, stderr, code := runCLI(t, "query", "a/a.go::Engine.Missed", "--action", "callers", "--compress", "--project", dir)
-	if code != 0 || !strings.Contains(out, "callers of a/a.go::Engine.Missed: 1, 1 possible") {
+	if code != 0 || !strings.Contains(out, "callers of a/a.go::Engine.Missed: 1, possible=1") {
 		t.Fatalf("query exit %d: %s %s", code, out, stderr)
 	}
-	if got := hookOutput(t, searchPayload(t, dir, "p", grepFor("Missed"))); !strings.Contains(got, "1 call site in 1 file, 1 unresolved") {
+	if got := hookOutput(t, searchPayload(t, dir, "p", grepFor("Missed"))); !strings.Contains(got, "1 call site in 1 file, possible=1") {
 		t.Fatalf("hook = %q", got)
 	}
 }

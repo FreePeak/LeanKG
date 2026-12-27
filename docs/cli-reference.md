@@ -11,7 +11,7 @@ leankg index .                          # index only -> ~/.leankg/leankg.db
 leankg index . --embed                  # index + incremental embed
 leankg index <dir> --hook               # session-start mode with a time budget
 leankg writer --project <dir>           # index once, then re-index on each new commit
-leankg query "parseConfig"              # name lookup (exact, then fuzzy), JSON output
+leankg query "parseConfig"              # the search ladder, JSON list of elements, 10 (--limit)
 leankg query "parseConfig" --compress   # path:line name | source line
 leankg query Engine.IndexDir --action callers --compress   # or callees, impact
 leankg impact src/main.go --depth 3     # blast radius of a file or element
@@ -24,7 +24,11 @@ leankg doctor --deep                    # extended checks
 
 `leankg query <symbol> --action callers|callees|impact --compress` (or
 `leankg query "callers <symbol>"`) reads the store directly and prints one line
-per result, then one summary line. Do not open a file for a line it shows.
+per result, then one state line. Do not open a file for a line it shows. A
+callers line is a call site. A callees line is where the callee is declared,
+and `@60,72` after it are the lines of the asked symbol that call it (JSON
+`sites`). Callers and callees list 50 lines,
+impact 200; `--limit` changes that.
 
 ```
 internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
@@ -37,11 +41,26 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - `--depth N` (up to 5): transitive callers, level `dN`. `impact` is transitive
   (default 2) and also takes a file. `--scope prod` leaves tests out.
 - `path A --to B` follows calls from A to B and says if only B reaches A.
+- `impact` rows are short: a row that starts with `:12` is in the file of the
+  row before it, no relation means `calls` and no `dN` means depth 1.
+  `internal/x/a.go:12 Engine.run` then `:40 Engine.stop references d2`. Search,
+  callers and callees rows are whole.
 - `?iface`, `?name`: the call may reach something else. `implements` rows are
   implementers (by method name); `calls-impl` calls one directly.
-- "complete": nothing cut, no open use. Check each `path:line possible` line.
-  Go, TypeScript and JavaScript are checked; other code says "not verified for
-  unresolved call sites".
+- State line: `complete` (nothing cut, no open use), `cut ...`, `possible=N`
+  (`possible>=N` is a lower bound; check each `path:line possible` line) or
+  `not verified`, then `index fresh`, `behind` or `dirty`. It never says
+  `complete` when something was cut, possible or out of date. A search says
+  nothing when it is whole and fresh. Go, TypeScript and JavaScript are
+  checked for unresolved call sites; other code says `not verified`.
+- A search of several words leaves weak matches out and says
+  `-- N weaker hits left out`. No option returns them (`--limit` does not); a
+  one-word search keeps every match.
+- A symbol that calls itself is in no list and no total; the state line says
+  `also calls itself at line N` (Go, TypeScript, JavaScript; JSON
+  `self_calls`).
+- An unknown name is an answer, not an error: `-- not found: X; did you mean
+  a, b, c?`, exit 0 (JSON `did_you_mean`).
 - TypeScript and JavaScript: no Node or type checker. Uses resolve through
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
@@ -50,7 +69,7 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another
   name of it, so common names list many possible sites. A bare import that no
   `package.json` above it declares is not taken as external. Not seen:
-  recursion, computed names, a class that matches another by shape alone. An
+  computed names, a class that matches another by shape alone. An
   answer is not "complete" when a file holding the name is not indexed (`.mjs`,
   `.cjs`, `.vue`, `.svelte`, `.astro`, `.mdx`, HTML with scripts or bindings)
   or not fully parsed (broken syntax, an unknown wrapper around a default
@@ -591,7 +610,7 @@ optional `agent_id`, `tool_name`, `tool_input`, optional `tool_response`. With
 `hookSpecificOutput.additionalContext`; without it, one plain line.
 
 ```
-leankg: function ProjectID at internal/store/tenant.go:24; 3 call sites in 2 files, 0 unresolved. Transitive impact: leankg query ProjectID --action impact --compress
+leankg: function ProjectID at internal/store/tenant.go:24; 3 call sites in 2 files, possible=0. Transitive impact: leankg query ProjectID --action impact --compress
 ```
 
 It speaks only when the search was for one plain identifier (the `Grep`,

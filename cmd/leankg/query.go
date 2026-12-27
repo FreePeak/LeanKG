@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -32,8 +33,8 @@ var cliQueryActions = map[string]bool{
 	"findings":        true, // review points for the diff --base..--head
 }
 
-// cmdQuery is the direct CLI query path (Rust `leankg query` parity): name
-// lookup with fuzzy fallback, plus the impact verb. Results print as JSON.
+// cmdQuery is the direct CLI query path (Rust `leankg query` parity): the search
+// ladder, plus the impact verb. Results print as JSON.
 //
 // Two forms:
 //
@@ -45,7 +46,7 @@ var cliQueryActions = map[string]bool{
 // pattern/lsp/compress/read without a server. --kind is untouched.
 func cmdQuery(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("query", flag.ContinueOnError)
-	kind := fs.String("kind", "name", "query type: name (exact+fuzzy fallback) | impact")
+	kind := fs.String("kind", "name", "query type: name (the search ladder) | impact")
 	action := fs.String("action", "", "envelope action: "+queryActionList())
 	depth := fs.Int("depth", 2, "traversal depth: --kind impact and --action impact (default 2), --action callers (default 1, transitive above)")
 	scope := fs.String("scope", "", "action callers|callees|impact and search: all (default) | code | prod; prod leaves tests out")
@@ -119,12 +120,20 @@ func cmdQuery(ctx context.Context, args []string) error {
 				suffix += " --depth " + strconv.Itoa(*depth)
 			}
 			if provided["scope"] {
-				suffix += " --scope " + shellQuote(*scope)
+				suffix += " --scope " + core.ShellQuote(*scope)
 			}
 			if provided["project"] {
-				suffix += " --project " + shellQuote(*project)
+				suffix += " --project " + core.ShellQuote(*project)
 			}
-			return compactRelations(ctx, dir, *action, q, asked, *limit, *scope, suffix)
+			relArgs := map[string]any{}
+			if asked != 0 {
+				relArgs["depth"] = asked
+			}
+			if provided["scope"] {
+				relArgs["scope"] = *scope
+			}
+			return compactRelations(ctx, dir, core.QueryRequest{Action: *action, Query: q, Limit: *limit, Args: relArgs,
+				Style: core.CompactStyle{CLI: true, Suffix: suffix}})
 		}
 		engine, st, err := openEngine(ctx, dir, store.RO)
 		if err != nil {
@@ -168,20 +177,19 @@ func cmdQuery(ctx context.Context, args []string) error {
 			printJSON(out)
 			return nil
 		}
-		out, err := engine.Query(ctx, core.QueryRequest{
-			Action: *action,
-			Query:  q,
-			Limit:  *limit,
-			Args:   argMap,
-		})
+		req := core.QueryRequest{Action: *action, Query: q, Limit: *limit, Args: argMap}
+		if *compressOut && core.Compactable(*action) {
+			req.Style = core.CompactStyle{CLI: true, SnippetOnly: true}
+			text, _, err := engine.Compact(ctx, req)
+			if err != nil {
+				return fatalJSON(err)
+			}
+			fmt.Print(text)
+			return nil
+		}
+		out, err := engine.Query(ctx, req)
 		if err != nil {
 			return fatalJSON(err)
-		}
-		if *compressOut && compactSearchActions[*action] {
-			if s, ok := compactAnswer(out); ok {
-				fmt.Print(s)
-				return nil
-			}
 		}
 		printJSON(out)
 		return nil
@@ -197,6 +205,10 @@ func cmdQuery(ctx context.Context, args []string) error {
 	switch *kind {
 	case "impact":
 		hits, truncated, err := engine.ImpactHits(ctx, q, *depth)
+		var unknown *core.UnknownSymbolError
+		if errors.As(err, &unknown) || errors.Is(err, core.ErrFileNotIndexed) {
+			return printNotFound(ctx, engine, q, unknown, *compressOut)
+		}
 		if err != nil {
 			return fatalJSON(err)
 		}
@@ -206,29 +218,27 @@ func cmdQuery(ctx context.Context, args []string) error {
 		if *compressOut {
 			// RTK-style: one line per affected node — "qn depth"
 			for _, h := range hits {
-				fmt.Printf("%s %d\n", h.QN, h.Depth)
+				fmt.Printf("%s %d\n", core.OneLine(h.QN), h.Depth)
 			}
 			return nil
 		}
 		printJSON(hits)
 	case "name", "":
-		els, err := st.FindExact(ctx, q)
+		// The search ladder, as --action search answers it.
+		req := core.QueryRequest{Query: q, Limit: *limit, Style: core.CompactStyle{CLI: true}}
+		if *compressOut {
+			text, _, err := engine.Compact(ctx, req)
+			if err != nil {
+				return fatalJSON(err)
+			}
+			fmt.Print(text)
+			return nil
+		}
+		els, notice, err := engine.SearchElements(ctx, req)
 		if err != nil {
 			return fatalJSON(err)
 		}
-		if len(els) == 0 {
-			matches, _, ferr := st.FindFuzzy(ctx, q, 10)
-			if ferr != nil {
-				return fatalJSON(ferr)
-			}
-			for _, m := range matches {
-				els = append(els, m.Element)
-			}
-		}
-		if *compressOut {
-			fmt.Print(compactHits(els))
-			return nil
-		}
+		fmt.Fprint(os.Stderr, notice)
 		printJSON(els)
 	default:
 		fmt.Fprintf(os.Stderr, "query: unknown kind %q (want name|impact)\n", *kind)
@@ -253,7 +263,48 @@ func printJSON(v any) {
 }
 
 func fatalJSON(err error) error {
-	b, _ := json.Marshal(map[string]string{"error": err.Error()})
-	fmt.Fprintln(os.Stderr, string(b))
+	enc := json.NewEncoder(os.Stderr)
+	enc.SetEscapeHTML(false) // a fix names <dir>; print it as written
+	_ = enc.Encode(map[string]string{"error": err.Error()})
 	return cliexit.Code(1)
+}
+
+// compactRelations is `query --action callers|callees|impact --compress`. It
+// reads the store only, so it starts no language detection and no embedder.
+func compactRelations(ctx context.Context, dir string, req core.QueryRequest) error {
+	st, err := openStore(ctx, dir, "", store.RO)
+	if err != nil {
+		return fatalJSON(err)
+	}
+	defer st.Close()
+	engine := core.New(st, core.Options{ProjectDir: dir})
+	defer engine.Close()
+	text, _, err := engine.Compact(ctx, req)
+	if err != nil {
+		return fatalJSON(err)
+	}
+	fmt.Print(text)
+	return nil
+}
+
+// printNotFound answers a name `--kind impact` does not hold: a result, not an
+// error. The JSON form stays a list, with the notice beside it.
+func printNotFound(ctx context.Context, engine *core.Engine, name string, unknown *core.UnknownSymbolError, compact bool) error {
+	var suggestions []string
+	if unknown == nil {
+		name += " is not in the index"
+	} else {
+		suggestions = unknown.Suggestions
+	}
+	notice, err := engine.Miss(ctx, name, suggestions, nil, core.CompactStyle{CLI: true})
+	if err != nil {
+		return fatalJSON(err)
+	}
+	if compact {
+		fmt.Print(notice)
+		return nil
+	}
+	fmt.Fprint(os.Stderr, notice)
+	fmt.Println("[]")
+	return nil
 }

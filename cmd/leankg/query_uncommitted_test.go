@@ -41,7 +41,7 @@ func TestCallersReadTheUncommittedFilesForTheName(t *testing.T) {
 	}
 	for _, action := range []string{"callers", "impact"} {
 		out := queryOK(t, dir, "a/a.go::Target", "--action", action, "--compress")
-		for _, want := range []string{"uncommitted: a/e.go:4 | Target()\n", "(1 dropped:", "1 uncommitted lines not resolved", "; uncommitted changes"} {
+		for _, want := range []string{"uncommitted: a/e.go:4 | Target()\n", "(1 dropped:", "not verified", "; index dirty"} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("%s = %q, want %q", action, out, want)
 			}
@@ -49,7 +49,7 @@ func TestCallersReadTheUncommittedFilesForTheName(t *testing.T) {
 		// A line that only moved stays a row, at its new number.
 		moved := "a/m.go:6 Moved calls"
 		if action == "impact" {
-			moved = "a/m.go:3 Moved calls" // impact names the declaration the index holds
+			moved = "a/m.go:3 Moved" // impact names the declaration the index holds
 		}
 		if !strings.Contains(out, moved) || strings.Contains(out, "uncommitted: a/m.go") {
 			t.Fatalf("%s moved row = %q", action, out)

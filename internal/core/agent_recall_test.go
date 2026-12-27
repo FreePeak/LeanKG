@@ -372,7 +372,7 @@ func TestAgentRecallTypesRefusedOnOtherMemoryCommands(t *testing.T) {
 		}
 		_, typesErr := f.e.Query(ctx, QueryRequest{Action: "memory", Query: "tabs",
 			Args: map[string]any{"command": cmd, "types": []any{"project"}}})
-		want := strings.Replace(unknownErr.Error(), `"bogus"`, `"types"`, 1)
+		want := strings.ReplaceAll(unknownErr.Error(), "bogus", "types")
 		if typesErr == nil || typesErr.Error() != want {
 			t.Errorf("command %q with types: err = %v, want %q", cmd, typesErr, want)
 		}

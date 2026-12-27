@@ -22,8 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/sessionlink/claudecode"
 )
 
@@ -505,31 +505,15 @@ var searchHooks = []sessionHook{
 // executable (CurrentCommand()); bare "leankg" would depend on the hook's PATH
 // and silently no-op when it differs. An empty exe falls back to "leankg". The
 // shell runs the command, so an exe with a space or other special character is
-// quoted (shellQuote).
+// quoted (core.ShellQuote).
 func (h sessionHook) command(exe string) string {
 	if exe == "" {
 		exe = "leankg"
 	}
-	return shellQuote(exe) + h.suffixes[0]
+	return core.ShellQuote(exe) + h.suffixes[0]
 }
 
-// shellQuote returns s as one POSIX shell word. A word of plain path characters
-// is returned unchanged, so ordinary paths keep their command text; any other
-// word is single-quoted.
-func shellQuote(s string) string {
-	if !strings.ContainsFunc(s, needsShellQuote) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// needsShellQuote reports whether r would not be read literally in an unquoted
-// shell word.
-func needsShellQuote(r rune) bool {
-	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-+:,@%", r))
-}
-
-// shellUnquote returns the word that a shellQuote form stands for, and whether s
+// shellUnquote returns the word that a core.ShellQuote form stands for, and whether s
 // was single-quoted. Any other s is returned unchanged with false.
 func shellUnquote(s string) (string, bool) {
 	if len(s) < 2 || s[0] != '\'' || s[len(s)-1] != '\'' {

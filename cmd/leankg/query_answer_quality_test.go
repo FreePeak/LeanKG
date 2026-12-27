@@ -122,7 +122,7 @@ func TestCompactCallersSeesMethodExpressionsAndValues(t *testing.T) {
 
 func TestCompactCallersListsUsesInBlankDeclarations(t *testing.T) {
 	out := queryOK(t, openFixture(t), "shop.Helper", "--action", "callers", "--compress")
-	for _, want := range []string{"app/app.go:6 possible", "shop/shop.go:17 possible | var _ = Helper", "2 possible"} {
+	for _, want := range []string{"app/app.go:6 possible", "shop/shop.go:17 possible | var _ = Helper", "possible=2"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in %q", want, out)
 		}

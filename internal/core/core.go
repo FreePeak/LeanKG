@@ -498,7 +498,8 @@ func (e *Engine) importAction(ctx context.Context, req ImportRequest) (map[strin
 	}
 	h, ok := importActions[req.Action]
 	if !ok {
-		return nil, fmt.Errorf("unknown import action %q (valid: repo, dir, docs, git, memory, session, ontology, prd)", req.Action)
+		return nil, errs.NewError(errs.UnknownAction, fmt.Sprintf("unknown import action %q", req.Action),
+			"send action: repo, dir, docs, prd, git, memory, session, ontology or read")
 	}
 	return h(e, ctx, req)
 }
@@ -597,6 +598,7 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 	// coverage is taken over the embeddable elements.
 	emb, embErr := e.embeddingsState(ctx, els-byType["package"])
 	out := map[string]any{
+		"contract":         ContractVersion,
 		"backend":          e.st.Engine(),
 		"healthy":          embErr == nil,
 		"store":            e.st.Path(),
@@ -774,6 +776,9 @@ type QueryRequest struct {
 	Query  string         `json:"query"`
 	Limit  int            `json:"limit,omitempty"`
 	Args   map[string]any `json:"args,omitempty"` // action params (to, depth, command, lang, pattern…)
+	// Format is compact or json; empty is the surface's default.
+	Format string       `json:"format,omitempty"`
+	Style  CompactStyle `json:"-"` // how the asking surface spells a compact answer
 }
 
 // Query handles the query tool. action "" routes down the ladder
@@ -821,8 +826,12 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	if limit <= 0 {
 		limit = 10
 	}
+	// A search asks for one hit more than it lists, to say whether it was cut.
+	search := isSearchAction(req.Action)
 	if demote {
 		req.Limit = limit * 2 // a wider window so implementations below the cut can move up
+	} else if search {
+		req.Limit = limit + 1
 	}
 	// git status takes as long as the rest of a search: run it beside.
 	changed := func() []string { return e.changedFiles(ctx) }
@@ -838,6 +847,9 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 		}
 	}
 	out, err := e.query(ctx, req)
+	if req.Format != FormatCompact {
+		delete(out, weakLeftOut)
+	}
 	if err == nil && out != nil {
 		e.stampAccess(ctx, out, spansRepositories(req))
 		if r, ok := out["retrieval"].(map[string]any); ok && r != nil && scopeName != "" {
@@ -853,9 +865,25 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 			}
 		}
 	}
-	if demote && out != nil {
-		if hits := hitsOf(out); len(hits) > 0 {
-			out["hits"] = demoteTestHits(hits, limit, demoteTest, demoteDoc)
+	if search && out != nil && err == nil {
+		hits := hitsOf(out)
+		if r, _ := out["retrieval"].(map[string]any); len(hits) == 0 && r["rung"] != "L0" {
+			names, derr := e.didYouMean(ctx, req.Query)
+			if derr != nil {
+				return nil, derr
+			}
+			if len(names) > 0 {
+				out["did_you_mean"] = names
+			}
+		}
+		if len(hits) > 0 {
+			if len(hits) > limit {
+				out["truncated"] = true
+			}
+			if demote {
+				hits = demoteTestHits(hits, limit, demoteTest, demoteDoc)
+			}
+			out["hits"] = hits[:min(len(hits), limit)]
 		}
 		out["limit"] = limit
 	}
@@ -938,7 +966,7 @@ func hitsOf(resp map[string]any) []map[string]any {
 
 // withEmptyHint attaches a next-step guidance string when a pinned or final
 // rung returned zero hits (FR-HEA-02). Existing guidance is left alone.
-func withEmptyHint(resp map[string]any, err error) (map[string]any, error) {
+func (e *Engine) withEmptyHint(resp map[string]any, err error) (map[string]any, error) {
 	if err != nil || resp == nil {
 		return resp, err
 	}
@@ -953,22 +981,27 @@ func withEmptyHint(resp map[string]any, err error) (map[string]any, error) {
 		rung, _ = retr["rung"].(string)
 		reason, _ = retr["reason"].(string)
 	}
-	switch rung {
-	case "L1":
+	// Embedding advice only helps where an embedder is configured.
+	degraded := strings.Contains(reason, "degraded from L3") || strings.Contains(reason, "no embedding") || strings.Contains(reason, "no vector") || strings.Contains(reason, "stamp mismatch")
+	switch {
+	case rung == "L1":
 		resp["guidance"] = "No exact identifier match. Retry with action empty (ladder) or action=fuzzy; prefer a short symbol name over a sentence."
-	case "L2":
-		if strings.Contains(reason, "degraded from L3") || strings.Contains(reason, "no embedding") || strings.Contains(reason, "no vector") || strings.Contains(reason, "stamp mismatch") {
-			resp["guidance"] = "Keyword rung empty after L3 degrade (" + reason + "). Run `leankg-embed run` (or `leankg-embed full` on stamp drift), then retry; or rephrase as a short identifier."
-		} else {
-			resp["guidance"] = "No keyword match. Rephrase as a short identifier, try action=semantic after `leankg-embed run`, or status to confirm the store is fresh and non-empty."
-		}
-	case "L3":
+	case rung == "L2" && e.embedder != nil && degraded:
+		resp["guidance"] = "Keyword rung empty after L3 degrade (" + reason + "). Run `leankg-embed run` (or `leankg-embed full` on stamp drift), then retry; or rephrase as a short identifier."
+	case rung == "L2" && e.embedder != nil:
+		resp["guidance"] = "No keyword match. Rephrase as a short identifier, try action=semantic after `leankg-embed run`, or status to confirm the store is fresh and non-empty."
+	case rung == "L2":
+		resp["guidance"] = "No keyword match. Rephrase as a short identifier, or status to confirm the store is fresh and non-empty."
+	case rung == "L3" && e.embedder != nil:
 		resp["guidance"] = "Semantic rung returned no hits. Try a shorter identifier (action empty or exact/fuzzy), or run `leankg-embed run` if embeddings are stale/missing (see status.embeddings)."
 	default:
-		resp["guidance"] = "No hits. Try a shorter identifier, leave action empty for the ladder, or call status to check freshness and embedding coverage."
+		resp["guidance"] = "No hits. Try a shorter identifier, leave action empty for the ladder, or call status to check freshness."
 	}
 	return resp, nil
 }
+
+// EmbedderConfigured reports whether a query embedder is wired.
+func (e *Engine) EmbedderConfigured() bool { return e != nil && e.embedder != nil }
 
 // graphEmptyGuidance steers agents when a graph verb returns an empty list —
 // usually an unresolved seed QN rather than a true leaf.
@@ -991,7 +1024,7 @@ func (e *Engine) rungExact(ctx context.Context, q string, limit int, resp map[st
 	els = admit(els, identityElement, keep, limit)
 	resp["hits"] = shapeElements(els, limit)
 	if pin {
-		return withEmptyHint(resp, nil)
+		return e.withEmptyHint(resp, nil)
 	}
 	return resp, nil
 }
@@ -1021,7 +1054,10 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 	}
 	matches = admit(matches, matchElement, keep, limit)
 	if arm == store.ArmFTS5 && len(strings.Fields(q)) > 1 {
-		matches = strongHits(matches)
+		all := len(matches)
+		if matches = strongHits(matches); len(matches) < all {
+			resp[weakLeftOut] = all - len(matches)
+		}
 	}
 	if note != "" {
 		resp["guidance"] = note
@@ -1040,7 +1076,7 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 	}
 	resp["hits"] = hits
 	if pin {
-		return withEmptyHint(resp, nil)
+		return e.withEmptyHint(resp, nil)
 	}
 	return resp, nil
 }
@@ -1064,7 +1100,7 @@ func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map
 		}
 		// pin=false so rungFuzzy does not overwrite the L3-degrade reason;
 		// withEmptyHint still attaches next-step guidance on a zero-hit result.
-		return withEmptyHint(e.rungFuzzy(ctx, q, limit, resp, false, keep, commit))
+		return e.withEmptyHint(e.rungFuzzy(ctx, q, limit, resp, false, keep, commit))
 	}
 	if e.embedder == nil {
 		return degrade("no embedding provider wired; degraded from L3")
@@ -1143,7 +1179,7 @@ func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map
 			}
 		}
 		e.annotateConfidence(ctx, resp, *stamp, best, seen)
-		return withEmptyHint(resp, nil)
+		return e.withEmptyHint(resp, nil)
 	}
 	hits, err := e.st.SearchVectors(ctx, store.VectorQuery{ModelID: modelID, Vec: qvec, K: limit, Filter: keep})
 	if err != nil {
@@ -1160,7 +1196,7 @@ func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map
 	if len(hits) > 0 {
 		e.annotateConfidence(ctx, resp, *stamp, hits[0].Similarity, true)
 	}
-	return withEmptyHint(resp, nil)
+	return e.withEmptyHint(resp, nil)
 }
 
 // fusionArms names the arms that contributed to the fused hits, in fusion order,
@@ -1207,11 +1243,11 @@ func (e *Engine) annotateConfidence(ctx context.Context, resp map[string]any, st
 // MemoryRead handles read-only memory commands: view, snapshot, search.
 func (e *Engine) MemoryRead(ctx context.Context, command, path, query string, limit int) (map[string]any, error) {
 	if e.mem == nil {
-		return nil, fmt.Errorf("memory not initialized")
+		return nil, memoryOff()
 	}
 	h, ok := memoryReadCommands[command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory read command %q (valid: view, snapshot, search)", command)
+		return nil, badValue(fmt.Sprintf("unknown memory read command %q", command), "send args.command as view, snapshot or search")
 	}
 	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir); err != nil {
 		return nil, err
@@ -1466,7 +1502,7 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, er
 }
 
 // didYouMeanLimit caps the candidate names an unknown seed is offered.
-const didYouMeanLimit = 5
+const didYouMeanLimit = 3
 
 // didYouMean offers qualified names for a seed that did not resolve. Exact
 // name matches come first (shortest qualified name first, as FindExact ranks
@@ -1588,11 +1624,11 @@ var sessionReadCommands = map[string]sessionReadHandler{
 // SessionRead restores offloaded payloads / lists a session canvas.
 func (e *Engine) SessionRead(command, sessionID, nodeID string) (map[string]any, error) {
 	if e.projectDir == "" {
-		return nil, fmt.Errorf("session access requires a project directory")
+		return nil, noProjectDir("session access")
 	}
 	h, ok := sessionReadCommands[command]
 	if !ok {
-		return nil, fmt.Errorf("unknown session read command %q (valid: recall, canvas, lessons)", command)
+		return nil, badValue(fmt.Sprintf("unknown session read command %q", command), "send args.command as recall, canvas or lessons")
 	}
 	return h(e, session.New(e.projectDir), sessionID, nodeID)
 }
@@ -1723,7 +1759,7 @@ func (e *Engine) LanguagesStatus() map[string]any {
 func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternArgs, resp map[string]any) (map[string]any, error) {
 	pattern := a.Pattern
 	if pattern == "" {
-		return nil, fmt.Errorf("query pattern requires args.pattern (AST pattern, e.g. \"func $F($A)\")")
+		return nil, missing("query pattern requires args.pattern (AST pattern, e.g. \"func $F($A)\")", "send args.pattern: the AST pattern")
 	}
 	lang := a.Lang
 	if lang == "" {
@@ -1731,7 +1767,7 @@ func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternAr
 		if active := e.activeLanguages(); len(active) == 1 {
 			lang = string(active[0])
 		} else {
-			return nil, fmt.Errorf("query pattern requires args.lang when multiple languages are active")
+			return nil, missing("query pattern requires args.lang when multiple languages are active", "send args.lang: one language id")
 		}
 	}
 	// The guard of the index run: ast-grep is a tool run over repository content.
@@ -1800,14 +1836,16 @@ func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp
 	}
 	prof, ok := e.langsReg.Lookup(a.Lang)
 	if !ok {
-		return nil, fmt.Errorf("unknown language %q", a.Lang)
+		return nil, badValue(fmt.Sprintf("unknown language %q", a.Lang), "send args.lang as a language id that action=languages lists")
 	}
 	if !e.langsReg.IsActive(prof.Language) {
-		return nil, fmt.Errorf("language %q is not active for this codebase (lazy: nothing spawned)", a.Lang)
+		return nil, badValue(fmt.Sprintf("language %q is not active for this codebase (lazy: nothing spawned)", a.Lang),
+			"send args.lang as a language that action=languages reports as active")
 	}
 	spec := e.langsReg.LSPSpec(prof.Language)
 	if spec == nil {
-		return nil, fmt.Errorf("language %q has no LSP tier", a.Lang)
+		return nil, badValue(fmt.Sprintf("language %q has no LSP tier", a.Lang),
+			"drop the lsp action for this language; search, callers and context need no language server")
 	}
 	pool, err := e.lspPool()
 	if err != nil {
@@ -1827,7 +1865,7 @@ func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp
 	}
 	h, ok := lspCommands[command]
 	if !ok {
-		return nil, fmt.Errorf("unknown lsp command %q (valid: workspace, document)", command)
+		return nil, badValue(fmt.Sprintf("unknown lsp command %q (valid: workspace, document)", command), "send args.command as workspace or document")
 	}
 	syms, err := h(e, ctx, client, req, a)
 	if err != nil {
@@ -1849,7 +1887,7 @@ func capSymbols(syms []lsp.Symbol, limit int) []lsp.Symbol {
 
 func (e *Engine) lspDocumentSymbols(ctx context.Context, client *lsp.Client, _ QueryRequest, a lspArgs) ([]lsp.Symbol, error) {
 	if a.Path == "" {
-		return nil, fmt.Errorf("lsp document requires args.path (file to inspect)")
+		return nil, missing("lsp document requires args.path (file to inspect)", "send args.path: the file to inspect")
 	}
 	path, _, err := e.projectPath(a.Path)
 	if err != nil {
@@ -1916,7 +1954,8 @@ func (e *Engine) compressRead(path string, a compressReadArgs) (map[string]any, 
 	}
 	mode, ok := compress.ParseMode(a.Mode)
 	if a.Mode != "" && !ok {
-		return nil, fmt.Errorf("invalid mode %q (valid: adaptive, full, map, signatures, diff, aggressive, entropy, lines)", a.Mode)
+		return nil, badValue(fmt.Sprintf("invalid mode %q", a.Mode),
+			"send args.mode as adaptive, full, map, signatures, diff, aggressive, entropy or lines, or drop it")
 	}
 	res, err := e.compressor.Reduce(compress.Request{
 		Path:      abs,
@@ -1949,7 +1988,7 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 	if a.Tool != "" {
 		resp, _ := a.Response.(map[string]any)
 		if resp == nil {
-			return nil, fmt.Errorf("query compress with args.tool requires args.response (object)")
+			return nil, missing("query compress with args.tool requires args.response (object)", "send args.response: the tool answer as an object")
 		}
 		res, err := e.compressor.Reduce(compress.Request{Tool: a.Tool, Response: resp})
 		if err != nil {
@@ -1973,7 +2012,7 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 			output, _ = a.Response.(string)
 		}
 		if output == "" {
-			return nil, fmt.Errorf("query compress with args.cmd requires the captured output in query (or args.response as a string)")
+			return nil, missing("query compress with args.cmd requires the captured output in query (or args.response as a string)", "send the output as query")
 		}
 		res, err := e.compressor.Reduce(compress.Request{Cmd: a.Cmd, Output: output})
 		if err != nil {
@@ -1993,7 +2032,7 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 		// Treat the query text as the file path for reader-mode compression.
 		return e.compressRead(req.Query, a.compressReadArgs)
 	}
-	return nil, fmt.Errorf("query compress requires one of: args.tool+args.response, args.cmd (+ output in query), or a file path in query")
+	return nil, missing("query compress requires one of: args.tool+args.response, args.cmd (+ output in query), or a file path in query", "send one of these forms")
 }
 
 // SessionMemoryRead serves the FR-ZCP-07 harness reads on the query tool:
@@ -2006,9 +2045,9 @@ func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, l
 		return nil, err
 	}
 	if e.mem == nil {
-		return nil, fmt.Errorf("memory not initialized")
+		return nil, memoryOff()
 	}
-	scope, err := memory.ParseScope(scopeName)
+	scope, err := parseScope(scopeName)
 	if err != nil {
 		return nil, err
 	}
@@ -2032,7 +2071,7 @@ func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, l
 		}
 		return map[string]any{"command": "memories", "count": len(entries), "text": text}, nil
 	default:
-		return nil, fmt.Errorf("unknown memory session command %q (valid: session_recall, memories)", command)
+		return nil, badValue(fmt.Sprintf("unknown memory session command %q", command), "send args.command as session_recall or memories")
 	}
 }
 
@@ -2073,6 +2112,10 @@ type fusionWeight struct {
 // two non-negative numbers, because a weight the caller cannot read is worse
 // than no weight at all: `0,0` ranks nothing, and a typo must fail the same way
 // an unknown scope does rather than quietly ranking the default.
+func badWeight(cause string) error {
+	return badValue(cause, "send args.weight as \"<vector>,<keyword>\", for example \"3,1\", or drop it")
+}
+
 func parseFusionWeight(raw string) (fusionWeight, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -2080,18 +2123,18 @@ func parseFusionWeight(raw string) (fusionWeight, error) {
 	}
 	parts := strings.Split(raw, ",")
 	if len(parts) != 2 {
-		return fusionWeight{}, fmt.Errorf("query weight %q must be \"<vector>,<keyword>\" (e.g. \"3,1\", or \"1,0\" to drop the keyword arm)", raw)
+		return fusionWeight{}, badWeight(fmt.Sprintf("query weight %q must be \"<vector>,<keyword>\" (e.g. \"3,1\", or \"1,0\" to drop the keyword arm)", raw))
 	}
 	nums := make([]float64, 2)
 	for i, p := range parts {
 		v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
 		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-			return fusionWeight{}, fmt.Errorf("query weight %q: %q is not a non-negative number", raw, strings.TrimSpace(p))
+			return fusionWeight{}, badWeight(fmt.Sprintf("query weight %q: %q is not a non-negative number", raw, strings.TrimSpace(p)))
 		}
 		nums[i] = v
 	}
 	if nums[0] == 0 && nums[1] == 0 {
-		return fusionWeight{}, fmt.Errorf("query weight %q cannot be \"0,0\": both arms off ranks nothing", raw)
+		return fusionWeight{}, badWeight(fmt.Sprintf("query weight %q cannot be \"0,0\": both arms off ranks nothing", raw))
 	}
 	return fusionWeight{vector: nums[0], keyword: nums[1], raw: raw}, nil
 }
@@ -2137,7 +2180,7 @@ func scopePredicate(scope string) (store.ElementFilter, string, error) {
 	case ScopeProd:
 		return prodFilter, ScopeProd, nil
 	}
-	return store.ElementFilter{}, "", fmt.Errorf("unknown scope %q (valid: all, code, prod)", scope)
+	return store.ElementFilter{}, "", badValue(fmt.Sprintf("unknown scope %q (valid: all, code, prod)", scope), "send args.scope as all, code or prod, or drop it")
 }
 
 // graphScope is the file rule a graph verb's args.scope applies to the files its

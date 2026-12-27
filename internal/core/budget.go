@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	"github.com/FreePeak/LeanKG/internal/budget"
-	"github.com/FreePeak/LeanKG/internal/errs"
 )
 
 // Answer is one query answer as every transport sees it. Body is the answer
@@ -15,6 +14,7 @@ import (
 // answer before the budget (capture reads it); Stats is the budget accounting.
 type Answer struct {
 	Body  any
+	Text  string // the compact form, set when the request asked for it
 	Raw   map[string]any
 	Stats budget.Stats
 }
@@ -29,6 +29,21 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 	override, err := tokenBudgetArg(req.Args)
 	if err != nil {
 		return Answer{}, err
+	}
+	if req.Format == FormatCompact {
+		var leftOut int
+		req.Style.maxBytes, req.Style.leftOut = compactBudget(req.Action, override), &leftOut
+		text, raw, err := e.Compact(ctx, req)
+		if err != nil {
+			return Answer{Raw: raw}, err
+		}
+		ans := Answer{Body: map[string]any{"text": text}, Text: text, Raw: raw}
+		if leftOut > 0 {
+			ans.Stats = budget.Stats{Truncated: true,
+				PreTruncationToken: (len(text) + leftOut) / budget.TokenCharsPerToken,
+				Actual:             len(text) / budget.TokenCharsPerToken}
+		}
+		return ans, nil
 	}
 	out, err := e.Query(ctx, req)
 	if err != nil {
@@ -144,5 +159,5 @@ func ParseTokenBudget(v any) (int, error) {
 }
 
 func invalidTokenBudget() error {
-	return errs.NewError(errs.InvalidParam, "token_budget must be a positive whole number", "")
+	return badValue("token_budget must be a positive whole number", "send args.token_budget as a positive whole number, or drop it")
 }

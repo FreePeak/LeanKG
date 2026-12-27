@@ -94,11 +94,9 @@ func TestServerAdvertisesAgentProtocol(t *testing.T) {
 	for _, want := range []string{
 		"query before bash/grep",
 		"project fixed",
-		"does not create vectors",
 		"session_recall",
 		"session_retain",
 		"exactly 4 tools",
-		"leankg-embed",
 		"per-project",
 		"callers",
 		"did_you_mean",
@@ -149,7 +147,7 @@ func TestCallQueryRoundTrip(t *testing.T) {
 
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "query",
-		Arguments: map[string]any{"query": "anything"},
+		Arguments: map[string]any{"query": "anything", "format": "json"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +217,7 @@ func TestGraphActionOverMCPWire(t *testing.T) {
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "query",
 		Arguments: map[string]any{
-			"action": "impact", "query": "does.not.exist",
+			"action": "impact", "query": "does.not.exist", "format": "json",
 			"args": map[string]any{"depth": "2"},
 		},
 	})

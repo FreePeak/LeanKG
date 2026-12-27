@@ -129,6 +129,8 @@ A purge keeps the list of stores with accounts on; see [the usage ledger is one 
 
 A look-up's verdict comes from what it recorded when it ran and from a repeated search after it, nothing else. **Failed**: it was refused, timed out, errored, ran on no index or found nothing. **Partial**: the answer was cut, listed unresolved call sites or files it did not search, was stale or degraded, or the same thing was searched again. **Answered in full**: a callers, callees or impact answer over Go files that records none of that. **Not checked**: everything else, including text searches and calls recorded without response bodies.
 
+The same rules read a compact answer, the default of the MCP `query` tool: its rows and state line (`cut`, `possible=N`, `not verified`, `index behind` or `dirty`, `not found`) are read by one reader, `internal/telemetry/metrics/compactanswer.go`. A list of candidates for an ambiguous name counts as **Partial**. The plain-search comparison shows the tokens recorded for the answer the agent received; only a call with no recorded count is estimated from a new answer in the same form.
+
 The comparison with a plain text search is shown on the look-up's page only: it is not saved and changes no statistic. It is bounded: the first 12 words of a long question, the first 1 MiB of each file, at most 5 seconds, and one comparison at a time (others are told to try again).
 
 **Proxy** means inferred from the transcript:

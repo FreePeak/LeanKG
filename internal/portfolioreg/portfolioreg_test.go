@@ -235,7 +235,7 @@ func TestPortfolioFanOutReportsFailedChild(t *testing.T) {
 		}
 	}
 	if ghostChild == nil || ghostChild.Status != "error" ||
-		!strings.Contains(ghostChild.Error, "read-only open of missing store") {
+		!strings.Contains(ghostChild.Error, "there is no index store at") {
 		t.Fatalf("ghost child = %+v; want status=error naming the missing store", ghostChild)
 	}
 	if len(rep.Hits) != 1 || rep.Hits[0]["project"] != filepath.Base(good) {

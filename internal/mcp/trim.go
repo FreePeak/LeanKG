@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -90,7 +91,7 @@ func trimAnswer(in map[string]any, action string, multiProject bool) map[string]
 
 // namedBySites reports whether every name of list has a site line.
 func namedBySites(list, sites any) bool {
-	names, lines := strs(list), strs(sites)
+	names, lines := core.Strings(list), core.Strings(sites)
 	if len(names) == 0 {
 		return false
 	}
@@ -101,23 +102,6 @@ func namedBySites(list, sites any) bool {
 		}
 	}
 	return !slices.ContainsFunc(names, func(n string) bool { return !seen[n] })
-}
-
-// strs reads a string list from the engine's []string or a budget round trip's
-// []any.
-func strs(v any) []string {
-	switch l := v.(type) {
-	case []string:
-		return l
-	case []any:
-		out := make([]string, 0, len(l))
-		for _, e := range l {
-			s, _ := e.(string)
-			out = append(out, s)
-		}
-		return out
-	}
-	return nil
 }
 
 // clipHits shortens the snippets of a copy of the hits.
