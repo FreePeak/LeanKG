@@ -2,7 +2,30 @@
 
 The working memory of the loop that improves LeanKG by building, testing and comparing it on its own codebase. Update entries in place: replace a statement that is no longer true, and add a line only for something new. History stays in git.
 
-## Goals and how each is measured
+## What Claude Code must gain
+
+Owner decision of 2026-12-27: LeanKG is judged by the benefit to the harness that uses it, Claude Code first. A fast or correct LeanKG that leaves Claude Code as it was has not met the goal. Every A/B round reports all rows below for Claude Code alone and Claude Code with LeanKG, on the same tasks and model; the first four decide.
+
+| # | Criterion | Formula and source | Target | Baseline |
+| --- | --- | --- | --- | --- |
+| 1 | Task solved | solved runs / all runs, blind grader or the task's own tests | no loss; +0.05 on hard tasks | round 2: 0.957 against 0.954 |
+| 2 | Cost per solved task | cost of all runs, failed ones too / solved runs (`total_cost_usd`) | at most 0.85 of Claude alone | round 2: cost 0.85 ($1.74 / $2.04), equal scores |
+| 3 | Missed places in a change | places missed / places that had to change, against an independent list | half of Claude alone | not measured: needs change tasks |
+| 4 | Steps before the right file | tool calls before the first read or edit of a correct file (tool calls in `stream-json`); runs that never get there count with the maximum | -20% | not measured |
+| 5 | Tokens | input + output + cache read + cache creation, each shown | relation -20%, others at most +5% | round 2: -14%, -15% |
+| 6 | Turns and time | `num_turns`, `duration_ms` | -20%, -10% | round 2: -14%, -17% |
+| 7 | Text returned by tools | sum of tool result sizes; repeated reads of the same lines | -20% | not measured per arm |
+| 8 | Context at the end | input and cache of the last request; number of compactions | -10%, no extra compaction | not measured per arm |
+| 9 | Fixed overhead | tokens of the first request, with minus without | at most 500 | MCP: 2,959; CLI: not measured |
+| 10 | Used without being told | sessions that call LeanKG / sessions with relation questions, 7 days | at least 30% | 11 look-ups by Claude Code in 30 days |
+| 11 | Memory | corrections and repeated explanations per session, over a series of tasks | -30% | not measured |
+| 12 | Harm | tasks solved only without LeanKG against tasks solved only with it | not more harm than help | round 2: one question scored lower with LeanKG, two higher |
+
+Room for improvement, measured on one long session of 35 transcripts on this repository (2026-12-27, 1,862 tool calls): commands with a code search were 47% of the calls and 58% of the returned text, viewing files 19% and 26%. Only 23% of the search patterns held a code name, the part a graph can answer; batched commands are counted as searches, so the first figures are upper bounds.
+
+Statistics: median of the paired log ratios with a bootstrap interval over tasks, and a sign test; totals beside it. At the usual spread about 20 pairs show a 20% effect and 37 a 15% effect, so a result near the target needs more tasks before it is called met or missed.
+
+## Goals of LeanKG and how each is measured
 
 | Goal | Target | Latest measurement (2026-12-27) | State |
 | --- | --- | --- | --- |
@@ -71,7 +94,7 @@ State on 2026-12-27: work is merged into `feat/lightweight-agent-hub`; nothing i
 4. One dashboard instead of two (`feat/dashboard-one`), then remove `ui-v2`. Real data showed faults that the sample data hid.
 5. A/B round 3: frozen questions on this repository and on golang/go, at least 3 runs per arm, no embeddings, no Go toolchain for either arm; a second track with behaviour questions. Starts after items 1 and 2 are merged. Same pass rule as round 2, which failed at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%). It also decides whether the new ranking of several-word queries stays: labelled questions improved (52 to 55 first places, 25% fewer tokens), new held-out ones were mixed (first place 4 to 2, first five 10 to 12, of 20).
 6. The search hook (`leankg hook search`, opt-in) works in a live Claude Code session, but was silent on both first tries (75 ms limit), added about 90 tokens and saved nothing visible in two sessions. Next: faster lookup after item 1, count test call sites separately. Keep it only if a paired run on relation questions saves at least 10% of the tokens at the same score, and text searches gain no tokens. Adapters for other harnesses only after that.
-7. LSP against LSP plus LeanKG, on Go. If LeanKG adds nothing there, narrow it to impact over several levels, memory and rules.
+7. Change tasks for Claude Code: 10 real changes with several places to edit, on this repository and golang/go, graded by an independent list of places (criteria 3 and 4). Then LSP against LSP plus LeanKG, on Go. If LeanKG adds nothing there, narrow it to impact over several levels, memory and rules.
 8. Race tests and the full suite after the last merge. The fourth security review found one gap (`secrets.<language>.yaml`, fixed); not tested: submodules, tokens restored from the environment.
 9. After a commit without a new index, `freshness` can still say `fresh` beside `head_sync: stale`.
 10. No repeats within a session and one index state per answer (steps 4 and 5 of [code-map-research.md](code-map-research.md)).
