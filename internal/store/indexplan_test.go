@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -18,70 +17,31 @@ func TestIndexStatementsDoNotReadTheWholeProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	names := symArgs("p", "f::a")
 	for name, q := range map[string]struct {
 		sql  string
 		args []any
 	}{
-		"edges of a file":            {deleteFileEdgesSQL, []any{"p", "f", "p", "f"}},
-		"call edges of a file":       {edgeSelectSQL + fileEdgesWhere(2), []any{"p", "calls", "references", "p", "f"}},
-		"import edges of a package":  {edgeSelectSQL + fileEdgesWhere(1), []any{"p", "imports", "p", "d"}},
-		"edges from one element":     {outgoingSQL, []any{"p", "a"}},
-		"elements of a name":         {goElementsNamedSQL, []any{"n", "n", "p"}},
-		"orphan edges of some names": {"DELETE FROM relationships WHERE " + among, amongArgs},
+		"edges of a file":             {deleteFileEdgesSQL, append([]any{"p", "f"}, names...)},
+		"call edges of a file":        {"DELETE FROM edge WHERE " + fileEdgesWhere(2), []any{"p", "f", "calls", "references"}},
+		"reading the edges of a file": {edgeSelectSQL + "src IN (" + fileElementsSQL + ") AND rel_type IN (?)", []any{"p", "d", "imports"}},
+		"edges from one element":      {outgoingSQL, names},
+		"edges to one element":        {incomingSQL, names},
+		"elements of a name":          {goElementsNamedSQL, []any{"n", "n", "p"}},
+		"elements of a file":          {"SELECT " + elementCols + " FROM code_elements ce WHERE ce.file = " + fileByPathSQL, []any{"p", "f"}},
+		"one element by name":         {"SELECT qualified_name FROM code_elements WHERE id = " + symByNameSQL, names},
+		"orphan edges of some names":  {"DELETE FROM edge WHERE " + among, amongArgs},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plan := explain(ctx, t, st, q.sql, q.args)
 			for _, d := range plan {
-				whole := strings.HasSuffix(d, "(project_id=?)") || strings.HasPrefix(d, "SCAN relationships") || strings.HasPrefix(d, "SCAN code_")
-				if strings.HasPrefix(d, "SEARCH relationships ") {
-					whole = !strings.Contains(d, "source_qualified=?") && !strings.Contains(d, "target_qualified=?") && !strings.Contains(d, "(rowid=?)")
-				}
-				if whole {
-					t.Errorf("reads the whole project: %s\nplan:\n%s", d, strings.Join(plan, "\n"))
+				scan := strings.HasPrefix(d, "SCAN ") && d != "SCAN CONSTANT ROW" && !strings.Contains(d, "VIRTUAL TABLE")
+				whole := strings.HasSuffix(d, "(pj=?)") || strings.HasSuffix(d, "(project_id=?)") && !strings.Contains(d, "graph_project")
+				if scan || whole && !strings.Contains(d, " g ") {
+					t.Errorf("reads the whole table: %s\nplan:\n%s", d, strings.Join(plan, "\n"))
 				}
 			}
 		})
-	}
-}
-
-// No statement needs these: each is a prefix of a unique index or, for the edge
-// type, picked over a key. A store made before they went loses them.
-func TestMigrationDropsIndexesNoStatementNeeds(t *testing.T) {
-	ctx := context.Background()
-	st := planStore(t)
-	for _, ddl := range []string{
-		`CREATE INDEX idx_relationships_source ON relationships (project_id, source_qualified)`,
-		`CREATE INDEX idx_relationships_type ON relationships (rel_type)`,
-		`CREATE INDEX idx_code_elements_project ON code_elements (project_id)`,
-		`DELETE FROM schema_migrations WHERE version = 24`,
-	} {
-		if _, err := st.db.ExecContext(ctx, ddl); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := st.db.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('relationships', 'code_elements')`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var got []string
-	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, n)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for _, gone := range []string{"idx_relationships_source", "idx_relationships_type", "idx_code_elements_project"} {
-		if slices.Contains(got, gone) {
-			t.Errorf("index %s is still there: %v", gone, got)
-		}
 	}
 }
 

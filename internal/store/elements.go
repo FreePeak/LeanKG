@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -53,23 +55,12 @@ func (s *Store) UpsertElements(ctx context.Context, els []Element) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	w := prepared(tx)
-	for _, e := range els {
-		e = e.sanitize()
-		meta := ValidText(encodeJSONObject(e.Metadata))
-		if _, err := w.ExecContext(ctx, `INSERT INTO code_elements
-			(project_id, qualified_name, element_type, name, file_path, line_start, line_end, language, parent_qualified, content, metadata)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(project_id, qualified_name) DO UPDATE SET
-				element_type=excluded.element_type, name=excluded.name, file_path=excluded.file_path,
-				line_start=excluded.line_start, line_end=excluded.line_end, language=excluded.language,
-				parent_qualified=excluded.parent_qualified, content=excluded.content, metadata=excluded.metadata`,
-			s.project, e.QualifiedName, e.ElementType, e.Name, e.FilePath, e.LineStart, e.LineEnd, e.Language, nullIfEmpty(e.ParentQualified), e.Content, meta); err != nil {
-			return fmt.Errorf("store: upsert element %s: %w", e.QualifiedName, err)
-		}
-		if err := ftsSync(ctx, w, s.project, e); err != nil {
-			return err
-		}
+	w, err := newGraphWriter(ctx, tx, s.project)
+	if err != nil {
+		return err
+	}
+	if err := w.elements(ctx, els); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -79,16 +70,38 @@ func (s *Store) UpsertElements(ctx context.Context, els []Element) error {
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
-// ftsSync replaces the FTS row for one element. rowid must match the element
-// id so L2 joins stay cheap. The element id is looked up inside the element's
-// project, so an identical qualified_name in another project is never touched.
-func ftsSync(ctx context.Context, tx execer, project string, e Element) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid = (SELECT id FROM code_elements WHERE project_id = ? AND qualified_name = ?)`, project, e.QualifiedName); err != nil {
+// elements writes a batch of elements with their keyword rows and their text.
+func (w *graphWriter) elements(ctx context.Context, els []Element) error {
+	texts := map[int64]map[int64]string{} // file -> element -> content
+	for _, e := range els {
+		e = e.sanitize()
+		id, file, err := w.element(ctx, e)
+		if err != nil {
+			return fmt.Errorf("store: upsert element %s: %w", e.QualifiedName, err)
+		}
+		if texts[file] == nil {
+			texts[file] = map[int64]string{}
+		}
+		texts[file][id] = e.Content
+		if err := ftsSync(ctx, w, id, e); err != nil {
+			return err
+		}
+	}
+	for _, file := range slices.Sorted(maps.Keys(texts)) {
+		if err := w.putText(ctx, file, texts[file]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ftsSync replaces the FTS row for one element. The rowid is the element id.
+func ftsSync(ctx context.Context, tx execer, id int64, e Element) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid = ?`, id); err != nil {
 		return fmt.Errorf("store: fts delete %s: %w", e.QualifiedName, err)
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO elements_fts (rowid, name, qualified_name, content)
-		VALUES ((SELECT id FROM code_elements WHERE project_id = ? AND qualified_name = ?), ?, ?, ?)`,
-		project, e.QualifiedName, e.Name, e.QualifiedName, ftsContent(e)); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO elements_fts (rowid, name, qualified_name, content) VALUES (?, ?, ?, ?)`,
+		id, e.Name, e.QualifiedName, ftsContent(e)); err != nil {
 		return fmt.Errorf("store: fts insert %s: %w", e.QualifiedName, err)
 	}
 	return nil
@@ -142,19 +155,6 @@ func ftsContent(e Element) string {
 	return head + " " + e.QualifiedName + " " + c
 }
 
-// insertRelationshipTx writes one edge inside tx. Duplicate (source, target,
-// rel_type) rows in the same project are overwritten, not duplicated.
-func insertRelationshipTx(ctx context.Context, tx execer, project string, r Relationship) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO relationships (project_id, source_qualified, target_qualified, rel_type, confidence, metadata)
-		VALUES (?,?,?,?,?,?)
-		ON CONFLICT(project_id, source_qualified, target_qualified, rel_type) DO UPDATE SET
-			confidence=excluded.confidence, metadata=excluded.metadata`,
-		project, r.Source, r.Target, r.RelType, r.Confidence, encodeJSONObject(r.Metadata)); err != nil {
-		return fmt.Errorf("store: upsert relationship %s->%s: %w", r.Source, r.Target, err)
-	}
-	return nil
-}
-
 // UpsertRelationships writes a batch of relationships in one transaction.
 // Duplicate (source, target, rel_type) rows are overwritten, not duplicated.
 func (s *Store) UpsertRelationships(ctx context.Context, rels []Relationship) error {
@@ -166,10 +166,13 @@ func (s *Store) UpsertRelationships(ctx context.Context, rels []Relationship) er
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	w := prepared(tx)
+	w, err := newGraphWriter(ctx, tx, s.project)
+	if err != nil {
+		return err
+	}
 	for _, r := range rels {
-		if err := insertRelationshipTx(ctx, w, s.project, r); err != nil {
-			return err
+		if err := w.edge(ctx, r); err != nil {
+			return fmt.Errorf("store: upsert relationship %s->%s: %w", r.Source, r.Target, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -225,11 +228,14 @@ func (s *Store) Files(ctx context.Context) ([]FileRecord, error) {
 const edgeSelectSQL = `SELECT source_qualified, target_qualified, rel_type, confidence, metadata
 	FROM relationships WHERE `
 
+// fileElementsSQL is the ids of the elements of one file; its arguments are
+// the project and the path.
+const fileElementsSQL = `SELECT id FROM elem WHERE file = ` + fileByPathSQL
+
 // fileEdgesWhere selects the edges of some types that the elements of one file
-// source. Its arguments are the project, the types, the project and the path.
+// source. Its arguments are the project, the path and the types.
 func fileEdgesWhere(types int) string {
-	return `project_id = ? AND rel_type IN (` + sqlPlaceholders(types, false) + `)
-		AND source_qualified IN (SELECT qualified_name FROM code_elements WHERE project_id = ? AND file_path = ?)`
+	return `src IN (` + fileElementsSQL + `) AND rel IN (SELECT id FROM edge_rel WHERE rel_type IN (` + sqlPlaceholders(types, false) + `))`
 }
 
 // ReplaceFileRelationships swaps the relTypes edges sourced at file path for
@@ -240,14 +246,11 @@ func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTy
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	where := fileEdgesWhere(len(relTypes))
-	args := make([]any, 0, len(relTypes)+3)
-	args = append(args, s.project)
+	args := []any{s.project, path}
 	for _, t := range relTypes {
 		args = append(args, t)
 	}
-	args = append(args, s.project, path)
-	rows, err := tx.QueryContext(ctx, edgeSelectSQL+where, args...)
+	rows, err := tx.QueryContext(ctx, edgeSelectSQL+`src IN (`+fileElementsSQL+`) AND rel_type IN (`+sqlPlaceholders(len(relTypes), false)+`)`, args...)
 	if err != nil {
 		return err
 	}
@@ -259,12 +262,15 @@ func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTy
 	if sameRelationshipSet(stored, rels) {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM relationships WHERE `+where, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM edge WHERE `+fileEdgesWhere(len(relTypes)), args...); err != nil {
 		return err
 	}
-	w := prepared(tx)
+	w, err := newGraphWriter(ctx, tx, s.project)
+	if err != nil {
+		return err
+	}
 	for _, r := range rels {
-		if err := insertRelationshipTx(ctx, w, s.project, r); err != nil {
+		if err := w.edge(ctx, r); err != nil {
 			return err
 		}
 	}
@@ -274,11 +280,10 @@ func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTy
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
-// deleteFileEdgesSQL deletes the edges a file owns. One IN list, not
-// "source = ? OR source IN (...)": the OR form read every edge of the project
-// for each file, which made a first index quadratic.
-const deleteFileEdgesSQL = `DELETE FROM relationships WHERE project_id = ? AND source_qualified IN (
-	SELECT ? UNION ALL SELECT qualified_name FROM code_elements WHERE project_id = ? AND file_path = ?)`
+// deleteFileEdgesSQL deletes the edges a file owns: those its elements source
+// and those sourced by its path. Its arguments are the project and the path,
+// then the path as a name (symArgs).
+const deleteFileEdgesSQL = `DELETE FROM edge WHERE src IN (` + fileElementsSQL + ` UNION ALL SELECT ` + symByNameSQL + `)`
 
 // DeleteByFile removes all elements and relationships belonging to a file and
 // their FTS rows. Used by incremental re-index before a file is re-inserted.
@@ -290,16 +295,19 @@ func (s *Store) DeleteByFile(ctx context.Context, path string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid IN (SELECT id FROM code_elements WHERE project_id = ? AND file_path = ?)`, s.project, path); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid IN (`+fileElementsSQL+`)`, s.project, path); err != nil {
 		return err
 	}
 	// A file owns the edges its elements source and the edges sourced by its
 	// path (a Kotlin WorkManager request names its worker from the file, which
 	// has no element).
-	if _, err := tx.ExecContext(ctx, deleteFileEdgesSQL, s.project, path, s.project, path); err != nil {
+	if _, err := tx.ExecContext(ctx, deleteFileEdgesSQL, append([]any{s.project, path}, symArgs(s.project, path)...)...); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM code_elements WHERE project_id = ? AND file_path = ?`, s.project, path); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM source_text WHERE file = `+fileByPathSQL, s.project, path); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM elem WHERE file = `+fileByPathSQL, s.project, path); err != nil {
 		return err
 	}
 	if err := deleteGoUses(ctx, tx, s.project, path); err != nil && !errors.Is(err, errSharedID) {
@@ -322,16 +330,16 @@ func (s *Store) DeleteRows(ctx context.Context, qualifiedNames []string, edges [
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, qn := range qualifiedNames {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid IN (SELECT id FROM code_elements WHERE project_id = ? AND qualified_name = ?)`, s.project, qn); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM code_elements WHERE project_id = ? AND qualified_name = ?`, s.project, qn); err != nil {
-			return err
+		for _, del := range []string{`DELETE FROM elements_fts WHERE rowid = `, `DELETE FROM elem WHERE id = `} {
+			if _, err := tx.ExecContext(ctx, del+symByNameSQL, symArgs(s.project, qn)...); err != nil {
+				return err
+			}
 		}
 	}
 	for _, r := range edges {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM relationships WHERE project_id = ? AND source_qualified = ? AND target_qualified = ? AND rel_type = ?`,
-			s.project, r.Source, r.Target, r.RelType); err != nil {
+		args := append(symArgs(s.project, r.Source), symArgs(s.project, r.Target)...)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM edge WHERE src = `+symByNameSQL+` AND dst = `+symByNameSQL+`
+			AND rel = (SELECT id FROM edge_rel WHERE rel_type = ?)`, append(args, r.RelType)...); err != nil {
 			return err
 		}
 	}
@@ -475,7 +483,7 @@ func (s *Store) rareNameTokens(ctx context.Context, query string) ([]string, err
 	// The total is needed to DERIVE the bound before counting, so read it first
 	// (one COUNT, then the token counts are capped at bound+1).
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM code_elements WHERE project_id = ?`, s.project).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, countElementsSQL, s.project).Scan(&total); err != nil {
 		return nil, err
 	}
 	bound := nameArmBound(total)
@@ -520,7 +528,7 @@ var nameStopWords = map[string]bool{
 // `stamp` 33.
 func (s *Store) nameTokenCounts(ctx context.Context, toks []string, bound int) (map[string]int, int, error) {
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM code_elements WHERE project_id = ?`, s.project).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, countElementsSQL, s.project).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if bound < 1 {
@@ -608,9 +616,10 @@ func (s *Store) GoElementsNamed(ctx context.Context, name string) ([]Element, er
 	return out, rows.Err()
 }
 
-// The unary plus keeps the planner off the project index.
+// The name index picks the rows: the unary plus keeps the planner off the
+// project.
 const goElementsNamedSQL = `SELECT qualified_name, element_type, file_path FROM code_elements
-	WHERE name = ? COLLATE NOCASE AND name = ? AND language = 'go' AND +project_id = ?
+	WHERE id IN (SELECT id FROM elem WHERE name = ? COLLATE NOCASE) AND name = ? AND language = 'go' AND +project_id = ?
 	ORDER BY file_path, line_start, qualified_name`
 
 // FindExact implements the L1 rung: exact (case-insensitive) match on element
@@ -618,14 +627,16 @@ const goElementsNamedSQL = `SELECT qualified_name, element_type, file_path FROM 
 // qualified name, then path and qualified name ascending, so the order never
 // depends on the order the rows were written.
 func (s *Store) FindExact(ctx context.Context, name string) ([]Element, error) {
-	// The two name indexes pick the rows. The unary plus keeps the planner off
-	// the project index, which reads every element of the project.
+	// The name index and the symbols pick the rows. The unary plus keeps the
+	// planner off the project, which would read every element of it.
+	pre, local := splitName(name)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+` FROM code_elements ce
-		WHERE ce.id IN (SELECT id FROM code_elements WHERE name = ? COLLATE NOCASE
-			UNION ALL SELECT id FROM code_elements WHERE qualified_name = ? COLLATE NOCASE)
+		WHERE ce.id IN (SELECT id FROM elem WHERE name = ? COLLATE NOCASE
+			UNION ALL SELECT s.id FROM str p JOIN sym s ON s.pre = p.id
+				WHERE p.text = ? COLLATE NOCASE AND s.local = ? COLLATE NOCASE)
 			AND +ce.project_id = ?
 		ORDER BY (ce.name = ? OR ce.qualified_name = ?) DESC, length(ce.qualified_name) ASC,
-			ce.file_path ASC, ce.qualified_name ASC LIMIT 200`, name, name, s.project, name, name)
+			ce.file_path ASC, ce.qualified_name ASC LIMIT 200`, name, pre, local, s.project, name, name)
 	if err != nil {
 		return nil, err
 	}
@@ -734,23 +745,26 @@ func isBareTerm(f string) bool {
 	return true
 }
 
+const countElementsSQL = `SELECT COUNT(*) FROM elem WHERE pj = ` + projectSQL
+
 // ElementCount returns the total number of indexed elements.
 func (s *Store) ElementCount(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM code_elements WHERE project_id = ?`, s.project).Scan(&n)
+	err := s.db.QueryRowContext(ctx, countElementsSQL, s.project).Scan(&n)
 	return n, err
 }
 
 // RelationshipCount returns the total number of indexed relationships.
 func (s *Store) RelationshipCount(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM relationships WHERE project_id = ?`, s.project).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM edge WHERE pj = `+projectSQL, s.project).Scan(&n)
 	return n, err
 }
 
 // ElementsByType returns element counts grouped by element_type.
 func (s *Store) ElementsByType(ctx context.Context) (map[string]int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT element_type, COUNT(*) FROM code_elements WHERE project_id = ? GROUP BY element_type`, s.project)
+	rows, err := s.db.QueryContext(ctx, `SELECT k.element_type, COUNT(*) FROM elem e JOIN elem_kind k ON k.id = e.kind
+		WHERE e.pj = `+projectSQL+` GROUP BY k.element_type`, s.project)
 	if err != nil {
 		return nil, err
 	}
@@ -781,36 +795,33 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
-// The order is that of writing, whichever index answers.
-const outgoingSQL = `SELECT source_qualified, target_qualified, rel_type, confidence, metadata
-	FROM relationships WHERE project_id = ? AND source_qualified = ? ORDER BY id`
+// Edges come by the name at their other end: ids follow the order of writing,
+// which an incremental index does not repeat.
+const (
+	outgoingSQL = edgeSelectSQL + `src = ` + symByNameSQL + ` ORDER BY target_qualified, rel_type`
+	incomingSQL = edgeSelectSQL + `dst = ` + symByNameSQL + ` ORDER BY source_qualified, rel_type`
+)
 
 // Outgoing returns relationships sourced at `source`.
 func (s *Store) Outgoing(ctx context.Context, source string) ([]Relationship, error) {
-	rows, err := s.db.QueryContext(ctx, outgoingSQL, s.project, source)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanRelationships(rows)
+	return s.edges(ctx, outgoingSQL, symArgs(s.project, source)...)
 }
 
 // Incoming returns relationships targeting `target`.
 func (s *Store) Incoming(ctx context.Context, target string) ([]Relationship, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT source_qualified, target_qualified, rel_type, confidence, metadata FROM relationships WHERE project_id = ? AND target_qualified = ?`, s.project, target)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanRelationships(rows)
+	return s.edges(ctx, incomingSQL, symArgs(s.project, target)...)
 }
 
-// RelationshipsAll returns up to limit relationships ordered by id.
+// RelationshipsAll returns up to limit relationships, by source then target.
 func (s *Store) RelationshipsAll(ctx context.Context, limit int) ([]Relationship, error) {
 	if limit <= 0 {
 		limit = 1000
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT source_qualified, target_qualified, rel_type, confidence, metadata FROM relationships WHERE project_id = ? ORDER BY id LIMIT ?`, s.project, limit)
+	return s.edges(ctx, edgeSelectSQL+`project_id = ? ORDER BY src, dst LIMIT ?`, s.project, limit)
+}
+
+func (s *Store) edges(ctx context.Context, query string, args ...any) ([]Relationship, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -829,7 +840,7 @@ func (s *Store) KVSet(ctx context.Context, namespace, key, value string) error {
 // kvPut is KVSet's write on q, without the watermark bump.
 func (s *Store) kvPut(ctx context.Context, q migrationConn, namespace, key, value string) error {
 	_, err := q.ExecContext(ctx, `INSERT INTO kv (project_id, key, value) VALUES (?, ?, ?)
-		ON CONFLICT(project_id, key) DO UPDATE SET value=excluded.value`, s.project, namespace+"\x1f"+key, value)
+		ON CONFLICT(project_id, key) DO UPDATE SET value=excluded.value`, s.project, namespace+"\x1f"+key, packValue(value))
 	return err
 }
 
@@ -839,7 +850,7 @@ func (s *Store) KVGet(ctx context.Context, namespace, key string) (string, bool,
 }
 
 func (s *Store) kvGet(ctx context.Context, q migrationConn, namespace, key string) (string, bool, error) {
-	var v string
+	var v any
 	err := q.QueryRowContext(ctx, `SELECT value FROM kv WHERE project_id = ? AND key = ?`, s.project, namespace+"\x1f"+key).Scan(&v)
 	if err == sql.ErrNoRows {
 		return "", false, nil
@@ -847,5 +858,23 @@ func (s *Store) kvGet(ctx context.Context, q migrationConn, namespace, key strin
 	if err != nil {
 		return "", false, err
 	}
-	return v, true, nil
+	text, err := unpackValue(v)
+	return text, err == nil, err
+}
+
+// A long value (the lookup records of an index) is stored deflated, as a blob.
+func packValue(v string) any {
+	if len(v) < 1024 {
+		return v
+	}
+	return deflate([]byte(v))
+}
+
+func unpackValue(v any) (string, error) {
+	if b, ok := v.([]byte); ok {
+		out, err := inflate(b)
+		return string(out), err
+	}
+	s, _ := v.(string)
+	return s, nil
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,7 +31,7 @@ func bloatFixture(t *testing.T) store.Backend {
 			Name:          "Fn" + itoa(i),
 			FilePath:      p,
 			Language:      "go",
-			Content:       strings.Repeat("x", 200) + itoa(i),
+			Content:       noise(i, 200),
 		}}); err != nil {
 			t.Fatalf("upsert: %v", err)
 		}

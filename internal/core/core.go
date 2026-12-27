@@ -829,6 +829,11 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 		changed = sync.OnceValue(func() []string { return <-checked })
 		defer changed() // no git process outlives the query
 	}
+	if readsIndex(req.Action) {
+		if err := e.rebuilding(ctx); err != nil {
+			return nil, err
+		}
+	}
 	out, err := e.query(ctx, req)
 	if err == nil && out != nil {
 		e.stampAccess(ctx, out, spansRepositories(req))

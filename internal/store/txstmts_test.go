@@ -24,7 +24,7 @@ func TestPreparedTxCompilesAStatementOnce(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	w := prepared(tx)
 	for _, target := range []string{"b", "c", "d"} {
-		if err := insertRelationshipTx(ctx, w, "p", Relationship{Source: "a", Target: target, RelType: "calls"}); err != nil {
+		if _, err := w.ExecContext(ctx, `INSERT INTO edge_rel (rel_type) VALUES (?)`, target); err != nil {
 			t.Fatal(err)
 		}
 	}

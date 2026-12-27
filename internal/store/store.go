@@ -118,6 +118,14 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		}
 	}
 	s := &Store{db: db, mode: mode, path: path, project: project}
+	if mode == RO {
+		// Only a writer can rebuild the older layout, and no query reads it.
+		var old int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'code_elements'`).Scan(&old); err == nil && old > 0 {
+			db.Close()
+			return nil, fmt.Errorf("store: %s has the layout of an older leankg: run `leankg index` to rebuild it", path)
+		}
+	}
 	return s, nil
 }
 
@@ -286,7 +294,7 @@ func (s *Store) adoptableTables(ctx context.Context, q migrationConn) ([]string,
 // legacyScopedTables are the tables that carried project-owned rows before
 // project_id existed (migration 21 added it).
 var legacyScopedTables = []string{
-	"code_elements", "relationships", "code_files", "emb_stamp",
+	"graph_project", "code_files", "emb_stamp",
 	"embedding_state", "embedding_vectors", "embed_runs", "context_metrics",
 	"file_summaries", "knowledge_entries", "incidents", "service_metadata",
 	"env_snapshots", "kv", "write_watermark",

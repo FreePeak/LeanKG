@@ -96,6 +96,17 @@ func IndexIncomplete(ctx context.Context, st KV) (bool, error) {
 	return v != "", err
 }
 
+// indexRebuilding is the incomplete mark of an upgraded store, whose derived
+// rows were dropped: it stands until a run finishes.
+const indexRebuilding = "rebuild"
+
+// IndexRebuilding reports whether the store waits for the first index after an
+// upgrade, so that it holds no code to answer from.
+func IndexRebuilding(ctx context.Context, st KV) (bool, error) {
+	v, _, err := st.KVGet(ctx, IndexKVNamespace, IncompleteKVKey)
+	return v == indexRebuilding, err
+}
+
 // RecordedRoot reads the canonical root the store was indexed from. ok is
 // false when no root was ever recorded.
 func RecordedRoot(ctx context.Context, st KV) (string, bool, error) {

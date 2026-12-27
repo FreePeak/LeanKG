@@ -21,6 +21,22 @@ type preparedTx struct {
 func prepared(tx *sql.Tx) preparedTx { return preparedTx{tx: tx, stmts: map[string]*sql.Stmt{}} }
 
 func (p preparedTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	st, err := p.stmt(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return st.ExecContext(ctx, args...)
+}
+
+func (p preparedTx) queryRow(ctx context.Context, query string, args ...any) (*sql.Row, error) {
+	st, err := p.stmt(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return st.QueryRowContext(ctx, args...), nil
+}
+
+func (p preparedTx) stmt(ctx context.Context, query string) (*sql.Stmt, error) {
 	st := p.stmts[query]
 	if st == nil {
 		var err error
@@ -29,5 +45,5 @@ func (p preparedTx) ExecContext(ctx context.Context, query string, args ...any) 
 		}
 		p.stmts[query] = st
 	}
-	return st.ExecContext(ctx, args...)
+	return st, nil
 }
