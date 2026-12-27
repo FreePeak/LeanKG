@@ -183,3 +183,54 @@ func TestReplaceFileSwapsAllAFileSays(t *testing.T) {
 		t.Fatalf("uses = %v, %v", lines, err)
 	}
 }
+
+// A store of the build before kept edges and Go uses as rows: migrating it
+// moves them, without an index run.
+func TestMigratingEdgeAndUseRowsKeepsThem(t *testing.T) {
+	ctx := context.Background()
+	all := migrations
+	migrations = slices.DeleteFunc(slices.Clone(all), func(m migration) bool { return m.version >= relationsVersion })
+	defer func() { migrations = all }()
+	s := openTestStore(t)
+	if err := s.UpsertElements(ctx, []Element{{QualifiedName: "a.go::f", ElementType: "function", Name: "f", FilePath: "a.go", Language: "go"}}); err != nil {
+		t.Fatal(err)
+	}
+	// The tables as that build had them, with one edge and one use.
+	if _, err := s.db.Exec(`
+		CREATE TABLE edge (src INTEGER NOT NULL, dst INTEGER NOT NULL, rel INTEGER NOT NULL, pj INTEGER NOT NULL,
+			attr INTEGER NOT NULL, lines BLOB, PRIMARY KEY (src, dst, rel)) WITHOUT ROWID;
+		INSERT INTO edge_rel (id, rel_type) VALUES (1, 'calls');
+		INSERT INTO edge_attr (id, confidence, metadata) VALUES (1, 0.5, '{}');
+		INSERT INTO edge SELECT id, id, 1, pj, 1, NULL FROM elem;`); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"": []byte("h1\na.go\nPing"), "Ping": goUseRows(GoFileUses{Uses: []GoUse{{Name: "Ping", Method: true, Line: 7}}})["Ping"]} {
+		if _, err := s.db.Exec(`INSERT INTO go_uses (project_id, name, file, data) VALUES (?,?,42,?)`, s.project, name, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ro, err := openSQLiteProject(ctx, s.Path(), RO, s.project); err == nil {
+		ro.Close()
+		t.Error("a read-only open of the row layout answered")
+	}
+	migrations = all
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	in, err := s.Incoming(ctx, "a.go::f")
+	if err != nil || len(in) != 1 || in[0].Source != "a.go::f" || in[0].Confidence != 0.5 {
+		t.Fatalf("edges = %+v, %v", in, err)
+	}
+	var lines []int
+	if err := s.EachGoUse(ctx, []string{"Ping"}, func(f string, u GoUse) {
+		if f == "a.go" {
+			lines = append(lines, u.Line)
+		}
+	}); err != nil || !slices.Equal(lines, []int{7}) {
+		t.Fatalf("uses = %v, %v", lines, err)
+	}
+	marks, err := s.GoUseMarks(ctx)
+	if err != nil || marks["a.go"] != "h1" {
+		t.Fatalf("marks = %v, %v", marks, err)
+	}
+}
