@@ -13,6 +13,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -137,7 +138,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 		}
 		engine, st, err := openEngine(ctx, dir, store.RO)
 		if err != nil {
-			return fatalJSON(err)
+			return fatalJSON(openFailure(dir, err))
 		}
 		defer st.Close()
 		defer engine.Close()
@@ -197,7 +198,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 
 	engine, st, err := openEngine(ctx, dir, store.RO)
 	if err != nil {
-		return fatalJSON(err)
+		return fatalJSON(openFailure(dir, err))
 	}
 	defer st.Close()
 	defer engine.Close()
@@ -263,9 +264,25 @@ func printJSON(v any) {
 }
 
 func fatalJSON(err error) error {
-	b, _ := json.Marshal(map[string]string{"error": err.Error()})
-	fmt.Fprintln(os.Stderr, string(b))
+	enc := json.NewEncoder(os.Stderr)
+	enc.SetEscapeHTML(false) // a fix names <dir>; print it as written
+	_ = enc.Encode(map[string]string{"error": err.Error()})
 	return cliexit.Code(1)
+}
+
+// openFailure is a failed store open as the caller reads it: with no SQLite
+// store yet, nothing was indexed and there is a command to run. Any other
+// failure keeps its own text.
+func openFailure(dir string, err error) error {
+	if envOr("LEANKG_DB_ENGINE", store.EngineSQLite) != store.EngineSQLite {
+		return err
+	}
+	path := store.SQLitePath(dir)
+	if _, serr := os.Stat(path); !errors.Is(serr, os.ErrNotExist) {
+		return err
+	}
+	return errs.NewError(errs.ProjectNotInitialized, "there is no index store at "+path+": nothing has been indexed there",
+		"run `leankg index <dir>` on the project, or point LEANKG_DB_PATH at the store you meant")
 }
 
 // compactRelations is `query --action callers|callees|impact --compress`. It
@@ -273,7 +290,7 @@ func fatalJSON(err error) error {
 func compactRelations(ctx context.Context, dir string, req core.QueryRequest) error {
 	st, err := openStore(ctx, dir, "", store.RO)
 	if err != nil {
-		return fatalJSON(err)
+		return fatalJSON(openFailure(dir, err))
 	}
 	defer st.Close()
 	engine := core.New(st, core.Options{ProjectDir: dir})
