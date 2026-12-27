@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"go/ast"
 	"maps"
 	"path"
@@ -38,6 +39,9 @@ func receiverOf(qn string) (dir, owner string, ok bool) {
 	owner, _, ok = strings.Cut(sym, ".")
 	return path.Dir(file), owner, ok
 }
+
+// namedUnread is the types with an unindexed embedded type a note names.
+const namedUnread = 3
 
 // goImplementers is what implements a Go interface or a method of one.
 type goImplementers struct {
@@ -127,7 +131,8 @@ candidates:
 			}
 		}
 		t, ok := g.lookup(unit, owner)
-		if !ok {
+		// A method of a test file adds nothing to a type the build sees.
+		if !ok || strings.HasSuffix(unit, testUnit) && g.unit(t.FilePath) != unit {
 			continue
 		}
 		listed[k] = true
@@ -138,11 +143,15 @@ candidates:
 			if i < 0 {
 				continue
 			}
-			row = p.decls[i]
-		} else if ts, ok := g.spec(t); ok {
+			row = g.built(p.decls[i])
+		} else {
+			row = g.built(t)
+			ts, ok := g.spec(t)
 			// A type defined as an interface is one, and no implementer.
-			if _, is := ts.Type.(*ast.InterfaceType); is {
-				continue
+			if ok {
+				if _, is := ts.Type.(*ast.InterfaceType); is {
+					continue
+				}
 			}
 		}
 		out.list = append(out.list, row)
@@ -169,15 +178,18 @@ candidates:
 	})
 	if outsideCan && len(keys) > 0 {
 		g.scanTypes()
-		n := 0
+		var unread []string
 		for _, k := range slices.Compact(slices.Sorted(slices.Values(g.external))) {
 			if !listed[k] {
-				n++
+				unread = append(unread, strings.Replace(k, " ", "::", 1))
 			}
 		}
-		if n > 0 {
+		if n := len(unread); n > 0 {
 			out.open = true
-			why = append(why, plural(n, "struct")+" embed a type that is not indexed and are not checked")
+			if n > namedUnread {
+				unread = append(unread[:namedUnread], fmt.Sprintf("%d more", n-namedUnread))
+			}
+			why = append(why, "not checked, as a type they embed is not indexed: "+strings.Join(unread, ", "))
 		}
 	}
 	if len(why) > 0 && out.note == "" {

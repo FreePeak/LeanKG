@@ -1,9 +1,11 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -38,7 +40,8 @@ type goSet struct {
 	types      []store.Element // every Go type with its content, read once
 	structs    map[string][]store.Element
 	ifaces     map[string][]store.Element
-	external   []string // structs that embed a type that is not indexed
+	defined    map[string][]store.Element // types defined from another, by its name
+	external   []string                   // structs that embed a type that is not indexed
 	stored     store.GoUseStore
 	embedCache map[string][]goEmbedder
 	err        error
@@ -127,6 +130,36 @@ func (g *goSet) lookup(unit, name string) (store.Element, bool) {
 	}
 }
 
+// built is the declaration of el, of those one package declares under its name,
+// that the build of this machine reads.
+func (g *goSet) built(el store.Element) store.Element {
+	if g.e.projectDir == "" {
+		return el
+	}
+	var all []store.Element
+	for _, c := range g.find(el.Name) {
+		if c.Name == el.Name && c.ElementType == el.ElementType && g.unit(c.FilePath) == g.unit(el.FilePath) &&
+			c.ParentQualified == el.ParentQualified && symbolOf(c.QualifiedName) == symbolOf(el.QualifiedName) {
+			all = append(all, c)
+		}
+	}
+	if len(all) < 2 {
+		return el
+	}
+	for _, c := range all {
+		dir, name := filepath.Split(filepath.Join(g.e.projectDir, filepath.FromSlash(c.FilePath)))
+		if ok, err := build.Default.MatchFile(dir, name); err == nil && ok {
+			return c
+		}
+	}
+	return el
+}
+
+func symbolOf(qn string) string {
+	_, sym, _ := strings.Cut(qn, "::")
+	return sym
+}
+
 // spec is the declaration of the type el.
 func (g *goSet) spec(el store.Element) (*ast.TypeSpec, bool) {
 	src := g.content(el)
@@ -161,6 +194,15 @@ func typeSpecNamed(f *ast.File, name string) *ast.TypeSpec {
 		}
 	}
 	return nil
+}
+
+// importDir is the directory of the repository that holds what file imports as
+// p.
+func (g *goSet) importDir(file, p string) (string, bool) {
+	if strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../") {
+		return path.Join(path.Dir(file), p), true
+	}
+	return g.dirOf(p)
 }
 
 // importPath is the path file imports under the name pkg.
@@ -296,7 +338,7 @@ func (w *typeWriter) write(x ast.Expr) {
 		pkg, _ := t.X.(*ast.Ident)
 		if pkg != nil {
 			if p, ok := w.g.importPath(w.file, pkg.Name); ok {
-				if dir, ok := w.g.dirOf(p); ok {
+				if dir, ok := w.g.importDir(w.file, p); ok {
 					w.declared(dir, t.Sel.Name)
 				} else {
 					w.b.WriteString("{" + p + "}." + t.Sel.Name)
@@ -471,7 +513,7 @@ func (g *goSet) exprSet(x ast.Expr, file string, tparams map[string]bool, set *g
 		}
 		p, ok := g.importPath(file, pkg.Name)
 		if ok {
-			if dir, in := g.dirOf(p); in {
+			if dir, in := g.importDir(file, p); in {
 				if el, found := g.lookup(dir, t.Sel.Name); found {
 					return g.typeSet(el, set, seen)
 				}
@@ -554,6 +596,23 @@ type goEmbedder struct {
 // qualifiedEmbed is a line that may embed a type of another package.
 var qualifiedEmbed = regexp.MustCompile(`(?m)(^|[{;])\s*\*?[\pL_][\pL\pN_]*\.[\pL_][\pL\pN_]*(\[[^\]]*\])?[ \t]*($|[;}]|//|\x60|")`)
 
+// definedType is a line that may define a type from another.
+var definedType = regexp.MustCompile(`(?m)^(type[ \t]+)?[\pL_][\pL\pN_]*[ \t]+([\pL_][\pL\pN_]*\.)?[\pL_][\pL\pN_]*[ \t]*($|//)`)
+
+// definedFrom is the types defined from the type of key. They have what its
+// underlying type gives, so what it embeds, and none of its declared methods.
+func (g *goSet) definedFrom(key string) []string {
+	g.scanTypes()
+	_, name, _ := strings.Cut(key, " ")
+	var out []string
+	for _, el := range g.defined[name] {
+		if ts, ok := g.spec(el); ok && g.target(ts.Type, el.FilePath) == key {
+			out = append(out, g.unit(el.FilePath)+" "+el.Name)
+		}
+	}
+	return out
+}
+
 // scanTypes reads every Go type once: which interfaces embed which names, which
 // structs embed a type the index does not hold and, when the store does not
 // keep them, which structs embed which names.
@@ -562,6 +621,7 @@ func (g *goSet) scanTypes() {
 		return
 	}
 	g.ifaces, g.structs = map[string][]store.Element{}, map[string][]store.Element{}
+	g.defined = map[string][]store.Element{}
 	if g.types, g.err = g.e.st.GoTypes(g.ctx); g.err != nil {
 		return
 	}
@@ -569,7 +629,7 @@ func (g *goSet) scanTypes() {
 		src := el.Content
 		iface := strings.Contains(src, "interface")
 		st := strings.Contains(src, "struct") && (g.stored == nil || qualifiedEmbed.MatchString(src))
-		if !iface && !st {
+		if !iface && !st && !definedType.MatchString(src) {
 			continue
 		}
 		f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+src, parser.SkipObjectResolution)
@@ -584,6 +644,10 @@ func (g *goSet) scanTypes() {
 			continue
 		}
 		switch t := ts.Type.(type) {
+		case *ast.Ident, *ast.SelectorExpr:
+			if name := embeddedName(ts.Type); !ts.Assign.IsValid() && types.Universe.Lookup(name) == nil {
+				g.defined[name] = append(g.defined[name], el)
+			}
 		case *ast.InterfaceType:
 			for _, m := range t.Methods.List {
 				if len(m.Names) == 0 {
@@ -602,7 +666,7 @@ func (g *goSet) scanTypes() {
 				if sel, ok := x.(*ast.SelectorExpr); ok {
 					if pkg, ok := sel.X.(*ast.Ident); ok {
 						if p, ok := g.importPath(el.FilePath, pkg.Name); ok {
-							if _, in := g.dirOf(p); !in {
+							if _, in := g.importDir(el.FilePath, p); !in && !isTestdata(el.FilePath) {
 								g.external = append(g.external, g.unit(el.FilePath)+" "+el.Name)
 							}
 						}
@@ -612,6 +676,9 @@ func (g *goSet) scanTypes() {
 		}
 	}
 }
+
+// isTestdata reports a file the go tool builds no package from.
+func isTestdata(file string) bool { return strings.Contains("/"+file, "/testdata/") }
 
 // embeddedFields is the types a struct embeds, without pointer or arguments.
 func embeddedFields(t *ast.StructType) []ast.Expr {
@@ -669,7 +736,7 @@ func (g *goSet) target(x ast.Expr, file string) string {
 		if !ok {
 			return ""
 		}
-		if unit, ok = g.dirOf(p); !ok {
+		if unit, ok = g.importDir(file, p); !ok {
 			return ""
 		}
 		name = t.Sel.Name
@@ -772,6 +839,12 @@ func (g *goSet) holders(key string) map[string]*promoted {
 			continue
 		}
 		k := unit + " " + owner
+		// A method declared on an alias is one of the type it names.
+		if el, ok := g.lookup(unit, owner); ok {
+			if ts, ok := g.spec(el); ok && ts.Assign.IsValid() {
+				k = cmp.Or(g.target(ts.Type, el.FilePath), k)
+			}
+		}
 		if out[k] == nil {
 			out[k] = &promoted{iface: graph.IsInterfaceSpec(m)}
 		}
@@ -797,6 +870,15 @@ func (g *goSet) holders(key string) map[string]*promoted {
 					next = append(next, t.key)
 				case have.depth == depth && !t.iface:
 					have.ambiguous = true
+				}
+			}
+			// What a struct promotes, a type defined from it promotes too.
+			if from.depth > 0 {
+				for _, d := range g.definedFrom(k) {
+					if out[d] == nil {
+						out[d] = &promoted{depth: from.depth, decls: from.decls, iface: from.iface}
+						next = append(next, d)
+					}
 				}
 			}
 		}

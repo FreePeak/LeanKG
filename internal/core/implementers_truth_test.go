@@ -138,7 +138,7 @@ func TestImplementersSayWhatIsNotChecked(t *testing.T) {
 	})
 	wantImplementers(t, e, "a/a.go::RC", "W?", "not verified")
 	text := implementersOf(t, e, "a/a.go::Closer")
-	if !strings.Contains(text, "embed a type that is not indexed") || !strings.Contains(text, ": 1, not verified;") {
+	if !strings.Contains(text, "not checked, as a type they embed is not indexed: b::Buf") || !strings.Contains(text, ": 1, not verified;") {
 		t.Errorf("a type from outside may hold the method:\n%s", text)
 	}
 	out, err := e.Query(context.Background(), core.QueryRequest{Action: "callers", Query: "a/a.go::RC"})
@@ -148,4 +148,17 @@ func TestImplementersSayWhatIsNotChecked(t *testing.T) {
 	if got := fmt.Sprint(out["implementers"], out["implementers_uncertain"]); got != "[b/b.go::W] [b/b.go::W]" {
 		t.Errorf("json: %s", got)
 	}
+}
+
+// A method on an alias is its target's, a type defined from a struct promotes
+// what it embeds, and a method of a test file is no method of a built type.
+func TestImplementersOfAliasesDefinedTypesAndTestMethods(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype S interface {\n\tString() string\n}\n",
+		"b/b.go": "package b\n\ntype Token uint\n\ntype token = Token\n\nfunc (token) String() string { return \"\" }\n\n" +
+			"type Base struct{}\n\nfunc (Base) String() string { return \"\" }\n\ntype Wrap struct{ Base }\n\ntype Def Wrap\n\ntype Plain Base\n\ntype Nat struct{}\n",
+		"b/b_test.go": "package b\n\nfunc (Nat) String() string { return \"\" }\n",
+	})
+	wantImplementers(t, e, "a/a.go::S", "Base Def Token Wrap", ": 4, complete;")
 }
