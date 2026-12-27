@@ -45,6 +45,12 @@ func TestFilesCutAtAnEdgeCapAreListed(t *testing.T) {
 		}
 	}
 	check("first run", "busy.py", "long.py")
+	// One row a file: a list in one value was rewritten for every file cut.
+	for file, want := range map[string]string{"busy.py": "1", "long.py": "1", "exact.py": ""} {
+		if v, _, err := st.KVGet(ctx, "cut", file); err != nil || v != want {
+			t.Errorf("row of %s = %q, %v; want %q", file, v, err, want)
+		}
+	}
 	putFiles(t, dir, map[string]string{"busy.py": calls("busy", 2)})
 	check("repaired", "long.py")
 	// An unchanged sibling is linked again, and can then be cut or whole.

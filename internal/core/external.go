@@ -247,7 +247,7 @@ func (e *Engine) unsearched(names []string, keep func(string) bool) (string, err
 // rely on.
 var unreliable = []struct {
 	label string
-	files func(context.Context, store.KV) ([]string, error)
+	files func(context.Context, store.KVLister) ([]string, error)
 }{
 	{"not searched, not parsed: ", index.Unparsed},
 	{"not searched, links cut at the edge cap: ", index.Cut},

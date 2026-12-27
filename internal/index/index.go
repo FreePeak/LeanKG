@@ -510,14 +510,14 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		return res, err
 	}
 	res.DeletedFiles += deleted
-	unparsed, err := loadFileList(ctx, st, unparsedKVKey)
+	unparsed, err := loadFileList(ctx, st, unparsedNamespace)
 	if err != nil {
 		return res, err
 	}
 	if err := unparsed.drop(ctx, st, missing); err != nil {
 		return res, err
 	}
-	cut, err := loadFileList(ctx, st, cutKVKey)
+	cut, err := loadFileList(ctx, st, cutNamespace)
 	if err != nil {
 		return res, err
 	}
