@@ -34,9 +34,12 @@ type Relations struct {
 
 	Possible      []string // "<file>:<line> | <source>" sites no edge explains, capped
 	PossibleTotal int
-	PossibleTests int    // sites of PossibleTotal in test files
-	Unverified    bool   // unresolved sites could not be checked
-	Note          string // calls that leave the repository, or callers outside it
+	PossibleTests int  // sites of PossibleTotal in test files
+	Unverified    bool // unresolved sites could not be checked
+	// PossibleAtLeast says PossibleTotal is a lower bound; Partial says the
+	// same of Total.
+	PossibleAtLeast bool
+	Note            string // calls that leave the repository, or callers outside it
 	// What the uncommitted files hold of the asked name: lines the answer
 	// lacks (at most 5 of UncommittedTotal), and rows dropped as gone.
 	Uncommitted      []string
@@ -83,6 +86,19 @@ type qnReads struct {
 	store.ElementReader
 	store.GraphReader
 	files map[string][]store.Element
+	bare  bool // cached elements keep no content
+}
+
+// headReader is a store that reads a file's elements without their content.
+type headReader interface {
+	ElementHeadsInFile(ctx context.Context, path string) ([]store.Element, error)
+}
+
+// lean is r for a walk over many files that reads no source: what it keeps
+// stays small.
+func (r qnReads) lean() qnReads {
+	r.files, r.bare = map[string][]store.Element{}, true
+	return r
 }
 
 func (e *Engine) graphReads() qnReads {
@@ -94,7 +110,11 @@ func (r qnReads) FindExact(ctx context.Context, name string) ([]store.Element, e
 		els, read := r.files[file]
 		if !read {
 			var err error
-			if els, err = r.ElementsInFile(ctx, file); err != nil {
+			read := r.ElementsInFile
+			if heads, ok := r.ElementReader.(headReader); ok && r.bare {
+				read = heads.ElementHeadsInFile
+			}
+			if els, err = read(ctx, file); err != nil {
 				return nil, err
 			}
 			r.files[file] = els
@@ -174,7 +194,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	var missed unresolvedSites
 	if file != "" {
 		out.Seed, out.SeedsUsed = file, len(fileSet)
-		if rows, missed, out.Partial, err = e.impactRows(ctx, reads, fileSet, depth, keep); err != nil {
+		if rows, missed, out.Partial, err = e.impactRows(ctx, reads.lean(), fileSet, depth, limit, keep); err != nil {
 			return out, err
 		}
 	} else {
@@ -225,7 +245,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 		switch verb {
 		case "impact":
-			rows, missed, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, keep)
+			rows, missed, out.Partial, err = e.impactRows(ctx, reads.lean(), []string{out.Seed}, depth, limit, keep)
 		case "callers":
 			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true); err == nil {
 				rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
@@ -250,7 +270,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	}
 	rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
 	out.Possible, out.PossibleTotal, out.Unverified = missed.lines(), missed.Total, missed.Unverified
-	out.PossibleTests = missed.InTests
+	out.PossibleTests, out.PossibleAtLeast = missed.InTests, missed.AtLeast
 	out.Note = missed.Note
 	if verb != "callees" && file == "" {
 		if out.Note, err = e.outsideNote(ctx, reads, out.Seed); err != nil {
@@ -571,15 +591,30 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 
 // impactRows is the dependents of the seeds, each with the edge it was reached
 // through, and the unresolved sites that could add more. A row reached only
-// through a doubtful edge is doubtful.
-func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth int, keep func(string) bool) ([]Relation, unresolvedSites, bool, error) {
+// through a doubtful edge is doubtful. Only the rows that can be among the
+// limit listed carry their definition line.
+func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth, limit int, keep func(string) bool) ([]Relation, unresolvedSites, bool, error) {
 	var missed unresolvedSites
-	hits, bounds, err := e.walkImpact(ctx, reads, seeds, depth)
+	type edge struct {
+		target, rel string
+		confidence  float64
+	}
+	toward := map[string][]edge{}
+	hits, bounds, err := graph.ImpactFrom(ctx, reads, seeds, depth, func(r store.Relationship) {
+		toward[r.Source] = append(toward[r.Source], edge{r.Target, r.RelType, r.Confidence})
+	})
 	if err != nil {
 		return nil, missed, false, err
 	}
-	if missed, err = e.impactPossible(ctx, hits, bounds.Depth, keep); err != nil {
+	if missed, err = e.impactPossible(ctx, hits, bounds, keep); err != nil {
 		return nil, missed, false, err
+	}
+	locate := func(r *Relation) error {
+		el, found, err := elementByQN(ctx, reads, r.Symbol)
+		if found {
+			r.File, r.Lines = el.FilePath, []int{el.LineStart}
+		}
+		return err
 	}
 	at := map[string]int{}
 	for _, h := range hits {
@@ -587,42 +622,64 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 	}
 	doubt := map[string]string{}
 	var out []Relation
-	// graph.Impact lists the hits level by level, so a parent's doubt is known.
+	// The hits come level by level, so a parent's doubt is known.
 	for _, h := range hits {
 		if h.Depth == 0 {
 			continue
 		}
-		el, found, err := elementByQN(ctx, reads, h.QN)
-		if err != nil {
-			return nil, missed, false, err
-		}
 		r := Relation{Symbol: h.QN, File: fileOfQN(h.QN), Depth: h.Depth}
-		if found {
-			r.File, r.Lines = el.FilePath, []int{el.LineStart}
+		// A name without "::" does not spell its file.
+		if r.File == h.QN {
+			if err := locate(&r); err != nil {
+				return nil, missed, false, err
+			}
 		}
-		edges, err := reads.Outgoing(ctx, h.QN)
-		if err != nil {
-			return nil, missed, false, err
-		}
-		for _, edge := range edges {
-			if d, ok := at[edge.Target]; !ok || d != h.Depth-1 {
+		var best Relation
+		for _, to := range toward[h.QN] {
+			if d, ok := at[to.target]; !ok || d != h.Depth-1 {
 				continue
 			}
-			target, ok, err := elementByQN(ctx, reads, edge.Target)
+			target, ok, err := elementByQN(ctx, reads, to.target)
 			if err != nil {
 				return nil, missed, false, err
 			}
-			why := siteDoubt(r.File, edge.Confidence, ok && graph.IsInterfaceSpec(target))
-			if edge.RelType == "contains" {
+			why := siteDoubt(r.File, to.confidence, ok && graph.IsInterfaceSpec(target))
+			if to.rel == "contains" {
 				why = ""
 			}
-			why = cmp.Or(why, doubt[edge.Target])
-			if r.Rel == "" || r.Doubt != "" && why == "" {
-				r.Rel, r.Doubt = edge.RelType, why
+			way := Relation{Rel: to.rel, Doubt: cmp.Or(why, doubt[to.target])}
+			if best.Rel == "" || byStrength(way, best) < 0 {
+				best = way
 			}
 		}
+		r.Rel, r.Doubt = best.Rel, best.Doubt
 		doubt[h.QN] = r.Doubt
 		out = append(out, r)
+	}
+	if limit <= 0 {
+		limit = graphCallerLimit
+	}
+	// The listed rows are the first limit kept ones in the answer's order, which
+	// their lines settle only within one file and depth.
+	listed := func(a, b Relation) int {
+		return cmp.Or(boolCompare(isTestPath(a.File), isTestPath(b.File)), cmp.Compare(a.Depth, b.Depth), cmp.Compare(a.File, b.File))
+	}
+	order := make([]int, 0, len(out))
+	for i := range out {
+		if keep(out[i].File) {
+			order = append(order, i)
+		}
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return listed(out[a], out[b]) })
+	for n, i := range order {
+		if n >= limit && listed(out[order[limit-1]], out[i]) != 0 {
+			break
+		}
+		if out[i].Lines == nil {
+			if err := locate(&out[i]); err != nil {
+				return nil, missed, false, err
+			}
+		}
 	}
 	return out, missed, bounds.Truncated, nil
 }

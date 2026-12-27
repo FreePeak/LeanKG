@@ -96,20 +96,35 @@ func Known(ctx context.Context, st graphStore, qn string) (bool, error) {
 // Impact returns the blast radius of qn: BFS over INCOMING edges (who depends
 // on it), seed included at depth 0. Deterministic: sorted by qualified name.
 func Impact(ctx context.Context, st graphStore, qn string, depth int) ([]Hit, Bounds, error) {
+	return ImpactFrom(ctx, st, []string{qn}, depth, nil)
+}
+
+// ImpactFrom walks from every seed at once, so each node is read once: hits are
+// each node at its smallest depth, ordered by (depth, qualified name). The seeds
+// and at most NodeBudget-1 further nodes are hits. visit, when set, is called with every edge read that
+// reaches its source in the fewest steps.
+func ImpactFrom(ctx context.Context, st graphStore, seeds []string, depth int, visit func(store.Relationship)) ([]Hit, Bounds, error) {
 	depth = clampDepth(depth)
 	bounds := Bounds{Depth: depth}
-	ok, err := Known(ctx, st, qn)
-	if err != nil {
-		return nil, Bounds{}, err
-	}
-	if !ok {
-		return nil, Bounds{}, ErrUnknownNode
+	for _, qn := range seeds {
+		ok, err := Known(ctx, st, qn)
+		if err != nil {
+			return nil, Bounds{}, err
+		}
+		if !ok {
+			return nil, Bounds{}, ErrUnknownNode
+		}
 	}
 
-	visited := map[string]bool{qn: true}
-	frontier := []string{qn}
-	hits := []Hit{{QN: qn, Depth: 0}}
+	frontier := slices.Compact(slices.Sorted(slices.Values(seeds)))
+	at := map[string]int{} // node -> depth
+	hits := make([]Hit, 0, len(frontier))
+	for _, qn := range frontier {
+		at[qn] = 0
+		hits = append(hits, Hit{QN: qn, Depth: 0})
+	}
 
+	budget := len(hits) - 1 + NodeBudget
 	for d := 1; d <= depth && len(frontier) > 0 && !bounds.Truncated; d++ {
 		var next []string
 		for _, node := range frontier {
@@ -121,21 +136,25 @@ func Impact(ctx context.Context, st graphStore, qn string, depth int) ([]Hit, Bo
 				return nil, Bounds{}, err
 			}
 			for _, r := range rels {
-				if !visited[r.Source] {
-					visited[r.Source] = true
+				found, seen := at[r.Source]
+				if !seen {
+					at[r.Source] = d
 					next = append(next, r.Source)
+				}
+				if visit != nil && (!seen || found == d) {
+					visit(r)
 				}
 			}
 			// The level already holds more nodes than the budget: stop reading
 			// its frontier. Everything admitted below is still the sorted prefix.
-			if len(hits)+len(next) > NodeBudget {
+			if len(hits)+len(next) > budget {
 				bounds.Truncated = true
 				break
 			}
 		}
 		slices.Sort(next)
 		for _, q := range next {
-			if len(hits) == NodeBudget {
+			if len(hits) >= budget {
 				bounds.Truncated = true
 				break
 			}
@@ -378,14 +397,23 @@ func SitesBySeed(ctx context.Context, st graphStore, seeds []string, incoming bo
 			if incoming {
 				site.QN, holder = r.Source, r.Source
 			}
-			el, err := locateOnce(holder)
-			if err != nil {
-				return nil, err
+			// A caller's file is in its name, and a Go method's name spells its
+			// receiver: the element is read only when the name does not settle
+			// the file, or the caller may be the seed type's own method.
+			file, name, spelled := strings.Cut(holder, "::")
+			dot := strings.LastIndexByte(name, '.')
+			if !spelled || incoming && (!strings.HasSuffix(file, ".go") ||
+				dot >= 0 && isOwnMethod(store.Element{QualifiedName: holder, Name: name[dot+1:]}, seed)) {
+				el, err := locateOnce(holder)
+				if err != nil {
+					return nil, err
+				}
+				if incoming && el.ElementType == "method" && isOwnMethod(el, seed) {
+					continue
+				}
+				file = el.FilePath
 			}
-			if incoming && el.ElementType == "method" && isOwnMethod(el, seed) {
-				continue
-			}
-			site.File = el.FilePath
+			site.File = file
 			lines := callLines(r.Metadata)
 			if len(lines) == 0 {
 				lines = []int{noUseLine}

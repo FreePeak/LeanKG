@@ -626,6 +626,9 @@ func (s *Store) FindExact(ctx context.Context, name string) ([]Element, error) {
 
 const elementCols = `ce.qualified_name, ce.element_type, ce.name, ce.file_path, ce.line_start, ce.line_end, ce.language, COALESCE(ce.parent_qualified,''), ce.content, COALESCE(ce.metadata,'{}')`
 
+var elementHeadCols = strings.NewReplacer("ce.content", "''",
+	"COALESCE(ce.metadata,'{}')", `CASE WHEN instr(ce.metadata,'interface_spec') > 0 THEN ce.metadata ELSE '{}' END`).Replace(elementCols)
+
 // FuzzyMatch is one L2 hit with its bm25 relevance score (lower is better).
 type FuzzyMatch struct {
 	Element Element

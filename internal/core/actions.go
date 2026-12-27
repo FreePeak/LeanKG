@@ -427,6 +427,9 @@ func addPossible(resp map[string]any, key string, missed unresolvedSites) {
 		return
 	}
 	resp[key], resp["possible_total"] = missed.lines(), missed.Total
+	if missed.AtLeast {
+		resp["truncated"] = true // possible_total is a lower bound
+	}
 	withGuidance(resp, []string{missed.note()})
 }
 
@@ -468,7 +471,7 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if file == "" {
 		seeds = []string{seed}
 	}
-	hits, bounds, err := e.walkImpact(ctx, e.graphReads(), seeds, depth)
+	hits, bounds, err := graph.ImpactFrom(ctx, e.graphReads(), seeds, depth, nil)
 	if errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(req.Query) {
 		resp["hits"], resp["resolved"], resp["reachable"] = []any{}, false, false
 		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", errFileNotIndexed, req.Query)
@@ -492,7 +495,7 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if err != nil {
 		return nil, err
 	}
-	missed, err := e.impactPossible(ctx, hits, bounds.Depth, keep)
+	missed, err := e.impactPossible(ctx, hits, bounds, keep)
 	if err != nil {
 		return nil, err
 	}
