@@ -424,8 +424,8 @@ func (e *Engine) furtherCallers(ctx context.Context, reads qnReads, seeds []stri
 				r.Depth, r.Doubt = d, cmp.Or(r.Doubt, via.Doubt)
 				if i, ok := at[r.Symbol]; ok {
 					next[i].Lines = slices.Compact(slices.Sorted(slices.Values(append(next[i].Lines, r.Lines...))))
-					if r.Doubt == "" {
-						next[i].Doubt = ""
+					if prefer(r.Rel, r.Doubt, next[i]) {
+						next[i].Rel, next[i].Doubt = r.Rel, r.Doubt
 					}
 				} else if !seen[r.Symbol] {
 					seen[r.Symbol], at[r.Symbol] = true, len(next)
@@ -436,6 +436,19 @@ func (e *Engine) furtherCallers(ctx context.Context, reads qnReads, seeds []stri
 		more, frontier = append(more, next...), next
 	}
 	return more, expanded, truncated, nil
+}
+
+// prefer reports whether row gives way to an edge of type rel: a certain edge
+// over a doubtful one, and between equals a call, so that an answer does not
+// depend on the order its edges come in.
+func prefer(rel, doubt string, row Relation) bool {
+	switch {
+	case row.Rel == "":
+		return true
+	case (doubt == "") != (row.Doubt == ""):
+		return doubt == ""
+	}
+	return rel == "calls"
 }
 
 func boolCompare(a, b bool) int {
@@ -622,7 +635,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 				why = ""
 			}
 			why = cmp.Or(why, doubt[edge.Target])
-			if r.Rel == "" || r.Doubt != "" && why == "" {
+			if prefer(edge.RelType, why, r) {
 				r.Rel, r.Doubt = edge.RelType, why
 			}
 		}
