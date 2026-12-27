@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/httpx"
@@ -43,6 +44,12 @@ type Options struct {
 	AllowRemote bool             // require the bearer token on every request
 	Now         func() time.Time // nil = time.Now
 
+	// Dirs lists the project directories this server serves code for, and
+	// Open leases the index of one; both nil without code.
+	Dirs      func() []string
+	Open      func(ctx context.Context, dir string) (Code, func(), error)
+	Knowledge func(ctx context.Context) (any, error) // nil = no knowledge page
+
 	openStore func(ctx context.Context, home string, readOnly bool) (telemetry.Store, error) // test seam
 }
 
@@ -52,6 +59,9 @@ type Server struct {
 	led  *ledger
 	csrf string
 	h    http.Handler
+
+	mu       sync.Mutex
+	compared map[string]bool // call id -> the comparison found missed places
 }
 
 // New validates opts and builds the handler. The ledger is not touched here.
@@ -160,15 +170,13 @@ func (s *Server) adapter(client string) sessionlink.Adapter {
 func (s *Server) routes() http.Handler {
 	const p = "/api/dashboard/v1/"
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+p+"capabilities", s.capabilities)
 	mux.HandleFunc("GET "+p+"overview", s.overview)
 	mux.HandleFunc("GET "+p+"sessions", s.sessions)
 	mux.HandleFunc("GET "+p+"sessions/{id}", s.session)
 	mux.HandleFunc("GET "+p+"sessions/{id}/transcript", s.transcript)
-	mux.HandleFunc("GET "+p+"calls/{id}", s.call)
 	mux.HandleFunc("GET "+p+"failures", s.failures)
-	mux.HandleFunc("GET "+p+"tools", s.tools)
 	mux.HandleFunc("GET "+p+"memory", s.memory)
-	mux.HandleFunc("GET "+p+"evidence", s.evidence)
 	mux.HandleFunc("GET "+p+"consent", s.consentGet)
 	mux.HandleFunc("POST "+p+"consent", s.consentPost)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
