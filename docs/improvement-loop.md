@@ -21,6 +21,16 @@ Owner decision of 2026-12-27: LeanKG is judged by the benefit to the harness tha
 | 11 | Memory | corrections and repeated explanations per session, over a series of tasks | -30% | not measured |
 | 12 | Harm | tasks solved only without LeanKG against tasks solved only with it | not more harm than help | round 2: one question scored lower with LeanKG, two higher |
 
+Difficulty (owner decision of 2026-12-27): every round reports each criterion for easy, medium and hard tasks, never only one average. The level is set from the verified answer before the first run and is not changed afterwards.
+
+| Level | Rule (the first that fits, from hard to easy) | What LeanKG must show |
+| --- | --- | --- |
+| Hard | 7 or more places in 4 or more files; or a place that a search for the name does not find (interface, embedding, alias, value passed on, 2 or more calls away); or a name shared by 3 or more symbols | score +0.05, missed places halved, tokens -25% |
+| Medium | 3 to 6 places, or 2 to 3 files; a search for the name finds them all, among other lines | score no loss, tokens -15%, steps -20% |
+| Easy | 1 or 2 places in one file; the prompt names the symbol or the file | no harm: score no loss, tokens and turns at most 5% up |
+
+These targets come on top of the pass rule for each question type, which stays as it is. At least 6 tasks per level and 3 runs per arm; with fewer, a level is reported as a direction, not as met or missed.
+
 Room for improvement, measured on one long session of 35 transcripts on this repository (2026-12-27, 1,862 tool calls): commands with a code search were 47% of the calls and 58% of the returned text, viewing files 19% and 26%. Only 23% of the search patterns held a code name, the part a graph can answer; batched commands are counted as searches, so the first figures are upper bounds.
 
 Statistics: median of the paired log ratios with a bootstrap interval over tasks, and a sign test; totals beside it. At the usual spread about 20 pairs show a 20% effect and 37 a 15% effect, so a result near the target needs more tasks before it is called met or missed.
@@ -94,7 +104,7 @@ State on 2026-12-27: work is merged into `feat/lightweight-agent-hub`; nothing i
 4. One dashboard instead of two (`feat/dashboard-one`), then remove `ui-v2`. Real data showed faults that the sample data hid.
 5. A/B round 3: frozen questions on this repository and on golang/go, at least 3 runs per arm, no embeddings, no Go toolchain for either arm; a second track with behaviour questions. Starts after items 1 and 2 are merged. Same pass rule as round 2, which failed at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%). It also decides whether the new ranking of several-word queries stays: labelled questions improved (52 to 55 first places, 25% fewer tokens), new held-out ones were mixed (first place 4 to 2, first five 10 to 12, of 20).
 6. The search hook (`leankg hook search`, opt-in) works in a live Claude Code session, but was silent on both first tries (75 ms limit), added about 90 tokens and saved nothing visible in two sessions. Next: faster lookup after item 1, count test call sites separately. Keep it only if a paired run on relation questions saves at least 10% of the tokens at the same score, and text searches gain no tokens. Adapters for other harnesses only after that.
-7. Change tasks for Claude Code: 10 real changes with several places to edit, on this repository and golang/go, graded by an independent list of places (criteria 3 and 4). Then LSP against LSP plus LeanKG, on Go. If LeanKG adds nothing there, narrow it to impact over several levels, memory and rules.
+7. Change tasks for Claude Code: 18 changes, 6 easy, 6 medium and 6 hard, on this repository and golang/go, graded by an independent list of places (criteria 3 and 4). Then LSP against LSP plus LeanKG, on Go. If LeanKG adds nothing there, narrow it to impact over several levels, memory and rules.
 8. Race tests and the full suite after the last merge. The fourth security review found one gap (`secrets.<language>.yaml`, fixed); not tested: submodules, tokens restored from the environment.
 9. After a commit without a new index, `freshness` can still say `fresh` beside `head_sync: stale`.
 10. No repeats within a session and one index state per answer (steps 4 and 5 of [code-map-research.md](code-map-research.md)).
