@@ -623,7 +623,7 @@ func (s *Store) SearchVectors(ctx context.Context, q VectorQuery) ([]VectorSearc
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+vectorSelectCols+`, embedding_vectors.vec
-		FROM embedding_vectors JOIN code_elements ce ON ce.qualified_name = embedding_vectors.qualified_name
+		FROM embedding_vectors JOIN code_elements ce ON ce.id = `+symOfSQL("embedding_vectors.project_id", "embedding_vectors.qualified_name")+`
 			AND ce.project_id = embedding_vectors.project_id
 		WHERE embedding_vectors.project_id = ? AND embedding_vectors.model_id = ?`, s.project, q.ModelID)
 	if err != nil {

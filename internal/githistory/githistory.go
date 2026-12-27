@@ -236,7 +236,8 @@ func (b *batch) elements() []store.Element {
 
 func (b *batch) relationships(pairs map[pairKey]int) []store.Relationship {
 	var rels []store.Relationship
-	for _, c := range b.commits {
+	// position keeps git's order: it decides between commits of one second.
+	for position, c := range b.commits {
 		sha := "git:commit:" + c.SHA
 		rels = append(rels, store.Relationship{
 			Source: sha, Target: "git:author:" + c.AuthorEmail, RelType: "authored_by", Confidence: 1,
@@ -247,6 +248,7 @@ func (b *batch) relationships(pairs map[pairKey]int) []store.Relationship {
 				Metadata: map[string]any{
 					"sha": c.SHA, "date": c.Date, "author": c.AuthorName,
 					"subject": c.Subject, "insertions": f.Insertions, "deletions": f.Deletions,
+					"position": position,
 				},
 			})
 		}

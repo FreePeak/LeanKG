@@ -74,7 +74,7 @@ func (s *Store) Elements(ctx context.Context) ([]Element, error) {
 // none, which is all that freshness and the cold rung ask.
 func (s *Store) ElementPresence(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM code_elements WHERE project_id = ? LIMIT 1)`, s.project).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM elem WHERE pj = `+projectSQL+`)`, s.project).Scan(&n)
 	return n, err
 }
 
@@ -130,8 +130,8 @@ func (s *Store) ElementHeadsInFile(ctx context.Context, path string) ([]Element,
 }
 
 func (s *Store) elementsInFile(ctx context.Context, cols, path string) ([]Element, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM code_elements ce
-		WHERE ce.project_id = ? AND ce.file_path = ? ORDER BY ce.line_start, ce.qualified_name`, s.project, path)
+	rows, err := s.read(ctx, `SELECT `+cols+` FROM code_elements ce
+		WHERE ce.file = `+fileByPathSQL+` ORDER BY ce.line_start, ce.qualified_name`, s.project, path)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func (s *Store) VectorCoverage(ctx context.Context, modelID string) (covered, or
 			COALESCE(SUM(CASE WHEN ce.qualified_name IS NOT NULL THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN ce.qualified_name IS NULL     THEN 1 ELSE 0 END), 0)
 		FROM embedding_vectors v
-		LEFT JOIN code_elements ce ON ce.qualified_name = v.qualified_name AND ce.project_id = v.project_id
+		LEFT JOIN code_elements ce ON ce.id = `+symOfSQL("v.project_id", "v.qualified_name")+`
 		WHERE v.project_id = ? AND v.model_id = ?`, s.project, modelID).Scan(&covered, &orphans)
 	return covered, orphans, err
 }
