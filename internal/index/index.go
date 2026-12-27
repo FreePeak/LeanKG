@@ -349,7 +349,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 22: //line directives no longer move Go lines, and std-module imports resolve.
 // 23: method expressions (T.M) and method values sent or ranged over make edges,
 // and the per-file edge ceiling no longer drops Go calls.
-const extractorVersion = "23"
+// 24: range and index variables have the element type of what they read.
+const extractorVersion = "24"
 
 const extractorKVKey = "extractor_version"
 

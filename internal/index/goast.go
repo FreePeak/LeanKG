@@ -51,7 +51,12 @@ type typeRef struct {
 //   - Type, Method and Index: result Index of that method of a value of Type.
 //
 // Field may also follow Ctor: a field of a constructed value.
+//
+// Elem, when set, says the receiver is not that value but an element of it: a
+// range or index variable over a container ("[]" for the values of a slice,
+// array or map, "chan " for what a channel delivers).
 type recvRef struct {
+	Elem   string
 	Type   typeRef
 	Field  string
 	Ctor   string
@@ -245,6 +250,16 @@ func (w *seedWalker) typeDecl(decls *goDecls, ts *ast.TypeSpec) {
 			}
 		}
 		decls.structs[ts.Name.Name] = s
+	case *ast.ArrayType, *ast.MapType, *ast.ChanType:
+		// A named container keeps its element where a struct keeps a field.
+		if c, ok := w.typeOf(ts.Type); ok {
+			kind := sliceOf
+			if strings.HasPrefix(c.Name, chanOf) {
+				kind = chanOf
+			}
+			c.Name = strings.TrimPrefix(c.Name, kind)
+			decls.structs[ts.Name.Name] = goStruct{fields: map[string]typeRef{kind: c}}
+		}
 	}
 }
 
@@ -415,9 +430,9 @@ func (w *seedWalker) scope(root ast.Node) {
 			}
 		}
 	}
-	bindExpr := func(e ast.Expr) {
+	bindExpr := func(e ast.Expr, r recvRef) {
 		if id, ok := e.(*ast.Ident); ok {
-			bind(id.Name, recvRef{})
+			bind(id.Name, r)
 		}
 	}
 	ast.Inspect(root, func(n ast.Node) bool {
@@ -450,8 +465,9 @@ func (w *seedWalker) scope(root ast.Node) {
 			}
 		case *ast.RangeStmt:
 			if x.Tok == token.DEFINE {
-				bindExpr(x.Key)
-				bindExpr(x.Value)
+				src := w.recvOf(x.X)
+				bindExpr(x.Key, elemOf(src, chanOf)) // a slice index or map key resolves to nothing
+				bindExpr(x.Value, elemOf(src, sliceOf))
 			}
 		case *ast.DeclStmt:
 			gd, ok := x.Decl.(*ast.GenDecl)
@@ -504,13 +520,15 @@ func (w *seedWalker) recvOf(e ast.Expr) recvRef {
 		return w.env[x.Name]
 	case *ast.SelectorExpr:
 		if base, ok := x.X.(*ast.Ident); ok {
-			if r := w.env[base.Name]; r.Field == "" && (r.Type.Name != "" || r.Ctor != "") {
+			if r := w.env[base.Name]; r.Field == "" && r.Elem == "" && (r.Type.Name != "" || r.Ctor != "") {
 				r.Field = x.Sel.Name
 				return r
 			}
 		}
 	case *ast.CallExpr, *ast.TypeAssertExpr:
 		return w.callRef(e, 0)
+	case *ast.IndexExpr:
+		return elemOf(w.recvOf(x.X), sliceOf)
 	}
 	return recvRef{}
 }
@@ -540,7 +558,7 @@ func (w *seedWalker) callRef(e ast.Expr, index int) recvRef {
 			}
 			// A method of a value whose type the declaration states.
 			if base, ok := fn.X.(*ast.Ident); ok {
-				if r := w.env[base.Name]; r.Type.Name != "" && r.Field == "" && r.Method == "" {
+				if r := w.env[base.Name]; r.Type.Name != "" && r.Field == "" && r.Method == "" && r.Elem == "" {
 					return recvRef{Type: r.Type, Method: fn.Sel.Name, Index: index}
 				}
 			}
@@ -599,6 +617,17 @@ func (w *seedWalker) typeOf(e ast.Expr) (typeRef, bool) {
 		return w.typeOf(x.X)
 	case *ast.IndexListExpr:
 		return w.typeOf(x.X)
+	// A container is named by its element: "[]T" (slice, array, variadic or
+	// map values) and "chan T". No type has such a name, so no method resolves
+	// on the container itself.
+	case *ast.ArrayType:
+		return w.container(sliceOf, x.Elt)
+	case *ast.Ellipsis:
+		return w.container(sliceOf, x.Elt)
+	case *ast.MapType:
+		return w.container(sliceOf, x.Value)
+	case *ast.ChanType:
+		return w.container(chanOf, x.Value)
 	case *ast.Ident:
 		return typeRef{Name: x.Name}, !w.tparams[x.Name]
 	case *ast.SelectorExpr:
@@ -609,6 +638,36 @@ func (w *seedWalker) typeOf(e ast.Expr) (typeRef, bool) {
 		}
 	}
 	return typeRef{}, false
+}
+
+const (
+	sliceOf = "[]"
+	chanOf  = "chan "
+)
+
+// container is the typeRef of a container of elem, when elem is a type name.
+func (w *seedWalker) container(kind string, elem ast.Expr) (typeRef, bool) {
+	t, ok := w.typeOf(elem)
+	if !ok {
+		return typeRef{}, false
+	}
+	t.Name = kind + t.Name
+	return t, true
+}
+
+// elemOf is the receiver an element of r has. An element of an element is not
+// followed.
+func elemOf(r recvRef, kind string) recvRef {
+	if r == (recvRef{}) || r.Elem != "" {
+		return recvRef{}
+	}
+	if r.Field == "" && r.Method == "" && r.Ctor == "" {
+		if name, ok := strings.CutPrefix(r.Type.Name, kind); ok {
+			return recvRef{Type: typeRef{Path: r.Type.Path, Name: name}}
+		}
+	}
+	r.Elem = kind
+	return r
 }
 
 // walk visits n; a nil or typed-nil node is skipped.
