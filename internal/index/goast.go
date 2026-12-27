@@ -47,13 +47,17 @@ type typeRef struct {
 //   - Type and Field: the receiver is the field Field of a value of Type (r.field);
 //   - Ctor and Index: the receiver is result number Index (0 for the first) of
 //     a call to the function Ctor: a same-package function, or, when Qual is set,
-//     a function of the package with that import path.
+//     a function of the package with that import path;
+//   - Type, Method and Index: result Index of that method of a value of Type.
+//
+// Field may also follow Ctor: a field of a constructed value.
 type recvRef struct {
-	Type  typeRef
-	Field string
-	Ctor  string
-	Qual  string
-	Index int
+	Type   typeRef
+	Field  string
+	Ctor   string
+	Qual   string
+	Method string
+	Index  int
 }
 
 // goDecls are the type declarations of a Go package (or one file of it) that
@@ -133,6 +137,9 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 			if d.Recv != nil && len(d.Recv.List) > 0 {
 				kind, owner = "method", bareTypeName(d.Recv.List[0].Type)
 				decls.methods[owner] = append(decls.methods[owner], d.Name.Name)
+				w.tparams = tparamsOf(d)
+				// Keyed "Type.Method"; a function name holds no dot.
+				decls.ctors[owner+"."+d.Name.Name] = w.resultTypes(d.Type)
 			} else {
 				w.tparams = tparamsOf(d)
 				decls.ctors[d.Name.Name] = w.resultTypes(d.Type)
@@ -494,8 +501,9 @@ func (w *seedWalker) recvOf(e ast.Expr) recvRef {
 		return w.env[x.Name]
 	case *ast.SelectorExpr:
 		if base, ok := x.X.(*ast.Ident); ok {
-			if r := w.env[base.Name]; r.Field == "" && r.Ctor == "" && r.Type.Name != "" {
-				return recvRef{Type: r.Type, Field: x.Sel.Name}
+			if r := w.env[base.Name]; r.Field == "" && (r.Type.Name != "" || r.Ctor != "") {
+				r.Field = x.Sel.Name
+				return r
 			}
 		}
 	case *ast.CallExpr, *ast.TypeAssertExpr:
@@ -526,6 +534,12 @@ func (w *seedWalker) callRef(e ast.Expr, index int) recvRef {
 		case *ast.SelectorExpr:
 			if alias, ok := w.qualifiedAlias(fn); ok {
 				return recvRef{Ctor: fn.Sel.Name, Qual: w.imports[alias], Index: index}
+			}
+			// A method of a value whose type the declaration states.
+			if base, ok := fn.X.(*ast.Ident); ok {
+				if r := w.env[base.Name]; r.Type.Name != "" && r.Field == "" && r.Method == "" {
+					return recvRef{Type: r.Type, Method: fn.Sel.Name, Index: index}
+				}
 			}
 		}
 	}

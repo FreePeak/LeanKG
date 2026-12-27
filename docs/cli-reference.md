@@ -40,8 +40,13 @@ internal/x/b.go:8 Sink.Put calls d1 ?iface
 - `implements` rows list the implementers of an interface or interface method
   (method names compared, not signatures; methods promoted by embedding are not
   seen). `calls-impl` is a direct call of an implementation.
-- "complete" means nothing was cut; a call on a receiver whose type the index
-  cannot read has no edge. `--limit` defaults to 200.
+- "complete" means nothing was cut and no unresolved call site was found. A Go
+  call whose receiver or package the index cannot resolve is listed as
+  `path:line possible (receiver not resolved)` (the first 10, production files
+  first) and counted in the last line instead of "complete"; check those sites.
+  Other languages say "not verified for unresolved call sites".
+- `impact <file>` seeds every element defined in the file and reports the seed
+  count. A path the index lacks is the error "file not in the index".
 - Without `--compress` the JSON answer is unchanged.
 
 `leankg index --hook` exits 0 without indexing when HEAD has more than

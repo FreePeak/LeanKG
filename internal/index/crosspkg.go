@@ -355,7 +355,22 @@ func (cx *crossIndex) methodTargets(file string, s goSeed) []methodTarget {
 // receiverType is the static type of a receiver, as far as the syntax and the
 // caller's package declare it. dir is the caller's directory.
 func (cx *crossIndex) receiverType(dir string, r recvRef) (typeRef, bool) {
-	decls := cx.decls[dir]
+	t, ok := cx.baseType(dir, r)
+	if ok && r.Method != "" {
+		t, ok = cx.methodResult(dir, t, r.Method, r.Index)
+	}
+	if ok && r.Field != "" {
+		if t.Path != "" {
+			return typeRef{}, false
+		}
+		t, ok = cx.decls[dir].structs[t.Name].fields[r.Field]
+	}
+	return t, ok
+}
+
+// baseType is the type of the value a recvRef starts from, before its method
+// call or field.
+func (cx *crossIndex) baseType(dir string, r recvRef) (typeRef, bool) {
 	switch {
 	case r.Qual != "":
 		// A function of an imported package: external when the package is not in
@@ -371,16 +386,23 @@ func (cx *crossIndex) receiverType(dir string, r recvRef) (typeRef, bool) {
 		return t, ok
 	case r.Ctor != "":
 		return cx.resultOf(dir, r.Ctor, r.Index)
-	case r.Field != "":
-		if r.Type.Path != "" {
-			return typeRef{}, false
-		}
-		t, ok := decls.structs[r.Type.Name].fields[r.Field]
-		return t, ok
 	case r.Type.Name != "":
 		return r.Type, true
 	}
 	return typeRef{}, false
+}
+
+// methodResult is result index of method name of type t, written in dir.
+func (cx *crossIndex) methodResult(dir string, t typeRef, name string, index int) (typeRef, bool) {
+	tdir := cx.typeDir(t, dir)
+	if tdir == "" {
+		return typeRef{}, false
+	}
+	out, ok := cx.resultOf(tdir, t.Name+"."+name, index)
+	if out.Path == "" && tdir != dir {
+		out.Path = t.Path
+	}
+	return out, ok
 }
 
 // resultOf is result index of function fn declared in dir, when its type is a
