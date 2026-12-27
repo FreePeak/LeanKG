@@ -254,6 +254,9 @@ func (r *recorder) prepareCall(c CallEvent) CallEvent {
 		if c.ArgsRedacted != "" && reserved.RedactBody(c.BodyRedacted) != c.BodyRedacted {
 			c.ArgsRedacted = reserved.BodyRedaction
 		}
+		if isMemoryWrite(c) {
+			c.ArgsRedacted = maskMemoryArgs(c.ArgsRedacted)
+		}
 		c.ArgsRedacted = Cap(Redact(reserved.RedactBody(c.ArgsRedacted)), r.maxBody)
 		c.BodyRedacted = Cap(Redact(reserved.RedactBody(c.BodyRedacted)), r.maxBody)
 	} else {

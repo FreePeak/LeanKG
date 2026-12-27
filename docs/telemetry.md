@@ -23,6 +23,10 @@ The environment variable `LEANKG_TELEMETRY=off|metadata` can lower the level for
 | `metadata` | call metadata, listed below; no argument values and no response bodies |
 | `bodies` | everything in `metadata`, plus the request arguments and response body, after redaction and capped at `max_body_bytes` (16 KiB) |
 
+The text of a memory write (`remember`, `supersede` and the other
+`import action=memory` commands) is masked at every level, whether the call
+succeeded or not: only the labels that say which memory it was are kept.
+
 `metadata` records these fields for each call:
 - tool, action and command
 - outcome label and reason
