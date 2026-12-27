@@ -32,8 +32,8 @@ import (
 //     target, and was dropped.
 //
 // A receiver's type comes from its declaration or binding (a parameter, a
-// receiver, a var, a composite literal, a type assertion), one struct-field
-// level, or the result of a call: a same-package function, or a function of an
+// receiver, a var, a composite literal, a type assertion), a package variable of
+// its own or of an imported package, a struct field, or the result of a call: a same-package function, or a function of an
 // imported package in the run (read from its declarations, or from the KV record
 // of an unchanged package). A result of a function of a package outside the run
 // is an external type and links to nothing.
@@ -288,6 +288,7 @@ func newCrossIndex(ctx context.Context, st Store, named goElementsNamer, dirCand
 		}
 		solo := separatePrograms(files)
 		for _, fe := range files {
+			fe.decls.declaredIn(fe.rel)
 			facts := ""
 			if isTestFile(fe.rel) && strings.HasSuffix(fe.pkg, "_test") {
 				found.xtest[fe.rel], facts = true, "\x01xtest"
@@ -523,16 +524,27 @@ func (cx *crossIndex) methodTargets(file string, s goSeed) []methodTarget {
 		return nil
 	}
 	dir := cx.unit(file)
-	if t, ok := cx.receiverType(dir, s.Recv); ok {
+	if t, ok := cx.receiverType(file, dir, s.Recv, 0); ok {
 		return cx.typedTargets(file, dir, t, s.Name)
 	}
 	return nil
 }
 
 // receiverType is the static type of a receiver, as far as the syntax and the
-// caller's package declare it. dir is the caller's directory.
-func (cx *crossIndex) receiverType(dir string, r recvRef) (typeRef, bool) {
-	t, ok := cx.baseType(dir, r)
+// run's declarations give it. file is the file that writes r, dir its
+// directory, and depth counts the package variables followed to get here.
+func (cx *crossIndex) receiverType(file, dir string, r recvRef, depth int) (typeRef, bool) {
+	var t typeRef
+	var isVar, ok bool
+	if r.Var {
+		t, isVar, ok = cx.varType(file, dir, r.Type, depth)
+	}
+	if !isVar {
+		if r.Var && r.Elem != "" {
+			return typeRef{}, false // a type is not indexed: T[x] instantiates it
+		}
+		t, ok = cx.baseType(dir, r)
+	}
 	if ok && r.Method != "" {
 		t, ok = cx.methodResult(dir, t, r.Method, r.Index)
 	}
@@ -553,6 +565,69 @@ func (cx *crossIndex) receiverType(dir string, r recvRef) (typeRef, bool) {
 		}
 	}
 	return t, ok
+}
+
+// varType is the type of the package variable that a file of dir names t (t.Path
+// set for an imported package's). isVar says the name is a variable there; ok
+// that every declaration the file can mean gives the same known type: builds
+// that declare it differently type nothing.
+func (cx *crossIndex) varType(file, dir string, t typeRef, depth int) (typ typeRef, isVar, ok bool) {
+	vdir := cx.typeDir(t, dir)
+	if vdir == "" {
+		return typeRef{}, false, false
+	}
+	cx.use(varKey(vdir, t.Name))
+	vars := cx.visibleVars(file, dir, vdir, t)
+	if len(vars) == 0 {
+		return typeRef{}, false, false
+	}
+	if depth > maxEmbedDepth {
+		return typeRef{}, true, false
+	}
+	for i, v := range vars {
+		vt, known := cx.receiverType(v.file, vdir, v.ref, depth+1)
+		if !known || i > 0 && vt != typ {
+			return typeRef{}, true, false
+		}
+		typ = vt
+	}
+	if typ.Path == "" {
+		typ.Path = t.Path
+	}
+	return typ, true, true
+}
+
+// visibleVars are the declarations in vdir of the variable t that a file of dir
+// can mean. An unqualified name is of the file's own package; an external test
+// package that declares none reads the exported one, as a dot import does. A
+// package cannot import another directory's test files.
+func (cx *crossIndex) visibleVars(file, dir, vdir string, t typeRef) []goVar {
+	decls := cx.decls[vdir]
+	all := decls.vars[t.Name]
+	if len(all) == 0 {
+		return nil
+	}
+	xtest := cx.decls[dirOf(file)].xtest[file]
+	var own, dotted []goVar
+	for _, v := range all {
+		if vdir != dir && isTestFile(v.file) || !cx.linkable(file, v.file) {
+			continue
+		}
+		switch other := decls.xtest[v.file]; {
+		case t.Path != "":
+			if !other {
+				own = append(own, v)
+			}
+		case other == xtest:
+			own = append(own, v)
+		case xtest && token.IsExported(t.Name):
+			dotted = append(dotted, v)
+		}
+	}
+	if len(own) == 0 {
+		return dotted
+	}
+	return own
 }
 
 // promoted looks for a member of type t, written in dir, on t and then on the
@@ -892,6 +967,7 @@ func (d goDecls) declLines() string {
 			}
 		}
 	}
+	lines = append(lines, d.varLines()...)
 	for rel, build := range d.builds {
 		lines = append(lines, strings.Join([]string{rel, "b", build}, "\t"))
 	}
@@ -903,6 +979,44 @@ func (d goDecls) declLines() string {
 	}
 	slices.Sort(lines)
 	return strings.Join(lines, "\n")
+}
+
+// varLineFields is the number of fields of a variable's line: name, "v", file and
+// the ten parts of its ref.
+const varLineFields = 13
+
+// varLines writes the variables another package can read: the exported ones and
+// those they are initialised from. A variable of unknown type has a line too, as
+// it keeps another build's declaration from being taken alone.
+func (d goDecls) varLines() []string {
+	var lines []string
+	var todo []string
+	for name := range d.vars {
+		if token.IsExported(name) {
+			todo = append(todo, name)
+		}
+	}
+	done := map[string]bool{}
+	for len(todo) > 0 {
+		name := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if done[name] {
+			continue
+		}
+		done[name] = true
+		for _, v := range d.vars[name] {
+			r := v.ref
+			mark := ""
+			if r.Var {
+				mark = "1"
+				if r.Type.Path == "" {
+					todo = append(todo, r.Type.Name)
+				}
+			}
+			lines = append(lines, strings.Join([]string{name, "v", v.file, r.Type.Path, r.Type.Name, mark, r.Field, r.Ctor, r.Qual, r.Method, strconv.Itoa(r.Index), r.Elem, r.Then}, "\t"))
+		}
+	}
+	return lines
 }
 
 // parseDeclLines reads a directory's KV record back into its declarations.
@@ -926,6 +1040,15 @@ func parseDeclLines(v string) goDecls {
 			continue
 		}
 		switch {
+		case len(f) == varLineFields && f[1] == "v":
+			index, err := strconv.Atoi(f[10])
+			if err != nil {
+				continue
+			}
+			d.vars[f[0]] = append(d.vars[f[0]], goVar{file: f[2], ref: recvRef{
+				Type: typeRef{Path: f[3], Name: f[4]}, Var: f[5] != "", Field: f[6], Ctor: f[7],
+				Qual: f[8], Method: f[9], Index: index, Elem: f[11], Then: f[12],
+			}})
 		case len(f) == 3 && f[1] == "m":
 			i := d.ifaces[f[0]]
 			i.methods = append(i.methods, f[2])

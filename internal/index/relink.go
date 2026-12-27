@@ -22,6 +22,7 @@ const (
 // A key names one lookup across directories.
 func qualKey(dir, name string) string { return "q\t" + dir + "\t" + name } // pkg.name
 func typeKey(dir, name string) string { return "t\t" + dir + "\t" + name } // a type's shape, an interface's methods
+func varKey(dir, name string) string  { return "v\t" + dir + "\t" + name } // a package variable's type
 func funcKey(dir, name string) string { return "f\t" + dir + "\t" + name } // result types of a function
 func importKey(base string) string    { return "b\t" + base }              // which directory an import is
 
@@ -198,6 +199,8 @@ func (c changes) add(dir, oldSurface, newSurface, oldDecls, newDecls string) {
 	for _, line := range slices.Concat(linesOnlyIn(oldDecls, newDecls), linesOnlyIn(newDecls, oldDecls)) {
 		f := strings.Split(line, "\t")
 		switch {
+		case len(f) == varLineFields && f[1] == "v":
+			c.keys[varKey(dir, f[0])] = true
 		case len(f) == 5 && f[1] == "r":
 			c.keys[funcKey(dir, f[0])] = true
 		case len(f) == 3 && f[1] == "k":

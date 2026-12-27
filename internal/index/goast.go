@@ -44,6 +44,9 @@ type typeRef struct {
 // is an unknown receiver. Otherwise exactly one field is set:
 //   - Type: the receiver has this type (a parameter, a receiver, a declared
 //     variable, a composite literal);
+//   - Type and Var: Type is no type but a name the declaration does not bind: the
+//     package variable of that name (crosspkg.go varType), or else the type of
+//     a method expression T.M;
 //   - Type and Field: the receiver is the field Field of a value of Type (r.field);
 //   - Ctor and Index: the receiver is result number Index (0 for the first) of
 //     a call to the function Ctor: a same-package function, or, when Qual is set,
@@ -61,6 +64,7 @@ type typeRef struct {
 type recvRef struct {
 	Elem   string
 	Type   typeRef
+	Var    bool
 	Field  string
 	Ctor   string
 	Qual   string
@@ -77,6 +81,7 @@ type goDecls struct {
 	ifaces  map[string]goIface   // interface type name -> its methods and embedded interfaces
 	ctors   map[string][]typeRef // function name -> the type of each result (zero when not a type name)
 	methods map[string][]string  // type name -> the method names declared on it (all its files)
+	vars    map[string][]goVar   // package variable name -> its declarations, one a build
 	builds  map[string]string    // file -> its //go:build expression
 	solo    map[string]bool      // files that are programs of their own (programs.go)
 	xtest   map[string]bool      // files of an external test package (p_test)
@@ -90,6 +95,14 @@ type goIface struct {
 	embeds  []typeRef
 }
 
+// goVar is one declaration of a package variable: the file that writes it and
+// what that file says of its type. A ref is kept unresolved, so that a lookup
+// through it is recorded by the directory that asks (relink.go).
+type goVar struct {
+	file string
+	ref  recvRef
+}
+
 // goStruct is one struct type as receiver typing sees it.
 type goStruct struct {
 	fields   map[string]typeRef // named fields whose type is a (qualified) type name
@@ -97,14 +110,46 @@ type goStruct struct {
 }
 
 func newGoDecls() goDecls {
-	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, builds: map[string]string{}, solo: map[string]bool{}, xtest: map[string]bool{}}
+	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, vars: map[string][]goVar{}, builds: map[string]string{}, solo: map[string]bool{}, xtest: map[string]bool{}}
 }
 
-// merge adds the declarations of another file of the same package.
+// declaredIn names the file that the variables of its declarations are written in.
+func (d goDecls) declaredIn(file string) {
+	for _, vars := range d.vars {
+		for i := range vars {
+			vars[i].file = file
+		}
+	}
+}
+
+// merge adds the declarations of another file of the same package. Files of two
+// builds may declare a function or a struct field twice: where their types
+// differ, neither is taken.
 func (d *goDecls) merge(o goDecls) {
-	maps.Copy(d.structs, o.structs)
 	maps.Copy(d.ifaces, o.ifaces)
-	maps.Copy(d.ctors, o.ctors)
+	for fn, results := range o.ctors {
+		if was, seen := d.ctors[fn]; seen && !slices.Equal(was, results) {
+			results = nil
+		}
+		d.ctors[fn] = results
+	}
+	for name, s := range o.structs {
+		if was, seen := d.structs[name]; seen {
+			fields := map[string]typeRef{}
+			maps.Copy(fields, was.fields)
+			for f, t := range s.fields {
+				if old, both := fields[f]; both && old != t {
+					t = typeRef{}
+				}
+				fields[f] = t
+			}
+			s.fields = fields
+		}
+		d.structs[name] = s
+	}
+	for name, vars := range o.vars {
+		d.vars[name] = append(d.vars[name], vars...)
+	}
 	for t, names := range o.methods {
 		d.methods[t] = append(d.methods[t], names...)
 	}
@@ -201,8 +246,11 @@ func goWalk(src []byte, declsOnly bool) (defs []indexDef, seeds [][]goSeed, impo
 				for _, s := range d.Specs {
 					vs := s.(*ast.ValueSpec)
 					refs := w.seeds(vs)
-					for _, name := range vs.Names {
+					for i, name := range vs.Names {
 						add(kind, name.Name, vs.Pos(), vs.End(), "", refs)
+						if d.Tok == token.VAR && name.Name != "_" {
+							decls.vars[name.Name] = append(decls.vars[name.Name], goVar{ref: w.specRef(vs, i)})
+						}
 					}
 				}
 			}
@@ -553,15 +601,7 @@ func (w *seedWalker) scope(root ast.Node) {
 				switch sp := s.(type) {
 				case *ast.ValueSpec:
 					for i, id := range sp.Names {
-						var r recvRef
-						switch {
-						case sp.Type != nil:
-							if t, ok := w.typeOf(sp.Type); ok {
-								r = recvRef{Type: t}
-							}
-						case len(sp.Values) == len(sp.Names):
-							r = w.recvOf(sp.Values[i])
-						}
+						r := w.specRef(sp, i)
 						w.defs[id.Pos()] = true
 						bind(id.Name, sp.End(), r)
 					}
@@ -574,10 +614,26 @@ func (w *seedWalker) scope(root ast.Node) {
 	})
 }
 
+// specRef is the type a var declaration gives its name number i: the declared
+// type, or that of its value.
+func (w *seedWalker) specRef(vs *ast.ValueSpec, i int) recvRef {
+	switch {
+	case vs.Type != nil:
+		if t, ok := w.typeOf(vs.Type); ok {
+			return recvRef{Type: t}
+		}
+	case len(vs.Values) == len(vs.Names):
+		return w.recvOf(vs.Values[i])
+	case len(vs.Values) == 1:
+		return w.callRef(vs.Values[0], i)
+	}
+	return recvRef{}
+}
+
 // recvOf reads what the syntax gives of an expression's static type: a name the
-// declaration binds, a composite literal, a field (one level) of a bound name,
-// or the result of a call to a function the declaration does not bind. Anything
-// else is unknown.
+// declaration binds, a name of the package or of an imported one, a composite
+// literal, a field of any of these, or the result of a call to a function the
+// declaration does not bind. Anything else is unknown.
 func (w *seedWalker) recvOf(e ast.Expr) recvRef {
 	switch x := e.(type) {
 	case *ast.ParenExpr:
@@ -593,8 +649,16 @@ func (w *seedWalker) recvOf(e ast.Expr) recvRef {
 			return recvRef{Type: t}
 		}
 	case *ast.Ident:
-		return w.env[x.Name]
+		if w.local(x.Name, x.Pos()) {
+			return w.env[x.Name]
+		}
+		if _, imported := w.imports[x.Name]; !imported {
+			return recvRef{Var: true, Type: typeRef{Name: x.Name}}
+		}
 	case *ast.SelectorExpr:
+		if alias, ok := w.qualifiedAlias(x); ok {
+			return recvRef{Var: true, Type: typeRef{Path: w.imports[alias], Name: x.Sel.Name}}
+		}
 		r := w.recvOf(x.X)
 		switch {
 		case r == (recvRef{}):
@@ -649,7 +713,8 @@ func (w *seedWalker) callRef(e ast.Expr, index int) recvRef {
 			switch {
 			case r == (recvRef{}):
 			case r.Type.Name != "" && r.Field == "" && r.Method == "" && r.Elem == "" && r.Then == "":
-				return recvRef{Type: r.Type, Method: fn.Sel.Name, Index: index}
+				r.Method, r.Index = fn.Sel.Name, index
+				return r
 			case index == 0:
 				r.Then += " ()" + fn.Sel.Name
 				return r
@@ -918,34 +983,9 @@ func (w *seedWalker) selector(sel *ast.SelectorExpr, call, value bool) {
 		return
 	}
 	if call || value {
-		recv := w.recvOf(sel.X)
-		if recv == (recvRef{}) {
-			recv = w.typeExpr(sel.X)
-		}
-		w.add(goSeed{Kind: "method", Name: sel.Sel.Name, Line: w.line(sel.Sel.Pos()), Call: call, Recv: recv})
+		w.add(goSeed{Kind: "method", Name: sel.Sel.Name, Line: w.line(sel.Sel.Pos()), Call: call, Recv: w.recvOf(sel.X)})
 	}
 	w.walk(sel.X)
-}
-
-// typeExpr reads the receiver of a method expression: T.M, (*T).M or pkg.T.M,
-// where T is no name the declaration declares. A package variable reads the
-// same way and resolves to nothing, as no type has its name.
-func (w *seedWalker) typeExpr(e ast.Expr) recvRef {
-	switch x := e.(type) {
-	case *ast.ParenExpr:
-		return w.typeExpr(x.X)
-	case *ast.StarExpr:
-		return w.typeExpr(x.X)
-	case *ast.Ident:
-		if _, imported := w.imports[x.Name]; !w.local(x.Name, x.Pos()) && !imported {
-			return recvRef{Type: typeRef{Name: x.Name}}
-		}
-	case *ast.SelectorExpr:
-		if alias, ok := w.qualifiedAlias(x); ok {
-			return recvRef{Type: typeRef{Path: w.imports[alias], Name: x.Sel.Name}}
-		}
-	}
-	return recvRef{}
 }
 
 // qualifiedAlias reports whether sel is alias.Name for an import alias the
