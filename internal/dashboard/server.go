@@ -63,6 +63,8 @@ type Server struct {
 
 	mu       sync.Mutex
 	compared map[string]bool // call id -> the comparison found missed places
+	// comparing holds the one comparison that may run.
+	comparing chan struct{}
 }
 
 // New validates opts and builds the handler. The ledger is not touched here.
@@ -88,7 +90,7 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, csrf: csrf, led: &ledger{home: opts.Home, open: opts.openStore}}
+	s := &Server{opts: opts, csrf: csrf, comparing: make(chan struct{}, 1), led: &ledger{home: opts.Home, open: opts.openStore}}
 	s.h = s.routes()
 	return s, nil
 }

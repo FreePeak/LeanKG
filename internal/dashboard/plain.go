@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/pathguard"
@@ -23,7 +22,6 @@ const (
 	plainLineCap = 2000
 	plainFileCap = 1 << 20
 	plainTextCap = 300
-	plainTimeout = 5 * time.Second
 )
 
 type plainMatch struct {
@@ -44,7 +42,7 @@ type plainResult struct {
 func (r plainResult) line(p metrics.Place) string {
 	lines, ok := r.files[p.Path]
 	if !ok {
-		lines = readLines(r.root, p.Path)
+		lines, _ = readLines(r.root, p.Path)
 		r.files[p.Path] = lines
 	}
 	if p.Line < 1 || p.Line > len(lines) {
@@ -60,47 +58,57 @@ func clip(s string) string {
 	return s
 }
 
-// readLines reads one indexed file, or nothing for a secret file, a link that
-// leaves the project or a binary.
-func readLines(root, rel string) []string {
+// readLines reads the first plainFileCap bytes of one indexed file, or nothing
+// for a secret file, a link that leaves the project or a binary. cut reports a
+// file that is longer than that.
+func readLines(root, rel string) (lines []string, cut bool) {
 	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	abs, err := filepath.EvalSymlinks(filepath.Join(base, rel))
 	if err != nil || !pathguard.Within(abs, base) || index.SecretFile(base, rel, abs) {
-		return nil
+		return nil, false
 	}
-	if fi, err := os.Stat(abs); err != nil || !fi.Mode().IsRegular() {
-		return nil
+	fi, err := os.Stat(abs)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, false
 	}
 	f, err := os.Open(abs)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, plainFileCap))
 	if err != nil || bytes.IndexByte(data, 0) >= 0 {
-		return nil
+		return nil, false
 	}
-	return strings.Split(string(data), "\n")
+	return strings.Split(string(data), "\n"), fi.Size() > plainFileCap
 }
 
-// plainSearch matches re against each of files, until the time or line bound.
+// plainSearch matches re against each of files until the deadline of ctx or
+// the line bound. A result that stopped early or skipped part of a file is
+// truncated; a cancelled ctx is an error.
 func plainSearch(ctx context.Context, root string, files []string, re *regexp.Regexp) (plainResult, error) {
 	out := plainResult{root: root, files: map[string][]string{}}
-	bounded, cancel := context.WithTimeout(ctx, plainTimeout)
-	defer cancel()
+	stopped := func() (bool, error) {
+		err := ctx.Err()
+		if errors.Is(err, context.DeadlineExceeded) {
+			out.truncated = true
+			return true, nil
+		}
+		return err != nil, err
+	}
 	for _, rel := range files {
-		if err := bounded.Err(); err != nil {
-			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-				out.truncated = true
-				return out, nil
-			}
+		if stop, err := stopped(); stop {
 			return out, err
 		}
-		lines := readLines(root, rel)
+		lines, cut := readLines(root, rel)
+		out.truncated = out.truncated || cut
 		for i, l := range lines {
+			if stop, err := stopped(); stop {
+				return out, err
+			}
 			if !re.MatchString(l) {
 				continue
 			}
