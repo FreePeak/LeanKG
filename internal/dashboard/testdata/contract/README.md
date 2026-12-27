@@ -25,3 +25,7 @@ overview.json metrics: `link` is `<page>[?filter]` or `overview#<section>`.
 `value` null means not measured; `n` is what a value was computed from.
 `capture_level` is 0 off, 1 metadata, 2 bodies. `benchmark` is null only when
 no runs are imported; `passed` says whether the controlled panel is valid.
+
+`daily[].lookups` lists what was asked that day, oldest first.
+`sessions?day=YYYY-MM-DD` keeps the sessions that asked something that day.
+`projects[].local_root` is sent only to a loopback caller behind no proxy.

@@ -19,6 +19,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/httpx"
+	"github.com/FreePeak/LeanKG/internal/servebind"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"github.com/FreePeak/LeanKG/internal/telemetry/metrics"
 )
@@ -44,6 +45,7 @@ type project struct {
 	Name      string       `json:"name"`
 	PathLabel string       `json:"path_label"`
 	Index     projectIndex `json:"index"`
+	LocalRoot string       `json:"local_root,omitempty"` // to this machine only
 	path      string
 	served    bool
 }
@@ -210,7 +212,11 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	for _, a := range s.opts.Adapters {
 		out.Transcripts[a.Client()] = telemetry.SessionsGranted(rc.cfg, a.Client())
 	}
+	local := localRequest(r)
 	for i := range out.Projects {
+		if local {
+			out.Projects[i].LocalRoot = out.Projects[i].path
+		}
 		if out.Projects[i].served {
 			out.Code = s.opts.Open != nil
 			out.Projects[i].Index = s.index(r.Context(), out.Projects[i].path)
@@ -254,7 +260,12 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	out, err := metrics.Cards(r.Context(), rc.st, v, r.URL.Query().Get("cursor"), limit)
+	day := r.URL.Query().Get("day")
+	if _, err := time.Parse(time.DateOnly, day); day != "" && err != nil {
+		httpx.WriteMessage(w, http.StatusBadRequest, "day must be YYYY-MM-DD")
+		return
+	}
+	out, err := metrics.Cards(r.Context(), rc.st, v, day, r.URL.Query().Get("cursor"), limit)
 	s.respond(w, out, err)
 }
 
@@ -269,4 +280,11 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.respond(w, out, err)
+}
+
+// localRequest reports whether r comes from this machine with no proxy between,
+// so that a local path means something to the reader.
+func localRequest(r *http.Request) bool {
+	return r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("Forwarded") == "" &&
+		servebind.IsLoopback(r.RemoteAddr) && servebind.IsLoopback(r.Host)
 }

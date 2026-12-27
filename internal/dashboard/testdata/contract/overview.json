@@ -12,7 +12,8 @@
       "first_time": 0,
       "second_search": 0,
       "failed": 0,
-      "by_client": {}
+      "by_client": {},
+      "lookups": []
     },
     {
       "date": "2026-01-15",
@@ -22,7 +23,45 @@
       "by_client": {
         "claude-code": 4,
         "codex": 2
-      }
+      },
+      "lookups": [
+        {
+          "id": "call-0001",
+          "session_id": "claude-code:synthetic-1",
+          "question": "Who calls ParseOrder?",
+          "verdict": "full"
+        },
+        {
+          "id": "call-0002",
+          "session_id": "claude-code:synthetic-1",
+          "question": "Who calls ParseOrder?",
+          "verdict": "partial"
+        },
+        {
+          "id": "call-0003",
+          "session_id": "claude-code:synthetic-1",
+          "question": "Find RefundOrder",
+          "verdict": "none"
+        },
+        {
+          "id": "call-0004",
+          "session_id": "claude-code:synthetic-1",
+          "question": "What does Create call?",
+          "verdict": "full"
+        },
+        {
+          "id": "call-0005",
+          "session_id": "codex:synthetic-2",
+          "question": "Find Order",
+          "verdict": "unknown"
+        },
+        {
+          "id": "call-0006",
+          "session_id": "codex:synthetic-2",
+          "question": "Who calls Create?",
+          "verdict": "unknown"
+        }
+      ]
     }
   ],
   "clients": [
@@ -643,22 +682,22 @@
       {
         "key": "linked",
         "label": "linked",
-        "count": 1,
-        "share": 0.5
+        "count": 4,
+        "share": 0.67
       },
       {
         "key": "none",
         "label": "none",
-        "count": 1,
-        "share": 0.5
+        "count": 2,
+        "share": 0.33
       }
     ],
     "by_bank": [
       {
         "key": "demo-bank",
         "label": "demo-bank",
-        "count": 4,
-        "share": 1
+        "count": 5,
+        "share": 1.0
       }
     ],
     "memory_verb": [

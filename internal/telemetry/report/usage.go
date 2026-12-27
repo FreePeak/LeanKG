@@ -46,6 +46,15 @@ type UsageDay struct {
 	SecondSearch int            `json:"second_search"`
 	Failed       int            `json:"failed"`
 	ByClient     map[string]int `json:"by_client"`
+	Lookups      []DayLookup    `json:"lookups"` // oldest first
+}
+
+// DayLookup is one question asked on a day.
+type DayLookup struct {
+	ID        string `json:"id"`
+	SessionID string `json:"session_id"`
+	Question  string `json:"question"`
+	Verdict   string `json:"verdict"`
 }
 
 // ClientLookups is one client's share of the window.

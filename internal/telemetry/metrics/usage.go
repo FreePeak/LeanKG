@@ -158,11 +158,17 @@ func (js judgedSession) card() report.SessionCard {
 	return card
 }
 
-// Cards is GET /sessions: after is the id of the last row the caller has.
-func Cards(ctx context.Context, st telemetry.Store, v View, after string, limit int) ([]report.SessionCard, error) {
+// Cards is GET /sessions: after is the id of the last row the caller has; day
+// (YYYY-MM-DD, local, "" = any) keeps the sessions that asked something then.
+func Cards(ctx context.Context, st telemetry.Store, v View, day, after string, limit int) ([]report.SessionCard, error) {
 	all, err := v.sessions(ctx, st, "")
 	if err != nil {
 		return nil, err
+	}
+	if day != "" {
+		all = slices.DeleteFunc(all, func(js judgedSession) bool {
+			return !slices.ContainsFunc(js.lookups, func(l judged) bool { return dayKey(l.call.TS) == day })
+		})
 	}
 	if after != "" {
 		i := slices.IndexFunc(all, func(js judgedSession) bool { return js.s.ID == after })
@@ -284,37 +290,41 @@ func Totals(ctx context.Context, st telemetry.Store, v View) (report.Usage, erro
 	index := map[string]int{}
 	for d := dayStart(v.Since); !d.After(dayStart(v.Now)); d = d.AddDate(0, 0, 1) {
 		index[dayKey(d)] = len(out.Daily)
-		out.Daily = append(out.Daily, report.UsageDay{Date: dayKey(d), ByClient: map[string]int{}})
+		out.Daily = append(out.Daily, report.UsageDay{Date: dayKey(d), ByClient: map[string]int{}, Lookups: []report.DayLookup{}})
 	}
 	clients, causes := []string{}, []string{}
+	var asked []judged
 	for _, js := range all {
-		for _, l := range js.lookups {
-			out.Totals.Lookups++
-			clients = append(clients, l.call.ClientName)
-			var day report.UsageDay
-			i, ok := index[dayKey(l.call.TS)]
-			if ok {
-				day = out.Daily[i]
-				day.ByClient[l.call.ClientName]++
+		asked = append(asked, js.lookups...)
+	}
+	sort.SliceStable(asked, func(i, j int) bool { return asked[i].call.TS.Before(asked[j].call.TS) })
+	for _, l := range asked {
+		out.Totals.Lookups++
+		clients = append(clients, l.call.ClientName)
+		var day report.UsageDay
+		i, ok := index[dayKey(l.call.TS)]
+		if ok {
+			day = out.Daily[i]
+			day.ByClient[l.call.ClientName]++
+			day.Lookups = append(day.Lookups, report.DayLookup{ID: l.call.ID, SessionID: l.call.SessionID, Question: l.lookup.Question, Verdict: l.lookup.Verdict})
+		}
+		switch l.lookup.Verdict {
+		case report.VerdictNone:
+			out.Totals.Failed++
+			day.Failed++
+			causes = append(causes, l.cause)
+		case report.VerdictPartial:
+			out.Totals.SecondSearch++
+			day.SecondSearch++
+		default:
+			out.Totals.FirstTime++
+			day.FirstTime++
+			if l.lookup.Verdict == report.VerdictUnknown {
+				out.Totals.Unknown++
 			}
-			switch l.lookup.Verdict {
-			case report.VerdictNone:
-				out.Totals.Failed++
-				day.Failed++
-				causes = append(causes, l.cause)
-			case report.VerdictPartial:
-				out.Totals.SecondSearch++
-				day.SecondSearch++
-			default:
-				out.Totals.FirstTime++
-				day.FirstTime++
-				if l.lookup.Verdict == report.VerdictUnknown {
-					out.Totals.Unknown++
-				}
-			}
-			if ok {
-				out.Daily[i] = day
-			}
+		}
+		if ok {
+			out.Daily[i] = day
 		}
 	}
 	for _, c := range countBy(clients) {

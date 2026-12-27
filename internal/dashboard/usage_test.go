@@ -100,11 +100,11 @@ func sameShape(t *testing.T, at string, want, got any) {
 	case map[string]any:
 		g := got.(map[string]any)
 		for k, v := range w {
-			if _, ok := g[k]; !ok {
+			if _, ok := g[k]; !ok && k != "local_root" { // sent to this machine only
 				t.Errorf("%s.%s: missing", at, k)
 				continue
 			}
-			if !dynamicKeys[k] {
+			if !dynamicKeys[k] && g[k] != nil {
 				sameShape(t, at+"."+k, v, g[k])
 			}
 		}

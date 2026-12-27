@@ -15,7 +15,8 @@
         "state": "fresh",
         "indexed_at": "2026-01-15T09:00:00Z",
         "files_changed": 0
-      }
+      },
+      "local_root": "/synthetic/demo-shop"
     },
     {
       "id": "demo-lib",
