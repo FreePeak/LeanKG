@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -158,6 +159,13 @@ func openTree(ctx context.Context, root, repo string) (*Memory, error) {
 	if m.fts, err = openDB(m.ftsPath); err != nil {
 		return nil, err
 	}
+	// openDB leaves index.db in place; SQLite connects in prepare.
+	if m.repo != "" {
+		if m.index, err = m.statFile("index.db"); err != nil {
+			m.fts.Close()
+			return nil, fmt.Errorf("memory: %w", err)
+		}
+	}
 	return m, nil
 }
 
@@ -169,7 +177,7 @@ func (m *Memory) createCore() error {
 		return fmt.Errorf("memory: %w", err)
 	}
 	defer tree.Close()
-	if err := confined("topics", tree.MkdirAll("topics", 0o755)); err != nil && !errors.Is(err, ErrOutsideRoot) {
+	if err := confined("topics", tree.MkdirAll("topics", leankghome.DirMode)); err != nil && !errors.Is(err, ErrOutsideRoot) {
 		return fmt.Errorf("memory: create root: %w", err)
 	}
 	for _, core := range []string{"MEMORY.md", "USER.md"} {
@@ -189,15 +197,11 @@ func (m *Memory) createCore() error {
 
 // prepare applies the index schema and rebuilds a stale index.
 func (m *Memory) prepare(ctx context.Context) error {
-	if err := initSchema(ctx, m.fts); err != nil {
+	if err := m.checkIndex(); err != nil {
 		return err
 	}
-	if m.repo != "" {
-		fi, err := m.statFile("index.db")
-		if err != nil {
-			return fmt.Errorf("memory: %w", err)
-		}
-		m.index = fi
+	if err := initSchema(ctx, m.fts); err != nil {
+		return err
 	}
 	return m.ensureIndex(ctx)
 }
@@ -508,7 +512,7 @@ func writeMemoryFile(dir *os.Root, key, content string) error {
 
 // appendNote adds the redacted content to the memory file key.
 func appendNote(dir *os.Root, key, content string) error {
-	if err := dir.MkdirAll(filepath.Dir(key), 0o755); err != nil {
+	if err := dir.MkdirAll(filepath.Dir(key), leankghome.DirMode); err != nil {
 		return err
 	}
 	f, err := dir.OpenFile(key, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)

@@ -2,6 +2,7 @@
 // else $HOME/.leankg. It is the one home of the files LeanKG keeps for a user
 // outside any repository: registry.json, portfolio.db, telemetry.db, the
 // memory banks, the pinned embedding models and the shared leankg.db store.
+// It also says how LeanKG makes and opens the SQLite databases it keeps.
 //
 // The package is a leaf on purpose: store, telemetry and the CLI all need the
 // same answer and none of them may import the others for it.

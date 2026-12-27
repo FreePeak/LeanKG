@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/FreePeak/LeanKG/internal/envfile"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/memory/reserved"
 )
 
@@ -768,7 +769,7 @@ func (m *Memory) appendBankLocked(ctx context.Context, bank string, entries []En
 		return err
 	}
 	defer tree.Close()
-	if err := confined("banks", tree.MkdirAll("banks", 0o755)); err != nil {
+	if err := confined("banks", tree.MkdirAll("banks", leankghome.DirMode)); err != nil {
 		return fmt.Errorf("memory: create banks dir: %w", err)
 	}
 	// The dedupe runs BEFORE the append: a row written without a client

@@ -450,7 +450,7 @@ func writeManifest(root, bank string, m manifest) error {
 }
 
 func takeLock(root string, wait bool) (func(), error) {
-	if err := os.MkdirAll(root, 0o755); err != nil {
+	if err := os.MkdirAll(root, leankghome.DirMode); err != nil {
 		return nil, err
 	}
 	return flock.Acquire(filepath.Join(root, lockFile), wait, ccmemory.ErrLockHeld)

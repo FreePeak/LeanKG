@@ -266,3 +266,27 @@ func TestOwnTreeBanksFolderMayBeLinked(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// SQLite opens index.db by path, so a handle refuses one that is not the file it
+// opened.
+func TestReplacedIndexIsRefused(t *testing.T) {
+	clearMarkers(t)
+	ctx := context.Background()
+	project := t.TempDir()
+	setupcfg.MarkShared(project)
+	m, err := Open(ctx, project, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	index := filepath.Join(m.Root(), "index.db")
+	if err := os.Rename(index, index+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "x.db"), index); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Search(ctx, "zebra", 5); !errors.Is(err, ErrOutsideRoot) {
+		t.Errorf("search over a replaced index = %v, want ErrOutsideRoot", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
 )
 
@@ -53,9 +54,9 @@ func (m *Memory) confinedToRepo() bool { return m.repo != "" && setupcfg.Distrus
 // makeTree creates the tree's folder when it is missing.
 func (m *Memory) makeTree() error {
 	if !m.confinedToRepo() {
-		return os.MkdirAll(m.root, 0o755)
+		return os.MkdirAll(m.root, leankghome.DirMode)
 	}
-	if err := os.MkdirAll(m.repo, 0o755); err != nil {
+	if err := os.MkdirAll(m.repo, leankghome.DirMode); err != nil {
 		return err
 	}
 	repo, err := os.OpenRoot(m.repo)
@@ -63,7 +64,7 @@ func (m *Memory) makeTree() error {
 		return err
 	}
 	defer repo.Close()
-	return confined(treeInRepo, repo.MkdirAll(treeInRepo, 0o755))
+	return confined(treeInRepo, repo.MkdirAll(treeInRepo, leankghome.DirMode))
 }
 
 // openDir opens the tree's folder as it stands now. A local run follows its

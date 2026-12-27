@@ -129,7 +129,7 @@ func homeLockPath(projectDir string) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(abs))
 	dir := filepath.Join(leankghome.Dir(), "locks")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, leankghome.DirMode); err != nil {
 		return "", fmt.Errorf("create lock directory: %w", err)
 	}
 	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".lock"), nil
