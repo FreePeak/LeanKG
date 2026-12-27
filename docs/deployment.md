@@ -130,6 +130,14 @@ same index lock. `leankg writer` takes that lock too
 ([one index run per store](cli-reference.md#one-index-run-per-store)), so a
 writer loop on the same checkout waits for the run instead of overlapping it.
 
+**Index lock.** The writer lock of a project is `<project>/.leankg/index.lock` plus
+`<LeanKG home>/locks/<hash of the resolved project path>.lock`. A process that cannot
+write the project (another user, a sandbox, a read-only mount) takes only the second
+one and still indexes into its store. Processes with the same LeanKG home, and so the
+same shared store, always exclude each other. Processes with different homes exclude
+each other only when both can write `index.lock`; for a PostgreSQL store shared by
+such users, do not let a process that cannot write the project index it.
+
 **Cron fallback**, for a git host that cannot reach the hub, or to catch a
 missed delivery:
 
