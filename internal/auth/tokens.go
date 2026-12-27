@@ -47,6 +47,16 @@ func RoleFromString(s string) (Role, bool) {
 // Verify reads it and keeps it out of the Grant.
 const parentScopePrefix = "parent:"
 
+// parentEnvPrefix marks a token minted by an environment token, which has no
+// row: the scope holds that token's hash.
+const parentEnvPrefix = "parent-env:"
+
+// lineageScope reports whether a scope records who minted the token. Such a
+// scope grants nothing and is never shown.
+func lineageScope(s string) bool {
+	return strings.HasPrefix(s, parentScopePrefix) || strings.HasPrefix(s, parentEnvPrefix)
+}
+
 // MintRequest describes the token to issue.
 type MintRequest struct {
 	Name string
@@ -71,6 +81,10 @@ type MintRequest struct {
 	// (0 = the parent never expires).
 	ParentID        string
 	ParentExpiresAt int64
+	// ParentEnv is the environment token doing the minting. The new token is
+	// refused once no environment variable holds that token with at least the
+	// new token's role.
+	ParentEnv string
 }
 
 // Mint issues a new DB-backed token: it generates an opaque secret, persists
@@ -107,6 +121,9 @@ func Mint(ctx context.Context, st Store, req MintRequest) (string, store.Token, 
 		if req.ParentExpiresAt != 0 && (tok.ExpiresAt == 0 || tok.ExpiresAt > req.ParentExpiresAt) {
 			tok.ExpiresAt = req.ParentExpiresAt
 		}
+	}
+	if req.ParentEnv != "" {
+		tok.Scopes = append(slices.Clone(req.Scopes), parentEnvPrefix+store.HashToken(req.ParentEnv))
 	}
 	if err := st.TokenUpsert(ctx, tok); err != nil {
 		return "", store.Token{}, fmt.Errorf("auth: mint token: %w", store.Fail("token upsert", err))
@@ -164,30 +181,46 @@ func Verify(ctx context.Context, st Store, secret string) (Grant, bool, error) {
 		AccountID: tok.AccountID,
 		OrgID:     tok.OrgID,
 		Role:      role,
-		Scopes: slices.DeleteFunc(slices.Clone(tok.Scopes), func(s string) bool {
-			return strings.HasPrefix(s, parentScopePrefix)
-		}),
+		Scopes:    slices.DeleteFunc(slices.Clone(tok.Scopes), lineageScope),
 		ExpiresAt: tok.ExpiresAt,
 	}, true, nil
 }
 
 // parentOf returns the id of the token that minted t, or "".
-func parentOf(t store.Token) string {
+func parentOf(t store.Token) string { return scopeValue(t, parentScopePrefix) }
+
+// scopeValue returns what follows prefix in the first scope that has it.
+func scopeValue(t store.Token, prefix string) string {
 	for _, s := range t.Scopes {
-		if id, ok := strings.CutPrefix(s, parentScopePrefix); ok {
-			return id
+		if v, ok := strings.CutPrefix(s, prefix); ok {
+			return v
 		}
 	}
 	return ""
 }
 
+// envParentLive refuses a token whose minting environment token is gone.
+func envParentLive(t store.Token) error {
+	hash := scopeValue(t, parentEnvPrefix)
+	if hash == "" {
+		return nil
+	}
+	role, _ := RoleFromString(t.Role)
+	for secret, held := range fromEnv().byToken {
+		if store.HashToken(secret) == hash && held >= role {
+			return nil
+		}
+	}
+	return store.ErrTokenRevoked
+}
+
 // lineageLive refuses a token whose minting token, or any token above that one,
-// is revoked, expired or gone. Checked on every use rather than cascaded on
+// is revoked, expired or gone (an environment token: unset). Checked on every use rather than cascaded on
 // revoke, so it holds whichever path revoked the ancestor.
 func lineageLive(ctx context.Context, st Store, tok store.Token) error {
 	parent := parentOf(tok)
 	if parent == "" {
-		return nil
+		return envParentLive(tok)
 	}
 	rows, err := st.TokenList(ctx)
 	if err != nil {
@@ -208,7 +241,7 @@ func lineageLive(ctx context.Context, st Store, tok store.Token) error {
 			return store.ErrTokenExpired
 		}
 		if parent = parentOf(t); parent == "" {
-			return nil
+			return envParentLive(t)
 		}
 	}
 	return store.ErrTokenRevoked

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/httpx"
@@ -160,6 +161,10 @@ func Routes(st Store) http.Handler {
 		// A project-restricted caller mints only restricted tokens: the new token
 		// carries the caller's project: scopes and nothing the body asks for, so it
 		// can never widen the grant.
+		var parentEnv string
+		if ctx.Via == ViaEnv {
+			parentEnv, _ = bearerOf(r)
+		}
 		secret, row, err := Mint(r.Context(), st, MintRequest{
 			Name:      req.Name,
 			Role:      role,
@@ -167,10 +172,11 @@ func Routes(st Store) http.Handler {
 			OrgID:     orgID,
 			Scopes:    ctx.ProjectScopes(),
 			TTL:       ttl,
-			// The new token ends with the one minting it (env and open callers
-			// have no stored token and no parent).
+			// The new token ends with the one minting it (an open caller has no
+			// token and no parent).
 			ParentID:        ctx.TokenID,
 			ParentExpiresAt: ctx.ExpiresAt,
+			ParentEnv:       parentEnv,
 		})
 		if err != nil {
 			httpx.WriteErrorAs(w, http.StatusBadRequest, err)
@@ -444,7 +450,7 @@ func tokenVisibleTo(ctx AuthContext, t store.Token) bool {
 func summarizeToken(t store.Token) tokenSummary {
 	return tokenSummary{
 		ID: t.ID, Name: t.Name, Role: t.Role, CreatedAt: t.CreatedAt,
-		AccountID: t.AccountID, OrgID: t.OrgID, Scopes: t.Scopes,
+		AccountID: t.AccountID, OrgID: t.OrgID, Scopes: slices.DeleteFunc(slices.Clone(t.Scopes), lineageScope),
 		ExpiresAt: t.ExpiresAt, RevokedAt: t.RevokedAt, LastUsedAt: t.LastUsedAt,
 	}
 }
