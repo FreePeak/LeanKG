@@ -157,13 +157,27 @@ func fitRelations(verb, symbol string, style CompactStyle, res Relations) string
 	return text
 }
 
-// HitLines is one line per element, in the order given:
-// "path:line name | source line".
-func HitLines(els []store.Element) string {
-	return strings.Join(hitLines(els, nil), "")
+// SearchElements is the whole elements behind a search's hits, and the line
+// that says what else there is to know: not found, cut, or a stale index.
+func (e *Engine) SearchElements(ctx context.Context, req QueryRequest) ([]store.Element, string, error) {
+	resp, err := e.Query(ctx, req)
+	if err != nil {
+		return nil, "", err
+	}
+	els, err := e.HitElements(ctx, hitsOf(resp), true)
+	return els, searchNotice(req, resp), err
 }
 
-// hitLines is HitLines, marking the hits in changed files.
+// searchNotice is the closing lines of a search answer.
+func searchNotice(req QueryRequest, resp map[string]any) string {
+	if len(hitsOf(resp)) == 0 {
+		return notFound(req.Query, Strings(resp["did_you_mean"]), answerIndex(resp), req.Style) + emptyIndexNote(resp, req.Style)
+	}
+	return searchState(resp, req.Style)
+}
+
+// hitLines is one line per element, in the order given:
+// "path:line name | source line", marking the hits in changed files.
 func hitLines(els []store.Element, hits []map[string]any) []string {
 	lines := make([]string, 0, len(els))
 	for i, el := range els {
@@ -206,7 +220,7 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 	if low, _ := resp["retrieval"].(map[string]any); low["confidence"] == "low" {
 		tail += "-- low confidence: may not be about this codebase\n"
 	}
-	return strings.Join(kept, "") + tail + searchState(resp, req.Style), resp, nil
+	return strings.Join(kept, "") + tail + searchNotice(req, resp), resp, nil
 }
 
 // stateRoom is what a state line needs of the budget.

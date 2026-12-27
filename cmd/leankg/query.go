@@ -33,8 +33,8 @@ var cliQueryActions = map[string]bool{
 	"findings":        true, // review points for the diff --base..--head
 }
 
-// cmdQuery is the direct CLI query path (Rust `leankg query` parity): name
-// lookup with fuzzy fallback, plus the impact verb. Results print as JSON.
+// cmdQuery is the direct CLI query path (Rust `leankg query` parity): the search
+// ladder, plus the impact verb. Results print as JSON.
 //
 // Two forms:
 //
@@ -46,7 +46,7 @@ var cliQueryActions = map[string]bool{
 // pattern/lsp/compress/read without a server. --kind is untouched.
 func cmdQuery(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("query", flag.ContinueOnError)
-	kind := fs.String("kind", "name", "query type: name (exact+fuzzy fallback) | impact")
+	kind := fs.String("kind", "name", "query type: name (the search ladder) | impact")
 	action := fs.String("action", "", "envelope action: "+queryActionList())
 	depth := fs.Int("depth", 2, "traversal depth: --kind impact and --action impact (default 2), --action callers (default 1, transitive above)")
 	scope := fs.String("scope", "", "action callers|callees|impact and search: all (default) | code | prod; prod leaves tests out")
@@ -224,23 +224,21 @@ func cmdQuery(ctx context.Context, args []string) error {
 		}
 		printJSON(hits)
 	case "name", "":
-		els, err := st.FindExact(ctx, q)
+		// The search ladder, as --action search answers it.
+		req := core.QueryRequest{Query: q, Limit: *limit, Style: core.CompactStyle{CLI: true}}
+		if *compressOut {
+			text, _, err := engine.Compact(ctx, req)
+			if err != nil {
+				return fatalJSON(err)
+			}
+			fmt.Print(text)
+			return nil
+		}
+		els, notice, err := engine.SearchElements(ctx, req)
 		if err != nil {
 			return fatalJSON(err)
 		}
-		if len(els) == 0 {
-			matches, _, ferr := st.FindFuzzy(ctx, q, 10)
-			if ferr != nil {
-				return fatalJSON(ferr)
-			}
-			for _, m := range matches {
-				els = append(els, m.Element)
-			}
-		}
-		if *compressOut {
-			fmt.Print(core.HitLines(els))
-			return nil
-		}
+		fmt.Fprint(os.Stderr, notice)
 		printJSON(els)
 	default:
 		fmt.Fprintf(os.Stderr, "query: unknown kind %q (want name|impact)\n", *kind)
