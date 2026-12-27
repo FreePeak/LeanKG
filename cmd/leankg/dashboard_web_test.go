@@ -142,6 +142,54 @@ func TestRunDashboardWebNoOpenSkipsBrowser(t *testing.T) {
 	}
 }
 
+// Behind a proxy on the same host the request arrives on loopback under a
+// public Host. A dashboard that asks every request for its token is gated, so
+// the open-server Host rule does not apply to it; an open one keeps the rule.
+func TestRunDashboardWebProxiedHost(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		bearer string
+		want   int
+	}{
+		{"token, proxied host", []string{"--allow-remote", "--token", "t0k"}, "t0k", http.StatusOK},
+		{"wrong token, proxied host", []string{"--allow-remote", "--token", "t0k"}, "nope", http.StatusUnauthorized},
+		{"open, proxied host", nil, "", http.StatusForbidden},
+		{"open, ignored token", []string{"--token", "t0k"}, "t0k", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LEANKG_HOME", t.TempDir())
+			t.Setenv("HOME", t.TempDir())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			status := 0
+			opener := func(_ context.Context, url string) error {
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"api/dashboard/v1/overview", nil)
+				if err != nil {
+					return err
+				}
+				req.Host = "dash.example"
+				req.Header.Set("Authorization", "Bearer "+tc.bearer)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Error(err)
+					return nil
+				}
+				status = resp.StatusCode
+				return resp.Body.Close()
+			}
+			args := append([]string{"--addr", "127.0.0.1:0"}, tc.args...)
+			if err := runDashboardWeb(ctx, mustParseDashboardFlags(t, args), io.Discard, opener); err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.want {
+				t.Errorf("status = %d, want %d", status, tc.want)
+			}
+		})
+	}
+}
+
 // mustParseDashboardFlags parses args and fails the test on a parse error.
 func mustParseDashboardFlags(t *testing.T, args []string) *dashboardFlags {
 	t.Helper()

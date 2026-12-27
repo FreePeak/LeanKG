@@ -118,7 +118,9 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	if err != nil {
 		return err
 	}
-	ls, err := bindAll(endpoint{addr: f.addr, h: srv.Handler()})
+	// With --allow-remote every request needs the token, so a proxy may name
+	// this server as it likes; without it the loopback Host rule guards it.
+	ls, err := bindAll(endpoint{addr: f.addr, h: srv.Handler(), open: func(context.Context) bool { return !f.allowRemote }})
 	if err != nil {
 		return err
 	}
