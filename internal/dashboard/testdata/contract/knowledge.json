@@ -1,0 +1,37 @@
+{
+  "sources": [
+    {
+      "name": "team-harness",
+      "path_label": "~/src/team-harness"
+    }
+  ],
+  "harnesses": [
+    {
+      "name": "claude",
+      "in_sync": 2,
+      "differs": 1,
+      "missing": 0,
+      "unsupported": 0
+    },
+    {
+      "name": "codex",
+      "in_sync": 1,
+      "differs": 0,
+      "missing": 1,
+      "unsupported": 1
+    }
+  ],
+  "items": [
+    {
+      "name": "review",
+      "kind": "skill",
+      "state": {
+        "claude": "in_sync",
+        "codex": "missing"
+      },
+      "used": null
+    }
+  ],
+  "command": "leankg harness apply --source ~/src/team-harness",
+  "hint": ""
+}

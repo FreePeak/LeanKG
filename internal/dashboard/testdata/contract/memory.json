@@ -1,0 +1,36 @@
+{
+  "kpis": [
+    {
+      "key": "recall_calls",
+      "label": "Recall calls",
+      "value": 4,
+      "unit": "",
+      "estimate": false
+    }
+  ],
+  "banks": [
+    {
+      "bank": "demo-bank",
+      "recalls": 4,
+      "hit_rate": 0.75,
+      "written": 2,
+      "never_recalled_share": 0
+    }
+  ],
+  "recent": [
+    {
+      "id": "mem-1",
+      "ts": "2026-01-15T09:07:00Z",
+      "verb": "recall",
+      "transport": "stdio",
+      "banks": "demo-bank",
+      "returned": 2,
+      "written": 0,
+      "skipped": 0,
+      "replaced": 0,
+      "deleted": 0,
+      "age_max_s": 60,
+      "latency_ms": 8
+    }
+  ]
+}

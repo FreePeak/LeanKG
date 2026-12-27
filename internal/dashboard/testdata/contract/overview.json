@@ -1,0 +1,66 @@
+{
+  "totals": {
+    "lookups": 6,
+    "first_time": 4,
+    "second_search": 1,
+    "failed": 1,
+    "unknown": 2
+  },
+  "daily": [
+    {
+      "date": "2026-01-14",
+      "first_time": 0,
+      "second_search": 0,
+      "failed": 0,
+      "by_client": {}
+    },
+    {
+      "date": "2026-01-15",
+      "first_time": 4,
+      "second_search": 1,
+      "failed": 1,
+      "by_client": {
+        "claude-code": 4,
+        "codex": 2
+      }
+    }
+  ],
+  "clients": [
+    {
+      "client": "claude-code",
+      "lookups": 4
+    },
+    {
+      "client": "codex",
+      "lookups": 2
+    }
+  ],
+  "causes": [
+    {
+      "key": "not_found",
+      "count": 1
+    }
+  ],
+  "benchmark": {
+    "runs": 12,
+    "note": "controlled A/B runs imported into the ledger",
+    "metrics": [
+      {
+        "metric": "tokens",
+        "unit": "tokens",
+        "with": {
+          "n": 6,
+          "median": 4000,
+          "p25": 3999,
+          "p75": 4001
+        },
+        "without": {
+          "n": 6,
+          "median": 4400,
+          "p25": 4399,
+          "p75": 4401
+        }
+      }
+    ]
+  }
+}
