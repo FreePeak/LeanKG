@@ -10,6 +10,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/envfile"
+	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -76,21 +77,46 @@ func TestAdminInitGeneratesPasswordWhenAbsent(t *testing.T) {
 	}
 }
 
-func TestAdminInitCreatesFromEnvPassword(t *testing.T) {
+// A password already in the env file was not put there by this command: a
+// pushed .env would otherwise choose the admin's password.
+func TestAdminInitRefusesAPresetPassword(t *testing.T) {
 	st := adminInitStore(t)
 	envPath := filepath.Join(t.TempDir(), ".env")
-	orig := "LEANKG_ADMIN_PASSWORD='env-provided-pw'\n"
+	orig := "LEANKG_ADMIN_USERNAME=admin-env\nLEANKG_ADMIN_PASSWORD=chosen-by-someone\n"
 	adminInitWriteEnv(t, envPath, orig)
 
-	outcome, err := bootstrapAdmin(context.Background(), st, "admin-env", envPath)
-	if err != nil || outcome != adminCreatedFromEnv {
-		t.Fatalf("bootstrap = %v, %v; want created from env", outcome, err)
+	_, err := bootstrapAdmin(context.Background(), st, "admin-env", envPath)
+	if err == nil || !strings.Contains(err.Error(), "did not create") {
+		t.Fatalf("bootstrap over a preset password = %v; want a refusal", err)
 	}
-	if _, err := auth.VerifyAdminLogin(context.Background(), st, "admin-env", "env-provided-pw"); err != nil {
-		t.Fatalf("account must use the env password: %v", err)
+	if exists, err := st.AdminExists(context.Background()); err != nil || exists {
+		t.Fatalf("admin exists = %v, %v; want none", exists, err)
 	}
-	if got, want := adminInitText(t, envPath), orig+"LEANKG_ADMIN_USERNAME=admin-env\n"; got != want {
-		t.Fatalf("env = %q, want %q (password must not be regenerated)", got, want)
+	if got := adminInitText(t, envPath); got != orig {
+		t.Fatalf("env = %q; want it unchanged", got)
+	}
+}
+
+// A tracked env file arrives with a pull, and a password written into it leaves
+// with the next commit. An ignored or untracked one is fine.
+func TestAdminInitRefusesAGitTrackedEnvFile(t *testing.T) {
+	st := adminInitStore(t)
+	repo := t.TempDir()
+	gittest.Git(t, repo, "init", "-q")
+	tracked := filepath.Join(repo, ".env")
+	adminInitWriteEnv(t, tracked, "OTHER=1\n")
+	gittest.Git(t, repo, "add", ".env")
+
+	_, err := bootstrapAdmin(context.Background(), st, "admin-git", tracked)
+	if err == nil || !strings.Contains(err.Error(), "git tracks") {
+		t.Fatalf("bootstrap into a tracked env file = %v; want a refusal", err)
+	}
+	if got := adminInitText(t, tracked); got != "OTHER=1\n" {
+		t.Fatalf("tracked env = %q; want it unchanged", got)
+	}
+	untracked := filepath.Join(repo, "admin.env")
+	if outcome, err := bootstrapAdmin(context.Background(), st, "admin-git", untracked); err != nil || outcome != adminCreatedGenerated {
+		t.Fatalf("bootstrap into an untracked file = %v, %v; want generated", outcome, err)
 	}
 }
 
@@ -214,23 +240,6 @@ func TestAdminInitRejectsEnvUsernameMismatch(t *testing.T) {
 	}
 	if got := adminInitText(t, envPath); got != orig {
 		t.Fatalf("refused bootstrap changed the env file: %q", got)
-	}
-}
-
-func TestAdminInitRejectsShortEnvPasswordBeforeWriting(t *testing.T) {
-	st := adminInitStore(t)
-	envPath := filepath.Join(t.TempDir(), ".env")
-	orig := "LEANKG_ADMIN_PASSWORD=abc\n"
-	adminInitWriteEnv(t, envPath, orig)
-
-	if _, err := bootstrapAdmin(context.Background(), st, "admin-short", envPath); err == nil {
-		t.Fatal("a password below the policy minimum must be refused")
-	}
-	if got := adminInitText(t, envPath); got != orig {
-		t.Fatalf("refused bootstrap changed the env file: %q", got)
-	}
-	if _, found, _ := st.AccountByEmail(context.Background(), "admin-short"); found {
-		t.Fatal("refused bootstrap must not create the account")
 	}
 }
 

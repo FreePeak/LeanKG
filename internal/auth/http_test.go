@@ -160,8 +160,15 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 	}
 	orgID, _ := org["id"].(string)
 
+	// Creating accounts and claiming resources are a server admin's calls, and
+	// accessToken is scoped to the bootstrap org, so it manages no other.
+	adminSecret, _, err := Mint(context.Background(), st, MintRequest{Name: "admin", Role: "admin", AccountID: accountID})
+	if err != nil {
+		t.Fatalf("mint admin: %v", err)
+	}
+
 	// A second account joins the org through the admin+ endpoint.
-	code, resp = doJSON(t, h, "POST", "/api/v1/auth/register", "", map[string]string{
+	code, resp = doJSON(t, h, "POST", "/api/v1/auth/register", adminSecret, map[string]string{
 		"email": "peer@example.com", "password": "password123", "name": "Peer",
 	})
 	if code != http.StatusOK {
@@ -169,7 +176,7 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 	}
 	peerID, _ := dataMap(t, resp)["id"].(string)
 
-	code, resp = doJSON(t, h, "POST", "/api/v1/auth/org/"+orgID+"/member", accessToken, map[string]string{
+	code, resp = doJSON(t, h, "POST", "/api/v1/auth/org/"+orgID+"/member", adminSecret, map[string]string{
 		"account_id": peerID, "role": "member",
 	})
 	if code != http.StatusOK || resp["success"] != true {
@@ -179,7 +186,7 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 		t.Fatalf("added member = %v", member)
 	}
 
-	code, resp = doJSON(t, h, "GET", "/api/v1/auth/org/"+orgID+"/members", accessToken, nil)
+	code, resp = doJSON(t, h, "GET", "/api/v1/auth/org/"+orgID+"/members", adminSecret, nil)
 	if code != http.StatusOK {
 		t.Fatalf("list members = %d %v", code, resp)
 	}
@@ -187,7 +194,7 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 		t.Fatalf("members = %v; want owner + peer", resp["data"])
 	}
 
-	code, resp = doJSON(t, h, "POST", "/api/v1/auth/resource/claim", accessToken, map[string]any{
+	code, resp = doJSON(t, h, "POST", "/api/v1/auth/resource/claim", adminSecret, map[string]any{
 		"resource_type": "knowledge", "resource_id": "entry-1", "org_id": orgID,
 	})
 	if code != http.StatusOK || resp["data"] != true {
@@ -203,9 +210,10 @@ func TestAuthRoutesDenied(t *testing.T) {
 	st := openAuthStore(t)
 	h := newAuthServer(t, st)
 
+	adminBearer := "" // empty while the gate is off
 	register := func(email string) string {
 		t.Helper()
-		code, resp := doJSON(t, h, "POST", "/api/v1/auth/register", "", map[string]string{
+		code, resp := doJSON(t, h, "POST", "/api/v1/auth/register", adminBearer, map[string]string{
 			"email": email, "password": "password123", "name": email,
 		})
 		if code != http.StatusOK {
@@ -228,6 +236,11 @@ func TestAuthRoutesDenied(t *testing.T) {
 	viewerSecret, _, err := Mint(context.Background(), st, MintRequest{Name: "viewer", Role: "viewer", AccountID: outsiderID})
 	if err != nil {
 		t.Fatalf("mint viewer: %v", err)
+	}
+
+	adminBearer, _, err = Mint(context.Background(), st, MintRequest{Name: "admin", Role: "admin"})
+	if err != nil {
+		t.Fatalf("mint admin: %v", err)
 	}
 
 	t.Run("missing bearer", func(t *testing.T) {
@@ -271,14 +284,9 @@ func TestAuthRoutesDenied(t *testing.T) {
 		}
 	})
 
-	t.Run("org ownership lifts a viewer-labeled token", func(t *testing.T) {
-		// Deliberate divergence from the Rust issue_token check, which compared
-		// the TOKEN role against can_write. The port gates on the resolved role
-		// (owner > org role > token role), and Rust's own doc comment for this
-		// handler says the caller must be "an org admin or the account owner" —
-		// which is exactly what the resolution implements. An org owner can
-		// always re-mint a token for itself anyway, so the token-role check was
-		// a speed bump, not a boundary.
+	t.Run("org ownership does not lift a viewer-labeled token", func(t *testing.T) {
+		// Any account can create an org, so ownership of one cannot raise the
+		// role a token was minted with: it may not issue for another account.
 		ownerViewer, _, err := Mint(context.Background(), st, MintRequest{
 			Name: "owner-viewer", Role: "viewer", AccountID: ownerID, OrgID: orgID,
 		})
@@ -289,14 +297,14 @@ func TestAuthRoutesDenied(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
-		if ctx.Via != ViaOwner || ctx.Role != Admin {
-			t.Fatalf("ctx = %+v; want owner/Admin", ctx)
+		if ctx.Via != ViaToken || ctx.Role != Viewer || ctx.OrgRole != OrgRoleOwner {
+			t.Fatalf("ctx = %+v; want token/Viewer with the owner org role", ctx)
 		}
 		code, resp := doJSON(t, h, "POST", "/api/v1/auth/token", ownerViewer, map[string]any{
 			"account_id": outsiderID, "name": "issued-by-owner",
 		})
-		if code != http.StatusOK || resp["success"] != true {
-			t.Fatalf("= %d %v", code, resp)
+		if code != http.StatusBadRequest {
+			t.Fatalf("= %d %v; want the admin-required refusal", code, resp)
 		}
 	})
 

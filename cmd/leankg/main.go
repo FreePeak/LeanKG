@@ -814,7 +814,7 @@ afterSidecars:
 		autoConfig := restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
 			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr), embedPolicy(embedCfg, embedCfgErr)))
 		h = gateAutoConfig(st, h, autoConfig)
-		eps = append(eps, endpoint{addr: addr, h: h})
+		eps = append(eps, endpoint{addr: addr, h: h, open: openGate(st)})
 	}
 	if *restAddr != "" {
 		var restOpts []rest.HandlerOption
@@ -863,11 +863,11 @@ afterSidecars:
 			Engine: eng, PGURL: projectcfg.PGURL(dir),
 		}), hook, h)
 		log.Printf("leankg serve (REST) on %s", *restAddr)
-		eps = append(eps, endpoint{addr: *restAddr, h: root})
+		eps = append(eps, endpoint{addr: *restAddr, h: root, open: openGate(st)})
 	}
 	if *rpcAddr != "" {
 		log.Printf("leankg serve (ConnectRPC: gRPC+gRPC-Web+JSON) on %s", *rpcAddr)
-		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec)})
+		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec), open: openGate(st)})
 	}
 	if *uiAddr != "" {
 		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem)
@@ -884,7 +884,7 @@ afterSidecars:
 			}
 			log.Printf("warning: dashboard bound to %s — its query/import API is unauthenticated and /api/file is refused unless a token is configured; bind loopback or front it with a proxy", bound)
 		}
-		eps = append(eps, endpoint{addr: *uiAddr, h: uiMux})
+		eps = append(eps, endpoint{addr: *uiAddr, h: uiMux, open: openGate(st)})
 	}
 	ls, err := bindAll(eps...)
 	if err != nil {

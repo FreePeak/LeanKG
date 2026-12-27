@@ -181,6 +181,8 @@ func MiddlewareWithStore(st Store, next http.Handler) http.Handler {
 			httpx.WriteError(w, Refused(r))
 			return
 		}
+		// An accepted caller may take its time over a large upload.
+		httpx.LiftBodyDeadline(r.Context())
 		ctx := WithAuth(r.Context(), ac)
 		next.ServeHTTP(w, r.WithContext(WithRole(ctx, ac.Role)))
 	})

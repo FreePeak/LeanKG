@@ -26,10 +26,11 @@ type projectAdmin struct {
 	registry portfolioreg.Options
 }
 
-// projectAdminRoute mounts projectAdmin behind the bearer gate and the Admin
-// role. It is the one declaration of the route's access.
+// projectAdminRoute mounts projectAdmin behind the bearer gate, for a server
+// admin only: it claims projects for orgs. It is the one declaration of the
+// route's access.
 func projectAdminRoute(st auth.Store, router *projects.Router, registry portfolioreg.Options) http.Handler {
-	return auth.Public(auth.MiddlewareWithStore(st, auth.Require(auth.Admin, projectAdmin{
+	return auth.Public(auth.MiddlewareWithStore(st, auth.RequireServerAdmin(projectAdmin{
 		router:   router,
 		st:       st,
 		registry: registry,
