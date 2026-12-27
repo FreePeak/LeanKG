@@ -66,7 +66,7 @@ func TestScriptUsesKeepsOnlyUsesThatCanMatter(t *testing.T) {
 func TestNameFoundLaterReachesFilesReadBefore(t *testing.T) {
 	e := scanEngine(t, map[string]string{
 		"pot.ts":  "export function brew() {}\n",
-		"both.ts": "import { brew } from './pot'\nexport function both(x: any) {\n  brew()\n  x.pourIt()\n}\n",
+		"both.ts": "import { brew } from './pot'\nexport function both(x: any) {\n  brew()\n  x.pourIt()\n  x.pourIt = 1\n}\n",
 		"menu.ts": "import { brew } from './pot'\nexport const menu = { pourIt: brew }\n",
 	})
 	got, err := e.Relations(context.Background(), "callers", "pot.ts::brew", 0, 0, "")
@@ -75,6 +75,9 @@ func TestNameFoundLaterReachesFilesReadBefore(t *testing.T) {
 	}
 	if !slices.ContainsFunc(got.Possible, func(s string) bool { return strings.HasPrefix(s, "both.ts:4 ") }) {
 		t.Errorf("possible %q, want x.pourIt() of both.ts", got.Possible)
+	}
+	if slices.ContainsFunc(got.Possible, func(s string) bool { return strings.HasPrefix(s, "both.ts:5 ") }) {
+		t.Errorf("possible %q: an assigned property is no site", got.Possible)
 	}
 }
 
@@ -124,5 +127,22 @@ func TestInOrderBoundsWhatWaits(t *testing.T) {
 	}
 	if p := peak.Load(); p > ahead+1 {
 		t.Errorf("%d results waited, want at most %d", p, ahead+1)
+	}
+}
+
+// Of a file already read, a name found later takes the lines of its open uses,
+// without the file being parsed again. A property that is assigned is none.
+func TestLateSitesKeepsTheLinesOfOpenUses(t *testing.T) {
+	later := newLateSites()
+	later.note("a.ts", []index.TSUse{
+		{Line: 1, Name: "pourIt", Open: true, Member: true, Call: true},
+		{Line: 2, Name: "pourIt", Open: true, Member: true, Write: true},
+		{Line: 3, Name: "pourIt", Target: "b.ts::pourIt"},
+		{Line: 4, Name: "brew", Open: true},
+		{Line: 5, Name: "other", Open: true},
+	}, map[string]bool{"brew": true})
+	got := later.sites("a.ts", map[string]bool{"pourIt": true, "brew": true, "unseen": true})
+	if len(got) != 1 || got[0].Line != 1 || got[0].Name != "pourIt" || !got[0].Open {
+		t.Errorf("sites %+v, want line 1", got)
 	}
 }

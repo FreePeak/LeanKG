@@ -259,6 +259,56 @@ func matters(u index.TSUse, names, wanted map[string]bool) bool {
 	return wanted[u.Target] || names[u.Name] && (u.Open || u.On != "")
 }
 
+// lateSites is, of the files read, what a name found later would make a site:
+// the name and line of an open use, and nothing else of it. Parsing the files
+// again instead was half the time of a large project's answer.
+type lateSites struct {
+	ids   map[string]uint32 // the names seen
+	files map[string][]nameLine
+}
+
+type nameLine struct{ name, line uint32 }
+
+func newLateSites() *lateSites {
+	return &lateSites{ids: map[string]uint32{}, files: map[string][]nameLine{}}
+}
+
+// note records the open uses of file under the names not asked yet. A property
+// that is only assigned hands on nothing stored under its name.
+func (l *lateSites) note(file string, uses []index.TSUse, names map[string]bool) {
+	var list []nameLine
+	for _, u := range uses {
+		if !u.Open || names[u.Name] || u.Member && !u.Call && u.Write && u.Under == "" {
+			continue
+		}
+		id, ok := l.ids[u.Name]
+		if !ok {
+			id = uint32(len(l.ids))
+			l.ids[u.Name] = id
+		}
+		list = append(list, nameLine{id, uint32(u.Line)})
+	}
+	if len(list) > 0 {
+		l.files[file] = slices.Clone(list)
+	}
+}
+
+// sites is the recorded uses of file under one of names, as open uses.
+func (l *lateSites) sites(file string, names map[string]bool) (out []index.TSUse) {
+	sought := map[uint32]string{}
+	for name := range names {
+		if id, ok := l.ids[name]; ok {
+			sought[id] = name
+		}
+	}
+	for _, at := range l.files[file] {
+		if name, ok := sought[at.name]; ok {
+			out = append(out, index.TSUse{Line: int(at.line), Name: name, Open: true})
+		}
+	}
+	return out
+}
+
 // scriptUses reads the uses of the files that spell one of names or hold an edge
 // to a target, and keeps those that matter: all of them together are most of a
 // large project's memory. A wanted function that one of them stores under a property name
@@ -275,10 +325,12 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 	}
 	read := map[string]bool{}
 	templates := map[string][]index.TSUse{}
+	later := newLateSites()
 	// keepUses holds of file what matters under the names known now, copied to
 	// its own size: the list it comes from holds every use of the file.
 	keepUses := func(file string) {
 		if found, ok := scan.Uses(file); ok {
+			later.note(file, found, names)
 			found = slices.DeleteFunc(append(found, templates[file]...), func(u index.TSUse) bool { return !matters(u, names, wanted) })
 			uses[file] = append(make([]index.TSUse, 0, len(found)), found...)
 		}
@@ -371,11 +423,7 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 		// What was read before a name was found did not keep its uses under it.
 		if len(next) > 0 {
 			for _, file := range holds {
-				if err := ctx.Err(); err != nil {
-					return nil, nil, nil, err
-				}
-				keepUses(file)
-				scan.Forget(file)
+				uses[file] = append(uses[file], later.sites(file, next)...)
 			}
 		}
 		search = next
