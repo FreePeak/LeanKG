@@ -243,7 +243,7 @@ func (e *Engine) searchPrelude(ctx context.Context, req QueryRequest, env envelo
 	if err != nil {
 		return searchScope{}, err
 	}
-	sha, isCommit := commitRef(req.Query)
+	sha, isCommit := e.queryCommitRef(ctx, req.Query)
 	keep := searchKeep(env.IncludeGit || isCommit).Merge(scope)
 	s := searchScope{resp: resp, limit: limit, els: els, keep: keep, lookup: req.Query, exact: req.Query}
 	if isCommit {

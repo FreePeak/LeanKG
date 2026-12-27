@@ -30,6 +30,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/federation"
+	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/harnessdocs"
 	"github.com/FreePeak/LeanKG/internal/index"
@@ -2160,6 +2161,24 @@ func commitRef(q string) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(q), true
+}
+
+// queryCommitRef is commitRef plus what only the repository can tell: a short
+// word of hex letters is a commit exactly when a commit starts with it.
+func (e *Engine) queryCommitRef(ctx context.Context, q string) (string, bool) {
+	if sha, ok := commitRef(q); ok {
+		return sha, true
+	}
+	if e.projectDir == "" || !commitRefRe.MatchString(q) {
+		return "", false
+	}
+	sha := strings.ToLower(q)
+	// A branch or tag of that name resolves too, hence the prefix check.
+	full, ok, err := gitobj.ResolveCommit(ctx, e.projectRoot(), sha)
+	if err != nil || !ok || !strings.HasPrefix(full, sha) {
+		return "", false
+	}
+	return sha, true
 }
 
 // addCommitRows is the commit-reference arm of the keyword rung. The keyword
