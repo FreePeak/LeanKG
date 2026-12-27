@@ -38,15 +38,16 @@ type parser struct {
 
 type field struct{ class, name, typ string }
 
+// handedOver marks a pending name that is given to a call whose result is exported.
+const handedOver = -2
+
 type pending struct {
 	at       int // token
 	impl     bool
-	ref      int // index into f.Refs, or -1 for an export
+	ref      int // index into f.Refs, -1 for an export or a class, or handedOver
 	export   string
 	name     string
 	recvName string
-	member   string // a base class "name.member"
-	wraps    bool   // name is given to a call whose result is exported
 }
 
 // Parse reads one file. jsx is set for tsx, jsx and js sources.
@@ -724,11 +725,10 @@ func (p *parser) class(i int) {
 		p.add(p.block(from), name, Binding{Kind: Defined, Def: d})
 		if base != "" {
 			p.f.Extends[name] = Binding{Kind: Unbound, Name: base}
-			q := pending{at: i, ref: -1, name: base, recvName: name}
 			if through != "" {
-				q.name, q.member = through, base
+				base = through + "." + base
 			}
-			p.pend = append(p.pend, q)
+			p.pend = append(p.pend, pending{at: i, ref: -1, name: base, recvName: name})
 		}
 	}
 	p.skip[j] = true
@@ -1277,7 +1277,7 @@ func (p *parser) exportValue(k int, as string) {
 			// The result of a call or of a member, not the name it starts with.
 			p.f.Exports[as] = Binding{Kind: Loose}
 			if w := p.wrappedName(end); w >= 0 {
-				p.pend = append(p.pend, pending{at: w, ref: -1, name: p.t[w].text, wraps: true})
+				p.pend = append(p.pend, pending{at: w, ref: handedOver, name: p.t[w].text})
 			}
 			return
 		}
@@ -1540,7 +1540,7 @@ func (p *parser) bind() {
 				b = p.scopes[p.module()][q.name]
 			}
 			p.f.Exports[q.export] = b
-		case q.wraps:
+		case q.ref == handedOver:
 			// An unknown wrapper may run it for whoever imports the result, under
 			// any name: no answer over this file is complete. It wraps a function
 			// or class of this file, or the one name that it is given.
@@ -1554,13 +1554,14 @@ func (p *parser) bind() {
 			}
 			p.f.Implements[q.recvName] = append(p.f.Implements[q.recvName], p.lookup(q.at, q.name))
 		default: // base class
-			b := p.lookup(q.at, q.name)
-			if q.member != "" {
+			name, member, dotted := strings.Cut(q.name, ".")
+			b := p.lookup(q.at, name)
+			if dotted {
 				// Only a namespace import says which module has the member.
 				if b.Kind == Imported && b.Name == "*" {
-					b.Name = q.member
+					b.Name = member
 				} else {
-					b = Binding{Kind: Loose, Name: q.member}
+					b = Binding{Kind: Loose, Name: member}
 				}
 			}
 			p.f.Extends[q.recvName] = b
