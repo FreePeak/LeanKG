@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"slices"
+	"strconv"
 )
 
 // An edge is an orphan when an endpoint is neither an element nor a file.
@@ -42,8 +43,21 @@ func (s *Store) DeleteOrphanRelationships(ctx context.Context, relTypes ...strin
 	return n, s.fold(ctx, true)
 }
 
+// sweptKey holds, in KV, the watermark the last whole sweep read. Every write
+// moves the watermark, so a store still at it has nothing new to sweep.
+const sweptNamespace, sweptKey = "store", "swept_seq"
+
 func (s *Store) sweepEdges(ctx context.Context, relTypes []string) (int, error) {
 	if err := requireWritable(s.mode); err != nil {
+		return 0, err
+	}
+	// Read before the sweep's snapshot: a write in between sweeps again.
+	seq, _, err := s.Watermark(ctx)
+	if err != nil {
+		return 0, err
+	}
+	at := strconv.FormatInt(seq, 10)
+	if swept, _, err := s.KVGet(ctx, sweptNamespace, sweptKey); err != nil || swept == at {
 		return 0, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -71,20 +85,48 @@ func (s *Store) sweepEdges(ctx context.Context, relTypes []string) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	n := 0
+	mine := make(map[int64]bool, len(files))
 	for _, pre := range files {
+		mine[pre] = true
+	}
+	// One read of the blobs tells both which names the edges that stay use and
+	// which files of the project hold an orphan; only those are written.
+	orphan := func(e packedEdge) bool { return swept(e.rel) && !(live[e.src] && live[e.dst]) }
+	used := map[int64]bool{}
+	var dirty []int64
+	if err := eachBlob(ctx, tx.QueryContext, func(pre int64, edges []packedEdge) bool {
+		for _, e := range edges {
+			if mine[pre] && orphan(e) {
+				if len(dirty) == 0 || dirty[len(dirty)-1] != pre {
+					dirty = append(dirty, pre)
+				}
+				continue
+			}
+			used[e.src], used[e.dst] = true, true
+		}
+		return true
+	}, ""); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, pre := range dirty {
 		f, err := w.fileEdges(ctx, pre)
 		if err != nil {
 			return 0, err
 		}
-		n += f.drop(func(e packedEdge) bool { return swept(e.rel) && !(live[e.src] && live[e.dst]) })
+		n += f.drop(orphan)
 		if err := w.flush(ctx); err != nil {
 			return 0, err
 		}
 		delete(w.files, pre) // one file at a time stays in memory
 	}
-	if err := sweepNames(ctx, w); err != nil {
+	if err := sweepNames(ctx, w, used); err != nil {
 		return 0, err
+	}
+	if len(relTypes) == 0 {
+		if err := s.kvPut(ctx, tx, sweptNamespace, sweptKey, at); err != nil {
+			return 0, err
+		}
 	}
 	return n, s.commitSweep(ctx, w, n)
 }
@@ -159,24 +201,15 @@ func (s *Store) commitSweep(ctx context.Context, w *graphWriter, n int) error {
 }
 
 // sweepNames drops the symbols and prefixes nothing names any more. A symbol
-// keeps its id while an element or an edge uses it, so a file indexed again
-// keeps its ids.
-func sweepNames(ctx context.Context, w *graphWriter) error {
-	used := map[int64]bool{}
+// keeps its id while an element or an edge (used, by the edges) uses it, so a
+// file indexed again keeps its ids.
+func sweepNames(ctx context.Context, w *graphWriter, used map[int64]bool) error {
 	ids, err := readIDs(ctx, w.tx.QueryContext, `SELECT id FROM elem UNION ALL SELECT parent FROM elem WHERE parent IS NOT NULL`)
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
 		used[id] = true
-	}
-	if err := eachBlob(ctx, w.tx.QueryContext, func(_ int64, edges []packedEdge) bool {
-		for _, e := range edges {
-			used[e.src], used[e.dst] = true, true
-		}
-		return true
-	}, ""); err != nil {
-		return err
 	}
 	all, err := readIDs(ctx, w.tx.QueryContext, `SELECT id FROM sym`)
 	if err != nil {

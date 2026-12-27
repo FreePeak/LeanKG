@@ -782,3 +782,33 @@ func TestDeleteOrphanRelationshipsByType(t *testing.T) {
 		t.Fatalf("untyped sweep purged %d edges (err %v), want 1 (the hilt edge)", n, err)
 	}
 }
+
+// A serving process sweeps 30 s after every start. A store nothing has written
+// since its last whole sweep holds no new orphan, so it is not read again.
+func TestDeleteOrphanRelationshipsSkipsAnUnchangedStore(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	sweep := func(want int) {
+		t.Helper()
+		if n, err := s.DeleteOrphanRelationships(ctx); err != nil || n != want {
+			t.Fatalf("swept %d edges (%v), want %d", n, err, want)
+		}
+	}
+	sweep(0)
+	seq, _, err := s.Watermark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRelationships(ctx, []Relationship{{Source: "a.A", Target: "b.B", RelType: "calls"}}); err != nil {
+		t.Fatal(err)
+	}
+	// An orphan the watermark does not tell of shows whether the store is read.
+	if _, err := s.db.ExecContext(ctx, `UPDATE write_watermark SET seq = ?`, seq); err != nil {
+		t.Fatal(err)
+	}
+	sweep(0)
+	if err := s.BumpWatermark(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sweep(1)
+}
