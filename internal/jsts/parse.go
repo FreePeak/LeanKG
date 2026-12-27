@@ -45,6 +45,7 @@ type pending struct {
 	export   string
 	name     string
 	recvName string
+	member   string // a base class "name.member"
 }
 
 // Parse reads one file. jsx is set for tsx, jsx and js sources.
@@ -642,7 +643,8 @@ func (p *parser) class(i int) {
 		p.skip[j] = true
 		j++
 	}
-	base := ""
+	// "extends ns.Base" is base Base of through ns.
+	base, through := "", ""
 	for j < len(p.t) && !p.is(j, "{") {
 		switch {
 		case p.is(j, "<"):
@@ -652,6 +654,11 @@ func (p *parser) class(i int) {
 			}
 		case p.is(j, "extends") && p.ident(j+1):
 			base = p.t[j+1].text
+			for p.is(j+2, ".") && p.ident(j+3) {
+				through, base = through+base+".", p.t[j+3].text
+				j += 2
+			}
+			j++
 		case p.is(j, "implements"):
 			for j+1 < len(p.t) && !p.is(j+1, "{") {
 				j++
@@ -679,7 +686,11 @@ func (p *parser) class(i int) {
 		p.add(p.block(from), name, Binding{Kind: Defined, Def: d})
 		if base != "" {
 			p.f.Extends[name] = Binding{Kind: Unbound, Name: base}
-			p.pend = append(p.pend, pending{at: i, ref: -1, name: base, recvName: name})
+			q := pending{at: i, ref: -1, name: base, recvName: name}
+			if through != "" {
+				q.name, q.member = strings.TrimSuffix(through, "."), base
+			}
+			p.pend = append(p.pend, q)
 		}
 	}
 	p.skip[j] = true
@@ -1374,7 +1385,16 @@ func (p *parser) bind() {
 			}
 			p.f.Implements[q.recvName] = append(p.f.Implements[q.recvName], p.lookup(q.at, q.name))
 		default: // base class
-			p.f.Extends[q.recvName] = p.lookup(q.at, q.name)
+			b := p.lookup(q.at, q.name)
+			if q.member != "" {
+				// Only a namespace import says which module has the member.
+				if b.Kind == Imported && b.Name == "*" {
+					b.Name = q.member
+				} else {
+					b = Binding{Kind: Loose, Name: q.member}
+				}
+			}
+			p.f.Extends[q.recvName] = b
 		}
 	}
 }

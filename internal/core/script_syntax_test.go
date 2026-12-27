@@ -114,3 +114,18 @@ func TestScriptSlashAfterAParenOrABang(t *testing.T) {
 	}
 	checkUses(t, all)
 }
+
+// "extends ns.Base" extends Base of ns, never ns.
+func TestScriptDottedBaseClass(t *testing.T) {
+	base := "export class Base { foo() {} }\nexport function foo() {}\n"
+	app := "import * as ns from './base'\nexport class A extends ns.Base {\n  go() { this.foo() }\n}\n"
+	files := map[string]string{"base.ts": base, "app.ts": app}
+	checkUses(t, []syntaxCase{
+		{"the method of the base", "base.ts::Base.foo", []string{"app.ts:3"}, files},
+		{"not the function beside it", "base.ts::foo", nil, files},
+		{"through a value", "base.ts::Base.foo", []string{"app.ts:3"}, map[string]string{
+			"base.ts": base, "app.ts": "import { lib } from './lib'\nexport class A extends lib.Base {\n  go() { this.foo() }\n}\n",
+			"lib.ts": "import { Base } from './base'\nexport const lib = { Base }\n",
+		}},
+	})
+}
