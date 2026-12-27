@@ -730,16 +730,23 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		if style.CLI {
 			next = "run one"
 		}
-		b.line("ambiguous: %d symbols match %s; %s:", len(res.Candidates), symbol, next)
+		b.line("ambiguous: %s%d symbols match %s; %s:", atLeast(res.SeedsCut, "at least "), len(res.Candidates), symbol, next)
 		for _, qn := range res.Candidates[:min(len(res.Candidates), compactCandidates)] {
 			if style.CLI {
 				qn = "leankg query " + ShellQuote(qn) + style.Suffix
 			}
 			b.line("%s", qn)
 		}
+		var words []string
 		if n := len(res.Candidates) - compactCandidates; n > 0 {
 			b.line("(%d more: qualify the name)", n)
+			words = []string{"cut"}
 		}
+		if res.SeedsCut {
+			words = []string{"cut (name lookup)"}
+		}
+		// The question itself is not answered yet.
+		b.line("-- %s of %s: %s", verb, symbol, state(append(words, stateUnverified), "", res.indexState(), style))
 		return b.String()
 	}
 	for _, r := range res.Rows {
