@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/flock"
@@ -41,11 +40,7 @@ func (m *Memory) lockBanks(ctx context.Context) (func(), error) {
 // lockBanksWithin is lockBanks without the wait for the index, for the rebuild.
 func (m *Memory) lockBanksWithin(ctx context.Context, wait time.Duration) (func(), error) {
 	m.bankMu.Lock()
-	path, err := m.file(bankLockFile)
-	var release func()
-	if err == nil {
-		release, err = lockFile(ctx, path, wait)
-	}
+	release, err := m.lockFile(ctx, wait)
 	if err != nil {
 		m.bankMu.Unlock()
 		return nil, err
@@ -56,13 +51,23 @@ func (m *Memory) lockBanksWithin(ctx context.Context, wait time.Duration) (func(
 	}, nil
 }
 
-func lockFile(ctx context.Context, path string, wait time.Duration) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// lockFile takes the lock on the tree's bankLockFile.
+func (m *Memory) lockFile(ctx context.Context, wait time.Duration) (func(), error) {
+	if err := m.makeTree(); err != nil {
 		return nil, fmt.Errorf("memory: create root: %w", err)
+	}
+	tree, err := m.files()
+	if err != nil {
+		return nil, fmt.Errorf("memory: lock banks: %w", err)
+	}
+	defer tree.Close()
+	f, err := tree.OpenFile(bankLockFile, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("memory: lock banks: %w", confined(bankLockFile, err))
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	release, err := flock.LockContext(ctx, path)
+	release, err := flock.LockFileContext(ctx, f)
 	// Its text names the lock file's full path, which an error must not show.
 	if errors.Is(err, flock.ErrHeld) {
 		return nil, fmt.Errorf("memory: lock banks: another process is writing: %w", flock.ErrHeld)

@@ -43,19 +43,19 @@ func TestPathValidation(t *testing.T) {
 	m := openTest(t)
 	outside := []string{"/etc/passwd", "../x.md", "topics/../../x.md", "a/../b.md"}
 	for _, p := range outside {
-		if _, _, err := m.resolve(p); !errors.Is(err, ErrOutsideRoot) {
+		if _, err := m.resolve(p); !errors.Is(err, ErrOutsideRoot) {
 			t.Errorf("resolve(%q) err = %v, want ErrOutsideRoot", p, err)
 		}
 	}
 	invalid := []string{"", "notes.txt", "sub/x.md", "topics", "topics/x.txt", "topics/a/b.md", "MEMORY.md.bak"}
 	for _, p := range invalid {
-		if _, _, err := m.resolve(p); !errors.Is(err, ErrInvalidPath) {
+		if _, err := m.resolve(p); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("resolve(%q) err = %v, want ErrInvalidPath", p, err)
 		}
 	}
 	valid := []string{"MEMORY.md", "USER.md", "topics/goals.md"}
 	for _, p := range valid {
-		if _, _, err := m.resolve(p); err != nil {
+		if _, err := m.resolve(p); err != nil {
 			t.Errorf("resolve(%q) unexpected err: %v", p, err)
 		}
 	}

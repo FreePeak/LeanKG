@@ -69,7 +69,7 @@ func (m *Memory) Stats(bank string) (BankStats, error) {
 			out.LastRetain = e.Timestamp
 		}
 	}
-	if fi, err := os.Stat(m.bankPath(bank)); err == nil {
+	if fi, err := m.statFile(bankRel(bank)); err == nil {
 		out.Bytes = fi.Size()
 	}
 	if files, err := m.readDir("banks"); err == nil {

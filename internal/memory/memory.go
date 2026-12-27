@@ -23,8 +23,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/FreePeak/LeanKG/internal/pathguard"
-	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -66,6 +64,7 @@ type Memory struct {
 	repo    string // the project a repository tree belongs to; "" for the user's own
 	fts     *sql.DB
 	ftsPath string
+	index   os.FileInfo // the index.db of a repository tree, as opened
 
 	// bankMu serializes bank JSONL writes inside this process: appends and
 	// the read-filter-rename rewrites document replace/delete perform must
@@ -141,39 +140,20 @@ func openPrepared(ctx context.Context, root, repo string) (*Memory, error) {
 // openTree creates the files of the tree and a handle that has not yet read or
 // written index.db; prepare does that.
 func openTree(ctx context.Context, root, repo string) (*Memory, error) {
-	// Before anything is created: where the repository's files are not trusted
-	// its memory folder stays inside it. A local run follows its user's own
-	// folder link. A project that does not exist yet has none.
-	if repo != "" {
-		if _, err := os.Lstat(repo); err == nil {
-			if err := setupcfg.ConfineRepoFile(repo, filepath.Join(repo, ".leankg", "memory")); err != nil {
-				return nil, fmt.Errorf("memory: %w", err)
-			}
-		}
-	}
-	if err := os.MkdirAll(filepath.Join(root, "topics"), 0o755); err != nil {
+	m := &Memory{root: root, real: root, repo: repo, ftsPath: filepath.Join(root, "index.db")}
+	if err := m.makeTree(); err != nil {
 		return nil, fmt.Errorf("memory: create root: %w", err)
-	}
-	for _, core := range []string{"MEMORY.md", "USER.md"} {
-		p := filepath.Join(root, core)
-		if repo != "" && pathguard.Escapes(p, root) {
-			continue // left for the read to refuse
-		}
-		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
-			if err := os.WriteFile(p, nil, 0o644); err != nil {
-				return nil, fmt.Errorf("memory: create %s: %w", core, err)
-			}
-		}
 	}
 	real, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, fmt.Errorf("memory: resolve root: %w", err)
 	}
-	m := &Memory{root: root, real: real, repo: repo, ftsPath: filepath.Join(root, "index.db")}
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		if _, err := m.file("index.db" + suffix); err != nil {
-			return nil, fmt.Errorf("memory: %w", err)
-		}
+	m.real = real
+	if err := m.createCore(); err != nil {
+		return nil, err
+	}
+	if err := m.checkIndexLinks(); err != nil {
+		return nil, fmt.Errorf("memory: %w", err)
 	}
 	if m.fts, err = openDB(m.ftsPath); err != nil {
 		return nil, err
@@ -181,10 +161,43 @@ func openTree(ctx context.Context, root, repo string) (*Memory, error) {
 	return m, nil
 }
 
+// createCore makes topics/ and the empty core files. One that is a link out of
+// the tree is left for the read to refuse.
+func (m *Memory) createCore() error {
+	tree, err := m.files()
+	if err != nil {
+		return fmt.Errorf("memory: %w", err)
+	}
+	defer tree.Close()
+	if err := confined("topics", tree.MkdirAll("topics", 0o755)); err != nil && !errors.Is(err, ErrOutsideRoot) {
+		return fmt.Errorf("memory: create root: %w", err)
+	}
+	for _, core := range []string{"MEMORY.md", "USER.md"} {
+		if _, err := tree.Stat(core); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		f, err := tree.OpenFile(core, os.O_CREATE|os.O_WRONLY, 0o644)
+		if err == nil {
+			err = f.Close()
+		}
+		if err = confined(core, err); err != nil && !errors.Is(err, ErrOutsideRoot) {
+			return fmt.Errorf("memory: create %s: %w", core, err)
+		}
+	}
+	return nil
+}
+
 // prepare applies the index schema and rebuilds a stale index.
 func (m *Memory) prepare(ctx context.Context) error {
 	if err := initSchema(ctx, m.fts); err != nil {
 		return err
+	}
+	if m.repo != "" {
+		fi, err := m.statFile("index.db")
+		if err != nil {
+			return fmt.Errorf("memory: %w", err)
+		}
+		m.index = fi
 	}
 	return m.ensureIndex(ctx)
 }
@@ -202,19 +215,19 @@ func (m *Memory) Close() error {
 	return m.fts.Close()
 }
 
-// resolve validates rel against the path rules and returns the absolute file
-// path to operate on (symlink-resolved when the file itself is a symlink)
-// plus the logical relative path used as the FTS key.
-func (m *Memory) resolve(rel string) (full string, key string, err error) {
+// resolve validates rel against the path rules and returns the tree-relative
+// path to operate on, which is also the FTS key. A link is judged where the file
+// is opened (openDir); this reports one early.
+func (m *Memory) resolve(rel string) (string, error) {
 	if rel == "" {
-		return "", "", fmt.Errorf("%w: empty path", ErrInvalidPath)
+		return "", fmt.Errorf("%w: empty path", ErrInvalidPath)
 	}
 	if filepath.IsAbs(rel) || strings.HasPrefix(filepath.ToSlash(rel), "/") {
-		return "", "", fmt.Errorf("%w: absolute path %q", ErrOutsideRoot, rel)
+		return "", fmt.Errorf("%w: absolute path %q", ErrOutsideRoot, rel)
 	}
 	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
 		if part == ".." {
-			return "", "", fmt.Errorf("%w: %q climbs out of root", ErrOutsideRoot, rel)
+			return "", fmt.Errorf("%w: %q climbs out of root", ErrOutsideRoot, rel)
 		}
 	}
 	clean := filepath.Clean(rel)
@@ -224,32 +237,16 @@ func (m *Memory) resolve(rel string) (full string, key string, err error) {
 	case strings.HasPrefix(clean, "topics/") && strings.HasSuffix(name, ".md") &&
 		len(name) > 3 && !strings.Contains(name, "/"):
 	default:
-		return "", "", fmt.Errorf("%w: %q (valid: MEMORY.md, USER.md, topics/<name>.md)", ErrInvalidPath, rel)
+		return "", fmt.Errorf("%w: %q (valid: MEMORY.md, USER.md, topics/<name>.md)", ErrInvalidPath, rel)
 	}
-
-	key = clean
-	full = filepath.Join(m.real, clean)
-	// Symlink escape check. The parent directory (root or topics/) always
-	// exists, so EvalSymlinks on it is safe; the file itself may not exist
-	// yet (Create) or may be a symlink.
-	dir, err := filepath.EvalSymlinks(filepath.Dir(full))
-	if err != nil || !m.within(dir) {
-		return "", "", fmt.Errorf("%w: %q resolves outside root", ErrOutsideRoot, rel)
+	err := m.inDir(clean, func(dir *os.Root) error {
+		_, err := dir.Stat(clean)
+		return err
+	})
+	if errors.Is(err, ErrOutsideRoot) {
+		return "", err
 	}
-	full = filepath.Join(dir, filepath.Base(full))
-	if fi, lerr := os.Lstat(full); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-		resolved, serr := filepath.EvalSymlinks(full)
-		if serr != nil || !m.within(resolved) {
-			// Dangling symlink or escape: refuse rather than create through it.
-			return "", "", fmt.Errorf("%w: %q is a symlink outside root", ErrOutsideRoot, rel)
-		}
-		full = resolved
-	}
-	return full, key, nil
-}
-
-func (m *Memory) within(p string) bool {
-	return p == m.real || strings.HasPrefix(p, m.real+string(os.PathSeparator))
+	return clean, nil
 }
 
 // Snapshot returns the session-start frozen core: a usage header line
@@ -295,11 +292,11 @@ func (m *Memory) View(ctx context.Context, path string, offsetLine int) (string,
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	full, _, err := m.resolve(path)
+	key, err := m.resolve(path)
 	if err != nil {
 		return "", err
 	}
-	data, err := os.ReadFile(full)
+	data, err := m.readNote(key)
 	if err != nil {
 		return "", err
 	}
@@ -318,26 +315,28 @@ func (m *Memory) View(ctx context.Context, path string, offsetLine int) (string,
 // Exists reports whether path names an existing memory file (false for an
 // invalid or escaping path).
 func (m *Memory) Exists(path string) bool {
-	full, _, err := m.resolve(path)
+	key, err := m.resolve(path)
 	if err != nil {
 		return false
 	}
-	_, err = os.Stat(full)
-	return err == nil
+	return m.inDir(key, func(dir *os.Root) error {
+		_, err := dir.Stat(key)
+		return err
+	}) == nil
 }
 
 func (m *Memory) Create(ctx context.Context, path, content string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	full, key, err := m.resolve(path)
+	key, err := m.resolve(path)
 	if err != nil {
 		return err
 	}
 	if err := bound(key, content); err != nil {
 		return err
 	}
-	if err := writeMemoryFile(full, content); err != nil {
+	if err := m.writeNote(key, content); err != nil {
 		return err
 	}
 	return m.reindex(ctx, key)
@@ -351,7 +350,7 @@ func (m *Memory) Append(ctx context.Context, path, content string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	full, key, err := m.resolve(path)
+	key, err := m.resolve(path)
 	if err != nil {
 		return err
 	}
@@ -359,25 +358,14 @@ func (m *Memory) Append(ctx context.Context, path, content string) error {
 	// fragment alone. Only a core file is bounded, so only it is read back.
 	var prior []byte
 	if isCoreFile(key) {
-		prior, _ = os.ReadFile(full) // an absent file reads as empty
+		prior, _ = m.readNote(key) // an absent file reads as empty
 	}
 	if err := bound(key, string(prior)+content); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(full, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
 	// Bound() gates the bound; the redaction gate is the stream below, so an
 	// append cannot smuggle a pasted key in as text either.
-	if _, err := f.WriteString(Redact(content)); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
+	if err := m.inDir(key, func(dir *os.Root) error { return appendNote(dir, key, content) }); err != nil {
 		return err
 	}
 	return m.reindex(ctx, key)
@@ -389,11 +377,11 @@ func (m *Memory) StrReplace(ctx context.Context, path, old, new string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	full, key, err := m.resolve(path)
+	key, err := m.resolve(path)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(full)
+	data, err := m.readNote(key)
 	if err != nil {
 		return err
 	}
@@ -404,7 +392,7 @@ func (m *Memory) StrReplace(ctx context.Context, path, old, new string) error {
 	if err := bound(key, out); err != nil {
 		return err
 	}
-	if err := writeMemoryFile(full, out); err != nil {
+	if err := m.writeNote(key, out); err != nil {
 		return err
 	}
 	return m.reindex(ctx, key)
@@ -416,11 +404,11 @@ func (m *Memory) Insert(ctx context.Context, path, content string, insertLine in
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	full, key, err := m.resolve(path)
+	key, err := m.resolve(path)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(full)
+	data, err := m.readNote(key)
 	if err != nil {
 		return err
 	}
@@ -441,7 +429,7 @@ func (m *Memory) Insert(ctx context.Context, path, content string, insertLine in
 	if err := bound(key, out); err != nil {
 		return err
 	}
-	if err := writeMemoryFile(full, out); err != nil {
+	if err := m.writeNote(key, out); err != nil {
 		return err
 	}
 	return m.reindex(ctx, key)
@@ -452,12 +440,11 @@ func (m *Memory) Delete(ctx context.Context, path string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	_, key, err := m.resolve(path)
+	key, err := m.resolve(path)
 	if err != nil {
 		return err
 	}
-	full := filepath.Join(m.real, filepath.FromSlash(key))
-	if err := os.Remove(full); err != nil {
+	if err := m.inDir(key, func(dir *os.Root) error { return dir.Remove(key) }); err != nil {
 		return err
 	}
 	return m.deleteRows(ctx, key)
@@ -468,18 +455,18 @@ func (m *Memory) Rename(ctx context.Context, oldPath, newPath string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	_, oldKey, err := m.resolve(oldPath)
+	oldKey, err := m.resolve(oldPath)
 	if err != nil {
 		return err
 	}
-	newFull, newKey, err := m.resolve(newPath)
+	newKey, err := m.resolve(newPath)
 	if err != nil {
 		return err
 	}
 	if oldKey == newKey {
 		return nil
 	}
-	if err := os.Rename(filepath.Join(m.real, filepath.FromSlash(oldKey)), newFull); err != nil {
+	if err := m.inDir(newKey, func(dir *os.Root) error { return dir.Rename(oldKey, newKey) }); err != nil {
 		return err
 	}
 	if err := m.deleteRows(ctx, oldKey); err != nil {
@@ -511,12 +498,28 @@ func bound(key, content string) error {
 // isCoreFile reports whether key is a bounded core file (MEMORY.md, USER.md).
 func isCoreFile(key string) bool { return key == "MEMORY.md" || key == "USER.md" }
 
-// writeMemoryFile is the ONE place memory bytes reach the filesystem: every
-// write verb calls it, so redaction (FR-SMA-06) cannot be skipped by a new
-// verb that forgot to call Redact itself. A read path never goes through it,
-// so a read never rewrites a file.
-func writeMemoryFile(full, content string) error {
-	return os.WriteFile(full, []byte(Redact(content)), 0o644)
+// writeMemoryFile is the ONE place memory bytes reach a memory file: every
+// write verb calls it (Append has appendNote), so redaction (FR-SMA-06) cannot
+// be skipped by a new verb that forgot to call Redact itself. A read path never
+// goes through it, so a read never rewrites a file.
+func writeMemoryFile(dir *os.Root, key, content string) error {
+	return dir.WriteFile(key, []byte(Redact(content)), 0o644)
+}
+
+// appendNote adds the redacted content to the memory file key.
+func appendNote(dir *os.Root, key, content string) error {
+	if err := dir.MkdirAll(filepath.Dir(key), 0o755); err != nil {
+		return err
+	}
+	f, err := dir.OpenFile(key, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(Redact(content)); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // Redact masks secrets in MEMORY content before it reaches disk (FR-SMA-06).
