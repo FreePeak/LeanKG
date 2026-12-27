@@ -11,8 +11,6 @@ with a temporary HOME. Arms, one server call each unless said:
   syn       question + synonym words
   ident     question + guessed identifiers
   both      question + synonyms + identifiers
-  retry     `ident`, then, only when that answer carries a `words` part, a second
-            call with the offered words appended (tokens are the sum of both)
   rg        rg over the synonyms and identifiers, elements ranked by the number
             of distinct words in their lines, then by matching lines
 A guessed identifier equal to an expected name is dropped before the run: the
@@ -35,18 +33,17 @@ spec = importlib.util.spec_from_file_location("retrieval_bench", os.path.join(HE
 rb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rb)
 
-ARMS = ("q", "syn", "ident", "both", "retry", "rg")
+ARMS = ("q", "syn", "ident", "both", "rg")
 DEPTH = 10
 
 
 def ask(session, text):
-    """(hits, words part, seconds, answer tokens) of one default-ladder query."""
+    """(hits, seconds, answer tokens) of one default-ladder query."""
     start = time.perf_counter()
     r = session.call("tools/call", {"name": "query", "arguments": {"query": text, "limit": DEPTH}})
     took = time.perf_counter() - start
     body = r["result"]["content"][0]["text"]
-    answer = json.loads(body)
-    return answer.get("hits", [])[:DEPTH], answer.get("words"), took, len(body.encode()) // 4
+    return json.loads(body).get("hits", [])[:DEPTH], took, len(body.encode()) // 4
 
 
 def rank_of(hits, expect):
@@ -56,10 +53,6 @@ def rank_of(hits, expect):
             if h.get("file_path") == e["file"] and h.get("name") == e["name"]:
                 return i
     return 0
-
-
-def offered(words_part):
-    return list((words_part or {}).get("similar", []))
 
 
 def store(home):
@@ -111,20 +104,12 @@ def run(session, project, home, q):
              "syn": " ".join([q["question"], *q["words"]]),
              "ident": " ".join([q["question"], *idents]),
              "both": " ".join([q["question"], *q["words"], *idents])}
-    out, first = {}, None
+    out = {}
     for arm, text in texts.items():
-        hits, words, took, tokens = ask(session, text)
-        out[arm] = {"rank": rank_of(hits, q["expect"]), "s": took, "tokens": tokens, "hinted": words is not None}
-        if arm == "ident":
-            first = (out[arm], offered(words))
-    base, near = first
-    out["retry"] = dict(base)
-    if near:
-        hits, words, took, tokens = ask(session, " ".join([texts["ident"], *near]))
-        out["retry"] = {"rank": rank_of(hits, q["expect"]), "s": base["s"] + took,
-                        "tokens": base["tokens"] + tokens, "hinted": True}
+        hits, took, tokens = ask(session, text)
+        out[arm] = {"rank": rank_of(hits, q["expect"]), "s": took, "tokens": tokens}
     hits, took, tokens = rg_arm(project, home, [*q["words"], *idents])
-    out["rg"] = {"rank": rank_of(hits, q["expect"]), "s": took, "tokens": tokens, "hinted": False}
+    out["rg"] = {"rank": rank_of(hits, q["expect"]), "s": took, "tokens": tokens}
     return out
 
 
@@ -136,13 +121,12 @@ def summary(rows):
             "hit1": sum(r == 1 for r in ranks), "hit5": sum(0 < r <= 5 for r in ranks),
             "mrr": sum(1 / r for r in ranks if r) / n,
             "p50ms": 1000 * statistics.median(secs), "p95ms": 1000 * secs[min(n - 1, int(0.95 * n))],
-            "tokens": sum(r["tokens"] for r in rows) / n,
-            "hinted": sum(r["hinted"] for r in rows)}
+            "tokens": sum(r["tokens"] for r in rows) / n}
 
 
 def line(label, s):
     return (f"{label:<22} n={s['n']:<3} hit@1={s['hit1']:<3} hit@5={s['hit5']:<3} mrr={s['mrr']:.3f} "
-            f"p50={s['p50ms']:.0f}ms p95={s['p95ms']:.0f}ms tokens={s['tokens']:.0f} hinted={s['hinted']}")
+            f"p50={s['p50ms']:.0f}ms p95={s['p95ms']:.0f}ms tokens={s['tokens']:.0f}")
 
 
 def exact_names(home, count=100):
@@ -162,13 +146,13 @@ def labels_arm(binary, project, home):
         rows = []
         if pairs is None:
             for name, expect in exact_names(home):
-                hits, words, took, tokens = ask(session, name)
-                rows.append({"rank": rank_of(hits, expect), "s": took, "tokens": tokens, "hinted": words is not None})
+                hits, took, tokens = ask(session, name)
+                rows.append({"rank": rank_of(hits, expect), "s": took, "tokens": tokens})
         else:
             for question, qn in pairs:
-                hits, words, took, tokens = ask(session, question)
+                hits, took, tokens = ask(session, question)
                 rank = next((i for i, h in enumerate(hits, 1) if h.get("qualified_name") == qn), 0)
-                rows.append({"rank": rank, "s": took, "tokens": tokens, "hinted": words is not None, "qn": qn})
+                rows.append({"rank": rank, "s": took, "tokens": tokens, "qn": qn})
         out[label] = rows
     session.close()
     return out

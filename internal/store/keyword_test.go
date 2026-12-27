@@ -102,23 +102,3 @@ func TestKeywordFallsBackForAGuessedNameThatDoesNotExist(t *testing.T) {
 		t.Fatalf("hits = %v, want none", got)
 	}
 }
-
-func TestQueryWordsNamesTheGuessesThatAreNotThere(t *testing.T) {
-	s := keywordStore(t, filler(map[string]string{
-		"TryFileLock": "take it without waiting",
-	}))
-	ctx := context.Background()
-	w, err := s.QueryWords(ctx, "exclusive waiting acquireFileLock zzz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(w.NotFound, []string{"exclusive", "acquireFileLock", "zzz"}) {
-		t.Fatalf("not found = %v", w.NotFound)
-	}
-	if !slices.Equal(w.Similar, []string{"TryFileLock"}) {
-		t.Fatalf("similar = %v", w.Similar)
-	}
-	if w, err = s.QueryWords(ctx, "waiting without"); err != nil || len(w.NotFound)+len(w.Similar) != 0 {
-		t.Fatalf("every word exists, got %+v, %v", w, err)
-	}
-}

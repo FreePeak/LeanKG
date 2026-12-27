@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"reflect"
 	"strconv"
 	"testing"
 
@@ -30,32 +29,5 @@ func TestKeywordAnswerDropsTheWeakTail(t *testing.T) {
 	}
 	if hits := hitsOf(out); len(hits) != minRankedHits || hits[0]["name"] != "best" {
 		t.Fatalf("hits = %v, want best plus the minimum of %d", qnsOf(hits), minRankedHits)
-	}
-}
-
-func TestKeywordAnswerNamesTheWordsThatAreNotIndexed(t *testing.T) {
-	e, _ := newEngine(t)
-	ctx := context.Background()
-	if err := e.st.UpsertElements(ctx, []store.Element{
-		{QualifiedName: "a.go::TryFileLock", ElementType: "function", Name: "TryFileLock", FilePath: "a.go", Language: "go", Content: "take it without waiting"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, action := range []string{"", "fuzzy"} {
-		out, err := e.Query(ctx, QueryRequest{Action: action, Query: "waiting acquireFileLock"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := map[string]any{"not_found": []string{"acquireFileLock"}, "similar": []string{"TryFileLock"}}
-		if !reflect.DeepEqual(out["words"], want) {
-			t.Fatalf("action %q: words = %#v, want %#v", action, out["words"], want)
-		}
-		out, err = e.Query(ctx, QueryRequest{Action: action, Query: "waiting without"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if w, ok := out["words"]; ok {
-			t.Fatalf("action %q: every word exists, got words = %#v", action, w)
-		}
 	}
 }

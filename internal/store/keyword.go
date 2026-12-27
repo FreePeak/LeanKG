@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"math"
 	"slices"
 	"strings"
@@ -17,10 +15,8 @@ import (
 // column weights, a split-name column, a definitions-only second query and
 // whole-file scoring did not help there and are not here.
 
-const (
-	rankPool     = 60 // matches re-ranked, whatever the caller's limit
-	maxHintWords = 6  // entries in each list of QueryWords
-)
+// rankPool is how many matches are re-ranked, whatever the caller's limit.
+const rankPool = 60
 
 // functionWords are dropped from a query with nameStopWords: they rank nothing
 // and dilute the word count. Separate because nameStopWords serves the name arm,
@@ -29,14 +25,6 @@ var functionWords = map[string]bool{
 	"a": true, "an": true, "is": true, "it": true, "of": true, "to": true,
 	"in": true, "on": true, "or": true, "be": true, "by": true, "as": true,
 	"at": true, "if": true, "no": true, "do": true, "so": true, "we": true,
-}
-
-// QueryWords is what a query names that the index does not hold, so a second
-// query can be aimed: the words, and for each guessed identifier among them the
-// nearest symbol name that does exist.
-type QueryWords struct {
-	NotFound []string
-	Similar  []string
 }
 
 // keywordTerm is one word of a query: the FTS5 term as ftsTerms wrote it and the
@@ -237,37 +225,4 @@ func (s *Store) similarName(ctx context.Context, split string) (string, error) {
 		best, bestShare = name, share
 	}
 	return best, rows.Err()
-}
-
-// QueryWords reports the words of query that no element of this project holds,
-// and the nearest existing name for each guessed identifier among them.
-func (s *Store) QueryWords(ctx context.Context, query string) (QueryWords, error) {
-	var out QueryWords
-	for _, t := range keywordTerms(query) {
-		var one int
-		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM elements_fts
-			JOIN code_elements ce ON ce.id = elements_fts.rowid
-			WHERE elements_fts MATCH ? AND ce.project_id = ? LIMIT 1`, t.expr, s.project).Scan(&one)
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return QueryWords{}, err
-		}
-		if len(out.NotFound) < maxHintWords {
-			out.NotFound = append(out.NotFound, t.word)
-		}
-		split := SplitIdentifier(t.word)
-		if split == "" || len(out.Similar) >= maxHintWords {
-			continue
-		}
-		name, err := s.similarName(ctx, split)
-		if err != nil {
-			return QueryWords{}, err
-		}
-		if name != "" && !slices.Contains(out.Similar, name) {
-			out.Similar = append(out.Similar, name)
-		}
-	}
-	return out, nil
 }
