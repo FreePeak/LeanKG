@@ -56,11 +56,14 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 
 ## Queue
 
-1. Fix the review findings of the merged slices (security of hub and webhook, locks and startup), then a second security review. Blocks every release.
-2. Search gate: a `/` or `(` in a prose question must not disable semantic search; a weak ontology match must not disable it either.
-3. `callers` must not include callers of a same-named method on another type; uncertain edges are marked.
-4. Compact relation output for the CLI, and shorter tool descriptions and answers for MCP.
-5. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI. Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes).
-6. `harness status` and `harness apply` from one source repository.
-7. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
-8. Shadow router for bounded contexts, only if 5 to 7 leave goal 1 or 2 open.
+State on 2026-12-27: all fix branches are merged into `feat/lightweight-agent-hub`; gofmt and vet are clean; 76 packages pass on SQLite and one test fails (item 1). Nothing is on origin.
+
+1. `TestSameQueryReturnsOneBodyOnEveryTransport` (`internal/httpx/budget_parity_test.go`) fails: MCP answers are now trimmed on purpose (`internal/mcp/trim.go`), and the test requires the same body as REST. Decide: compare after the same trimming, or move the trimming into core for all transports.
+2. Concurrent first starts on an uninitialised home: 5 of 6 servers exit on `UNIQUE constraint failed: schema_migrations.version`, on v0.43.0 too. The failing test is on branch `wip/migrate-race`. A local branch `fix/single-migrator` (21656e0) in the checkout this moved to already serialises migrations: review and merge it instead of writing a second fix. Pass: 5 rounds of 6 servers, no exit, the counts of a single run.
+3. Race tests of the packages touched by the security fixes (stopped before a result), and a second independent security review of hub and webhook. Blocks every release.
+4. A pushed `leankg.yaml` can still choose where the store is created (`db.standalone_db_path`) when a webhook indexes. It writes a database and runs nothing; close it before a release.
+5. `freshness` still says `fresh` beside `worktree.dirty: true`.
+6. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI (`leankg query --compress`). Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes). The set is kept outside the repository; whoever changes LeanKG does not open it.
+7. `harness status`, `apply` and `undo` are built. Show the owner the plan of a first `apply` before running it on a real machine.
+8. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
+9. Shadow router for bounded contexts, only if 6 to 8 leave goal 1 or 2 open.
