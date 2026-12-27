@@ -200,3 +200,23 @@ func TestScriptCallsThroughABaseClass(t *testing.T) {
 		}},
 	})
 }
+
+// A member the resolver does not find on a value of the project is unknown,
+// not absent.
+func TestScriptMemberNotFoundIsOpen(t *testing.T) {
+	lib := "export function foo() {}\n"
+	checkListed(t, []openCase{
+		{"shorthand property", "lib.ts::foo", []string{"app.ts:3"}, map[string]string{
+			"lib.ts": lib,
+			"app.ts": "import { foo } from './lib'\nconst api = { foo, other() {} }\nexport function run() { api.foo() }\n",
+		}},
+		{"spread", "lib.ts::base.foo", []string{"app.ts:3"}, map[string]string{
+			"lib.ts": "export const base = { foo() {} }\n",
+			"app.ts": "import { base } from './lib'\nconst api = { ...base, other() {} }\nexport function run() { api.foo() }\n",
+		}},
+		{"mixin base", "lib.ts::B.foo", []string{"app.ts:3"}, map[string]string{
+			"lib.ts": "export class B { foo() {} }\nexport function mix(b: any) { return b }\n",
+			"app.ts": "import { B, mix } from './lib'\nclass A extends mix(B) {\n  go() { this.foo() }\n}\n",
+		}},
+	})
+}

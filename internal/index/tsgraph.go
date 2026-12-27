@@ -316,7 +316,8 @@ func (p *tsProject) member(v tsValue, name string, depth int) tsValue {
 	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
 		return p.member(p.value(v.mod, base, depth+1), name, depth+1)
 	}
-	return tsNothing
+	// Put there by a spread, a shorthand, a mixin or an assignment.
+	return tsOpen
 }
 
 // wellKnown are the globals whose members are never the project's.
@@ -334,7 +335,7 @@ func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
 		if base, ok := m.file.Extends[r.Class]; ok {
 			return p.member(p.value(m, base, 0), r.Name, 0), tsConf
 		}
-		return tsNothing, 0
+		return tsOpen, 0
 	case jsts.Named, jsts.Field, jsts.Typed:
 		conf := tsConf
 		if r.Recv.Type != "" {
