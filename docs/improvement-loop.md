@@ -21,7 +21,27 @@ Owner decision of 2026-12-27: LeanKG is judged by the benefit to the harness tha
 | 11 | Memory | corrections and repeated explanations per session, over a series of tasks | -30% | not measured |
 | 12 | Harm | tasks solved only without LeanKG against tasks solved only with it | not more harm than help | round 2: one question scored lower with LeanKG, two higher |
 
-Test subjects (owner decision of 2026-12-27): benchmarks run only on large open source repositories, golang/go and opencode, each at a pinned commit. The current sets (round 3 questions and the 18 change tasks) replace every earlier benchmark; earlier results are history and are not compared with new ones. Unit and integration tests of the code are not affected.
+Current phase (owner decision of 2026-12-27): one repository, answered really well, with very little of the computer's resources. Relations between repositories come next and are only collected for now (docs/cross-repo-relations.md).
+
+| Kind | Test repository, pinned |
+| --- | --- |
+| Go | golang/go |
+| TypeScript and Rust | anomalyco/opencode |
+| TypeScript, JavaScript | microsoft/vscode, the source that VSCodium builds (the VSCodium repository is mostly build scripts) |
+| Android, Kotlin and Java | signalapp/Signal-Android |
+| iOS, Swift and Objective-C | wordpress-mobile/WordPress-iOS |
+| Flutter | flutter/flutter |
+| NestJS | novuhq/novu |
+
+Resource targets, first version; the baseline over all seven decides whether they are strict enough:
+
+- No process has to stay resident; an idle server uses at most 25 MB and no CPU (`serve` on a tiny project: 21 MB, no CPU in 12 s).
+- A query peaks at 60 MB or less.
+- A first index peaks at 256 MB or less (golang/go: 369 MB) and leaves half of the cores free.
+- The store takes at most 3 times the indexed source (golang/go: 541 MB for about 68 MB of code).
+- Indexing after a commit of a few files costs at most 2 s of CPU.
+
+Test subjects (owner decision of 2026-12-27): benchmarks run only on large open source repositories, the seven above; the paid A/B round 3 uses golang/go and opencode. The current sets (round 3 questions and the 18 change tasks) replace every earlier benchmark; earlier results are history and are not compared with new ones. Unit and integration tests of the code are not affected.
 
 No leaks: a run starts with an empty home and configuration, so no personal rules, memory, settings, MCP servers or connectors reach the model or a log; repositories are fresh public clones; agent instruction files inside them are removed for both arms; install scripts do not run; there are no web tools. A script searches prompts before a run and every result file after it for user names, home paths, e-mail addresses, tokens and company names, and a hit stops the round.
 
