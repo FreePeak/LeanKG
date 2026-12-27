@@ -50,6 +50,8 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 - Parallel workers need separate scratch folders and one worktree each until they merge.
 - A green suite did not find that a repository's own `leankg.yaml` could run commands on a hub that indexes after a webhook. Code that reaches indexed content from a server needs a review by someone who did not write it, with a reproduction for every serious finding.
 - A new lock or a new index version needs three tests: a read-only project, several processes starting during the rebuild, and an old binary that still writes.
+- An agent that stopped a test run by killing its parent process ended the whole session and every other agent. Stop only a process whose id you saved when you started it; never a parent, a process group or a search result.
+- Six servers on an existing home passed while six servers on an empty home lost five. Test concurrent starts on a fresh home as well.
 - A command that deletes what is missing must first prove that its own view is complete: a push from an empty store removed every row of that source.
 
 ## Queue
