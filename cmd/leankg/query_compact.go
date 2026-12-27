@@ -143,6 +143,8 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 		fmt.Fprintf(&b, "%d uncommitted lines not resolved", res.UncommittedTotal)
 	case res.Unverified:
 		b.WriteString("not verified for unresolved call sites")
+	case res.ByFramework && res.Total == 0:
+		b.WriteString("not complete: the framework calls it")
 	default:
 		b.WriteString("complete")
 	}

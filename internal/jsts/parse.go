@@ -98,7 +98,7 @@ func (f *File) Release() {
 		refs := f.Refs[:0]
 		refBuffers.Put(&refs)
 	}
-	f.Refs, f.Stored, f.Handed = nil, nil, nil
+	f.Refs, f.Stored, f.Handed, f.Decorated = nil, nil, nil, nil
 }
 
 // sized is buf as a slice of n entries of any content, or a new one.
@@ -360,7 +360,7 @@ func (p *parser) exprEnd(i int) int {
 	for j := i; j < len(p.t); j++ {
 		p.spend(1)
 		t := p.t[j]
-		if j > i && t.nl && t.kind == tIdent && p.canEnd(j-1) &&
+		if j > i && t.nl && (t.kind == tIdent || t.text == "@") && p.canEnd(j-1) &&
 			t.text != "in" && t.text != "instanceof" && t.text != "as" && t.text != "satisfies" {
 			return j - 1
 		}
@@ -908,7 +908,22 @@ var modifiers = map[string]bool{"public": true, "private": true, "protected": tr
 func (p *parser) members(open int, class string) {
 	close := p.end(open)
 	for i := open + 1; i < close; i++ {
+		at := i
 		i = p.decorators(i)
+		var names []string
+		for ; at < i; at++ {
+			if p.is(at, "@") {
+				names = append(names, p.t[min(at+1, len(p.t)-1)].text)
+			} else if p.is(at, "(") {
+				at = p.end(at)
+			}
+		}
+		method := func(name string, from, end int) {
+			d := p.define("method", name, class, from, end)
+			for _, n := range names {
+				p.f.Decorated = append(p.f.Decorated, Decorated{d, n})
+			}
+		}
 		from := i
 		for p.ident(i) && modifiers[p.t[i].text] && (p.ident(i+1) || p.is(i+1, "*") || p.is(i+1, "[") || p.is(i+1, "{")) {
 			p.skip[i] = true
@@ -936,7 +951,7 @@ func (p *parser) members(open int, class string) {
 		if p.is(j, "(") || p.is(j, "<") {
 			end, body := p.head(j, j, class)
 			if body {
-				p.define("method", name, class, from, end)
+				method(name, from, end)
 			}
 			i = max(end, i)
 			continue
@@ -949,7 +964,7 @@ func (p *parser) members(open int, class string) {
 		if p.is(j, "=") {
 			end := p.exprEnd(j + 1)
 			if p.fnValue(j+1, end) {
-				p.define("method", name, class, from, end)
+				method(name, from, end)
 			} else if p.is(j+1, "new") && typ == "" {
 				typ = p.typeName(j + 2)
 			}

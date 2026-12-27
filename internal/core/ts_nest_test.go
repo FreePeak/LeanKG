@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/core"
 )
 
 // boundCallers checks that the rows of the callers of symbol are exactly the
@@ -130,6 +133,66 @@ func TestScriptMemberAmongManyNamesakes(t *testing.T) {
 		got, err := e.Relations(context.Background(), "callers", symbol, 0, 100, "")
 		if err != nil || got.Seed != want {
 			t.Errorf("%s: seed %q, %v; want %q", symbol, got.Seed, err, want)
+		}
+	}
+}
+
+// A method that the framework calls says so, and has no complete list of none.
+func TestScriptMethodsTheFrameworkCalls(t *testing.T) {
+	e := engineOver(t, map[string]string{
+		"tasks.ts": `import { Cron as Every } from '@nestjs/schedule'
+import { Controller, Get, Injectable } from '@nestjs/common'
+import { OnEvent } from '@nestjs/event-emitter'
+import { SubscribeMessage, OnGatewayConnection } from '@nestjs/websockets'
+@Controller()
+export class Tasks implements OnGatewayConnection {
+  @Every('* * * * *')
+  tick() {}
+  @Get('x')
+  @Log({ level: 1 })
+  read() {}
+  @OnEvent('made') made = async () => {}
+  @SubscribeMessage('ping') ping() {}
+  onModuleInit() {}
+  handleConnection() {}
+  @Log()
+  helper() {}
+}
+`,
+		"plain.ts": `import { Get } from './mine'
+export class Plain {
+  @Get()
+  read() {}
+  onModuleInit() {}
+}
+`,
+		"mine.ts": "export function Get() {\n  return () => {}\n}\n",
+	})
+	for symbol, want := range map[string]string{
+		"tasks.ts::Tasks.tick":             "@Cron of @nestjs/schedule",
+		"tasks.ts::Tasks.read":             "@Get of @nestjs/common",
+		"tasks.ts::Tasks.made":             "@OnEvent of @nestjs/event-emitter",
+		"tasks.ts::Tasks.ping":             "@SubscribeMessage of @nestjs/websockets",
+		"tasks.ts::Tasks.onModuleInit":     "onModuleInit",
+		"tasks.ts::Tasks.handleConnection": "handleConnection",
+		"tasks.ts::Tasks.helper":           "",
+		"plain.ts::Plain.read":             "",
+		"plain.ts::Plain.onModuleInit":     "",
+	} {
+		got, err := e.Relations(context.Background(), "callers", symbol, 0, 100, "")
+		if err != nil {
+			t.Fatalf("%s: %v", symbol, err)
+		}
+		called := want != ""
+		if got.ByFramework != called || strings.Contains(got.Note, "the framework calls it") != called || !strings.Contains(got.Note, want) {
+			t.Errorf("%s: by framework %v, note %q, want %q", symbol, got.ByFramework, got.Note, want)
+		}
+		out, err := e.Query(context.Background(), core.QueryRequest{Action: "callers", Query: symbol})
+		if err != nil {
+			t.Fatalf("%s: %v", symbol, err)
+		}
+		if g := fmt.Sprint(out["guidance"]); strings.Contains(g, "the framework calls it") != called {
+			t.Errorf("%s: guidance %q", symbol, g)
 		}
 	}
 }

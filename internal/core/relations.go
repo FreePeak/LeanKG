@@ -40,6 +40,7 @@ type Relations struct {
 	// same of Total.
 	PossibleAtLeast bool
 	Note            string // calls that leave the repository, or callers outside it
+	ByFramework     bool   // a framework calls the seed: no row is not "no caller"
 	// What the uncommitted files hold of the asked name: lines the answer
 	// lacks (at most 5 of UncommittedTotal), and rows dropped as gone.
 	Uncommitted      []string
@@ -282,7 +283,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	out.PossibleTests, out.PossibleAtLeast = missed.InTests, missed.AtLeast
 	out.Note = missed.Note
 	if verb != "callees" && file == "" {
-		if out.Note, err = e.seedNote(ctx, reads, out.Seed); err != nil {
+		if out.Note, out.ByFramework, err = e.seedNote(ctx, reads, out.Seed); err != nil {
 			return out, err
 		}
 	}

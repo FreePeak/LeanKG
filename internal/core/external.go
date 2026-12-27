@@ -364,18 +364,25 @@ func someFiles(label string, files []string) string {
 
 // seedNote is what an answer about callers of qn has to add: that code outside
 // the repository may call it, or that other builds declare it elsewhere.
-func (e *Engine) seedNote(ctx context.Context, reads qnReads, qn string) (string, error) {
-	note, err := e.outsideNote(ctx, reads, qn)
+// byFramework says that a framework calls qn: no caller in the repository is
+// then not "no caller".
+func (e *Engine) seedNote(ctx context.Context, reads qnReads, qn string) (note string, byFramework bool, err error) {
+	note, err = e.outsideNote(ctx, reads, qn)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	el, ok, err := elementByQN(ctx, reads, qn)
+	if err == nil && ok && el.ElementType == "method" && index.IsScriptPath(el.FilePath) && e.projectDir != "" {
+		if by := index.NewTSScan(e.projectDir, []string{el.FilePath}).FrameworkCall(el.FilePath, qn); by != "" {
+			return "the framework calls it through " + by, true, nil
+		}
+	}
 	if err != nil || !ok || el.Language != "go" || graph.IsInterfaceSpec(el) {
-		return note, err
+		return note, false, err
 	}
 	same, err := e.st.FindExact(ctx, el.Name)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	_, owner, _ := receiverOf(qn)
 	programs, variants := index.ProgramsOf(ctx, e.st), 1
@@ -388,5 +395,5 @@ func (e *Engine) seedNote(ctx context.Context, reads qnReads, qn string) (string
 	if variants > 1 {
 		note = strings.TrimPrefix(note+fmt.Sprintf("\none of %d build variants of %s", variants, el.Name), "\n")
 	}
-	return note, nil
+	return note, false, nil
 }
