@@ -364,7 +364,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 25: an incremental run re-links the directories a change can answer
 // differently, from the records each now keeps.
 // 26: the uses of each Go file are stored by name (go_uses).
-// 27: the files a grammar refuses are recorded as not parsed.
+// 27: the files a grammar refuses are recorded as not parsed; Java, Kotlin and
+// Swift overloads, Swift initializers and protocol functions are elements.
 const extractorVersion = "27"
 
 const extractorKVKey = "extractor_version"

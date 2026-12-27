@@ -132,6 +132,8 @@ var kindSpec = map[string]string{
 	"struct_declaration":               "type",
 	"protocol_declaration":             "type", // swift, objc
 	"actor_declaration":                "type",
+	"protocol_function_declaration":    "function",    // swift
+	"init_declaration":                 "constructor", // swift
 }
 
 // maxNesting bounds the open brackets, and the open angle brackets of one
@@ -244,6 +246,11 @@ func Extract(ctx context.Context, src []byte, lang string) ([]Def, error) {
 		}
 	}
 	walk(root, "", "", 0)
+	switch lang {
+	case "java", "kotlin", "swift":
+		// Same-named members are overloads, each a definition of its own.
+		return out, nil
+	}
 	// Dedupe by kind+OWNER+name, keeping the widest span: objc and dart declare
 	// a member in one place (@interface, abstract member) and define it in
 	// another (@implementation, override), and only the definition carries the
@@ -281,6 +288,8 @@ func suppressed(parentType, nodeType string) bool {
 // identifier-like child.
 func nameOf(n *sitter.Node, src []byte) string {
 	switch n.Type() {
+	case "init_declaration":
+		return "init"
 	case "constructor_signature", "constant_constructor_signature",
 		"factory_constructor_signature", "redirecting_factory_constructor_signature":
 		return dartConstructorName(n, src)
