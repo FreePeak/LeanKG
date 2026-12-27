@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/jsts"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -59,11 +60,6 @@ var (
 	// Python
 	pyFuncRe  = regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)`)
 	pyClassRe = regexp.MustCompile(`^(\s*)(?:async\s+)?class\s+([A-Za-z_]\w*)`)
-	// TS/JS/JSX/TSX
-	tsFuncRe   = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b\s*\*?\s*([A-Za-z_]\w*)`)
-	tsClassRe  = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_]\w*)`)
-	tsArrowRe  = regexp.MustCompile(`^\s*(?:export\s+)?const\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>`)
-	tsFnExprRe = regexp.MustCompile(`^\s*(?:export\s+)?const\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:async\s+)?function\b`)
 	// Markdown ATX headings (levels 1-4)
 	mdHeadingRe = regexp.MustCompile(`^(#{1,4})\s+(.*\S)\s*$`)
 	// Java
@@ -125,6 +121,9 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 	// (CGO-free). A file it rejects keeps what the partial tree holds, completed
 	// by the regex tier below (goPartial), and the parser's error rides on the result (fallbackErr) so the run can count it.
 	var fallbackErr error
+	if isScriptLang(lang) {
+		return scriptElements(rel, lang, src, lines), nil
+	}
 	var partial *goPartial // what the parser read of a file it rejects
 	if lang == "go" {
 		defs, seeds, imports, bare, decls, pkg, err := goDefinitions(src)
@@ -137,7 +136,7 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 			fe.setPackage(pkg)
 			return fe, err
 		}
-		fallbackErr = err
+		fallbackErr = fmt.Errorf("Go parser rejected the file, read in part: %w", err)
 		partial = &goPartial{defs, seeds, imports, bare, decls, pkg}
 	} else {
 		// Tree-sitter tier (tstree build only): richer symbol extraction for
@@ -160,8 +159,6 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 		ms = matchRust(lines)
 	case "py":
 		ms = matchPython(lines)
-	case "ts", "tsx", "js", "jsx":
-		ms = matchTS(lines)
 	case "md":
 		ms = matchMarkdown(lines)
 	case "java":
@@ -259,9 +256,13 @@ type fileElements struct {
 	// fallbackErr is the Go parser's error when a Go file fell back to the regex
 	// tier; nil otherwise.
 	fallbackErr error
+	// rels is a script file's edges (tsProject.link).
+	rels []store.Relationship
 	// pkg is the Go package clause ("" for other languages and for a Go file the
 	// parser rejects). Same-directory name lookups are keyed by it (nameTableOf).
 	pkg string
+	// script is the parsed TypeScript or JavaScript file (tsgraph.go).
+	script *jsts.File
 }
 
 // setPackage records the Go package clause of fe and of each of its elements.
@@ -441,23 +442,6 @@ func pyBodyEnd(lines []string, m match) int {
 	return end
 }
 
-func matchTS(lines []string) []match {
-	var ms []match
-	for i, l := range lines {
-		switch {
-		case tsFuncRe.MatchString(l):
-			ms = append(ms, match{kind: "function", name: tsFuncRe.FindStringSubmatch(l)[1], line: i + 1})
-		case tsClassRe.MatchString(l):
-			ms = append(ms, match{kind: "class", name: tsClassRe.FindStringSubmatch(l)[1], line: i + 1})
-		case tsArrowRe.MatchString(l):
-			ms = append(ms, match{kind: "function", name: tsArrowRe.FindStringSubmatch(l)[1], line: i + 1})
-		case tsFnExprRe.MatchString(l):
-			ms = append(ms, match{kind: "function", name: tsFnExprRe.FindStringSubmatch(l)[1], line: i + 1})
-		}
-	}
-	return ms
-}
-
 func matchMarkdown(lines []string) []match {
 	var ms []match
 	for i, l := range lines {
@@ -588,10 +572,11 @@ func mdIsDescendantTitle(i int, ms []match, ends []int, line int) bool {
 // unchanged file names every element the same way.
 func uniqueQNs(used map[string]bool, qns []string) []string {
 	out := make([]string, len(qns))
+	next := map[string]int{} // the lowest n of a name not tried yet: used only grows
 	for i, q := range qns {
 		cand := q
-		for n := 2; used[cand]; n++ {
-			cand = q + " (" + strconv.Itoa(n) + ")"
+		for n := max(2, next[q]); used[cand]; n++ {
+			cand, next[q] = q+" ("+strconv.Itoa(n)+")", n+1
 		}
 		used[cand] = true
 		out[i] = cand

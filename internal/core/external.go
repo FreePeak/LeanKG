@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"go/ast"
@@ -228,9 +230,18 @@ func signatureOf(src string) string {
 	return "(" + list(fn.Type.Params) + ")" + list(fn.Type.Results)
 }
 
+// markupCode is what makes an HTML page or template run a name: a script, a
+// binding, a handler or a block of a framework. A page of prose has none.
+var markupCode = regexp.MustCompile(`(?i)<script|\{\{|[(\[*#][\w.-]+[)\]]*="|\son\w+=|@(if|for|switch|let|defer)\b`)
+
+func runsCode(rel string, src []byte) bool {
+	ext := filepath.Ext(rel)
+	return ext != ".html" && ext != ".htm" || markupCode.Match(src)
+}
+
 // unsearched says which files left out of the index hold one of names, "" for
 // none.
-func (e *Engine) unsearched(names []string, keep func(string) bool) (string, error) {
+func (e *Engine) unsearched(ctx context.Context, names []string, keep func(string) bool) (string, error) {
 	if e.projectDir == "" {
 		return "", nil
 	}
@@ -243,16 +254,25 @@ func (e *Engine) unsearched(names []string, keep func(string) bool) (string, err
 		quoted[i] = regexp.QuoteMeta(name)
 	}
 	word := regexp.MustCompile(`\b(?:` + strings.Join(quoted, "|") + `)\b`)
+	// A project may have thousands of pages, so they are read side by side and
+	// only one that spells a name is matched.
+	spelt := make([]bool, len(large))
+	failed := make([]error, len(large))
+	sideBySide(ctx, len(large), func(i int) {
+		if !keep(large[i]) {
+			return
+		}
+		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(large[i])))
+		failed[i] = err
+		has := func(name string) bool { return bytes.Contains(src, []byte(name)) }
+		spelt[i] = slices.ContainsFunc(names, has) && word.Match(src) && runsCode(large[i], src)
+	})
+	if err := cmp.Or(ctx.Err(), cmp.Or(failed...)); err != nil {
+		return "", err
+	}
 	var hit []string
-	for _, rel := range large {
-		if !keep(rel) {
-			continue
-		}
-		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(rel)))
-		if err != nil {
-			return "", err
-		}
-		if word.Match(src) {
+	for i, rel := range large {
+		if spelt[i] {
 			hit = append(hit, rel)
 		}
 	}

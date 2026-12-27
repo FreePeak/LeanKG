@@ -187,6 +187,9 @@ func addQualifiedEdges(set *edgeSet, quals []qualifiedSeed, names nameTable) {
 // the edges of its elements plus the cross-package edges of its qualified seeds.
 // names must come from forFile for a Go file.
 func fileRelationships(fe fileElements, names nameTable) []store.Relationship {
+	if fe.script != nil {
+		return fe.rels // made by tsProject.link
+	}
 	set := newEdgeSet()
 	addRelationships(set, fe.elements, names)
 	addQualifiedEdges(set, fe.qualified, names)

@@ -40,7 +40,21 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - `?iface`, `?name`: the call may reach something else. `implements` rows are
   implementers (by method name); `calls-impl` calls one directly.
 - "complete": nothing cut, no open use. Check each `path:line possible` line.
-  Non-Go code says "not verified for unresolved call sites".
+  Go, TypeScript and JavaScript are checked; other code says "not verified for
+  unresolved call sites".
+- TypeScript and JavaScript: no Node or type checker. Uses resolve through
+  scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
+  CommonJS), `this`, objects of functions and receivers whose class is written.
+  A member of any other receiver is listed as possible, as is a call on a class
+  that the target's class extends or implements. A property a function is stored
+  under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another
+  name of it, so common names list many possible sites. A bare import that no
+  `package.json` above it declares is not taken as external. Not seen:
+  recursion, computed names, a class that matches another by shape alone. An
+  answer is not "complete" when a file holding the name is not indexed (`.mjs`,
+  `.cjs`, `.vue`, `.svelte`, `.astro`, `.mdx`, HTML with scripts or bindings)
+  or not fully parsed (broken syntax, an unknown wrapper around a default
+  export, a file past the parser's bounds, such as 5,000 definitions).
 
 `leankg index --hook` exits 0 without indexing when HEAD has more than
 `LEANKG_HOOK_MAX_FILES` (default 10000) indexable files, or when another index
