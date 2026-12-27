@@ -43,15 +43,14 @@ const (
 
 // Store is a handle to one project's slice of the SQLite store.
 type Store struct {
-	stmts    sync.Map     // query -> *sql.Stmt, see read
-	decoded  decodedEdges // the edge blobs read
-	noted    atomic.Int64 // new (target, prefix) pairs since the last fold
-	used     atomic.Int64 // and bytes of uses
-	upgraded bool         // this handle converted the relations
-	db       *sql.DB
-	mode     Mode
-	path     string
-	project  string
+	stmts   sync.Map     // query -> *sql.Stmt, see read
+	decoded decodedEdges // the edge blobs read
+	noted   atomic.Int64 // new (target, prefix) pairs since the last fold
+	used    atomic.Int64 // and bytes of uses
+	db      *sql.DB
+	mode    Mode
+	path    string
+	project string
 }
 
 // Project returns the tenant key this handle reads and writes.
@@ -253,7 +252,6 @@ func (s *Store) applyMigration(ctx context.Context, m migration) error {
 	if err == nil {
 		err = tx.Commit()
 	}
-	s.upgraded = s.upgraded || err == nil && m.version == relationsVersion
 	if err != nil {
 		return fmt.Errorf("store: record migration %03d: %w", m.version, err)
 	}

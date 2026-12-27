@@ -142,13 +142,21 @@ func convertKept(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// reclaimDue, in the database header's user_version, says the tables an upgrade
+// dropped are still to be given back. It is set with the conversion and cleared
+// once that is done, so a run cut in between leaves it to a later open.
+const reclaimDue = 1
+
 // reclaimUpgrade gives the pages of the dropped tables back after an upgrade,
 // or before the store is indexed again: little is live then, so VACUUM costs
-// little. A process that holds the store open keeps it large until a later
-// start.
+// little. A store another process is using is left for a later start.
 func (s *Store) reclaimUpgrade(ctx context.Context) error {
+	var due int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&due); err != nil {
+		return err
+	}
 	rebuilding, err := IndexRebuilding(ctx, s)
-	if err != nil || !rebuilding && !s.upgraded {
+	if err != nil || !rebuilding && due != reclaimDue {
 		if isNoSuchTable(err) { // a partial (synthetic upgrade-test) schema
 			return nil
 		}
@@ -161,10 +169,13 @@ func (s *Store) reclaimUpgrade(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err != nil {
 		return err
 	}
-	if free*4 < pages {
-		return nil
+	if free*4 >= pages {
+		err = vacuumSQLite(ctx, s.db)
 	}
-	if err := vacuumSQLite(ctx, s.db); err != nil && !leankghome.IsBusy(err) {
+	if err == nil && due == reclaimDue {
+		_, err = s.db.ExecContext(ctx, `PRAGMA user_version = 0`)
+	}
+	if err != nil && !leankghome.IsBusy(err) {
 		return fmt.Errorf("store: reclaim the upgraded store: %w", err)
 	}
 	return nil
@@ -203,7 +214,8 @@ func applyRelationsPerFile(ctx context.Context, q migrationConn) error {
 			return err
 		}
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, reclaimDue))
+	return err
 }
 
 func packEdgeRows(ctx context.Context, w *graphWriter) error {

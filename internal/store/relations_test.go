@@ -234,3 +234,43 @@ func TestMigratingEdgeAndUseRowsKeepsThem(t *testing.T) {
 		t.Fatalf("marks = %v, %v", marks, err)
 	}
 }
+
+// A kill between the conversion and its VACUUM leaves the pages to a later open.
+func TestAReclaimCutShortIsDoneByALaterOpen(t *testing.T) {
+	ctx := context.Background()
+	all := migrations
+	migrations = slices.DeleteFunc(slices.Clone(all), func(m migration) bool { return m.version >= relationsVersion })
+	defer func() { migrations = all }()
+	s := openTestStore(t)
+	// Pages the conversion's dropped tables would leave free.
+	for _, q := range []string{`CREATE TABLE zz (b BLOB)`, `INSERT INTO zz VALUES (zeroblob(4194304))`, `DROP TABLE zz`} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migrations = all
+	// The migration commits and the process ends before it gives pages back.
+	for _, m := range migrations {
+		if err := s.applyMigration(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later, err := openSQLiteProject(ctx, s.Path(), RW, s.project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer later.Close()
+	if err := later.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var free, due int
+	if err := later.db.QueryRow(`PRAGMA freelist_count`).Scan(&free); err != nil {
+		t.Fatal(err)
+	}
+	if err := later.db.QueryRow(`PRAGMA user_version`).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	if free != 0 || due != 0 {
+		t.Fatalf("free pages = %d, reclaim due = %d; want both 0", free, due)
+	}
+}
