@@ -170,3 +170,41 @@ func TestMintedTokenDiesWithItsParent(t *testing.T) {
 		}
 	}
 }
+
+// On a gated hub accounts are made by a server admin. The open local default
+// still registers without a token.
+func TestRegisterOnAGatedHubNeedsAServerAdmin(t *testing.T) {
+	clearTokenEnv(t)
+	st := openAuthStore(t)
+	h := newAuthServer(t, st)
+	register := func(email, bearer string) int {
+		t.Helper()
+		code, _ := doJSON(t, h, "POST", "/api/v1/auth/register", bearer, map[string]string{
+			"email": email, "password": "password123", "name": "n",
+		})
+		return code
+	}
+	if code := register("open@example.com", ""); code != http.StatusOK {
+		t.Fatalf("open-mode register = %d; want 200", code)
+	}
+	if _, err := CreateSiteAdmin(context.Background(), st, "root@example.com", "password123"); err != nil {
+		t.Fatal(err)
+	}
+	if code := register("anon@example.com", ""); code != http.StatusBadRequest {
+		t.Fatalf("anonymous register on a gated hub = %d; want the missing-bearer refusal", code)
+	}
+	viewer, _, err := Mint(context.Background(), st, MintRequest{Name: "v", Role: "viewer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := register("viewer@example.com", viewer); code != http.StatusForbidden {
+		t.Fatalf("viewer register = %d; want 403", code)
+	}
+	admin, _, err := Mint(context.Background(), st, MintRequest{Name: "a", Role: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := register("by-admin@example.com", admin); code != http.StatusOK {
+		t.Fatalf("admin register = %d; want 200", code)
+	}
+}

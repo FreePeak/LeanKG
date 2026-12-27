@@ -45,6 +45,16 @@ func Routes(st Store) http.Handler {
 		if !decodeBody(w, r, &req) {
 			return
 		}
+		// On a gated hub only a server admin creates accounts; the open local
+		// default resolves to one. The first admin comes from `auth admin init`.
+		ctx, ok := caller(st, w, r)
+		if !ok {
+			return
+		}
+		if !ctx.ServerAdmin() {
+			httpx.WriteMessage(w, http.StatusForbidden, "creating an account needs a server admin token")
+			return
+		}
 		account, err := Register(r.Context(), st, req.Email, req.Password, req.Name)
 		if errors.Is(err, ErrAccountExists) {
 			// Generic on purpose (#586): a duplicate answers like any other

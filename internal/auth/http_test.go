@@ -160,8 +160,14 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 	}
 	orgID, _ := org["id"].(string)
 
+	// Creating accounts and claiming resources are a server admin's calls.
+	adminSecret, _, err := Mint(context.Background(), st, MintRequest{Name: "admin", Role: "admin", AccountID: accountID})
+	if err != nil {
+		t.Fatalf("mint admin: %v", err)
+	}
+
 	// A second account joins the org through the admin+ endpoint.
-	code, resp = doJSON(t, h, "POST", "/api/v1/auth/register", "", map[string]string{
+	code, resp = doJSON(t, h, "POST", "/api/v1/auth/register", adminSecret, map[string]string{
 		"email": "peer@example.com", "password": "password123", "name": "Peer",
 	})
 	if code != http.StatusOK {
@@ -187,11 +193,6 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 		t.Fatalf("members = %v; want owner + peer", resp["data"])
 	}
 
-	// Claiming is a server admin's call.
-	adminSecret, _, err := Mint(context.Background(), st, MintRequest{Name: "claimer", Role: "admin", AccountID: accountID})
-	if err != nil {
-		t.Fatalf("mint admin: %v", err)
-	}
 	code, resp = doJSON(t, h, "POST", "/api/v1/auth/resource/claim", adminSecret, map[string]any{
 		"resource_type": "knowledge", "resource_id": "entry-1", "org_id": orgID,
 	})
@@ -208,9 +209,10 @@ func TestAuthRoutesDenied(t *testing.T) {
 	st := openAuthStore(t)
 	h := newAuthServer(t, st)
 
+	adminBearer := "" // empty while the gate is off
 	register := func(email string) string {
 		t.Helper()
-		code, resp := doJSON(t, h, "POST", "/api/v1/auth/register", "", map[string]string{
+		code, resp := doJSON(t, h, "POST", "/api/v1/auth/register", adminBearer, map[string]string{
 			"email": email, "password": "password123", "name": email,
 		})
 		if code != http.StatusOK {
@@ -233,6 +235,11 @@ func TestAuthRoutesDenied(t *testing.T) {
 	viewerSecret, _, err := Mint(context.Background(), st, MintRequest{Name: "viewer", Role: "viewer", AccountID: outsiderID})
 	if err != nil {
 		t.Fatalf("mint viewer: %v", err)
+	}
+
+	adminBearer, _, err = Mint(context.Background(), st, MintRequest{Name: "admin", Role: "admin"})
+	if err != nil {
+		t.Fatalf("mint admin: %v", err)
 	}
 
 	t.Run("missing bearer", func(t *testing.T) {
