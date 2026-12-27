@@ -22,6 +22,17 @@ To change the surface: edit the registry, run `go test ./internal/mcp -run TestT
 
 _None. The Go registry's tool count shrank from 76 Rust tools to 3, which is a rewrite, not a deprecation; authenticate is the one tool added since (3 to 4)._
 
+## Input and output (`contract: 1`)
+
+`status` and the `query` schema (`x-contract`) state the version.
+
+- `query` takes the top-level keys `action`, `query`, `limit`, `format`, `args` and `project`; any other is refused and the error names the right place (`depth` is `args.depth`). `args.limit` is an alias of `limit`, `args.cmd` of `args.command`.
+- Over MCP, search, callers, callees, impact and context answer one line per result; `format: "json"` gives the full structure. REST, RPC and web answer JSON unless asked for `format: "compact"`, which is `{"text": ...}`.
+- State line: `complete`, `cut`, `possible=N` or `not verified`; `index fresh`, `behind` or `dirty`. A search says nothing when it is whole and fresh.
+- A callers line is a call site, a callees line is where the callee is declared (JSON `sites` hold the call lines). A symbol that calls itself is no caller of itself: `also calls itself at line N`, in JSON `self_calls`.
+- An unknown name is an answer, not an error: `not found`, up to 3 suggestions (JSON `did_you_mean`).
+- Errors carry a code, the cause and a fix for that cause.
+
 ## Uncommitted changes (`worktree`)
 
 A git-backed project is indexed from HEAD, so uncommitted work is not in the graph; `head_sync` still reads `match`. When indexable files differ from HEAD (modified, staged, deleted, or untracked and not ignored), `status` and every `query` answer that carries `freshness` add:
