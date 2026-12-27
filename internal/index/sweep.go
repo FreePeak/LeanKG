@@ -32,6 +32,14 @@ func (s *sweepScope) ReplaceFileRelationships(ctx context.Context, path string, 
 }
 
 func (s *sweepScope) DeleteByFile(ctx context.Context, path string) error {
+	if err := s.addRemoved(ctx, path); err != nil {
+		return err
+	}
+	return s.Store.DeleteByFile(ctx, path)
+}
+
+// addRemoved records what removing a file's rows takes away.
+func (s *sweepScope) addRemoved(ctx context.Context, path string) error {
 	els, err := s.sweeper.ElementsInFile(ctx, path)
 	if err != nil {
 		return err
@@ -40,7 +48,7 @@ func (s *sweepScope) DeleteByFile(ctx context.Context, path string) error {
 	for _, e := range els {
 		s.names[e.QualifiedName] = true
 	}
-	return s.Store.DeleteByFile(ctx, path)
+	return nil
 }
 
 func (s *sweepScope) DeleteFileRecord(ctx context.Context, path string) error {
@@ -52,4 +60,34 @@ func (s *sweepScope) addEnds(rels []store.Relationship) {
 	for _, r := range rels {
 		s.names[r.Source], s.names[r.Target] = true, true
 	}
+}
+
+// writeFile swaps what st holds for a file for f: in one transaction where the
+// store has one, so that an edit writes each of its rows once. Without it the
+// uses are left to the caller, and done is false.
+func writeFile(ctx context.Context, st Store, f store.FileWrite) (done bool, err error) {
+	inner := st
+	scope, scoped := st.(*sweepScope)
+	if scoped {
+		inner = scope.Store
+	}
+	if r, ok := inner.(store.FileReplacer); ok {
+		if scoped {
+			if err := scope.addRemoved(ctx, f.Record.Path); err != nil {
+				return false, err
+			}
+			scope.addEnds(f.Relationships)
+		}
+		return true, r.ReplaceFile(ctx, f)
+	}
+	if err := st.DeleteByFile(ctx, f.Record.Path); err != nil {
+		return false, err
+	}
+	if err := st.UpsertElements(ctx, f.Elements); err != nil {
+		return false, err
+	}
+	if err := st.UpsertRelationships(ctx, f.Relationships); err != nil {
+		return false, err
+	}
+	return false, st.UpsertFiles(ctx, []store.FileRecord{f.Record})
 }

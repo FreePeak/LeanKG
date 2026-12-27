@@ -119,6 +119,7 @@ type graphWriter struct {
 	pres  map[int64]int64      // symbol -> its prefix
 	files map[int64]*fileEdges // the edges of the prefixes it changes
 	noted int                  // new (target, prefix) pairs
+	used  int                  // bytes of uses written for a fold
 }
 
 type edgeAttr struct {

@@ -145,3 +145,41 @@ func TestGoUsesAreReadBackThroughEditsAndFolds(t *testing.T) {
 	}
 	want("folded again", []string{"a.go:9"}, []string{"a.go io.S2"}, 1)
 }
+
+// ReplaceFile is DeleteByFile and the upserts of one file in one transaction.
+func TestReplaceFileSwapsAllAFileSays(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	says := func(hash, caller, target string, line int) FileWrite {
+		q := "a.go::" + caller
+		return FileWrite{
+			Record:        FileRecord{Path: "a.go", ContentHash: hash},
+			Elements:      []Element{{QualifiedName: q, ElementType: "function", Name: caller, FilePath: "a.go", Language: "go", Content: "func " + caller}},
+			Relationships: []Relationship{{Source: q, Target: target, RelType: "calls", Confidence: 1, Metadata: map[string]any{"line": line}}},
+			Uses:          &GoFileUses{Path: "a.go", Hash: hash, Uses: []GoUse{{Name: "Ping", Method: true, Call: true, Line: line}}},
+		}
+	}
+	for i, f := range []FileWrite{says("h1", "old", "b.go::f", 3), says("h2", "new", "b.go::g", 5)} {
+		if err := s.ReplaceFile(ctx, f); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	els, err := s.ElementsInFile(ctx, "a.go")
+	if err != nil || len(els) != 1 || els[0].Content != "func new" {
+		t.Fatalf("elements = %+v, %v", els, err)
+	}
+	for target, want := range map[string]int{"b.go::f": 0, "b.go::g": 1} {
+		if in, err := s.Incoming(ctx, target); err != nil || len(in) != want {
+			t.Fatalf("callers of %s = %+v, %v; want %d", target, in, err, want)
+		}
+	}
+	files, err := s.Files(ctx)
+	marks, merr := s.GoUseMarks(ctx)
+	if err != nil || merr != nil || len(files) != 1 || files[0].ContentHash != "h2" || marks["a.go"] != "h2" {
+		t.Fatalf("records = %+v, marks = %v, %v %v", files, marks, err, merr)
+	}
+	var lines []int
+	if err := s.EachGoUse(ctx, []string{"Ping"}, func(_ string, u GoUse) { lines = append(lines, u.Line) }); err != nil || !slices.Equal(lines, []int{5}) {
+		t.Fatalf("uses = %v, %v", lines, err)
+	}
+}

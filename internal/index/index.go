@@ -772,6 +772,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
 		partialChanged := false
+		var read []store.GoFileUses // the uses no file write has kept
 		err := func() error {
 			for _, p := range pending {
 				if err := ctx.Err(); err != nil {
@@ -779,21 +780,23 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				}
 				f := p.changedFile
 				touched = append(touched, f.rel)
-				if err := st.DeleteByFile(wctx, f.rel); err != nil {
-					return err
-				}
-				if err := st.UpsertElements(wctx, p.fe.toStore()); err != nil {
-					return err
-				}
 				rels := fileRelationships(p.fe, names.forFile(cx, p.fe))
-				if err := st.UpsertRelationships(wctx, rels); err != nil {
+				write := store.FileWrite{
+					Record:   store.FileRecord{Path: f.rel, Size: f.size, MtimeNS: f.mtimeNS, ContentHash: f.hash},
+					Elements: p.fe.toStore(), Relationships: rels,
+				}
+				if uses != nil && f.lang == "go" {
+					write.Uses = &store.GoFileUses{
+						Path: f.rel, Hash: UsesMark(f.hash, p.fe.fallbackErr == nil),
+						Uses: p.fe.uses, Embeds: p.fe.decls.embeds,
+					}
+				}
+				done, err := writeFile(wctx, st, write)
+				if err != nil {
 					return err
 				}
-				if err := st.UpsertFiles(wctx, []store.FileRecord{{
-					Path: f.rel, Size: f.size, MtimeNS: f.mtimeNS,
-					ContentHash: f.hash,
-				}}); err != nil {
-					return err
+				if !done && write.Uses != nil {
+					read = append(read, *write.Uses)
 				}
 				if rejected := p.fe.fallbackErr != nil; rejected != partial[f.rel] {
 					partialChanged = true
@@ -816,15 +819,6 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				return nil
 			}
 			// After the file records, so a cut run leaves no mark that agrees.
-			var read []store.GoFileUses
-			for _, p := range pending {
-				if p.lang == "go" {
-					read = append(read, store.GoFileUses{
-						Path: p.rel, Hash: UsesMark(p.hash, p.fe.fallbackErr == nil),
-						Uses: p.fe.uses, Embeds: p.fe.decls.embeds,
-					})
-				}
-			}
 			return uses.ReplaceGoUses(wctx, read)
 		}()
 		if err != nil {

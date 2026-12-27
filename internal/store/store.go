@@ -46,6 +46,7 @@ type Store struct {
 	stmts    sync.Map     // query -> *sql.Stmt, see read
 	decoded  decodedEdges // the edge blobs read
 	noted    atomic.Int64 // new (target, prefix) pairs since the last fold
+	used     atomic.Int64 // and bytes of uses
 	upgraded bool         // this handle converted the relations
 	db       *sql.DB
 	mode     Mode

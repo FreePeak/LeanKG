@@ -97,26 +97,32 @@ func (s *Store) ReplaceGoUses(ctx context.Context, files []GoFileUses) error {
 		return err
 	}
 	for _, f := range files {
-		file, err := w.str(ctx, f.Path)
-		if err != nil {
-			return err
-		}
-		if _, err := w.ExecContext(ctx, `INSERT INTO use_new (file, pj, data) VALUES (?,?,?)
-			ON CONFLICT(file) DO UPDATE SET data = excluded.data`, file, w.pj, encodeByName(goUseRows(f))); err != nil {
-			return err
-		}
-		if _, err := w.ExecContext(ctx, `INSERT INTO rel_file (id, pj, hash) VALUES (?,?,?)
-			ON CONFLICT(id) DO UPDATE SET hash = excluded.hash`, file, w.pj, f.Hash); err != nil {
+		if err := w.putUses(ctx, f); err != nil {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if err := s.fold(ctx, false); err != nil {
+	if err := s.commit(ctx, w); err != nil {
 		return err
 	}
 	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
+// putUses keeps what one file now uses, until a fold takes it into the lists by
+// name, and marks the content it was read from.
+func (w *graphWriter) putUses(ctx context.Context, f GoFileUses) error {
+	file, err := w.str(ctx, f.Path)
+	if err != nil {
+		return err
+	}
+	data := encodeByName(goUseRows(f))
+	w.used += len(data)
+	if _, err := w.ExecContext(ctx, `INSERT INTO use_new (file, pj, data) VALUES (?,?,?)
+		ON CONFLICT(file) DO UPDATE SET data = excluded.data`, file, w.pj, data); err != nil {
+		return err
+	}
+	_, err = w.ExecContext(ctx, `INSERT INTO rel_file (id, pj, hash) VALUES (?,?,?)
+		ON CONFLICT(id) DO UPDATE SET hash = excluded.hash`, file, w.pj, f.Hash)
+	return err
 }
 
 // dropUses forgets the uses of one file: its folded ones no longer count.

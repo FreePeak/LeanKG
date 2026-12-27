@@ -160,24 +160,7 @@ func (s *Store) UpsertRelationships(ctx context.Context, rels []Relationship) er
 	if len(rels) == 0 {
 		return nil
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	w, err := newGraphWriter(ctx, tx, s.project)
-	if err != nil {
-		return err
-	}
-	for _, r := range rels {
-		if err := w.edge(ctx, r); err != nil {
-			return fmt.Errorf("store: upsert relationship %s->%s: %w", r.Source, r.Target, err)
-		}
-	}
-	if err := s.commit(ctx, w); err != nil {
-		return err
-	}
-	return s.BumpWatermark(context.WithoutCancel(ctx))
+	return s.write(ctx, func(w *graphWriter) error { return w.addEdges(ctx, rels) })
 }
 
 // UpsertFiles records per-file index state.
@@ -190,19 +173,26 @@ func (s *Store) UpsertFiles(ctx context.Context, files []FileRecord) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, f := range files {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO code_files (project_id, path, size, mtime_ns, content_hash, indexed_at)
-			VALUES (?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-			ON CONFLICT(project_id, path) DO UPDATE SET size=excluded.size, mtime_ns=excluded.mtime_ns,
-				content_hash=excluded.content_hash, indexed_at=excluded.indexed_at`,
-			s.project, f.Path, f.Size, f.MtimeNS, f.ContentHash); err != nil {
-			return fmt.Errorf("store: upsert file %s: %w", f.Path, err)
-		}
+	if err := putFiles(ctx, tx, s.project, files); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
+func putFiles(ctx context.Context, tx execer, project string, files []FileRecord) error {
+	for _, f := range files {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO code_files (project_id, path, size, mtime_ns, content_hash, indexed_at)
+			VALUES (?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+			ON CONFLICT(project_id, path) DO UPDATE SET size=excluded.size, mtime_ns=excluded.mtime_ns,
+				content_hash=excluded.content_hash, indexed_at=excluded.indexed_at`,
+			project, f.Path, f.Size, f.MtimeNS, f.ContentHash); err != nil {
+			return fmt.Errorf("store: upsert file %s: %w", f.Path, err)
+		}
+	}
+	return nil
 }
 
 // Files returns all indexed file records.
@@ -318,6 +308,11 @@ func (w *graphWriter) filesOf(ctx context.Context, syms []symRef) (map[int64]*fi
 // It is scoped to the store's project: the same path in another project is
 // never touched.
 func (s *Store) DeleteByFile(ctx context.Context, path string) error {
+	return s.write(ctx, func(w *graphWriter) error { return w.deleteFile(ctx, s.project, path) })
+}
+
+// write runs change in one transaction and bumps the watermark.
+func (s *Store) write(ctx context.Context, change func(*graphWriter) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -327,14 +322,57 @@ func (s *Store) DeleteByFile(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid IN (SELECT id FROM elem WHERE file = `+fileByPathSQL+`)`, s.project, path); err != nil {
+	if err := change(w); err != nil {
+		return err
+	}
+	if err := s.commit(ctx, w); err != nil {
+		return err
+	}
+	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
+// ReplaceFile swaps everything stored for a file for what it now says, in one
+// transaction (see FileReplacer), so each row it changes is written once.
+func (s *Store) ReplaceFile(ctx context.Context, f FileWrite) error {
+	return s.write(ctx, func(w *graphWriter) error {
+		if err := w.deleteFile(ctx, s.project, f.Record.Path); err != nil {
+			return err
+		}
+		if err := w.elements(ctx, f.Elements); err != nil {
+			return err
+		}
+		if err := w.addEdges(ctx, f.Relationships); err != nil {
+			return err
+		}
+		if err := putFiles(ctx, w, s.project, []FileRecord{f.Record}); err != nil {
+			return err
+		}
+		if f.Uses == nil {
+			return nil
+		}
+		return w.putUses(ctx, *f.Uses)
+	})
+}
+
+// addEdges puts rels in the blobs of their sources' prefixes.
+func (w *graphWriter) addEdges(ctx context.Context, rels []Relationship) error {
+	for _, r := range rels {
+		if err := w.edge(ctx, r); err != nil {
+			return fmt.Errorf("store: upsert relationship %s->%s: %w", r.Source, r.Target, err)
+		}
+	}
+	return nil
+}
+
+func (w *graphWriter) deleteFile(ctx context.Context, project, path string) error {
+	if _, err := w.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid IN (SELECT id FROM elem WHERE file = `+fileByPathSQL+`)`, project, path); err != nil {
 		return err
 	}
 	// A file owns the edges its elements source and the edges sourced by its
 	// path (a Kotlin WorkManager request names its worker from the file, which
 	// has no element).
-	syms, err := readRefs(ctx, tx.QueryContext, fileSymsSQL+` UNION ALL `+symRefSQL,
-		append([]any{s.project, path}, symArgs(s.project, path)...)...)
+	syms, err := readRefs(ctx, w.tx.QueryContext, fileSymsSQL+` UNION ALL `+symRefSQL,
+		append([]any{project, path}, symArgs(project, path)...)...)
 	if err != nil {
 		return err
 	}
@@ -350,17 +388,11 @@ func (s *Store) DeleteByFile(ctx context.Context, path string) error {
 		`DELETE FROM source_text WHERE file = ` + fileByPathSQL,
 		`DELETE FROM elem WHERE file = ` + fileByPathSQL,
 	} {
-		if _, err := tx.ExecContext(ctx, del, s.project, path); err != nil {
+		if _, err := w.ExecContext(ctx, del, project, path); err != nil {
 			return err
 		}
 	}
-	if err := w.dropUses(ctx, s.project, path); err != nil {
-		return err
-	}
-	if err := s.commit(ctx, w); err != nil {
-		return err
-	}
-	return s.BumpWatermark(context.WithoutCancel(ctx))
+	return w.dropUses(ctx, project, path)
 }
 
 // DeleteRows removes the named elements and edges (see RowDeleter).

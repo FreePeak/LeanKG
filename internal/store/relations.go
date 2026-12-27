@@ -334,13 +334,15 @@ func (s *Store) fold(ctx context.Context, always bool) error {
 		return err
 	}
 	s.noted.Store(0)
+	s.used.Store(0)
 	return nil
 }
 
 // foldAll folds every overlay.
 func (s *Store) foldAll(ctx context.Context) error { return s.fold(ctx, true) }
 
-// commit flushes and commits w, then folds when the new pairs have piled up.
+// commit flushes and commits w, then folds when what this handle has written
+// since the last fold has piled up. A sweep looks at the store itself.
 func (s *Store) commit(ctx context.Context, w *graphWriter) error {
 	if err := w.flush(ctx); err != nil {
 		return err
@@ -348,7 +350,8 @@ func (s *Store) commit(ctx context.Context, w *graphWriter) error {
 	if err := w.tx.Commit(); err != nil {
 		return err
 	}
-	if s.noted.Add(int64(w.noted)) >= foldPairs {
+	pairs, used := s.noted.Add(int64(w.noted)), s.used.Add(int64(w.used))
+	if pairs >= foldPairs || used >= foldUseBytes {
 		return s.fold(ctx, false)
 	}
 	return nil
