@@ -1875,7 +1875,7 @@ function main(name) {
   const job = require('./jobs/' + name)
   job.run() //@?run
 }
-`, ask: []string{"jobs/clean.js::clean", "jobs/send.js::run"}, open: []string{"jobs/clean.js::clean"}},
+`, ask: []string{"jobs/clean.js::clean", "jobs/send.js::run"}},
 
 	{name: "testing/vitest-mock", src: `
 -- api.ts --

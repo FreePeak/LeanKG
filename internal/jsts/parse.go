@@ -1605,6 +1605,12 @@ func (p *parser) use(i int) {
 		p.exportValue(i+4, p.t[i+2].text)
 		return
 	}
+	// "require('./job')()" calls what the module exports.
+	if t.text == "require" && p.is(i+1, "(") && i+2 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ")") && p.is(i+4, "(") {
+		b := Binding{Kind: Imported, Spec: p.t[i+2].text, Name: "*"}
+		p.f.Refs = append(p.f.Refs, Ref{Line: t.line, Def: p.enclosing(i), Name: t.text, Call: true, Bind: b})
+		return
+	}
 	// A label is on the line of its "break" or "continue".
 	if reserved[t.text] || !t.nl && (p.is(i-1, "break") || p.is(i-1, "continue")) {
 		return
