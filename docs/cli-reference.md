@@ -691,7 +691,9 @@ the gate off, every request must carry the `--token` value.
 The usage ledger is one per home, so its protection does not depend on the
 folder. Where the store of the folder has no accounts but the shared store, or
 the store of a project the ledger holds calls of, has them, the usage API answers
-403: start the dashboard from the project that has the accounts.
+403: start the dashboard from the project that has the accounts. A store
+that cannot be read is logged and passed over, unless the running server has
+read it with accounts on.
 
 ### Benchmark pass rule results
 

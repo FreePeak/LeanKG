@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/core"
@@ -92,10 +93,17 @@ func openCodeReadOnly(ctx context.Context, dir string) (readCode, error) {
 // against, has accounts off, accounts on in any other store of the home close
 // the usage API. A caller of a listener with accounts on has already passed
 // the server admin check.
+//
+// A store that cannot be read is logged once and passed over, unless this
+// process has read it with accounts on. That is safe because accounts keep out
+// callers over the network, and none of them can damage a store: whoever can is
+// the home's own user, who can read the ledger file directly. With accounts off
+// the usage API still answers only on loopback, or to the --token holder.
 func guardHomeLedger(st auth.Store, next http.Handler) http.Handler {
+	gate := &homeGate{accounts: map[string]bool{}, told: map[string]bool{}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !servingGate(r.Context(), st)() {
-			if path := gatedStore(r.Context()); path != "" {
+			if path := gate.gatedStore(r.Context()); path != "" {
 				log.Printf("dashboard: usage data refused: accounts are on in %s", path)
 				httpx.WriteMessage(w, http.StatusForbidden, "accounts are on in another LeanKG store of this home: "+
 					"start the dashboard from the project that has them and send a server admin token")
@@ -106,32 +114,39 @@ func guardHomeLedger(st auth.Store, next http.Handler) http.Handler {
 	})
 }
 
+// homeGate is what a listener has seen of the other stores of its home.
+type homeGate struct {
+	mu       sync.Mutex
+	accounts map[string]bool // store files last read with accounts on
+	told     map[string]bool // unreadable ones already logged
+}
+
 // gatedStore names a store of this home that has accounts on, or "". The stores
 // are the shared one and those of the projects the usage ledger holds rows
-// about, in either layout. A store that cannot be read counts as on.
-func gatedStore(ctx context.Context) string {
+// about, in either layout.
+func (g *homeGate) gatedStore(ctx context.Context) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	dirs, err := telemetry.Projects(ctx, telemetry.Home())
 	if err != nil {
-		return telemetry.DBPath(telemetry.Home())
+		g.unreadable(telemetry.DBPath(telemetry.Home()), err)
 	}
-	// The shared store is read as the current directory's: tokens are not
-	// kept per project.
 	seen := map[string]bool{}
 	gated := func(dir, path string) bool {
 		if seen[path] {
 			return false
 		}
 		seen[path] = true
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			return false
-		}
-		st, err := openStoreWith(ctx, dir, store.EngineSQLite, path, store.RO)
+		on, err := storeAccounts(ctx, dir, path)
 		if err != nil {
-			return true
+			g.unreadable(path, err)
+			return g.accounts[path]
 		}
-		defer st.Close()
-		return servingGate(ctx, st)()
+		g.accounts[path] = on
+		return on
 	}
+	// The shared store is read as the current directory's: tokens are not
+	// kept per project.
 	if path := store.DefaultDBPath(); gated(".", path) {
 		return path
 	}
@@ -143,4 +158,28 @@ func gatedStore(ctx context.Context) string {
 		}
 	}
 	return ""
+}
+
+func (g *homeGate) unreadable(path string, err error) {
+	if !g.told[path] {
+		g.told[path] = true
+		log.Printf("dashboard: cannot read %s, so its accounts are not known: %v", path, err)
+	}
+}
+
+// storeAccounts reports whether the store file at path has accounts on. No
+// file means no accounts.
+func storeAccounts(ctx context.Context, dir, path string) (bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	st, err := openStoreWith(ctx, dir, store.EngineSQLite, path, store.RO)
+	if err != nil {
+		return false, err
+	}
+	defer st.Close()
+	return auth.GateEnabled(ctx, st)
 }

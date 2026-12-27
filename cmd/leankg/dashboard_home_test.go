@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,5 +72,80 @@ func TestUsageLedgerGateInAnUnindexedFolder(t *testing.T) {
 	got := getRemote(t, []string{"--project", t.TempDir()}, "", "api/dashboard/v1/overview")
 	if len(got) != 1 || got[0] == 200 {
 		t.Errorf("unindexed folder, nobody: %v, want 401 or 403", got)
+	}
+}
+
+// ledgerNaming writes a usage ledger that holds a call of dir.
+func ledgerNaming(t *testing.T, dir string) {
+	t.Helper()
+	st, err := telemetry.OpenStore(context.Background(), telemetry.Home(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.InsertCalls(context.Background(), []telemetry.CallEvent{{
+		ID: "c1", TS: time.Now(), Method: telemetry.MethodToolsCall, Tool: "query", Action: "search", Project: dir,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// damage leaves dir in each state in which its store cannot be read.
+var damage = map[string]func(t *testing.T, dir string){
+	"an empty store":   func(t *testing.T, dir string) { storeFile(t, dir, "") },
+	"a damaged store":  func(t *testing.T, dir string) { storeFile(t, dir, strings.Repeat("not a database ", 200)) },
+	"a file as folder": func(t *testing.T, dir string) { write(t, dir, "x") },
+}
+
+func storeFile(t *testing.T, dir, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, ".leankg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, ".leankg", "leankg.db"), body)
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A store that cannot be read closes the usage API only when it is known to
+// have accounts on.
+func TestUsageLedgerGateWithAnUnreadableStore(t *testing.T) {
+	usage := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
+	const path = "/api/dashboard/v1/overview"
+	for name, breakIt := range damage {
+		t.Run(name, func(t *testing.T) {
+			accountEnv(t)
+			dir := filepath.Join(t.TempDir(), "p")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			ledgerNaming(t, dir)
+			breakIt(t, dir)
+			if code, body := get(t, guardHomeLedger(nil, usage), "", path); code != http.StatusOK {
+				t.Errorf("no accounts anywhere: %d %s", code, body)
+			}
+		})
+		t.Run(name+" that had accounts", func(t *testing.T) {
+			accountEnv(t)
+			dir, mint := accountProject(t)
+			mint("admin")
+			ledgerNaming(t, dir)
+			h := guardHomeLedger(nil, usage)
+			if code, _ := get(t, h, "", path); code != http.StatusForbidden {
+				t.Fatalf("accounts on: %d", code)
+			}
+			breakIt(t, dir)
+			if code, _ := get(t, h, "", path); code != http.StatusForbidden {
+				t.Errorf("after the store broke: %d, want 403", code)
+			}
+		})
 	}
 }
