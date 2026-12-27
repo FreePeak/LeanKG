@@ -95,3 +95,19 @@ func TestFederationWritesTakeTheIndexLock(t *testing.T) {
 		t.Fatalf("elements after the push = %d, want 1", n)
 	}
 }
+
+// Only a held lock means another run is going. Any other lock failure is
+// reported as it is, so a retry is not advised for a permission problem.
+func TestImportReportsLockFailureAsItIs(t *testing.T) {
+	t.Setenv("LEANKG_HOME", t.TempDir())
+	dir := writeProject(t)
+	e := engineAt(t, dir)
+	// A directory where the lock file belongs: the open fails, nobody holds it.
+	if err := os.MkdirAll(filepath.Join(dir, ".leankg", "index.lock"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.Import(context.Background(), ImportRequest{Action: "repo", Path: "."})
+	if err == nil || !strings.Contains(err.Error(), "index.lock") || strings.Contains(err.Error(), "still running") {
+		t.Fatalf("import with an unusable lock file: %v", err)
+	}
+}

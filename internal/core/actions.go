@@ -27,6 +27,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/docindex"
 	"github.com/FreePeak/LeanKG/internal/errs"
+	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/harnessdocs"
 	"github.com/FreePeak/LeanKG/internal/index"
@@ -1223,8 +1224,11 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 	lctx, cancel := context.WithTimeout(ctx, importLockWait)
 	defer cancel()
 	unlock, err := index.Lock(lctx, e.lockDir(target))
-	if err != nil {
+	if errors.Is(err, flock.ErrHeld) {
 		return nil, fmt.Errorf("import %s: another index of this project is still running, retry when it finishes: %w", req.Action, err)
+	}
+	if err != nil {
+		return nil, err
 	}
 	defer unlock()
 	res, err := index.IndexDirWith(ctx, e.st, target, e.langsReg)
