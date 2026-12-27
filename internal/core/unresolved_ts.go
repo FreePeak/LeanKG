@@ -5,8 +5,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/graph"
@@ -109,7 +111,20 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 			break
 		}
 	}
-	return listSites(out, found), nil
+	out = listSites(out, found)
+	if out.Total > 0 {
+		return out, nil
+	}
+	// As for Go: "complete" also needs the files the index leaves out.
+	list := make([]string, 0, len(names))
+	for n := range names {
+		list = append(list, n)
+	}
+	slices.Sort(list)
+	out.Unsearched, err = e.unsearched(list, func(f string) bool { return index.IsScriptPath(f) && keep(f) })
+	out.Unsearched = strings.Replace(out.Unsearched, "too large to index", "not indexed", 1)
+	out.Unverified = out.Unverified || out.Unsearched != ""
+	return out, err
 }
 
 func fileName(qn string) string {
@@ -193,7 +208,11 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 	})
 	isMethod := nameCheck(func(name string) (bool, error) { return e.st.HasMethod(ctx, name) })
 	var sites []int
+	calls := &outbound{stdlib: map[string]bool{}, value: map[string]bool{}} // the calls that stay outside
 	for _, u := range uses {
+		if u.Line >= seed.LineStart && u.Line <= seed.LineEnd {
+			calls.leaves(path.Base(seed.FilePath)+":"+strconv.Itoa(u.Line), u)
+		}
 		if u.Line < seed.LineStart || u.Line > seed.LineEnd {
 			continue
 		}
@@ -208,7 +227,23 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 	}
 	found := map[string]string{}
 	e.addSites(found, seed.FilePath, sites)
-	return listSites(out, found), cmp.Or(callable.err, isMethod.err)
+	out = listSites(out, found)
+	out.Note = calls.note()
+	return out, cmp.Or(callable.err, isMethod.err)
+}
+
+// leaves records a script call that cannot reach the project, as outbound.
+func (o *outbound) leaves(site string, u index.TSUse) {
+	switch {
+	case u.Builtin || strings.HasPrefix(u.External, "node:") || strings.HasPrefix(u.External, "bun:"):
+		o.stdlib[site+" "+u.Name] = true
+	case u.External != "":
+		if entry := u.External + "." + u.Name + " (" + site + ")"; !slices.Contains(o.external, entry) {
+			o.external = append(o.external, entry)
+		}
+	case u.Value:
+		o.value[site] = true
+	}
 }
 
 // findExactCap is the row limit of store.FindExact.

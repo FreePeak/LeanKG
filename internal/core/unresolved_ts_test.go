@@ -16,12 +16,15 @@ func scriptEngine(t *testing.T) *core.Engine {
 	t.Helper()
 	dir := t.TempDir()
 	for name, src := range map[string]string{
-		"pot.ts":  "export function brew() {}\nexport function steep() {}\nexport default function grind() {}\n",
-		"bar.ts":  "export class Bar { pour() {} }\n",
-		"one.ts":  "import mill from './pot'\nexport function one() { mill() }\n",
-		"two.ts":  "import { brew } from './pot'\nexport function two() { brew() }\n",
-		"open.ts": "import { Bar } from './bar'\nexport function typed(b: Bar) { b.pour() }\nexport function loose(x: any) {\n  x.pour()\n  return x.brew\n}\n",
-		"nest.ts": "import { steep } from './pot'\nexport function outer(el: any) {\n  const later = () => {\n    steep()\n  }\n  el.on(later)\n}\n",
+		"pot.ts":   "export function brew() {}\nexport function steep() {}\nexport default function grind() {}\n",
+		"bar.ts":   "export class Bar { pour() {} }\n",
+		"one.ts":   "import mill from './pot'\nexport function one() { mill() }\n",
+		"two.ts":   "import { brew } from './pot'\nexport function two() { brew() }\n",
+		"open.ts":  "import { Bar } from './bar'\nexport function typed(b: Bar) { b.pour() }\nexport function loose(x: any) {\n  x.pour()\n  return x.brew\n}\n",
+		"pad.ts":   "import { pad } from 'left-pad'\nexport function wide() { pad('x') }\n",
+		"skip.mjs": "steeped()\n",
+		"far.ts":   "export function steeped() {}\n",
+		"nest.ts":  "import { steep } from './pot'\nexport function outer(el: any) {\n  const later = () => {\n    steep()\n  }\n  el.on(later)\n}\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
 			t.Fatal(err)
@@ -56,6 +59,14 @@ func TestScriptRelationsSayWhatIsOpen(t *testing.T) {
 		{"callees", "open.ts::loose", nil, []string{"open.ts:4 | x.pour()"}},
 		{"callees", "nest.ts::outer", nil, []string{"nest.ts:4 | steep()"}},
 	}
+	note := func(verb, symbol, want string) {
+		got, err := e.Relations(context.Background(), verb, symbol, 0, 0, "")
+		if err != nil || got.Note != want {
+			t.Errorf("%s %s: note %q err %v, want %q", verb, symbol, got.Note, err, want)
+		}
+	}
+	note("callees", "pad.ts::wide", "external: left-pad.pad (pad.ts:2)")
+	note("callers", "far.ts::steeped", "not searched, not indexed: skip.mjs")
 	for _, c := range cases {
 		got, err := e.Relations(context.Background(), c.verb, c.symbol, 0, 0, "")
 		if err != nil {

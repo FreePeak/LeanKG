@@ -367,6 +367,10 @@ type TSUse struct {
 	Open   bool   // the resolver cannot tell what it is
 	Call   bool
 	Member bool // a property access
+	// Calls that cannot reach the project: External is the npm or runtime
+	// module called into, Builtin a global's member, Value a local value.
+	External       string
+	Builtin, Value bool
 }
 
 // TSScan resolves the uses of a project's script files from disk.
@@ -410,11 +414,31 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 		if v.isDef() {
 			u.Target = v.qn()
 		}
-		if u.Target != "" || u.Open {
+		if r.Call && u.Target == "" && !u.Open {
+			switch {
+			case r.RecvKind == jsts.Bare && r.Bind.Kind == jsts.Imported:
+				u.External = s.p.external(m.rel, r.Bind.Spec)
+			case r.RecvKind == jsts.Named && r.Recv.Kind == jsts.Imported:
+				u.External = s.p.external(m.rel, r.Recv.Spec)
+			case r.RecvKind == jsts.Named && r.Recv.Kind == jsts.Unbound:
+				u.Builtin = wellKnown[r.Recv.Name]
+			case r.RecvKind == jsts.Bare:
+				u.Value = r.Bind.Kind == jsts.Local
+			}
+		}
+		if u.Target != "" || u.Open || u.External != "" || u.Builtin || u.Value {
 			uses = append(uses, u)
 		}
 	}
 	return uses, true
+}
+
+// external is spec when it names no module of the project, else "".
+func (p *tsProject) external(from, spec string) string {
+	if target, internal := p.resolve(from, spec); target != nil || internal {
+		return ""
+	}
+	return spec
 }
 
 // Aliased reports whether rel exports something under a name other than its
