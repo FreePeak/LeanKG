@@ -235,7 +235,7 @@ func (m *Memory) recallIndexed(ctx context.Context, banks []string, query string
 	}
 	var dense []Entry
 	if v := m.vectorizer(); v != nil {
-		dense = m.denseCandidates(ctx, v, banks, query)
+		dense = m.denseWithin(ctx, v, banks, query)
 	}
 	// One snapshot, so a write between two passes cannot mix two indexes.
 	tx, err := m.fts.BeginTx(ctx, nil)

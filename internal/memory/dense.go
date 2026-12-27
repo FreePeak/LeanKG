@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -159,7 +162,7 @@ const (
 	denseEmbedPerRun = 256 // rows embedded per recall call; the rest catch up on later calls
 	rrfK             = 60
 	// denseRecallTimeout bounds one whole dense recall (probe, vectors, query
-	// embedding and scan). A recall cut by it falls back to the keyword arm.
+	// embedding and scan), which may outlive the recall that asked (denseWait).
 	denseRecallTimeout = 20 * time.Second
 )
 
@@ -212,6 +215,101 @@ func (m *Memory) ensureVectors(ctx context.Context, v *denseArm, banks []string)
 	return nil
 }
 
+// denseWait is how long a recall waits for the dense arm before it answers from
+// the text index. A ready provider answers well within it, and clients give up
+// after about 3 s.
+const denseWait = 500 * time.Millisecond
+
+// denseJobs tracks the dense calls of one handle, so that a slow provider costs
+// recall neither its time nor a queue, and Close ends what still runs.
+type denseJobs struct {
+	late atomic.Int32 // calls that outlived their recall and still run
+
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	closing chan struct{} // closed by stop
+	stopped bool
+}
+
+// start runs fn on a context that Close cancels and that outlives ctx, so the
+// vectors a slow first recall embeds are there for a later one. It reports
+// false after stop.
+func (j *denseJobs) start(ctx context.Context, fn func(context.Context)) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.stopped {
+		return false
+	}
+	if j.closing == nil {
+		j.closing = make(chan struct{})
+	}
+	closing := j.closing
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	j.wg.Add(2)
+	go func() {
+		defer j.wg.Done()
+		select {
+		case <-closing:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	go func() {
+		defer j.wg.Done()
+		defer cancel()
+		fn(ctx)
+	}()
+	return true
+}
+
+func (j *denseJobs) stop() {
+	j.mu.Lock()
+	if !j.stopped && j.closing != nil {
+		close(j.closing)
+	}
+	j.stopped = true
+	j.mu.Unlock()
+	j.wg.Wait()
+}
+
+// denseWithin returns the dense candidates that arrive within denseWait, else
+// none. While a call runs late no other is started: the provider is not ready,
+// and recall answers from the text index at once.
+func (m *Memory) denseWithin(ctx context.Context, v *denseArm, banks []string, query string) []Entry {
+	if m.dense.late.Load() > 0 {
+		return nil
+	}
+	const waiting, answered, late = 0, 1, 2
+	var state atomic.Int32
+	done := make(chan []Entry, 1)
+	banks = slices.Clone(banks)
+	if !m.dense.start(ctx, func(ctx context.Context) {
+		out := m.denseCandidates(ctx, v, banks, query)
+		if state.CompareAndSwap(waiting, answered) {
+			done <- out
+		} else {
+			m.dense.late.Add(-1)
+		}
+	}) {
+		return nil
+	}
+	timer := time.NewTimer(denseWait)
+	defer timer.Stop()
+	select {
+	case out := <-done:
+		return out
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	// Counted before the call can see that it is late.
+	m.dense.late.Add(1)
+	if state.CompareAndSwap(waiting, late) {
+		return nil
+	}
+	m.dense.late.Add(-1)
+	return <-done
+}
+
 // denseCandidates returns the bank rows whose similarity to the query beats
 // the noise floor, best first.
 func (m *Memory) denseCandidates(ctx context.Context, v *denseArm, banks []string, query string) []Entry {
@@ -219,7 +317,7 @@ func (m *Memory) denseCandidates(ctx context.Context, v *denseArm, banks []strin
 		return nil
 	}
 	// One deadline for the whole dense recall, not one per batch: a hung query
-	// embedder cannot hold the recall, and BM25 still answers when it is cut.
+	// embedder does not run for ever.
 	ctx, cancel := context.WithTimeout(ctx, denseRecallTimeout)
 	defer cancel()
 	// Resolve the vector space (a sidecar's revision) before its key and its

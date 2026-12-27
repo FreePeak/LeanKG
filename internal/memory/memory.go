@@ -77,6 +77,7 @@ type Memory struct {
 	// vec is the optional dense recall arm (dense.go); vecMu guards it.
 	vecMu sync.Mutex
 	vec   *denseArm
+	dense denseJobs
 	// prepared is closed when a serving handle's index is ready (prepare.go);
 	// nil for a handle that Open prepared before returning it.
 	prepared      chan struct{}
@@ -218,6 +219,7 @@ func (m *Memory) Close() error {
 		m.stopPreparing()
 		<-m.prepared
 	}
+	m.dense.stop()
 	return m.fts.Close()
 }
 
