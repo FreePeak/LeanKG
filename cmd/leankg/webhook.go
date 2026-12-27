@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/projects"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/sources"
@@ -62,9 +64,7 @@ func updateAndIndex(exe string, env func(dir string) []string) func(context.Cont
 		if err != nil {
 			return commit, err
 		}
-		// The child's output is kept only when it fails, so the serving
-		// process says itself that a pushed store path is not used.
-		_ = store.StandaloneDBPath(dir)
+		reportUnusedConfig(dir)
 		ictx, cancel := context.WithTimeout(ctx, webhookIndexTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ictx, exe, "index", dir)
@@ -78,6 +78,20 @@ func updateAndIndex(exe string, env func(dir string) []string) func(context.Cont
 			return commit, fmt.Errorf("index: %w: %s", err, lines[len(lines)-1])
 		}
 		return commit, nil
+	}
+}
+
+// reportUnusedConfig says in the serving process's log what of the pushed
+// configuration of dir is not used: the child's output is kept only when it
+// fails.
+func reportUnusedConfig(dir string) {
+	// Resolving a store setting logs the one that is ignored.
+	_ = store.StandaloneDBPath(dir)
+	_ = projectcfg.PGURL(dir)
+	for _, path := range []string{projectcfg.ConfigPath(dir), projectcfg.ConfigPath(filepath.Join(dir, ".leankg"))} {
+		if err := setupcfg.ConfineRepoFile(dir, path); err != nil {
+			log.Printf("config: not read or rewritten: %v", err)
+		}
 	}
 }
 

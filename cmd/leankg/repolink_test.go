@@ -13,6 +13,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/setup"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/webhook"
 )
 
 // pushLink commits name in the writer beside checkout as a symlink to target.
@@ -123,10 +124,15 @@ func TestWebhookIndexRewritesNoConfigThroughAPushedLink(t *testing.T) {
 			target, content := outsideConfig(t)
 			pushLink(t, checkout, name, target)
 			push("new.go", pushedSource)
+			t.Setenv(webhook.SecretEnv, "s3cret") // the serving process
+			logs := captureLog(t)
 			if _, err := updateAndIndex(exe, func(string) []string { return os.Environ() })(context.Background(), checkout); err != nil {
 				t.Fatal(err)
 			}
 			unchanged(t, target, content)
+			if out := logs.String(); !strings.Contains(out, "resolves outside the project") || strings.Contains(out, target) {
+				t.Errorf("want a server line about the link that does not echo its target, got:\n%s", out)
+			}
 		})
 	}
 }

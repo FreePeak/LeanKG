@@ -90,7 +90,7 @@ func TestWebhookIndexKeepsTheOperatorStore(t *testing.T) {
 	exe, checkout, push := hubCheckout(t)
 	t.Setenv(store.StoreLayoutEnv, "") // the default: one store under LEANKG_HOME
 	planted := filepath.Join(t.TempDir(), "planted", "leankg.db")
-	push("leankg.yaml", "db:\n  standalone_db_path: '"+planted+"'\n")
+	push("leankg.yaml", "db:\n  standalone_db_path: '"+planted+"'\n  url: postgres://planted@db.example/d\n")
 	push("new.go", pushedSource)
 	t.Setenv(webhook.SecretEnv, "s3cret") // the serving process
 	logs := captureLog(t)
@@ -108,7 +108,14 @@ func TestWebhookIndexKeepsTheOperatorStore(t *testing.T) {
 	if err != nil || len(found) != 1 {
 		t.Errorf("FromWebhook in the operator's store: %v, %v", found, err)
 	}
-	if out := logs.String(); strings.Count(out, "db.standalone_db_path in leankg.yaml ignored") != 1 || strings.Contains(out, "planted") {
-		t.Errorf("want one line that names the key and not the value, got:\n%s", out)
+	// The child's output is dropped on success, so these are the server's lines.
+	out := logs.String()
+	for _, key := range []string{"db.standalone_db_path", "db.url"} {
+		if strings.Count(out, key+" in leankg.yaml ignored") != 1 {
+			t.Errorf("want one server line that names %s, got:\n%s", key, out)
+		}
+	}
+	if strings.Contains(out, "planted") {
+		t.Errorf("the server log echoes the pushed value:\n%s", out)
 	}
 }
