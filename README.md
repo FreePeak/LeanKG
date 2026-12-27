@@ -169,31 +169,31 @@ Read the detailed component map, indexer tiers and trust boundaries in
 
 ## Compared with other code graphs (2026-12-27)
 
-One run each on golang/go (72 MB of source), measured by us, with the development version of LeanKG. Callers found: `io.ReadAll` / `(*Server).Serve` / `strings.TrimSpace`.
+Measured by us on golang/go (72 MB of source). The other tools: one run each on 2026-12-27, not measured again. LeanKG: development version at commit 0dcc465, 2026-12-28, median of three runs, under a lower machine load, so compare CPU rather than wall time. Callers found: `io.ReadAll` / `(*Server).Serve` / `strings.TrimSpace`.
 
 | Tool | Store | First index, CPU / wall | Peak memory | One edited file, CPU / wall | Callers found |
 | --- | --- | --- | --- | --- | --- |
-| **LeanKG** | 150.6 MiB | 56.7 / 54.6 s | 0.52 GiB | 1.45 / 1.24 s | 310 / 21 / 270 |
+| **LeanKG** | 117.0 MiB | 51.2 / 28.1 s | 0.43 GiB | 1.18 / 0.74 s | 312 / 21 / 271 |
 | [CodeGraph](https://github.com/colbymchenry/codegraph) 1.6.7 | 606 MiB | 176 / 58 s | 3.7 GiB | 16 / 14 s | 0 / 20 / 1 |
 | [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) 0.13.0 | 1,267 MiB | 106 / 26 s | 1.8 GiB | 104 / 31 s | 310 / 20 / 257 |
 | [GitNexus](https://github.com/abhigyanpatwari/GitNexus) 1.6.12 | 1,903 MiB (graph file 666) | 856 / 378 s | 5.6 GiB | 272 / 185 s | 0 / 2 / 0 |
 | [Graphify](https://github.com/Graphify-Labs/graphify) 0.9.134 | did not finish | - / - s | 2.2 GiB | - | - |
 
-- **Smaller and cheaper to keep fresh:** a quarter of the next smallest store, and about 1.5 s of CPU for an edited file.
-- **Not the fastest first index:** codebase-memory-mcp takes half the wall time, with almost twice the CPU.
+- **Smaller and cheaper to keep fresh:** less than a fifth of the next smallest store in this table, and about 1.2 s of CPU for an edited file.
+- **Not the fastest first index:** codebase-memory-mcp took 26 s of wall time against 28.1 s, with about twice the CPU.
 - **Correctness:** CodeGraph finds fewer callers, but an estimated 96% of its call pairs are right. LeanKG's answers are 91.8% confirmed by the Go type checker in a different test, and it finds 422 of 500 direct callers.
 
-Store size of LeanKG after a first index, without embeddings:
+Store size of LeanKG after a first index, without embeddings, at commit 0dcc465 (2026-12-28). "Store before" is a build of 2026-12-27, before names, relations and texts were stored once.
 
 | Repository | Languages | Source | Store before | Store after indexing | Store / source |
 | --- | --- | --- | --- | --- | --- |
-| golang/go | Go | 72 MiB | 870 MiB | **151 MiB** | 2.1 |
-| opencode | TypeScript, Rust | 112 MiB | 674 MiB | **120 MiB** | 1.1 |
-| vscode | TypeScript | 241 MiB | 626 MiB | **192 MiB** | 0.8 |
-| novu (NestJS) | TypeScript | 49 MiB | 134 MiB | **46 MiB** | 0.9 |
-| flutter | Dart | 122 MiB | 1,391 MiB | **175 MiB** | 1.4 |
-| Signal-Android | Java, Kotlin | 38 MiB | 342 MiB | **58 MiB** | 1.5 |
-| WordPress-iOS | Swift, Objective-C | 20 MiB | 158 MiB | **26 MiB** | 1.3 |
+| golang/go | Go | 72 MiB | 870 MiB | **117 MiB** | 1.7 |
+| opencode | TypeScript, Rust | 112 MiB | 674 MiB | **107 MiB** | 1.0 |
+| vscode | TypeScript | 241 MiB | 626 MiB | **179 MiB** | 0.8 |
+| novu (NestJS) | TypeScript | 49 MiB | 134 MiB | **45 MiB** | 0.9 |
+| flutter | Dart | 122 MiB | 1,391 MiB | **134 MiB** | 1.1 |
+| Signal-Android | Java, Kotlin | 38 MiB | 342 MiB | **53 MiB** | 1.5 |
+| WordPress-iOS | Swift, Objective-C | 20 MiB | 158 MiB | **25 MiB** | 1.3 |
 
 Method, all figures and limits: [benchmark/code-graphs.md](benchmark/code-graphs.md).
 
