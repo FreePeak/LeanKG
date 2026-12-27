@@ -2,9 +2,11 @@ package dashboard
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -112,36 +114,58 @@ func TestCompareWithPlainSearch(t *testing.T) {
 			t.Errorf("%s: %d, want %d %s", path, rec.Code, code, rec.Body.String())
 		}
 	}
-	page := getJSON(t, srv, "/api/dashboard/v1/sessions/claude-code:s1").(map[string]any)
-	for _, l := range page["lookups"].([]any) {
-		m := l.(map[string]any)
-		if m["id"] == "recorded" && (m["verdict"] != "partial" || m["verdict_basis"] != "compared") {
-			t.Errorf("a missed place is not in the verdict: %v", m)
-		}
-	}
 	if !strings.Contains(got["plain"].(map[string]any)["pattern"].(string), "ParseOrder") {
 		t.Errorf("pattern %v", got["plain"])
 	}
 }
 
-// A comparison confirms a full answer only when the plain search found
-// something and LeanKG missed none of it. Nothing to check stays not checked.
-func TestCompareConfirmsOnlyWhatItChecked(t *testing.T) {
+// A comparison is shown on its own page only: it saves nothing and changes no
+// verdict and no total.
+func TestCompareChangesNoStatistic(t *testing.T) {
 	srv := compareServer(t)
-	verdictOf := func(id string) (any, any) {
-		page := getJSON(t, srv, "/api/dashboard/v1/sessions/claude-code:"+id).(map[string]any)
-		m := page["lookups"].([]any)[0].(map[string]any)
-		return m["verdict"], m["verdict_basis"]
-	}
-	for id, want := range map[string]string{"ghost": "unknown", "agreed": "full"} {
-		got := getJSON(t, srv, "/api/dashboard/v1/calls/"+id+"/compare").(map[string]any)
-		if v, basis := verdictOf(id); v != want {
-			t.Errorf("%s: verdict %v (%v), want %s; plain %v", id, v, basis, want, got["plain"])
+	read := func() string {
+		var out []string
+		for _, p := range []string{"overview", "sessions", "sessions/claude-code:s1", "sessions/claude-code:ghost", "sessions/claude-code:agreed"} {
+			b, err := json.Marshal(getJSON(t, srv, "/api/dashboard/v1/"+p))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, string(b))
 		}
+		// The age of the index moves with the clock.
+		return regexp.MustCompile(`"unit":"days","value":[0-9.e-]+`).ReplaceAllString(strings.Join(out, "\n"), "")
+	}
+	before := read()
+	for _, id := range []string{"recorded", "unrecorded", "ghost", "agreed"} {
+		getJSON(t, srv, "/api/dashboard/v1/calls/"+id+"/compare")
+	}
+	if after := read(); after != before {
+		t.Errorf("a comparison changed a report:\nbefore %s\nafter  %s", before, after)
 	}
 }
 
-// A comparison works and changes a verdict, so no other site may start one,
+// The search judges whole lines; only what is shown is cut.
+func TestCompareJudgesTheWholeLine(t *testing.T) {
+	srv := compareServer(t)
+	long := "package orders\n\nfunc Late() { _ = \"" + strings.Repeat("x", 600) + "\"; ParseOrder(nil) }\n"
+	if err := os.WriteFile(filepath.Join(srv.opts.Dirs()[0], "orders", "handler_test.go"), []byte(long), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := getJSON(t, srv, "/api/dashboard/v1/calls/recorded/compare").(map[string]any)
+	for _, r := range got["rows"].([]any) {
+		m := r.(map[string]any)
+		if m["path"] != "orders/handler_test.go" {
+			continue
+		}
+		if m["plain"] != true || m["leankg"] != false || len(m["text"].(string)) > plainTextCap+3 {
+			t.Errorf("row %v", m)
+		}
+		return
+	}
+	t.Errorf("a call past column %d was not found: %v", plainTextCap, got["plain"])
+}
+
+// A comparison costs work, so no other site may start one,
 // though a GET needs no preflight. A script that is no browser still may.
 func TestCompareNeedsTheSameOrigin(t *testing.T) {
 	srv := compareServer(t)

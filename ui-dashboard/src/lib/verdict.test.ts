@@ -10,7 +10,6 @@ describe('verdict text', () => {
   });
 
   it('says what a verdict rests on', () => {
-    expect(basisText('compared')).toBe('Checked against a plain search');
     expect(basisText('next step')).toBe('Judged from what the agent did next');
     expect(basisText('answer itself')).toBe('Judged from the answer itself');
     expect(basisText('none')).toBe('Nothing to judge it by');

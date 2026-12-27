@@ -125,7 +125,9 @@ Records older than `retention_days` (default 30) are swept daily.
 - tokens saved: whole-file tokens of the files a hit named, minus what LeanKG returned (`file_read`), or a lines-of-code rule when a file is unreadable (`sloc`)
 - the observational with/without comparison of task segments, which is confounded and not causal
 
-Opening a look-up's comparison with a plain text search can change its verdict: it becomes partial when the search found a call site LeanKG did not name, and full only when the search found something, LeanKG's recorded answer missed none of it and neither side was cut; otherwise the comparison changes nothing. The plain search is bounded: the first 12 words of a long question, the first 1 MiB of each file, at most 5 seconds, and one comparison at a time (others are told to try again).
+A look-up's verdict comes from what it recorded when it ran and from a repeated search after it, nothing else. **Failed**: it was refused, timed out, errored, ran on no index or found nothing. **Partial**: the answer was cut, listed unresolved call sites, was stale or degraded, or the same thing was searched again. **Answered in full**: a callers, callees or impact answer over Go files that records none of that. **Not checked**: everything else, including text searches and calls recorded without response bodies.
+
+The comparison with a plain text search is shown on the look-up's page only: it is not saved and changes no statistic. It is bounded: the first 12 words of a long question, the first 1 MiB of each file, at most 5 seconds, and one comparison at a time (others are told to try again).
 
 **Proxy** means inferred from the transcript:
 - used-hit precision

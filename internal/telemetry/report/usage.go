@@ -15,7 +15,6 @@ const (
 
 // What a verdict rests on.
 const (
-	BasisCompared = "compared"
 	BasisNextStep = "next step"
 	BasisAnswer   = "answer itself"
 	BasisNone     = "none"

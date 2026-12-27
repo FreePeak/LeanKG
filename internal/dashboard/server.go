@@ -64,8 +64,7 @@ type Server struct {
 	csrf string
 	h    http.Handler
 
-	mu       sync.Mutex
-	compared map[string]bool // call id -> the comparison found missed places
+	mu sync.Mutex
 	// comparing holds the one comparison that may run.
 	comparing chan struct{}
 }

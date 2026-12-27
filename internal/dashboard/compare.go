@@ -132,7 +132,6 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 		s.respond(w, nil, err)
 		return
 	}
-	s.remember(c.ID, out)
 	respondJSON(w, http.StatusOK, out)
 }
 
@@ -146,25 +145,6 @@ func foreignPage(r *http.Request) bool {
 		return (r.Header.Get("Origin") != "" || r.Header.Get("Referer") != "") && !sameOrigin(r)
 	}
 	return true
-}
-
-// remember keeps what a comparison showed, so every page reads the same
-// verdict. A file that only mentions a name is not a missed place, so a file
-// comparison can only confirm. It confirms a full answer only when the plain
-// search found something, the recorded answer named places and none was
-// missed; a new run says nothing about what was answered then.
-func (s *Server) remember(id string, c comparison) {
-	missed := slices.ContainsFunc(c.Rows, func(r compareRow) bool { return r.Plain && !r.Leankg })
-	confirmed := !c.Truncated && c.Plain.Found > 0 && c.Leankg.Found > 0 && c.Leankg.Source == sourceSaved
-	if missed && c.Basis != basisSites || !missed && !confirmed {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.compared == nil {
-		s.compared = map[string]bool{}
-	}
-	s.compared[id] = missed
 }
 
 func compareCall(ctx context.Context, code Code, c telemetry.CallEvent, action, query string) (comparison, error) {

@@ -189,16 +189,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) (reqCtx, metrics.V
 		path = all[i].path
 	}
 	v := metrics.View{Level: telemetry.EffectiveLevel(cfg, os.Getenv("LEANKG_TELEMETRY")), Since: since, Client: q.Get("client"), Project: path, Now: now,
-		Granted:  func(client string) bool { return telemetry.SessionsGranted(cfg, client) },
-		Compared: s.comparedSnapshot(),
+		Granted: func(client string) bool { return telemetry.SessionsGranted(cfg, client) },
 	}
 	return reqCtx{st: st, cfg: cfg, opts: metrics.Options{Since: since, Client: v.Client, Project: path, Now: s.opts.Now}}, v, true
-}
-
-func (s *Server) comparedSnapshot() map[string]bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return maps.Clone(s.compared)
 }
 
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
