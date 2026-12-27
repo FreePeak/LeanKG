@@ -434,6 +434,11 @@ func (h *receiver) commit(w http.ResponseWriter, req *http.Request) {
 		httpx.WriteMessage(w, http.StatusBadRequest, "federation: a commit needs service and push_id")
 		return
 	}
+	unlock, ok := h.lockWrite(w, req)
+	if !ok {
+		return
+	}
+	defer unlock()
 	done, err := prune(req.Context(), h.st, in)
 	if err != nil {
 		writeReadError(w, "commit", err)

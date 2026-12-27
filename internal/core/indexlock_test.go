@@ -3,11 +3,14 @@ package core
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/FreePeak/LeanKG/internal/federation"
 	"github.com/FreePeak/LeanKG/internal/flock"
 )
 
@@ -50,5 +53,45 @@ func TestIndexingWaitsForNoSecondWriter(t *testing.T) {
 	unlock()
 	if _, err := e.Import(ctx, ImportRequest{Action: "repo", Path: "."}); err != nil {
 		t.Fatalf("import after the lock was released: %v", err)
+	}
+}
+
+// A push and its commit write the graph too: while an index run holds the lock
+// they give up after the same bound, and nothing is written or removed.
+func TestFederationWritesTakeTheIndexLock(t *testing.T) {
+	t.Setenv("LEANKG_HOME", t.TempDir())
+	dir := writeProject(t)
+	e := engineAt(t, dir)
+	if err := os.MkdirAll(filepath.Join(dir, ".leankg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prev := importLockWait
+	importLockWait = 0
+	t.Cleanup(func() { importLockWait = prev })
+	h := e.FederationReceiver()
+	post := func(path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		return rec
+	}
+	push := `{"env":"local","service":"svc","elements":[{"qualified_name":"a.go::A","element_type":"function","name":"A","file_path":"a.go"}],"relationships":[]}`
+	commit := `{"service":"svc","push_id":"z","files":["a.go"]}`
+
+	unlock := holdIndexLock(t, dir)
+	for path, body := range map[string]string{federation.PushPath: push, federation.CommitPath: commit} {
+		if rec := post(path, body); rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s while the lock is held: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	if n := count(t, e); n != 0 {
+		t.Fatalf("%d elements written while the lock was held", n)
+	}
+
+	unlock()
+	if rec := post(federation.PushPath, push); rec.Code != http.StatusOK {
+		t.Fatalf("push after the lock was released: %d %s", rec.Code, rec.Body)
+	}
+	if n := count(t, e); n != 1 {
+		t.Fatalf("elements after the push = %d, want 1", n)
 	}
 }

@@ -1215,7 +1215,8 @@ func (e *Engine) importPRD(ctx context.Context, req ImportRequest, a prdArgs) (m
 	return map[string]any{"prd": res}, nil
 }
 
-// importLockWait bounds how long an import waits for another index run. Tests
+// importLockWait bounds how long an import or a received push waits for another
+// index run. Tests
 // set it to zero.
 var importLockWait = index.LockWait
 

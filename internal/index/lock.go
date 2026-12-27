@@ -14,7 +14,7 @@ import (
 // graph at a time. Two concurrent runs lose relationships for good, because the
 // orphan sweep of one run removes edges into a file the other has deleted and
 // not yet rewritten. Every writer (index, refresh, import, watch, start-up
-// auto-index, the maintenance reconcile and sweep) takes it.
+// auto-index, the maintenance reconcile and sweep, a received push) takes it.
 //
 // It is one lock per project directory, also in the shared store: every row an
 // index writes or sweeps is scoped to its project.

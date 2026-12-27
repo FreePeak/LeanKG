@@ -72,9 +72,21 @@ type receiverStore interface {
 	Mode() store.Mode
 }
 
+// Option configures Receiver.
+type Option func(*receiver)
+
+// LockWrites makes a push and its commit hold lock while they write, so neither
+// overlaps an index run of the project.
+func LockWrites(lock func(context.Context) (func(), error)) Option {
+	return func(r *receiver) { r.lock = lock }
+}
+
 // Receiver serves one project's graph over the federation protocol.
-func Receiver(st receiverStore, projectDir string) http.Handler {
+func Receiver(st receiverStore, projectDir string, opts ...Option) http.Handler {
 	r := &receiver{st: st, service: serviceName(projectDir)}
+	for _, o := range opts {
+		o(r)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case req.Method == http.MethodPost && req.URL.Path == PushPath:
@@ -96,6 +108,22 @@ func Receiver(st receiverStore, projectDir string) http.Handler {
 type receiver struct {
 	st      receiverStore
 	service string
+	lock    func(context.Context) (func(), error)
+}
+
+// lockWrite takes the write lock, when one is wired. It answers the refusal
+// itself.
+func (h *receiver) lockWrite(w http.ResponseWriter, req *http.Request) (func(), bool) {
+	if h.lock == nil {
+		return func() {}, true
+	}
+	unlock, err := h.lock(req.Context())
+	if err != nil {
+		httpx.WriteMessage(w, http.StatusServiceUnavailable,
+			"federation: another index of this project is still running, retry when it finishes")
+		return nil, false
+	}
+	return unlock, true
 }
 
 // writer admits a push step: a Contributor+ caller, on a project this server
@@ -142,6 +170,11 @@ func (h *receiver) push(w http.ResponseWriter, req *http.Request) {
 		httpx.WriteError(w, err)
 		return
 	}
+	unlock, ok := h.lockWrite(w, req)
+	if !ok {
+		return
+	}
+	defer unlock()
 	now := time.Now().UTC()
 	elements, relationships, err := applyGraph(ctx, h.st, payload, now)
 	if err != nil {

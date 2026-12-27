@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,7 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/projects"
 	restauto "github.com/FreePeak/LeanKG/internal/rest/auto"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -81,5 +84,21 @@ func TestGitWebhookUpdatesAndIndexesTheNamedProject(t *testing.T) {
 	found, err := st.FindExact(context.Background(), "FromWebhook")
 	if err != nil || len(found) != 1 {
 		t.Fatalf("FromWebhook after the signal: %v, %v (log %v)", found, err, logs)
+	}
+}
+
+// The update moves the checkout only under the index lock, so no index run sees
+// it move; a shutdown while it waits leaves the checkout alone.
+func TestWebhookUpdateWaitsForTheIndexLock(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := index.TryLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unlock)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := fastForwardLocked(ctx, dir); !errors.Is(err, flock.ErrHeld) {
+		t.Fatalf("update while the index lock is held: %v", err)
 	}
 }

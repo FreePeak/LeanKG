@@ -191,7 +191,14 @@ func (e *Engine) OrgKnowledge() *orgknowledge.Knowledge { return orgknowledge.Ne
 
 // FederationReceiver serves this project's graph over the federation protocol.
 func (e *Engine) FederationReceiver() http.Handler {
-	return federation.Receiver(e.st, e.projectDir)
+	if e.projectDir == "" {
+		return federation.Receiver(e.st, e.projectDir)
+	}
+	return federation.Receiver(e.st, e.projectDir, federation.LockWrites(func(ctx context.Context) (func(), error) {
+		ctx, cancel := context.WithTimeout(ctx, importLockWait)
+		defer cancel()
+		return index.Lock(ctx, e.projectDir)
+	}))
 }
 
 // lockDir is the project whose index lock guards a write to this engine's
