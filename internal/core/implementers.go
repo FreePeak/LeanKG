@@ -75,7 +75,7 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (goImplemen
 	if spec {
 		_, owner, _ := receiverOf(el.QualifiedName)
 		var ok bool
-		if iface, ok = g.lookup(g.unit(el.FilePath), owner); !ok {
+		if iface, ok = g.declaredIn(el.FilePath, owner); !ok {
 			return out, g.err
 		}
 	}
@@ -145,7 +145,11 @@ candidates:
 		listed[k] = true
 		row := t
 		if spec {
-			p := holders[slices.Index(keys, methodKey(g.unit(iface.FilePath), el.Name))][k]
+			at := slices.Index(keys, methodKey(g.unit(iface.FilePath), el.Name))
+			if at < 0 {
+				continue
+			}
+			p := holders[at][k]
 			i := slices.IndexFunc(p.decls, func(m store.Element) bool { return !graph.IsInterfaceSpec(m) })
 			if i < 0 {
 				continue

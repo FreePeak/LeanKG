@@ -170,6 +170,17 @@ func symbolOf(qn string) string {
 	return sym
 }
 
+// declaredIn is the type called name that file declares, or else the package
+// of file does.
+func (g *goSet) declaredIn(file, name string) (store.Element, bool) {
+	for _, el := range g.find(name) {
+		if el.Name == name && el.ElementType == "type" && el.FilePath == file {
+			return el, true
+		}
+	}
+	return g.lookup(g.unit(file), name)
+}
+
 // spec is the declaration of the type el.
 func (g *goSet) spec(el store.Element) (*ast.TypeSpec, bool) {
 	ts, ok := g.specs[el.QualifiedName]
@@ -565,7 +576,7 @@ func tparamNames(list *ast.FieldList) map[string]bool {
 func (g *goSet) methodSig(m store.Element, key string) (goSig, bool) {
 	if graph.IsInterfaceSpec(m) {
 		_, owner, _ := receiverOf(m.QualifiedName)
-		el, ok := g.lookup(g.unit(m.FilePath), owner)
+		el, ok := g.declaredIn(m.FilePath, owner)
 		if !ok {
 			return goSig{}, false
 		}

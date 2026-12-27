@@ -197,3 +197,19 @@ func TestImplementersSurviveAliasesThatNameEachOther(t *testing.T) {
 	})
 	implementersOf(t, e, "a/a.go::S")
 }
+
+// Two builds declare one interface with different methods: the one asked about
+// is the one read.
+func TestImplementersOfAMethodOfOneBuild(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod":         "module ex\n\ngo 1.24\n",
+		"a/a_linux.go":   "package a\n\ntype S interface {\n\tOpen()\n}\n",
+		"a/a_windows.go": "package a\n\ntype S interface {\n\tClose()\n}\n",
+		"b/b.go":         "package b\n\ntype W struct{}\n\nfunc (W) Open()  {}\nfunc (W) Close() {}\n",
+	})
+	for _, symbol := range []string{"a/a_linux.go::S.Open", "a/a_windows.go::S.Close"} {
+		if text := implementersOf(t, e, symbol); !strings.Contains(text, "W.") {
+			t.Errorf("%s:\n%s", symbol, text)
+		}
+	}
+}
