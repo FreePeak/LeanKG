@@ -54,6 +54,12 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 
 ---
 
+## hub-incremental-sync - a hub stays in step with its repositories (2026-12-27, branch feat/hub-incremental-sync)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| HUB-01 | A rejected push or pull exits 1 with the reason on stderr | **DONE** | `cmd/leankg/federation.go`. Test `cmd/leankg/federation_test.go`. |
+
 ## In Progress
 
 | ID | Title | Started | Notes |

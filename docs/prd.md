@@ -10,6 +10,10 @@
 
 ## Changelog
 
+### hub-incremental-sync - a hub stays in step with its repositories (HUB-01..HUB-03) (2026-12-27)
+
+**HUB-01, exit status.** A rejected `leankg push` or `leankg pull` exits 1 with the reason on stderr. Before this a `413` or `401` exited 0 and looked like a success. Acceptance: `TestPushAndPullExitNonZeroWhenTheRemoteRefuses` (`cmd/leankg/federation_test.go`).
+
 ### graph-accuracy: callers and callees answer per call site; the Go extractor reads the AST (2026-11-20)
 
 **Trigger:** callers returned a name list with no call lines, a bare name shared by several functions answered for one of them only, and the Go regex tier missed package-level constants, variables and interface methods.

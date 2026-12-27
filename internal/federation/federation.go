@@ -39,10 +39,10 @@
 //     and the graph envelope carries no element content, so applying a
 //     document preserves the content already stored for a qualified name
 //     rather than blanking the text the FTS index reads.
-//   - A rejected request is not an error: Rust printed "Push failed (…)" /
-//     "Pull failed (…)" to stderr and still exited 0, while a transport
-//     failure propagated through `?` and exited 1. PushResult and PullResult
-//     carry that distinction; Failed() is reported, not returned.
+//   - A rejected request prints "Push failed (…)" / "Pull failed (…)" to stderr
+//     and the command exits 1. Rust exited 0 there, so a script could not tell a
+//     refused sync from a good one. PushResult and PullResult carry the
+//     rejection (Failed()); the command turns it into the exit status.
 //   - Element/relationship JSON is the Rust CodeElement/Relationship
 //     serialization. cluster_id/cluster_label are always null (the Go store
 //     has no cluster column, exactly as internal/export documents), metadata
@@ -141,7 +141,7 @@ type PushResult struct {
 	env    string
 }
 
-// Failed reports a non-2xx response. Rust printed those and exited 0.
+// Failed reports a non-2xx response.
 func (r PushResult) Failed() bool { return r.StatusCode < 200 || r.StatusCode >= 300 }
 
 // Message is the exact line the Rust command printed: the success summary on
@@ -155,8 +155,7 @@ func (r PushResult) Message() string {
 }
 
 // Report writes Message where the Rust command wrote it: stdout on success,
-// stderr on failure. Like Rust, a reported failure does not fail the caller —
-// see Failed().
+// stderr on failure. It only prints: the caller fails itself on Failed().
 func (r PushResult) Report(stdout, stderr io.Writer) {
 	if r.Failed() {
 		fmt.Fprintln(stderr, r.Message())
@@ -186,7 +185,7 @@ type PullResult struct {
 	env    string
 }
 
-// Failed reports a non-2xx response. Rust printed those and exited 0.
+// Failed reports a non-2xx response.
 func (r PullResult) Failed() bool { return r.StatusCode < 200 || r.StatusCode >= 300 }
 
 // Message is the line the command prints: Rust's exact connectivity line for a
@@ -226,8 +225,8 @@ type graphStore interface {
 // Push sends the whole local graph to {remote}/api/v2/graph/push.
 //
 // Only a local read, request-build, transport or response-read failure is
-// returned as an error (Rust's `?`, exit 1); a rejected request comes back as
-// a PushResult with Failed() set, matching the Rust command's exit 0.
+// returned as an error; a rejected request comes back as a PushResult with
+// Failed() set.
 func Push(ctx context.Context, st graphStore, opts Options) (PushResult, error) {
 	els, err := st.Elements(ctx)
 	if err != nil {
@@ -289,8 +288,7 @@ func Push(ctx context.Context, st graphStore, opts Options) (PushResult, error) 
 // not an error: Pull degrades to the Rust pull_from_remote probe — GET
 // /api/v2/status, connectivity line, nothing applied — exactly as before the
 // route existed. Only a local transport fault or a malformed graph document is
-// an error (Rust's `?`, exit 1); a rejected request is a PullResult with
-// Failed() set, matching Rust's exit 0 on "Pull failed (…)".
+// an error; a rejected request is a PullResult with Failed() set.
 func Pull(ctx context.Context, st graphStore, opts Options) (PullResult, error) {
 	if st == nil {
 		return PullResult{}, errors.New("federation: pull needs a store to apply into")
@@ -367,7 +365,7 @@ func fetchGraph(ctx context.Context, opts Options) ([]byte, PullResult, error) {
 
 // probeStatus is the Rust pull_from_remote fallback: GET /api/v2/status with
 // the token and env headers, connectivity line, nothing applied. It keeps
-// Rust's semantics exactly, including the exit-0 report of a rejection.
+// Rust's request; a rejection is a failed result like any other.
 func probeStatus(ctx context.Context, opts Options) (PullResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint(opts.Remote, StatusPath), nil)
 	if err != nil {
