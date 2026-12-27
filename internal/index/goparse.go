@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -29,7 +30,7 @@ func parseGo(src []byte) (*token.FileSet, *ast.File, error) {
 		}
 		var at []int
 		for _, e := range list {
-			if e.Msg == elidedType {
+			if e.Msg == elidedType && canElide(src[:e.Pos.Offset]) {
 				at = append(at, e.Pos.Offset)
 			}
 		}
@@ -49,4 +50,13 @@ func parseGo(src []byte) (*token.FileSet, *ast.File, error) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution|parser.AllErrors)
 	return fset, f, err
+}
+
+// canElide reports whether a brace after before can open a literal whose type
+// was left out. The parser's recovery reports the same error at braces that
+// cannot (a struct type's, further down), which must not be written to.
+func canElide(before []byte) bool {
+	before = bytes.TrimRight(before, " \t\r\n")
+	n := len(before)
+	return n > 0 && (strings.IndexByte("(,=:[{&", before[n-1]) >= 0 || bytes.HasSuffix(before, []byte("return")))
 }

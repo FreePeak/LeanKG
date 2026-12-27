@@ -16,10 +16,14 @@ func TestGoDefinitionsReadNewerSyntax(t *testing.T) {
 		"func defaults() Opts { return {Max: limit()} }\n\n" +
 		"func limit() int      { return 1 }\n\n" +
 		"func Run(b *Box) {\n\topen({Max: limit()})\n\topen({})\n\tb.Map[int](defaults())\n}\n\n" +
-		"func (b *Box) Map[T any](v Opts) T { var z T; return z }\n"
+		"func (b *Box) Map[T any](v Opts) T { var z T; return z }\n\n" +
+		"type Tail struct {\n\tmax int\n}\n"
 	defs, seeds, _, _, _, _, err := goDefinitions([]byte(src))
 	if err != nil {
 		t.Fatalf("goDefinitions: %v", err)
+	}
+	if last := defs[len(defs)-1]; last.Name != "Tail" {
+		t.Errorf("the declaration after the literals is lost: last is %q", last.Name)
 	}
 	got := map[string][]string{}
 	for i, d := range defs {
