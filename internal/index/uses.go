@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"path"
+	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -23,9 +25,16 @@ func GoUses(src []byte) ([]GoUse, error) {
 
 func goUses(seeds [][]goSeed, imports map[string]string, bare bareImports) []GoUse {
 	var out []GoUse
-	for _, list := range append(seeds[:len(seeds):len(seeds)], bare.uses) {
+	for _, list := range append(seeds[:len(seeds):len(seeds)], bare.uses, bare.dynamic) {
 		for _, s := range list {
-			out = append(out, GoUse{Name: s.Name, Import: imports[s.Alias], Method: s.Kind == "method", Call: s.Call, Line: s.Line})
+			u := GoUse{Name: s.Name, Import: imports[s.Alias], Method: s.Kind == "method", Call: s.Call, Line: s.Line, Dynamic: s.Kind == dynamicSeed}
+			switch r := s.Recv; {
+			case r.Qual != "":
+				u.RecvImport = r.Qual
+			case r.Ctor == "" && r.Field == "" && r.Method == "" && r.Elem == "":
+				u.RecvImport, u.RecvType = r.Type.Path, r.Type.Name
+			}
+			out = append(out, u)
 		}
 	}
 	return out
@@ -87,4 +96,35 @@ func UsesMark(hash string, parsed bool) string {
 		return hash
 	}
 	return "!" + hash
+}
+
+// dynamicSeed marks a call with no name to resolve; no edge is built from it.
+const dynamicSeed = "dynamic"
+
+// RepoImports reports, for the repository at root holding Go files in dirs,
+// whether an import path names one of its own packages.
+func RepoImports(root string, dirs map[string]bool) (func(imp string) bool, error) {
+	mods, err := loadGoModules(root, dirs, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return func(imp string) bool {
+		first, _, _ := strings.Cut(imp, "/")
+		for _, m := range mods {
+			if imp == m.path || strings.HasPrefix(imp, m.path+"/") {
+				return true
+			}
+			if m.path == "std" && !strings.Contains(first, ".") && dirs[path.Join(m.dir, imp)] {
+				return true
+			}
+		}
+		if mods == nil {
+			for d := range dirs {
+				if strings.HasSuffix(imp, "/"+d) {
+					return true
+				}
+			}
+		}
+		return false
+	}, nil
 }

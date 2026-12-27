@@ -368,7 +368,27 @@ func (cx *crossIndex) receiverType(dir string, r recvRef) (typeRef, bool) {
 		}
 		t, ok = cx.decls[dir].structs[t.Name].fields[r.Field]
 	}
+	if ok && r.Elem != "" {
+		t, ok = cx.elemType(dir, t, r.Elem)
+	}
 	return t, ok
+}
+
+// elemType is the element type of container t, written in dir: "[]T" itself, or
+// a named container type.
+func (cx *crossIndex) elemType(dir string, t typeRef, kind string) (typeRef, bool) {
+	if name, ok := strings.CutPrefix(t.Name, kind); ok {
+		return typeRef{Path: t.Path, Name: name}, true
+	}
+	tdir := cx.typeDir(t, dir)
+	if tdir == "" {
+		return typeRef{}, false
+	}
+	elem, ok := cx.decls[tdir].structs[t.Name].fields[kind]
+	if ok && elem.Path == "" && tdir != dir {
+		elem.Path = t.Path
+	}
+	return elem, ok
 }
 
 // baseType is the type of the value a recvRef starts from, before its method
@@ -462,7 +482,9 @@ func (cx *crossIndex) typedTargets(file, dir string, t typeRef, name string) []m
 func (cx *crossIndex) ifaceTargets(file, dir, tdir, iface, name string) []methodTarget {
 	// An inline literal is local to its file but has no declared name, so it
 	// takes no same-package exemption for a stdlib-common method name.
-	if stdlibCommonMethods[name] && (tdir != dir || isIfaceLiteral(iface)) {
+	// Through another package's interface a common name says little on its own:
+	// it links only when the interface asks for more than that one method.
+	if stdlibCommonMethods[name] && (isIfaceLiteral(iface) || tdir != dir && len(cx.ifaceMethods(tdir, iface, 0)) < 2) {
 		return nil
 	}
 	var out []methodTarget

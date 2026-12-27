@@ -56,6 +56,14 @@ type GoUse struct {
 	Method bool
 	Call   bool // a call site, not a value use
 	Line   int
+	// The rest is read from the source only and is not stored.
+	//
+	// Dynamic is a call through a value the declaration holds (a local, a
+	// parameter, a returned function): no name to resolve.
+	Dynamic bool
+	// RecvImport and RecvType name the type of a method's receiver when the
+	// source states it with a package: "net/http" and "Client".
+	RecvImport, RecvType string
 }
 
 // GoEmbed says that the struct type Struct embeds Embedded, "T" or "pkg.T".
@@ -168,7 +176,7 @@ const (
 func goUseRows(f GoFileUses) map[string][]byte {
 	byName := map[string][]GoUse{}
 	for _, u := range f.Uses {
-		if u.Method || u.Import != "" || StoresBareUses(u.Name) {
+		if !u.Dynamic && (u.Method || u.Import != "" || StoresBareUses(u.Name)) {
 			byName[u.Name] = append(byName[u.Name], u)
 		}
 	}
@@ -185,7 +193,9 @@ func goUseRows(f GoFileUses) map[string][]byte {
 		})
 		var data []byte
 		last := 0
-		for _, u := range slices.Compact(uses) {
+		for _, u := range slices.CompactFunc(uses, func(a, b GoUse) bool {
+			return a.Line == b.Line && a.Import == b.Import && useFlags(a) == useFlags(b)
+		}) {
 			flags := useFlags(u)
 			data = binary.AppendUvarint(data, uint64(u.Line-last))
 			data = append(data, flags)

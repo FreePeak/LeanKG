@@ -37,6 +37,8 @@ type unresolvedSites struct {
 	Total      int
 	InTests    int // sites of Total in test files
 	Unverified bool
+	Note       string // the calls that leave the repository, on one line
+	Unsearched string // files that hold an asked name and are not indexed
 }
 
 func (u unresolvedSites) note() string {
@@ -124,7 +126,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	if err != nil {
 		return out, err
 	}
-	return e.scanUses(ctx, files, names, stored, func(file string, u index.GoUse) bool {
+	out, err = e.scanUses(ctx, files, names, stored, func(file string, u index.GoUse) bool {
 		w := wanted[u.Name]
 		if w == nil || attributed[useKey{file, u.Line, u.Name}] {
 			return false
@@ -142,6 +144,13 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 		}
 		return w.dirs[path.Dir(file)]
 	})
+	if err != nil || out.Total > 0 {
+		return out, err
+	}
+	// Nothing open in the indexed files: "complete" also needs the others.
+	out.Unsearched, err = e.unsearched(names, keep)
+	out.Unverified = out.Unverified || out.Unsearched != ""
+	return out, err
 }
 
 // accounted is the sites an edge already explains. An edge to a target, or to
@@ -205,8 +214,8 @@ func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string,
 	return out, nil
 }
 
-// possibleCallees is the x.Name calls inside qn, named like an indexed method,
-// that no edge from qn accounts for.
+// possibleCallees is the calls inside qn that may stay in the repository and
+// that no edge from qn accounts for, with a note of those that leave it.
 func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSites, error) {
 	var out unresolvedSites
 	reads := e.graphReads()
@@ -225,22 +234,13 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	}); err != nil {
 		return out, err
 	}
-	// Only the names called inside qn are looked up, each once.
-	methods := map[string]bool{}
-	var lookupErr error
-	isMethod := func(name string) bool {
-		found, seen := methods[name]
-		if !seen && lookupErr == nil {
-			found, lookupErr = e.st.HasMethod(ctx, name)
-			methods[name] = found
-		}
-		return found
+	calls, err := e.newOutbound(ctx, seed, attributed)
+	if err != nil {
+		return out, err
 	}
-	out, err = e.scanUses(ctx, []string{seed.FilePath}, nil, storedFiles{}, func(file string, u index.GoUse) bool {
-		return u.Method && u.Call && u.Line >= seed.LineStart && u.Line <= seed.LineEnd &&
-			!attributed[useKey{file, u.Line, u.Name}] && isMethod(u.Name)
-	})
-	return out, cmp.Or(err, lookupErr)
+	out, err = e.scanUses(ctx, []string{seed.FilePath}, nil, storedFiles{}, calls.classify)
+	out.Note = calls.note()
+	return out, cmp.Or(err, calls.lookupErr)
 }
 
 // eachSite visits the call and reference sites of qns.
@@ -261,8 +261,8 @@ func eachSite(ctx context.Context, reads qnReads, qns []string, incoming bool, v
 
 // scanUses parses the files that spell one of names (all files when names is
 // nil), takes the uses of the stored files from the index, and collects those
-// match accepts. Files are read and parsed side by
-// side, most of the time being file opens; match runs one call at a time.
+// match accepts. Files are read and parsed side by side, most of the time being
+// file opens; match runs one call at a time.
 func (e *Engine) scanUses(ctx context.Context, files, names []string, stored storedFiles, match func(string, index.GoUse) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	found := map[string]string{}
