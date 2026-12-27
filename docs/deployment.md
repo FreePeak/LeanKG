@@ -73,6 +73,69 @@ leankg push --remote 'https://leankg.example.com?project=my-repo' --token "$LEAN
   the client says so. An older client against a newer server still works for a
   graph under 1 MiB and is otherwise told to upgrade.
 
+## Updating a hub from git (webhook)
+
+The other direction needs no client at all: the hub keeps its own checkout of a
+repository, and a push to the git host tells it to update that checkout and
+reindex.
+
+```text
+POST /api/v1/webhook/git?project=<name>     on the --rest listener
+```
+
+Set the secret in the server's environment and restart. Without it the route
+answers 404.
+
+```bash
+export LEANKG_WEBHOOK_SECRET="$(openssl rand -hex 32)"
+leankg serve --rest 127.0.0.1:8080
+```
+
+`<name>` is the directory name of a registered project. Put the listener behind
+your TLS proxy and point the git host at it:
+
+- **GitHub**: repository Settings, Webhooks, Add webhook. Payload URL
+  `https://leankg.example.com/api/v1/webhook/git?project=my-repo`, content type
+  `application/json`, Secret set to the value of `LEANKG_WEBHOOK_SECRET`, event
+  "Just the push event".
+- **GitLab**: project Settings, Webhooks. URL as above, Secret token set to the
+  same value, trigger "Push events".
+
+What a signal does:
+
+1. Answers `202` at once. One run per project at a time; signals that arrive
+   during a run add one more run.
+2. Takes the index lock, runs `git fetch`, and fast-forwards the checkout's
+   current branch to its upstream. A dirty tree (untracked files aside), a
+   detached HEAD or a diverged branch changes nothing.
+3. Runs `leankg index <checkout>` as a child process.
+4. Logs one line with the project, the commit, and `ok` or the reason it failed:
+   `webhook: project "my-repo" ok at commit "..."`.
+
+Security: the route is outside the bearer gate because a git host cannot send a
+bearer token. It authenticates with GitHub's `X-Hub-Signature-256` HMAC over the
+raw body or GitLab's `X-Gitlab-Token`, both compared in constant time, and reads
+nothing else from the payload: no URL, ref, path or command. One secret covers
+every registered project, and whoever holds it can only ask for this update. The
+body is limited to 5 MiB.
+
+The hub's checkout needs its own read access to the remote (deploy key or
+credential helper; git never prompts). Keep it clean: if a tracked
+`leankg.yaml` has a `project:` block without `project_path`, the first index
+adds that line, so commit it upstream.
+
+On a hosted server the serving process still opens routed stores read-only: the
+child `leankg index` is the writer, the same command a worker runs, under the
+same index lock. `leankg writer` does not take that lock, so use the webhook or
+a writer loop on a checkout, not both.
+
+**Cron fallback**, for a git host that cannot reach the hub, or to catch a
+missed delivery:
+
+```cron
+*/10 * * * * cd /srv/repos/my-repo && git pull --ff-only --quiet && leankg index . >> /var/log/leankg-index.log 2>&1
+```
+
 ## Operations
 
 | Capability | How it works |

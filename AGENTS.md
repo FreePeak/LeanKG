@@ -191,6 +191,8 @@ sequenceDiagram
 - a request with no `Authorization` header can reach only the protocol handshake (`initialize`, `ping`, `notifications/initialized`, and the 2026-07-28 `discover`), `tools/list`, and `tools/call` for `authenticate`; `import`, `query` and `status` need a valid token;
 - a request carrying an invalid or expired token gets HTTP 401.
 
+One REST route is outside the gate: `POST /api/v1/webhook/git?project=<name>`, mounted `auth.Public` in `restRoot` because a git host cannot send a bearer token. `internal/webhook` authenticates it with `LEANKG_WEBHOOK_SECRET` (GitHub HMAC or GitLab token) and answers 404 while that is unset; the payload is only a signal. Setup: [deployment](docs/deployment.md#updating-a-hub-from-git-webhook).
+
 The same gate covers REST and ConnectRPC. Those surfaces have no login tool, so once a site admin exists they need a bearer token minted with `leankg auth token create`.
 
 **Route roles.** Every route on a gated listener declares its role at registration: `auth.Require(auth.Contributor, h)` for a write, `auth.Require(auth.Viewer, h)` for a read, and `auth.Public(h)` for a route with no role floor (the auth bootstrap, liveness, the MCP handshake). The gate stores the caller's role in the request context; `Require` reads it and denies a request that has no role. `internal/archtest` fails on a route registered without a declaration.

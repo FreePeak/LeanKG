@@ -121,7 +121,8 @@ func (h *receiver) writer(w http.ResponseWriter, req *http.Request) bool {
 }
 
 const readOnlyRefusal = "federation: this server serves the project read-only (hosted or --read-only), " +
-	"so it cannot take a push; update the project on the server with its writer (`leankg index DIR`)"
+	"so it cannot take a push; have the server update the project from git instead " +
+	"(POST /api/v1/webhook/git?project=NAME, see docs/deployment.md), or run its writer (`leankg index DIR`)"
 
 // push applies the received graph and answers with the envelope plus the
 // transfer's own counts.

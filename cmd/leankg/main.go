@@ -55,6 +55,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"github.com/FreePeak/LeanKG/internal/web"
+	"github.com/FreePeak/LeanKG/internal/webhook"
 )
 
 // verbFunc is the handler shape of every verb: the root context from main, the
@@ -828,9 +829,31 @@ afterSidecars:
 		// bootstrap (the handlers enforce their own caller/account checks), and
 		// Rust registered them outside the auth middleware for the same reason.
 		// Everything else sits behind the bearer gate.
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve the leankg binary: %w", err)
+		}
+		hook := webhook.Handler(webhook.Config{
+			Secret:  os.Getenv(webhook.SecretEnv),
+			Resolve: registeredProject(router),
+			// The child index must reach the stores this server reads, which
+			// flags may have chosen rather than the environment.
+			Run: updateAndIndex(exe, func(project string) []string {
+				env := append(os.Environ(), "LEANKG_DB_ENGINE="+eng)
+				if url := projectcfg.PGURL(dir); url != "" {
+					env = append(env, "LEANKG_PG_URL="+url)
+				}
+				if *dbFlag != "" && project == router.Default() {
+					env = append(env, store.StandalonePathEnv+"="+*dbFlag)
+				}
+				return env
+			}),
+			Go:   jobs.Go,
+			Logf: log.Printf,
+		})
 		root := restRoot(st, *hosted, projectAdminRoute(st, router, portfolioreg.Options{
 			Engine: eng, PGURL: projectcfg.PGURL(dir),
-		}), h)
+		}), hook, h)
 		log.Printf("leankg serve (REST) on %s", *restAddr)
 		eps = append(eps, endpoint{addr: *restAddr, h: root})
 	}
@@ -1141,9 +1164,9 @@ func cmdIndex(ctx context.Context, args []string) error {
 	// One index per store at a time. Hook mode gives up on a held lock so a
 	// session start never queues behind a running index; a manual run waits.
 	storeDir := indexStoreDir(*project, target)
-	lockPath := filepath.Join(storeDir, ".leankg", "index.lock")
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
-		return fmt.Errorf("index: create .leankg: %v", err)
+	lockPath, err := indexLockPath(storeDir)
+	if err != nil {
+		return fmt.Errorf("index: %v", err)
 	}
 	var unlock func()
 	if *hook {
@@ -1208,6 +1231,16 @@ func cmdIndex(ctx context.Context, args []string) error {
 		indexEmbed(hardCtx, storeDir, *hook)
 	}
 	return nil
+}
+
+// indexLockPath is the lock every index run of the store at storeDir holds,
+// with its directory created.
+func indexLockPath(storeDir string) (string, error) {
+	path := filepath.Join(storeDir, ".leankg", "index.lock")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", fmt.Errorf("create .leankg: %w", err)
+	}
+	return path, nil
 }
 
 // promptSetupMode asks the one first-run question (Rust setup_config prompt):

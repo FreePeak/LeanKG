@@ -6,10 +6,12 @@
 package flock
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"syscall"
+	"time"
 )
 
 // ErrHeld is returned by TryLock when another holder has the lock.
@@ -26,6 +28,25 @@ func TryLock(path string) (func(), error) {
 // The returned func releases the lock.
 func Lock(path string) (func(), error) {
 	return lock(path, syscall.LOCK_EX)
+}
+
+// lockPoll is how often LockContext retries a held lock.
+const lockPoll = 200 * time.Millisecond
+
+// LockContext is Lock that gives up when ctx is done. flock(2) cannot be
+// interrupted, so it retries TryLock.
+func LockContext(ctx context.Context, path string) (func(), error) {
+	for {
+		unlock, err := TryLock(path)
+		if !errors.Is(err, ErrHeld) {
+			return unlock, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(lockPoll):
+		}
+	}
 }
 
 func lock(path string, how int) (func(), error) {

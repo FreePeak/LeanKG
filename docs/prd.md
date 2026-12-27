@@ -16,6 +16,8 @@
 
 **HUB-02, batched push with deletes.** `leankg push` compares a hash per file with the receiver (`GET /api/v2/graph/manifest`), sends the changed files in requests under the unchanged 1 MiB cap (`POST /api/v2/graph/push`), and then removes stale rows (`POST /api/v2/graph/commit`). Provenance stays in row metadata (`federation_source`, `federation_push`, `federation_shared`), so there is no migration. Acceptance: a symbol and a file deleted locally leave the hub; rows the hub indexed, or another source wrote, stay; an interrupted push removes nothing and repeating it converges; `?project=` obeys the project grant; a read-only project refuses (`internal/federation/sync_test.go`, `cmd/leankg/push_project_test.go`).
 
+**HUB-03, git webhook.** `POST /api/v1/webhook/git?project=<name>` on the REST listener fetches and fast-forwards that project's checkout, then runs `leankg index` as a child process. It is off unless `LEANKG_WEBHOOK_SECRET` is set, verifies a GitHub HMAC or GitLab token, takes nothing from the payload, answers 202 and coalesces signals per project. A dirty or diverged checkout is left alone and logged. Acceptance: `internal/webhook/webhook_test.go`, `internal/sources/fastforward_test.go`, `cmd/leankg/webhook_test.go`. Setup: `docs/deployment.md`.
+
 ### graph-accuracy: callers and callees answer per call site; the Go extractor reads the AST (2026-11-20)
 
 **Trigger:** callers returned a name list with no call lines, a bare name shared by several functions answered for one of them only, and the Go regex tier missed package-level constants, variables and interface methods.

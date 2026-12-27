@@ -377,7 +377,7 @@ func TestPushToAReadOnlyProjectIsRefusedWithTheWayOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.StatusCode != http.StatusForbidden || !strings.Contains(res.Message(), "leankg index") {
-		t.Fatalf("result = %q, want a 403 naming the way to update the project", res.Message())
+	if res.StatusCode != http.StatusForbidden || !strings.Contains(res.Message(), "/api/v1/webhook/git") {
+		t.Fatalf("result = %q, want a 403 pointing at the webhook", res.Message())
 	}
 }

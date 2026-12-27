@@ -65,6 +65,11 @@ leankg serve --memory                   # enable the agent memory layer
 leankg serve --embed-provider local     # embedding provider for query vectors
 ```
 
+With `LEANKG_WEBHOOK_SECRET` set, the REST listener also serves
+`POST /api/v1/webhook/git?project=<name>`, which fast-forwards that project's
+checkout and reindexes it. See
+[Updating a hub from git](deployment.md#updating-a-hub-from-git-webhook).
+
 With neither `--stdio` nor an address, the default is
 `--http 127.0.0.1:9699`. `--project` defaults to the working directory.
 
