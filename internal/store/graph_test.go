@@ -94,6 +94,10 @@ func openOldStore(t *testing.T) (string, *Store) {
 		INSERT INTO code_files (project_id, path, size, mtime_ns, content_hash, indexed_at) VALUES
 			('p','a.go',1,1,'h',''), ('p','doc.md',1,1,'doc:h','');
 		INSERT INTO kv (project_id, key, value) VALUES ('p', 'go-lookups' || char(31) || '.', 'q:x'), ('p', 'mine' || char(31) || 'k', 'v');
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+		INSERT INTO code_elements (project_id, qualified_name, element_type, name, file_path, line_start, line_end, language, content)
+		SELECT 'p', 'b.go::f' || i, 'function', 'f', 'b.go', i, i, 'go', printf('%.200c', 'x') FROM n;
+		INSERT INTO code_files (project_id, path, size, mtime_ns, content_hash, indexed_at) VALUES ('p','b.go',1,1,'h','');
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +123,7 @@ func TestUpgradeToTheCompactGraphKeepsWhatIndexingCannotRebuild(t *testing.T) {
 		t.Fatal("the blocked migration succeeded")
 	}
 	var n int
-	if err := st.db.QueryRow(`SELECT COUNT(*) FROM code_elements`).Scan(&n); err != nil || n != 6 {
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM code_elements`).Scan(&n); err != nil || n != 3006 {
 		t.Fatalf("after an interrupted migration: %d elements, %v", n, err)
 	}
 	if _, err := st.db.Exec(`DROP TABLE edge`); err != nil {
@@ -161,6 +165,10 @@ func TestUpgradeToTheCompactGraphKeepsWhatIndexingCannotRebuild(t *testing.T) {
 	}
 	if rebuilding, err := IndexRebuilding(ctx, st); err != nil || !rebuilding {
 		t.Errorf("rebuilding = %v, %v", rebuilding, err)
+	}
+	var free, pages int
+	if err := st.db.QueryRow(`SELECT f.freelist_count, p.page_count FROM pragma_freelist_count f, pragma_page_count p`).Scan(&free, &pages); err != nil || free*10 > pages {
+		t.Errorf("the upgrade left %d of %d pages free, %v", free, pages, err)
 	}
 	if entry, ok, err := st.KnowledgeEntryByID(ctx, "k1"); err != nil || !ok || entry.Content != "note" {
 		t.Errorf("knowledge entry = %+v, %v", entry, err)

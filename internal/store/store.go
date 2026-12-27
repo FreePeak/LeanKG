@@ -196,7 +196,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 			}
 		}
 	}
-	return s.backfillFTSTerms(ctx)
+	if err := s.backfillFTSTerms(ctx); err != nil {
+		return err
+	}
+	return s.reclaimUpgrade(ctx)
 }
 
 // migrationConn is what a Migrate step runs its statements on: the store

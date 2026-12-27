@@ -9,6 +9,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
 
 // derivedSQL picks the elements of e that an index run writes again: those of
@@ -130,6 +133,33 @@ func convertKept(ctx context.Context, tx *sql.Tx) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// reclaimUpgrade gives the pages of the dropped tables back before the store is
+// indexed again: little is live then, so VACUUM costs little. A process that
+// holds the store open keeps it large until a later start.
+func (s *Store) reclaimUpgrade(ctx context.Context) error {
+	rebuilding, err := IndexRebuilding(ctx, s)
+	if err != nil || !rebuilding {
+		if isNoSuchTable(err) { // a partial (synthetic upgrade-test) schema
+			return nil
+		}
+		return err
+	}
+	var free, pages int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&free); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err != nil {
+		return err
+	}
+	if free*2 < pages {
+		return nil
+	}
+	if err := vacuumSQLite(ctx, s.db); err != nil && !leankghome.IsBusy(err) {
+		return fmt.Errorf("store: reclaim the upgraded store: %w", err)
 	}
 	return nil
 }
