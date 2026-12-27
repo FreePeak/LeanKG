@@ -18,7 +18,7 @@ export function fmtValue(value: number | null, unit: string): string {
   return compact(n);
 }
 
-export const BENCH_COMMAND = 'leankg metrics import-ab <results-file>';
+export const BENCH_COMMAND = 'leankg telemetry import-ab <dir>';
 
 /** What to turn on so that a metric gets a value. */
 export function notMeasuredHint(m: Pick<Metric, 'key' | 'group'>, recording: string): string {
