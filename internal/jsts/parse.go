@@ -43,6 +43,7 @@ type parser struct {
 	passed map[int]handed
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
+	sites    siteState
 	budget
 }
 
@@ -98,7 +99,7 @@ func (f *File) Release() {
 		refs := f.Refs[:0]
 		refBuffers.Put(&refs)
 	}
-	f.Refs, f.Stored, f.Handed, f.Decorated = nil, nil, nil, nil
+	f.Refs, f.Stored, f.Handed, f.Decorated, f.Literals = nil, nil, nil, nil, nil
 }
 
 // sized is buf as a slice of n entries of any content, or a new one.
@@ -111,7 +112,11 @@ func sized[T any](buf []T, n int) []T {
 
 // Parse reads one file. jsx is set for tsx, jsx and js sources, typed for ts and
 // tsx ones.
-func Parse(src []byte, jsx, typed bool) (f *File) {
+func Parse(src []byte, jsx, typed bool) *File { return ParseSites(src, jsx, typed, nil) }
+
+// ParseSites is Parse that also records what may register a handler, as want
+// says; nil records nothing.
+func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	empty := func() *File { return &File{Exports: map[string]Binding{}, Extends: map[string]Binding{}} }
 	// A spent budget, and any fault of the parser on odd input, gives the file up.
 	defer func() {
@@ -145,6 +150,10 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
 	p.passed = map[int]handed{}
+	if want != nil {
+		p.sites.want, p.sites.anywhere = want, want("")
+		p.sites.inits, p.sites.finits, p.sites.params = map[initKey]int{}, map[[2]string]int{}, map[initKey]int{}
+	}
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
@@ -162,6 +171,7 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 		p.use(i)
 	}
 	p.bind()
+	p.collect()
 	sc.pend = p.pend
 	p.f.own()
 	return p.f
@@ -617,6 +627,11 @@ func (p *parser) typeBody(i int) {
 		p.mark(i, p.end(j))
 	case p.t[i].text == "enum":
 		p.mark(i, j)
+		// A barrel that re-exports the file has to find the enum that a label
+		// names.
+		if p.sites.want != nil && (p.is(i-1, "export") || p.is(i-1, "const") && p.is(i-2, "export")) && i >= p.nsEnd {
+			p.f.Exports[strings.Clone(p.t[i+1].text)] = Binding{Kind: Unbound}
+		}
 		// A member's name is no use, and it hides the name in the other members.
 		// An unclosed body would be read again for each enum inside it.
 		for k := j + 1; p.match[min(j, len(p.t)-1)] >= 0 && k < end; k++ {
@@ -664,6 +679,7 @@ func (p *parser) arrow(i int) {
 // params binds the parameter list between the parentheses at open and close over
 // s. Fields of class are recorded for constructor parameter properties.
 func (p *parser) params(open, close int, s span, class string) {
+	place := 0
 	for i := open + 1; i < close; i++ {
 		property, decorated := false, p.is(i, "@")
 		for i = p.decorators(i); p.is(i, "public") || p.is(i, "private") || p.is(i, "protected") || p.is(i, "readonly") || p.is(i, "override"); i = p.decorators(i + 1) {
@@ -697,6 +713,9 @@ func (p *parser) params(open, close int, s span, class string) {
 			}
 		}
 		for _, n := range names {
+			if place++; p.sites.want != nil {
+				p.sites.params[initKey{s, n}] = place
+			}
 			switch from := p.loaded[open]; {
 			case from != nil:
 				p.add(s, n, *from)
@@ -875,6 +894,9 @@ func (p *parser) class(i int) {
 	if name != "" {
 		from := p.stmtStart(i)
 		d := p.define("class", name, "", from, p.end(j))
+		for _, a := range p.classDecorators(i) {
+			p.sites.decos = append(p.sites.decos, siteAt{a, d})
+		}
 		p.add(p.block(from), name, Binding{Kind: Defined, Def: d})
 		if base != "" {
 			p.f.Extends[name] = Binding{Kind: Unbound, Name: base}
@@ -903,6 +925,28 @@ func (p *parser) decorators(i int) int {
 	return i
 }
 
+// classDecorators is the token after each "@" before the "class" at i.
+func (p *parser) classDecorators(i int) (out []int) {
+	for k := i - 1; k > 0; {
+		switch {
+		case p.is(k, "export") || p.is(k, "default") || p.is(k, "abstract"):
+			k--
+			continue
+		case p.is(k, ")") && p.match[k] > 0:
+			k = p.match[k] - 1
+		}
+		for p.ident(k) && p.is(k-1, ".") {
+			k -= 2
+		}
+		if !p.ident(k) || !p.is(k-1, "@") {
+			break
+		}
+		out = append(out, k)
+		k -= 2
+	}
+	return out
+}
+
 var modifiers = map[string]bool{"public": true, "private": true, "protected": true, "static": true, "readonly": true, "abstract": true, "override": true, "async": true, "get": true, "set": true, "declare": true, "accessor": true}
 
 func (p *parser) members(open int, class string) {
@@ -911,8 +955,10 @@ func (p *parser) members(open int, class string) {
 		at := i
 		i = p.decorators(i)
 		var names []string
+		var ats []int
 		for ; at < i; at++ {
 			if p.is(at, "@") {
+				ats = append(ats, at+1)
 				names = append(names, p.t[min(at+1, len(p.t)-1)].text)
 			} else if p.is(at, "(") {
 				at = p.end(at)
@@ -922,6 +968,9 @@ func (p *parser) members(open int, class string) {
 			d := p.define("method", name, class, from, end)
 			for _, n := range names {
 				p.f.Decorated = append(p.f.Decorated, Decorated{d, n})
+			}
+			for _, a := range ats {
+				p.sites.decos = append(p.sites.decos, siteAt{a, d})
 			}
 		}
 		from := i
@@ -969,6 +1018,9 @@ func (p *parser) members(open int, class string) {
 				typ = p.typeName(j + 2)
 			}
 			p.fields = append(p.fields, field{class, name, typ})
+			if p.sites.want != nil {
+				p.sites.finits[[2]string{class, name}] = j + 1
+			}
 			i = end
 			continue
 		}
@@ -1181,9 +1233,13 @@ func (p *parser) variables(i int) {
 		if p.is(j, "=") {
 			start := j + 1
 			end = p.exprEnd(start)
+			if p.sites.want != nil && name != "" && (p.is(start, "new") || p.ident(start) && p.is(end, ")")) {
+				p.sites.inits[initKey{scope, name}] = start
+			}
 			switch spec, imported, ok := p.source(start, end); {
 			case ok:
 				value = &Binding{Kind: Imported, Spec: spec, Name: imported}
+				p.interest(spec)
 			case name == "":
 			case p.fnValue(start, end):
 				d := p.define("function", name, "", from, end)
@@ -1485,6 +1541,7 @@ func (p *parser) importDecl(i int) {
 		return
 	}
 	p.mark(i, j)
+	p.interest(p.t[j].text)
 	for _, n := range names {
 		p.add(p.block(i), n.local, Binding{Kind: Imported, Spec: p.t[j].text, Name: n.imported})
 	}
@@ -1812,6 +1869,9 @@ func (p *parser) use(i int) {
 	}
 	p.ref(Ref{Line: int(t.line), Name: t.text, Call: call}, i, "")
 	p.arguments(i, call)
+	if call {
+		p.siteAt(i)
+	}
 }
 
 // hand records that the value from i to end goes to h, when it is a name, a
@@ -1895,6 +1955,12 @@ func (p *parser) member(i int) {
 	if strings.HasPrefix(t.text, "decorate") && p.is(i+1, "(") && i+3 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ",") {
 		p.store(i+4, p.exprEnd(i+4), p.t[i+2].text)
 	}
+	if r.Call {
+		p.siteAt(i)
+	}
+	if r.Write && r.RecvKind == This && p.sites.want != nil {
+		p.sites.finits[[2]string{r.Via, t.text}] = i + 2
+	}
 	if r.Write { // "Card.Header = CardHeader"
 		p.store(i+2, p.exprEnd(i+2), t.text)
 	}
@@ -1946,6 +2012,7 @@ func (p *parser) bind() {
 				b = p.scopes[p.module()][q.name]
 			}
 			p.f.Exports[q.export] = b
+			p.exportedValue(q.export, q.name)
 		case q.ref == handedOver:
 			// An unknown wrapper may run it for whoever imports the result, under
 			// any name: no answer over this file is complete. It wraps a function
