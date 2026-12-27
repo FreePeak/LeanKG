@@ -14,14 +14,19 @@ import (
 )
 
 var (
-	// "<file>:<line>[,<line>] ...": a hit, a relation row or a possible site.
-	compactRow = regexp.MustCompile(`^([^ ]+?):(\d+(?:,\d+)*)(?: (.*))?$`)
-	// A relation row of a symbol whose lines are unknown: "<file> ... d<n>".
-	compactUnlined = regexp.MustCompile(`^([^ :]+\.\w+) .+ d\d+`)
-	compactFooter  = regexp.MustCompile(`^-- (callers|callees|impact|context) of .*?: (.*)$`)
-	compactTotal   = regexp.MustCompile(`^(?:at least )?(\d+)`)
-	compactForAll  = regexp.MustCompile(`(?:limit=|--limit )(\d+) for all`)
-	compactMany    = regexp.MustCompile(`^ambiguous: (\d+) symbols match `)
+	// "<file>:<line>[,<line>] ...": a hit, a relation row or a possible site. An
+	// impact row of the file of the row before it has no "<file>".
+	compactRow = regexp.MustCompile(`^([^ ]*?):(\d+(?:,\d+)*)(?: (.*))?$`)
+	// A relation row of a symbol whose lines are unknown: "<file> <symbol>",
+	// then the relation and the depth, each left out of an impact row when it is
+	// calls and 1.
+	compactUnlined = regexp.MustCompile(`^([^ :]+\.\w+) (?:.+ d\d+|[^ ]+(?: [a-z_\-]+)?(?: \?\w+)?(?: \(file changed\))?$)`)
+	// The lines of the asked symbol that call a callee, at the end of its row.
+	compactCalls  = regexp.MustCompile(` @(\d+(?:,\d+)*)$`)
+	compactFooter = regexp.MustCompile(`^-- (callers|callees|impact|context) of (.*?): (.*)$`)
+	compactTotal  = regexp.MustCompile(`^(?:at least )?(\d+)`)
+	compactForAll = regexp.MustCompile(`(?:limit=|--limit )(\d+) for all`)
+	compactMany   = regexp.MustCompile(`^ambiguous: (?:at least )?(\d+) symbols match `)
 )
 
 // state reads a state line, "<words>[; detail]; index <state>".
@@ -30,7 +35,6 @@ func (a *answer) state(s string) {
 	if i := strings.LastIndex(s, "; index "); i >= 0 {
 		words, index = s[:i], s[i+len("; index "):]
 	}
-	words, _, _ = strings.Cut(words, ";")
 	fresh := strings.HasPrefix(index, "fresh")
 	a.stale = a.stale || !fresh
 	a.incomplete = a.incomplete || strings.Contains(words, "cut")
@@ -48,9 +52,17 @@ func readCompact(a answer, action, body string) answer {
 		file  string
 		lines []int
 	}
+	numbers := func(list string) (lines []int) {
+		for _, n := range strings.Split(list, ",") {
+			at, _ := strconv.Atoi(n)
+			lines = append(lines, at)
+		}
+		return lines
+	}
 	out := a
 	var rows []row
-	var verb string
+	var verb, path string
+	var calls []int // the call lines of the callee rows of the symbol being read
 	var notFound, other bool
 	total, allLines := 0, 0
 	for line := range strings.SplitSeq(strings.TrimSuffix(body, "\n"), "\n") {
@@ -69,7 +81,14 @@ func readCompact(a answer, action, body string) answer {
 		}
 		if m := compactFooter.FindStringSubmatch(line); m != nil {
 			verb = m[1]
-			said := m[2]
+			said := m[3]
+			// A callees footer names the symbol whose lines made the calls.
+			if seed, _, ok := strings.Cut(m[2], "::"); ok {
+				for _, at := range calls {
+					out.sites = append(out.sites, Place{Path: seed, Line: at})
+				}
+			}
+			calls = nil
 			if n := compactTotal.FindStringSubmatch(said); n != nil {
 				count, _ := strconv.Atoi(n[1])
 				total += count
@@ -94,15 +113,21 @@ func readCompact(a answer, action, body string) answer {
 					out.open = true
 					continue
 				}
-				r := row{file: m[1]}
-				for _, n := range strings.Split(m[2], ",") {
-					at, _ := strconv.Atoi(n)
-					r.lines = append(r.lines, at)
+				if m[1] != "" {
+					path = m[1]
+				} else if path == "" {
+					other = true
+					continue
+				}
+				r := row{file: path, lines: numbers(m[2])}
+				if at := compactCalls.FindStringSubmatch(m[3]); at != nil {
+					calls = append(calls, numbers(at[1])...)
 				}
 				out.stale = out.stale || strings.Contains(m[3], "(file changed)")
 				rows = append(rows, r)
 			} else if m := compactUnlined.FindStringSubmatch(line); m != nil {
-				rows = append(rows, row{file: m[1]})
+				path = m[1]
+				rows = append(rows, row{file: path})
 			} else {
 				other = true
 			}
@@ -125,17 +150,17 @@ func readCompact(a answer, action, body string) answer {
 	case verb != "":
 		out.relation = len(rows) > 0
 		out.count, out.unit = total, "results"
-		switch verb {
-		case "callees":
-			out.unit = "callees"
-		case "callers":
+		if verb == "callers" {
 			// A callers line is a call site; the others are declarations.
 			for _, r := range rows {
 				for _, at := range r.lines {
 					out.sites = append(out.sites, Place{Path: r.file, Line: at})
 				}
 			}
-			out.count, out.unit = max(len(out.sites), allLines), "call sites"
+		}
+		if verb != "impact" {
+			// A cut answer lists fewer sites than its state line counts.
+			out.count, out.unit = max(len(out.sites), allLines, total), "call sites"
 		}
 	case len(rows) == 0 || other || action == "callers" || action == "callees" || action == "impact":
 		return a // not a compact answer

@@ -119,6 +119,9 @@ func shop() map[string]string {
 		"orders/handler.go":      "package orders\n\nfunc Create(b []byte) string { return ParseOrder(b) }\n",
 		"orders/handler_test.go": "package orders\n\nimport \"testing\"\n\nfunc TestParse(t *testing.T) { ParseOrder(nil) }\n",
 		"orders/fan.go":          fan.String(),
+		"orders/walk.go":         "package orders\n\nfunc Step() {}\n\nfunc Walk() {\n\tStep()\n\tStep()\n}\n",
+		"pot/pot.go":             "package pot\n\ntype Pot struct{}\n\nfunc (Pot) Stir() {}\n\nfunc a(p Pot) { p.Stir() }\n\nfunc b(p Pot) { p.Stir() }\n\nfunc c() { pick().Stir() }\n",
+		"zed/zed.go":             "package zed\n\ntype Zed struct{}\n\nfunc (Zed) Stir() {}\n",
 		"orders/box.go":          "package orders\n\ntype Box struct{}\n\nfunc (Box) Unwrap() {}\n\nfunc direct(b Box) { b.Unwrap() }\n\nfunc blind() { pick().Unwrap() }\n",
 	}
 	for _, p := range []string{"a", "b"} {
@@ -172,9 +175,12 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 			t.Errorf("%s: verdict %s unresolved=%v incomplete=%v open=%v stale=%v, JSON %s %v %v %v %v\n%s", name,
 				gv, got.unresolved, got.incomplete, got.open, got.stale, wv, want.unresolved, want.incomplete, want.open, want.stale, compact.BodyRedacted)
 		}
-		// Call sites are compared on callers: a callees or impact line is
-		// where a symbol is declared.
-		if args["action"] == "callers" {
+		// A callees row names the callee's file, its "@" lines the call sites;
+		// the JSON answer names the files of the sites only.
+		if args["action"] == "callees" {
+			got.files = want.files
+		}
+		if args["action"] == "callers" || args["action"] == "callees" {
 			slices.SortFunc(got.sites, comparePlace)
 			slices.SortFunc(want.sites, comparePlace)
 			if !slices.Equal(got.sites, want.sites) || got.count != want.count || got.unit != want.unit || got.relation != want.relation || !slices.Equal(got.files, want.files) {
@@ -189,6 +195,8 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 	check("no caller", map[string]any{"action": "callers", "query": "Lonely"})
 	check("unknown symbol", map[string]any{"action": "callers", "query": "NoSuchThing"})
 	check("complete callees", map[string]any{"action": "callees", "query": "Create"})
+	check("callees called twice", map[string]any{"action": "callees", "query": "Walk"})
+	check("grouped callees", map[string]any{"action": "callees", "query": "use"})
 	check("search", map[string]any{"action": "exact", "query": "ParseOrder"})
 	check("search, nothing", map[string]any{"action": "exact", "query": "NoSuchThing"})
 
@@ -197,6 +205,23 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 	a, v := readBoth(c)
 	if v != report.VerdictFull || !a.relation || !slices.Contains(a.files, "orders/handler.go") || a.count != 2 {
 		t.Errorf("impact: %s %+v\n%s", v, a, c.BodyRedacted)
+	}
+	// The rows of one file name it once.
+	c = ask(map[string]any{"action": "impact", "query": "Hub"})
+	a, v = readBoth(c)
+	if v != report.VerdictFull || a.count != 60 || !slices.Equal(a.files, []string{"orders/fan.go"}) || !strings.Contains(c.BodyRedacted, "\n:") {
+		t.Errorf("short impact rows: %s %+v\n%s", v, a, c.BodyRedacted)
+	}
+	// A cut by the budget still says how many call sites there are.
+	c = ask(map[string]any{"action": "callers", "query": "Hub", "args": map[string]any{"token_budget": 150}})
+	a, v = readBoth(c)
+	if v != report.VerdictPartial || a.count != 60 || len(a.sites) >= 60 {
+		t.Errorf("budget cut: %s %+v\n%s", v, a, c.BodyRedacted)
+	}
+	// The cuts of a context are listed with ";", before what is open.
+	c = ask(map[string]any{"action": "context", "query": "Stir", "limit": 1})
+	if a, _ = readBoth(c); !a.incomplete || !a.open {
+		t.Errorf("context cut twice: %+v\n%q", a, c.BodyRedacted)
 	}
 	// Two symbols of one name are each answered; four get the candidates.
 	c = ask(map[string]any{"action": "callers", "query": "Twin"})
@@ -214,6 +239,19 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 	write(t, dir, map[string]string{"orders/late.go": "package orders\n\nfunc Late() { ParseOrder(nil) }\n"})
 	time.Sleep(3100 * time.Millisecond) // one git status answers for 3 s
 	check("uncommitted", map[string]any{"action": "callers", "query": "ParseOrder"})
+}
+
+// Lines the fixture cannot produce: a row with no line, and a name lookup that
+// stopped before it had every candidate.
+func TestReadCompactRareLines(t *testing.T) {
+	a := readCompact(answer{}, "impact", "a/a.go:3 one\nb/b.go two\nc/c.go three references d2 ?name\n-- impact of a/x.go::T: 3, complete; index fresh\n")
+	if want := []string{"a/a.go", "b/b.go", "c/c.go"}; !slices.Equal(a.files, want) {
+		t.Errorf("files = %v", a.files)
+	}
+	a = readCompact(answer{}, "callers", "ambiguous: at least 21 symbols match x; pass one as query:\n-- callers of x: cut (name lookup), not verified; index fresh\n")
+	if !a.ambiguous || a.count != 21 {
+		t.Errorf("ambiguous = %+v", a)
+	}
 }
 
 func comparePlace(a, b Place) int {
