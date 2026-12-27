@@ -396,16 +396,28 @@ func rpcHandler(st auth.Store, router *projects.Router, engine *core.Engine, rec
 // returns JSON 404 for unknown api/* paths). The API handler routes ?project=
 // like the REST and MCP mounts, so the dashboard follows the selected project.
 // The dashboard's project switcher is real only when this listener serves
-// several projects: hand the handler the router's Authorize, which bounds the
-// answer to the registered set and to the caller's grant (unknown selectors
-// still refuse). Authorize never opens a store or starts language servers, so
-// asking the UI about a path has no side effect.
+// several projects: hand the handler the router's AuthorizeAs, which bounds the
+// answer to the registered set and to the caller's org scope and grant, the
+// decision REST routing makes (unknown selectors still refuse). It never opens a
+// store or starts language servers, so asking the UI about a path has no side
+// effect.
 func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory) http.Handler {
 	switcher := func(ctx context.Context, path string) (string, error) {
 		if router == nil {
 			return "", errors.New("no project registry")
 		}
-		return router.Authorize(ctx, path)
+		ac, _ := auth.AuthFrom(ctx)
+		scope, err := auth.ProjectScope(ctx, st, ac)
+		if err != nil {
+			return "", auth.ProjectDenied(path)
+		}
+		dir, err := router.AuthorizeAs(ctx, path, scope)
+		// The handler answers any refusal but PermissionDenied from the
+		// filesystem, which would tell a scoped caller which paths exist.
+		if err != nil && scope != nil {
+			return "", auth.ProjectDenied(path)
+		}
+		return dir, err
 	}
 	dash := routeByProject(router, st, nil,
 		web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),

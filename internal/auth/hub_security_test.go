@@ -296,3 +296,20 @@ func TestScopedAdminManagesOnlyItsOwnScope(t *testing.T) {
 		}
 	}
 }
+
+// A scoped token could not manage an org it created, so it may not create one.
+func TestScopedTokenCannotCreateAnOrg(t *testing.T) {
+	f := newHubFixture(t)
+	for name, req := range map[string]MintRequest{
+		"org-scoped":     {Name: "o", Role: "admin", AccountID: f.low.ID, OrgID: f.lowOrg},
+		"project-scoped": {Name: "p", Role: "admin", AccountID: f.low.ID, Scopes: []string{"project:alpha"}},
+	} {
+		if code, resp := doJSON(t, f.h, "POST", "/api/v1/auth/org", f.mint(t, req), "New org"); code != http.StatusForbidden {
+			t.Errorf("%s create org = %d %v; want 403", name, code, resp)
+		}
+	}
+	unscoped := f.mint(t, MintRequest{Name: "u", Role: "viewer", AccountID: f.low.ID})
+	if code, resp := doJSON(t, f.h, "POST", "/api/v1/auth/org", unscoped, "New org"); code != http.StatusOK {
+		t.Fatalf("unscoped create org = %d %v; want 200", code, resp)
+	}
+}
