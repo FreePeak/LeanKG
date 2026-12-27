@@ -279,7 +279,7 @@ func (e *Engine) querySemantic(ctx context.Context, req QueryRequest, env envelo
 }
 
 // queryLadder is the ladder router: L0 cold, then L1 exact, L2 fuzzy, L3
-// semantic, with the Noul confidence gate and the prose route.
+// semantic, with the prose route. No ontology score switches a rung off.
 func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelopeArgs) (map[string]any, error) {
 	s, err := e.searchPrelude(ctx, req, env)
 	if err != nil {
@@ -310,17 +310,10 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 	// fused) whenever a query embedder is wired. The keyword rung ORs every
 	// term, so it is never empty for prose and the ladder used to stop there:
 	// 16 of 16 natural-language questions were answered by keyword alone.
-	// Identifier-shaped queries keep L1 → L2 → L3. The Noul confidence gate
-	// still holds L3 back for queries the ontology rates as noise.
+	// Identifier-shaped queries keep L1 → L2 → L3.
 	if e.embedder != nil && isProse(req.Query) {
-		conf, err := ontology.OntologyConfidence(ctx, e.st, req.Query)
-		if err != nil {
-			return nil, err
-		}
-		if conf == 0 || conf >= ontology.MinConfidence {
-			delete(resp, "guidance")
-			return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
-		}
+		delete(resp, "guidance")
+		return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
 	}
 	// pin=true: the rung knows which keyword arm served the hits, so it owns
 	// the reason (an L2 miss is overwritten by L3 below, which always sets one).
@@ -328,15 +321,6 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 		return nil, err
 	} else if len(hitsOf(resp)) > 0 {
 		return resp, nil
-	}
-	// Noul L3 gate: ontology confidence below MinConfidence
-	// (0.3) justifies no embedding call — degrade to L2.
-	conf, err := ontology.OntologyConfidence(ctx, e.st, req.Query)
-	if err != nil {
-		return nil, err
-	}
-	if conf > 0 && conf < ontology.MinConfidence {
-		return withEmptyHint(e.rungFuzzy(ctx, lookup, limit, resp, true, keep, sha))
 	}
 	// The empty L2 pass above left "No keyword match…" guidance; L3 sets its
 	// own (an outage reads as an outage, not as a phrasing problem — RS-15).
