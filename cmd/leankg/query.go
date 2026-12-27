@@ -48,7 +48,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 	kind := fs.String("kind", "name", "query type: name (exact+fuzzy fallback) | impact")
 	action := fs.String("action", "", "envelope action: "+queryActionList())
 	depth := fs.Int("depth", 2, "traversal depth (--kind impact, or args.depth for --action)")
-	compressOut := fs.Bool("compress", false, "compact output, one line per result; with --action callers|callees|impact: path:line symbol relation depth, then a summary line")
+	compressOut := fs.Bool("compress", false, "compact output, one line per result; a search hit is path:line name | source; with --action callers|callees|impact: path:line symbol relation depth, then a summary line")
 	project := fs.String("project", "", "project directory (default cwd, or LEANKG_PROJECT)")
 	to := fs.String("to", "", "action path: target qualified name")
 	lang := fs.String("lang", "", "action pattern/lsp: language id")
@@ -153,6 +153,12 @@ func cmdQuery(ctx context.Context, args []string) error {
 		if err != nil {
 			return fatalJSON(err)
 		}
+		if *compressOut && compactSearchActions[*action] {
+			if s, ok := compactAnswer(out); ok {
+				fmt.Print(s)
+				return nil
+			}
+		}
 		printJSON(out)
 		return nil
 	}
@@ -196,9 +202,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 			}
 		}
 		if *compressOut {
-			for _, el := range els {
-				fmt.Printf("%s (%s)\n", el.QualifiedName, el.ElementType)
-			}
+			fmt.Print(compactHits(els))
 			return nil
 		}
 		printJSON(els)
