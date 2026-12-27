@@ -22,7 +22,7 @@ const elidedType = "expected operand, found '{'"
 // with "_" written before the brace. Lines do not move. A non-nil error leaves
 // a partial tree, as ParseFile does.
 func parseGo(src []byte) (*token.FileSet, *ast.File, error) {
-	for range 64 { // the parser reports one literal per statement and pass
+	for range 1024 { // each pass may repair only one literal of a function
 		fset := token.NewFileSet()
 		f, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution|parser.AllErrors)
 		var list scanner.ErrorList
@@ -57,9 +57,17 @@ func parseGo(src []byte) (*token.FileSet, *ast.File, error) {
 // was left out. The parser's recovery reports the same error at braces that
 // cannot (a struct type's, further down), which must not be written to.
 func canElide(before []byte) bool {
-	before = bytes.TrimRight(before, " \t\r\n")
-	n := len(before)
-	return n > 0 && (strings.IndexByte("(,=:[{&", before[n-1]) >= 0 || bytes.HasSuffix(before, []byte("return")))
+	for {
+		code := bytes.TrimRight(before, " \t\r\n")
+		ran := bytes.IndexByte(before[len(code):], '\n') >= 0 // code ends its line
+		line := bytes.LastIndexByte(code, '\n') + 1
+		if i := bytes.LastIndex(code[line:], []byte("//")); ran && i >= 0 {
+			before = code[:line+i] // a comment between the separator and the brace
+			continue
+		}
+		n := len(code)
+		return n > 0 && (strings.IndexByte("(,=:[{&", code[n-1]) >= 0 || bytes.HasSuffix(code, []byte("return")))
+	}
 }
 
 // goPartial is goDefinitions' reading of a file the parser rejects.
