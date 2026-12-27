@@ -344,9 +344,9 @@ type Store interface {
 // block and never return an error to the caller.
 type Recorder interface {
 	Level() Level
-	// SetLevel applies a live consent change (the SIGHUP / consent-screen
-	// reload). A recorder that cannot change level returns an error rather
-	// than silently ignoring the operator's choice.
+	// SetLevel changes the level of this process. A recorder that cannot
+	// change level returns an error rather than silently ignoring the
+	// choice.
 	SetLevel(level Level) error
 	RecordCall(ev CallEvent)
 	RecordMemory(ev MemoryEvent)

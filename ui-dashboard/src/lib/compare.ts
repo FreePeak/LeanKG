@@ -21,11 +21,13 @@ export function compareView(c: Compare, filter: RowFilter) {
   return { rows: filter === 'missed' ? missedRows : c.rows, missed, total, heading, unit: files ? 'Files found' : c.basis === 'call sites' ? 'Real callers found' : 'Places found' };
 }
 
+export const NOT_RECORDED = 'No question was recorded for this look-up, so there is nothing to compare. To keep questions, set the capture level to Bodies under Recording.';
+
 /** Why there is nothing to compare, or null when the request really failed. */
 export function noCompare(error: Error): string | null {
   if (!(error instanceof ApiError) || (error.status !== 422 && error.status !== 409)) return null;
   if (error.message.includes('not recorded')) {
-    return 'No question was recorded for this look-up, so there is nothing to compare. To keep questions, set the capture level to Bodies under Recording.';
+    return NOT_RECORDED;
   }
   return `Nothing to compare: ${error.message.replace(/\.$/, '')}.`;
 }

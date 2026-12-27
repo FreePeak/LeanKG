@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
-	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 // lockedBuffer collects a child's output. os/exec copies the pipe on its own
@@ -455,29 +454,6 @@ func TestLegacyAPIRoutesServeData(t *testing.T) {
 	if code, ctype, _ := get("/favicon.svg"); code != 200 || !strings.Contains(ctype, "svg") {
 		t.Errorf("GET /favicon.svg: %d %s", code, ctype)
 	}
-}
-
-// TestTelemetrySinksAreRaceFree pins CX-07: serve registers its sinks while the
-// SIGHUP reload goroutine is already running, and a consent reload walks the
-// list from that goroutine. Run with -race, the base code reports a DATA RACE
-// on the unlocked telemetrySinks slice.
-func TestTelemetrySinksAreRaceFree(t *testing.T) {
-	const n = 200
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		for i := 0; i < n; i++ {
-			AddTelemetrySink(func(telemetry.Recorder) {})
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for i := 0; i < n; i++ {
-			telemetrySinks.install(telemetry.Nop{})
-		}
-	}()
-	wg.Wait()
 }
 
 // runInstallVerb runs the install verb in-process with HOME pinned to a fresh

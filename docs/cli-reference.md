@@ -684,7 +684,14 @@ returns to the SQLite default.
 opens the index of the working directory (or of `--project` when it names a
 directory) read only. When the auth gate is on, the code API needs a token and
 the usage API needs a server admin token (no org or `project:` scope). With
-`--allow-remote --token` and the gate on, the token must be such a LeanKG token.
+`--allow-remote --token` and the gate on, every request must carry such a LeanKG
+server admin token, and the value of `--token` is not accepted on its own; with
+the gate off, every request must carry the `--token` value.
+
+The usage ledger is one per home, so its protection does not depend on the
+folder. Where the store of the folder has no accounts but the shared store, or
+the store of a project the ledger holds calls of, has them, the usage API answers
+403: start the dashboard from the project that has the accounts.
 
 ### Benchmark pass rule results
 

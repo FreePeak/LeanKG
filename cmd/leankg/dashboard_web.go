@@ -6,10 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/dashboard"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
@@ -124,11 +126,12 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 		Project:     filter,
 		Token:       f.token,
 		AllowRemote: f.allowRemote,
+		AccountGate: accountGate(ctx, code.st),
 	})
 	if err != nil {
 		return err
 	}
-	// The token --allow-remote demands on every request is this listener's gate,
+	// The check --allow-remote makes on every request is this listener's gate,
 	// so the open-server exposure rule does not apply to it.
 	gateAddr := f.addr
 	if f.allowRemote {
@@ -156,7 +159,7 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 
 	fmt.Fprintf(out, "LeanKG dashboard: %s (ledger %s)\n", url, telemetry.DBPath(telemetry.Home()))
 	if f.allowRemote {
-		fmt.Fprintln(out, "remote mode: every request needs 'Authorization: Bearer <token>'")
+		fmt.Fprintln(out, "remote mode: every request needs 'Authorization: Bearer <token>'; with accounts on it must be a server admin token and --token is not accepted")
 	}
 	if !f.noOpen && opener != nil {
 		if err := opener(ctx, url); err != nil && !errors.Is(err, dashboard.ErrNoDisplay) {
@@ -168,6 +171,20 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	stop()
 	<-runDone
 	return serveErr
+}
+
+// accountGate is the remote-mode check while st has accounts on: every request
+// needs a server admin token. It returns nil while they are off.
+func accountGate(ctx context.Context, st auth.Store) func(context.Context) func(http.Handler) http.Handler {
+	on := servingGate(ctx, st)
+	return func(context.Context) func(http.Handler) http.Handler {
+		if !on() {
+			return nil
+		}
+		return func(next http.Handler) http.Handler {
+			return auth.MiddlewareWithStore(st, auth.RequireServerAdmin(next))
+		}
+	}
 }
 
 func errNotImplemented(what string) error { return fmt.Errorf("%s: not implemented yet", what) }

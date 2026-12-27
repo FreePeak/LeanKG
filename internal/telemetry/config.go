@@ -26,9 +26,19 @@ func LoadConfig(home string) (Config, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("telemetry: read config: %w", err)
 	}
-	// Unmarshal over the defaults so keys absent from the file keep them.
+	cfg, err = parseConfig(b)
+	if err != nil {
+		return cfg, fmt.Errorf("telemetry: parse %s: %w", ConfigPath(home), err)
+	}
+	return cfg, nil
+}
+
+// parseConfig unmarshals over the defaults, so keys absent from the file keep
+// them. A damaged file yields the defaults (capture off).
+func parseConfig(b []byte) (Config, error) {
+	cfg := DefaultConfig()
 	if err := yaml.Unmarshal(b, &cfg); err != nil {
-		return DefaultConfig(), fmt.Errorf("telemetry: parse %s: %w", ConfigPath(home), err)
+		return DefaultConfig(), err
 	}
 	return cfg, nil
 }

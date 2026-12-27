@@ -15,6 +15,8 @@ Consent is stored in `$LEANKG_HOME/telemetry.yaml`, and `$LEANKG_HOME` defaults 
 
 The environment variable `LEANKG_TELEMETRY=off|metadata` can lower the level for one process. It can never raise the level above what you granted.
 
+Every process that records reads this file again on each call, so a change from the dashboard, the CLI or an editor applies to the next call, with no restart and no signal. A file that is missing, unreadable or damaged records nothing. A withdrawn transcript grant ends the reading of that client's transcripts at once.
+
 ## Levels
 
 | Level | What each call records |
@@ -122,6 +124,8 @@ Records older than `retention_days` (default 30) are swept daily.
 **Estimate** means a counterfactual. The badge shows its method:
 - tokens saved: whole-file tokens of the files a hit named, minus what LeanKG returned (`file_read`), or a lines-of-code rule when a file is unreadable (`sloc`)
 - the observational with/without comparison of task segments, which is confounded and not causal
+
+Opening a look-up's comparison with a plain text search can change its verdict: it becomes partial when the search found a call site LeanKG did not name, and full only when the search found something, LeanKG's recorded answer missed none of it and neither side was cut; otherwise the comparison changes nothing. The plain search is bounded: the first 12 words of a long question, the first 1 MiB of each file, at most 5 seconds, and one comparison at a time (others are told to try again).
 
 **Proxy** means inferred from the transcript:
 - used-hit precision
