@@ -73,9 +73,8 @@ import (
 //     the table they were indexed with. The extractor version bump re-resolves
 //     stores once; a later go.mod edit is picked up with the next change to the
 //     packages it covers.
-//   - Dot imports (import . "p") make the imports edge only. The unqualified
-//     calls they bring into scope make no call edge, because a bare identifier is
-//     resolved in its own package and the dot-imported names are not prefetched.
+//   - Dot imports (import . "p"): an exported unqualified name is looked up in
+//     p as well as in the file's own package (addDotNames).
 //   - Testdata directories take no cross-package links: they are not packages of
 //     the module (goPackageDirs), so their declarations are left out of the
 //     name, declaration and import tables.
@@ -269,9 +268,12 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		solo := separatePrograms(files)
 		for _, fe := range files {
 			facts := ""
+			if isTestFile(fe.rel) && strings.HasSuffix(fe.pkg, "_test") {
+				found.xtest[fe.rel], facts = true, "\x01xtest"
+			}
 			if fe.build != "" {
 				found.builds[fe.rel] = fe.build
-				facts = "\x01" + fe.build
+				facts += "\x01" + fe.build
 			}
 			if solo[fe.rel] {
 				// A program of its own is its own directory to the lookups.
@@ -853,6 +855,9 @@ func (d goDecls) declLines() string {
 	for rel := range d.solo {
 		lines = append(lines, rel+"\ts")
 	}
+	for rel := range d.xtest {
+		lines = append(lines, rel+"\tx")
+	}
 	slices.Sort(lines)
 	return strings.Join(lines, "\n")
 }
@@ -865,8 +870,12 @@ func parseDeclLines(v string) goDecls {
 	}
 	for _, line := range strings.Split(v, "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) > 1 && f[1] == "s" {
-			d.solo[f[0]] = true
+		if len(f) == 2 && (f[1] == "s" || f[1] == "x") {
+			if f[1] == "s" {
+				d.solo[f[0]] = true
+			} else {
+				d.xtest[f[0]] = true
+			}
 			continue
 		}
 		if len(f) == 3 && f[1] == "b" {

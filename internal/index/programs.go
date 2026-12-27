@@ -211,7 +211,8 @@ func linkable(from, to string, fd, td goDecls) bool {
 	if td.solo[to] || (fd.solo[from] && dirOf(from) == dirOf(to)) {
 		return false
 	}
-	if isTestFile(to) && !isTestFile(from) {
+	// Nor can the package under test name what its external test package holds.
+	if isTestFile(to) && !isTestFile(from) || td.xtest[to] && !fd.xtest[from] {
 		return false
 	}
 	return coexist(from, fd.builds[from], to, td.builds[to])

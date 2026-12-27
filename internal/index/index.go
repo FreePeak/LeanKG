@@ -379,8 +379,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // protocol functions are elements. (A tree-sitter build also called this 28.)
 // 30: Go names link only inside one program and one build; tracked source under
 // build and dist is indexed.
+// 31: Go receivers are typed through method results, fields, embedded types,
+// make and conversions; names of dot imports resolve.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "30" + extractorTier
+const extractorVersion = "31" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

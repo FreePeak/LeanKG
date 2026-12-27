@@ -79,6 +79,7 @@ type goDecls struct {
 	methods map[string][]string  // type name -> the method names declared on it (all its files)
 	builds  map[string]string    // file -> its //go:build expression
 	solo    map[string]bool      // files that are programs of their own (programs.go)
+	xtest   map[string]bool      // files of an external test package (p_test)
 	embeds  []store.GoEmbed      // what each top-level struct embeds, as written
 }
 
@@ -96,7 +97,7 @@ type goStruct struct {
 }
 
 func newGoDecls() goDecls {
-	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, builds: map[string]string{}, solo: map[string]bool{}}
+	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, builds: map[string]string{}, solo: map[string]bool{}, xtest: map[string]bool{}}
 }
 
 // merge adds the declarations of another file of the same package.
