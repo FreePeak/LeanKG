@@ -126,6 +126,7 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 	line := func(p token.Pos) int { return fset.PositionFor(p, false).Line }
 	add := func(kind, name string, start, end token.Pos, owner string, refs []goSeed) {
 		if name == "_" {
+			bare.uses = append(bare.uses, refs...)
 			return
 		}
 		defs = append(defs, indexDef{Kind: kind, Name: name, StartLine: line(start), EndLine: line(end), Owner: owner})
@@ -306,6 +307,7 @@ func importPaths(f *ast.File) map[string]string {
 type bareImports struct {
 	blank []string // import _ "p": the package's init runs for its side effects
 	dot   []string // import . "p": its exported names are in scope unqualified
+	uses  []goSeed // the uses in blank declarations, which no element owns
 }
 
 // collectBareImports returns the blank and dot imports of f, by import path.
@@ -680,6 +682,16 @@ func (w *seedWalker) visit(n ast.Node) bool {
 			w.value(a)
 		}
 		return false
+	case *ast.SendStmt:
+		w.walk(x.Chan)
+		w.value(x.Value) // `ch <- s.Close` hands the method out
+		return false
+	case *ast.RangeStmt:
+		w.walk(x.Key)
+		w.walk(x.Value)
+		w.value(x.X) // `for v := range s.All` takes the iterator method
+		w.walk(x.Body)
+		return false
 	case *ast.ReturnStmt:
 		// A returned result is a value: `return s.Close` hands the method out.
 		for _, r := range x.Results {
@@ -747,9 +759,35 @@ func (w *seedWalker) selector(sel *ast.SelectorExpr, call, value bool) {
 		return
 	}
 	if call || value {
-		w.add(goSeed{Kind: "method", Name: sel.Sel.Name, Line: w.line(sel.Sel.Pos()), Call: call, Recv: w.recvOf(sel.X)})
+		recv := w.recvOf(sel.X)
+		if recv == (recvRef{}) {
+			recv = w.typeExpr(sel.X)
+		}
+		w.add(goSeed{Kind: "method", Name: sel.Sel.Name, Line: w.line(sel.Sel.Pos()), Call: call, Recv: recv})
 	}
 	w.walk(sel.X)
+}
+
+// typeExpr reads the receiver of a method expression: T.M, (*T).M or pkg.T.M,
+// where T is no name the declaration declares. A package variable reads the
+// same way and resolves to nothing, as no type has its name.
+func (w *seedWalker) typeExpr(e ast.Expr) recvRef {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return w.typeExpr(x.X)
+	case *ast.StarExpr:
+		return w.typeExpr(x.X)
+	case *ast.Ident:
+		_, declared := w.env[x.Name]
+		if _, imported := w.imports[x.Name]; !declared && !imported {
+			return recvRef{Type: typeRef{Name: x.Name}}
+		}
+	case *ast.SelectorExpr:
+		if alias, ok := w.qualifiedAlias(x); ok {
+			return recvRef{Type: typeRef{Path: w.imports[alias], Name: x.Sel.Name}}
+		}
+	}
+	return recvRef{}
 }
 
 // qualifiedAlias reports whether sel is alias.Name for an import alias the

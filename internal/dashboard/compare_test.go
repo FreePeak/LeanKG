@@ -1,0 +1,117 @@
+package dashboard
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/telemetry"
+)
+
+// compareServer serves a synthetic project and a ledger whose recorded answer
+// lists one of the two ParseOrder call sites. The index also names a secret
+// file and a link that leaves the project: plain search must open neither.
+func compareServer(t *testing.T) *Server {
+	t.Helper()
+	eng, _, dir := shopProject(t)
+	home := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LEANKG_HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	ctx := context.Background()
+	outside := filepath.Join(t.TempDir(), "outside.go")
+	for path, body := range map[string]string{outside: "x := ParseOrder(outside)\n", filepath.Join(dir, "deploy.key"): "ParseOrder(secret)\n"} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "orders", "linked.go")); err != nil {
+		t.Fatal(err)
+	}
+	rw, err := store.OpenBackend(ctx, store.OpenOptions{DBPath: filepath.Join(dir, ".leankg", "leankg.db"), Mode: store.RW})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.UpsertElements(ctx, []store.Element{
+		{QualifiedName: "deploy.key::k", ElementType: "function", Name: "k", FilePath: "deploy.key", LineStart: 1},
+		{QualifiedName: "orders/linked.go::l", ElementType: "function", Name: "l", FilePath: "orders/linked.go", LineStart: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = rw.Close()
+
+	st, err := telemetry.OpenStore(ctx, home, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(id, action, query, body string) telemetry.CallEvent {
+		c := telemetry.CallEvent{ID: id, TS: time.Now().Add(-time.Minute), Method: telemetry.MethodToolsCall, Tool: "query", Action: action,
+			Project: dir, SessionID: "claude-code:s1", Outcome: "ok", BodyRedacted: body, OutTokensPost: 40}
+		if query != "" {
+			c.ArgsRedacted = `{"action":"` + action + `","query":"` + query + `"}`
+		}
+		c.ClientName = "claude-code"
+		return c
+	}
+	if err := st.InsertCalls(ctx, []telemetry.CallEvent{
+		call("recorded", "callers", "ParseOrder", `{"resolved":true,"callers":["orders/handler.go::Create"],"sites":["orders/handler.go:4 orders/handler.go::Create 0.9"],"total_sites":1}`),
+		call("unrecorded", "callers", "ParseOrder", ""),
+		call("noquery", "callers", "", ""),
+		call("callees", "callees", "Create", ""),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	srv, err := New(Options{Home: home, UserHome: t.TempDir(), Dirs: func() []string { return []string{dir} },
+		Open: func(context.Context, string) (Code, func(), error) { return eng, func() {}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.led.close)
+	var _ Code = (*core.Engine)(nil)
+	return srv
+}
+
+func TestCompareWithPlainSearch(t *testing.T) {
+	srv := compareServer(t)
+	const api = "/api/dashboard/v1/calls/"
+	got := getJSON(t, srv, api+"recorded/compare").(map[string]any)
+	sameShape(t, "compare", contract(t, "compare"), any(got))
+	found := map[string][2]bool{}
+	for _, r := range got["rows"].([]any) {
+		m := r.(map[string]any)
+		found[m["path"].(string)] = [2]bool{m["leankg"].(bool), m["plain"].(bool)}
+	}
+	want := map[string][2]bool{"orders/handler.go": {true, true}, "orders/handler_test.go": {false, true}}
+	if len(found) != len(want) || found["orders/handler.go"] != want["orders/handler.go"] || found["orders/handler_test.go"] != want["orders/handler_test.go"] {
+		t.Errorf("rows %v, want %v (no definition, comment, secret or outside file)", found, want)
+	}
+	if got["basis"] != "call sites" || got["leankg"].(map[string]any)["source"] != "recorded" || num(got, "plain", "found") != 2 || num(got, "noise_lines") < 2 {
+		t.Errorf("compare %v", got)
+	}
+	again := getJSON(t, srv, api+"unrecorded/compare").(map[string]any)
+	if again["leankg"].(map[string]any)["source"] != "run again" || num(again, "leankg", "found") == 0 {
+		t.Errorf("run again: %v", again["leankg"])
+	}
+	for path, code := range map[string]int{"noquery": http.StatusUnprocessableEntity, "callees": http.StatusUnprocessableEntity, "nope": http.StatusNotFound} {
+		if rec := do(t, srv.Handler(), http.MethodGet, api+path+"/compare", nil, ""); rec.Code != code {
+			t.Errorf("%s: %d, want %d %s", path, rec.Code, code, rec.Body.String())
+		}
+	}
+	page := getJSON(t, srv, "/api/dashboard/v1/sessions/claude-code:s1").(map[string]any)
+	for _, l := range page["lookups"].([]any) {
+		m := l.(map[string]any)
+		if m["id"] == "recorded" && (m["verdict"] != "partial" || m["verdict_basis"] != "compared") {
+			t.Errorf("a missed place is not in the verdict: %v", m)
+		}
+	}
+	if !strings.Contains(got["plain"].(map[string]any)["pattern"].(string), "ParseOrder") {
+		t.Errorf("pattern %v", got["plain"])
+	}
+}

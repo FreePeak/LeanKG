@@ -179,7 +179,7 @@ func TestSearch(t *testing.T) {
 	if !env.Success {
 		t.Fatalf("search failed: %v", *env.Error)
 	}
-	var hits []store.Element
+	var hits []searchHit
 	if err := json.Unmarshal(env.Data, &hits); err != nil {
 		t.Fatal(err)
 	}
@@ -687,11 +687,9 @@ func TestProjectSwitch(t *testing.T) {
 }
 
 func TestUnknownAPIPathIsJSON404(t *testing.T) {
-	// Mounted together: APIHandler owns /api/, Handler serves the SPA.
 	_, eng := seedFixture(t)
 	mux := http.NewServeMux()
 	mux.Handle("/api/", APIHandler(eng, nil))
-	mux.Handle("/", Handler())
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
@@ -710,19 +708,6 @@ func TestUnknownAPIPathIsJSON404(t *testing.T) {
 	var env envelope
 	if err := json.NewDecoder(res.Body).Decode(&env); err != nil {
 		t.Fatal(err)
-	}
-
-	// A client-side route still gets index.html.
-	res2, err := http.Get(srv.URL + "/some/client/route")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res2.Body.Close()
-	if res2.StatusCode != 200 {
-		t.Fatalf("spa status = %d", res2.StatusCode)
-	}
-	if ct := res2.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
-		t.Fatalf("spa content-type = %q", ct)
 	}
 }
 

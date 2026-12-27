@@ -158,12 +158,12 @@ func TestShortestPathHonoursCancelledCtx(t *testing.T) {
 	defer cancel()
 	counted := &readCounter{Backend: st, cancel: cancel, after: 3}
 
-	_, _, err := ShortestPath(ctx, counted, "n000", "n199", 150)
+	_, _, err := ShortestPath(ctx, counted, "n199", "n000", 150)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("ShortestPath err = %v, want context.Canceled", err)
 	}
-	// Two reads per node (outgoing, incoming). The cancel lands on read 3, so
-	// the walk may finish that node's second read and no more.
+	// One read per node (outgoing). The cancel lands on read 3, so
+	// the walk stops at the next node.
 	if counted.reads > 4 {
 		t.Fatalf("reads = %d after cancelling on read 3: the BFS kept walking", counted.reads)
 	}

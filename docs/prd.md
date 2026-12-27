@@ -10,6 +10,22 @@
 
 ## Changelog
 
+### search-words: several words rank by the words an element holds (SEARCH-WORDS-01) (2026-12-27)
+
+**Requirement (SEARCH-WORDS-01).** A query of several words ranks elements by how many of its words each one holds, and a guessed name falls back to the nearest real name. Search uses no embeddings.
+
+### search-hook: one graph line after a search, opt-in in Claude Code (SEARCH-HOOK-01) (2026-12-27)
+
+**Requirement (SEARCH-HOOK-01).** `leankg hook search` is an opt-in hook for Claude Code that adds one line of graph facts after a search. A live session was checked; the benefit is not shown yet.
+
+### ui-one-web: one dashboard for usage, sessions, code map, failures and knowledge (UI-ONE-WEB) (2026-12-27)
+
+**Requirement (UI-ONE-WEB).** One dashboard app shows usage, sessions, code map, failures and knowledge, served by `leankg dashboard` and `leankg serve --ui`. The ui-v2 app is removed.
+
+### index-robust: a directive or an unreadable file does not stop the index (INDEX-ROBUST-01) (2026-12-27)
+
+**Requirement (INDEX-ROBUST-01).** A line directive does not crash the index. A file that cannot be extracted is skipped and counted in the index summary.
+
 ### hub-auth: a token, account or web page gains nothing beyond what it was given (FR-HUB-AUTH-01) (2026-12-27)
 
 **Trigger:** a review of commit 3591fab: a viewer could become a full admin through an org it created, any account could claim any project, and a web page could mint a token on an open server.
@@ -21,6 +37,8 @@
 **Trigger:** a review of commit 3591fab: a viewer could read a project's `.env`, which holds the admin password, and host files through pushed memory links.
 
 **Acceptance:** (1) No read, import or index path takes a secret-bearing file, also through a symlink or another letter case. (2) A caller limited to some projects reads only its project's files and, under `--memory-global`, only that project's bank. (3) A link inside a repository's memory tree that leaves the tree is refused on every run; a memory folder link leaving the project is refused on an untrusted server and followed on a local run. (4) A server that indexes pushed content or serves several projects runs no repository tool at index or query time.
+
+**Requirement (HUB-SEC-03).** A listening server refuses to start when a repository file names a store or a root outside the repository, unless `LEANKG_TRUST_REPO=1` is set. Secret files with a language code in the name are refused.
 
 ### store-file-modes: what LeanKG keeps is its owner's alone (FR-STORE-MODE-01) (2026-12-27)
 
@@ -95,11 +113,15 @@
 
 **Acceptance** (`internal/core/worktree_test.go`): `status` and `query` of a git-backed project carry `worktree {dirty, files, sample, guidance}` when indexable files differ from HEAD, and a hit in such a file carries `file_changed: true`. A clean tree, a non-git project, ignored or unindexed files, and a failing git leave both out. `freshness` and `head_sync` are unchanged. One `git status` (1 s bound, no index lock) answers for 3 s per project.
 
+**Requirement (FRESHNESS-02).** An answer that names a file with uncommitted changes is `possibly_stale`, and a short commit id made only of letters is found.
+
 ### central-agent-memory - memories shared across repositories, derived from Claude Code's files (CAM-00..CAM-20) (2026-11-27)
 
 **Requirement (CAM-00..CAM-20).** A `user` or `feedback` memory written in one repository is recallable from, and injected into, a session in any other repository. `project` and `reference` memories stay repository-scoped unless a caller asks for all memories. Claude Code's memory files stay canonical: LeanKG keeps a derived, one-way, idempotent copy in `cc-` banks, synced at `SessionStart`. The hook fails open, a deny-list masks secrets and user-listed patterns before any store write, and the MCP surface stays at four tools. Plan, decisions and task breakdown: `docs/plan-central-agent-memory.md`.
 
 **Status.** Implemented in PRs #619 (CAM-02..CAM-11, CAM-20: `leankg memory sync`, `leankg memory migrate`), #620 (CAM-12..CAM-15: `agent_recall` query action, `leankg memory recall`) and #621 (CAM-16..CAM-19: `leankg memory hook`, `install --register-memory`, reference docs). Assumption A3 is verified on a real install (2026-11-27); A2 is supported but not verified for linked worktrees; A6 is not verified. Tracker rows are in `docs/prd-task-tracker.md` under `central-agent-memory`.
+
+**Requirement (MEM-RECALL-01).** Memory recall answers within half a second on a 12 MB bank and does not wait for an embedding provider. `embed: false` stops the provider.
 
 ### agent-memory-write - an agent saves, corrects and drops central memories (CAM-21) (2026-12-27)
 

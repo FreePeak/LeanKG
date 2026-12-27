@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "data": {
+    "impact": [
+      { "qualified_name": "orders/handler.go::Create", "depth": 1 },
+      { "qualified_name": "cmd/shop/main.go::main", "depth": 2 }
+    ],
+    "tests_hidden": 1,
+    "truncated": false
+  },
+  "error": null
+}

@@ -41,8 +41,13 @@ func dist(xs []float64) report.Dist {
 	if len(xs) == 0 {
 		return report.Dist{}
 	}
+	var sum float64
+	for _, x := range xs {
+		sum += x
+	}
 	return report.Dist{
 		N:      len(xs),
+		Mean:   sum / float64(len(xs)),
 		Median: percentile(xs, 0.5),
 		P25:    percentile(xs, 0.25),
 		P75:    percentile(xs, 0.75),

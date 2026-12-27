@@ -494,6 +494,13 @@ var memoryHooks = []sessionHook{
 	{event: "SessionEnd", suffixes: []string{" memory hook"}, timeout: 10},
 }
 
+// searchHooks is the hook RegisterSearch owns: after the harness's own search,
+// `hook search` may add one line. It is synchronous, so the line arrives with the
+// result; the command ends by itself in under 100 ms.
+var searchHooks = []sessionHook{
+	{event: "PostToolUse", suffixes: []string{" hook search"}, matcher: "Grep|Bash", timeout: 5},
+}
+
 // command renders the hook command for exe. exe is the resolved current
 // executable (CurrentCommand()); bare "leankg" would depend on the hook's PATH
 // and silently no-op when it differs. An empty exe falls back to "leankg". The
@@ -894,4 +901,15 @@ func RegisterMemory(homeDir, client, exe string) error {
 // those. See unregisterSessionHooks. Only claude-code supports it.
 func UnregisterMemory(homeDir, client, exe string) error {
 	return unregisterSessionHooks(homeDir, client, "unregister-memory", memoryHooks, exe)
+}
+
+// RegisterSearch merges-or-creates the PostToolUse search hook (see
+// searchHooks), by the rules of registerSessionHook.
+func RegisterSearch(homeDir, client, exe string) error {
+	return registerSessionHook(homeDir, client, "register-search", searchHooks, exe)
+}
+
+// UnregisterSearch removes the hook RegisterSearch writes, and only that one.
+func UnregisterSearch(homeDir, client, exe string) error {
+	return unregisterSessionHooks(homeDir, client, "unregister-search", searchHooks, exe)
 }
