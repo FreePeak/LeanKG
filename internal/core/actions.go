@@ -1317,6 +1317,9 @@ func (e *Engine) importOntology(ctx context.Context, req ImportRequest) (map[str
 		if err != nil {
 			return nil, err
 		}
+		if _, err := e.refreshInventory(ctx); err != nil {
+			return nil, err
+		}
 		return map[string]any{"ontology": "synced", "stats": stats}, nil
 	}
 	return e.OntologyMatch(ctx, opath)

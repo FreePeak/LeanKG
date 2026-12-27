@@ -48,6 +48,10 @@ func TestWeakOntologyMatchKeepsSemantic(t *testing.T) {
 	if _, err := e.Import(ctx, ImportRequest{Action: "ontology", Path: dir}); err != nil {
 		t.Fatal(err)
 	}
+	// The import takes the inventory snapshot, so a clean tree is not stale.
+	if got := store.Freshness(ctx, e.st, 1); got != store.FreshnessFresh {
+		t.Fatalf("freshness after ontology import = %q, want fresh", got)
+	}
 	p := embed.Deterministic(16)
 	if _, err := embed.Run(ctx, e.st, p, "full"); err != nil {
 		t.Fatal(err)
