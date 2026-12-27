@@ -22,11 +22,14 @@ should know before adopting it. Setup steps are in
 
 | Capability | How it works | Evidence |
 | --- | --- | --- |
-| Role model | Viewer (read), Contributor (writes such as import and memory writes), Admin (management actions) | [`internal/auth/auth.go`](../internal/auth/auth.go) |
+| Role model | Viewer (read), Contributor (writes such as import and memory writes), Admin (management actions); an org role can only lower a token's role | [`internal/auth/auth.go`](../internal/auth/auth.go) |
 | Role floors per route | Every route on a gated listener declares its role at registration: `auth.Require(role, h)` or `auth.Public(h)` | [`internal/auth/route.go`](../internal/auth/route.go), [`internal/rest/rest.go`](../internal/rest/rest.go) |
-| Bearer tokens | Opaque `lkg_...` secrets sent as `Authorization: Bearer`; optional expiry; revocable | [`internal/auth/tokens.go`](../internal/auth/tokens.go) |
+| Bearer tokens | Opaque `lkg_...` secrets sent as `Authorization: Bearer`; optional expiry; revocable; a token minted by a token keeps its scope, expires with it and dies when it is revoked | [`internal/auth/tokens.go`](../internal/auth/tokens.go) |
 | Project grants | `project:<name>` scopes limit a token to named projects; a withheld or unknown project gets the same refusal | [`AGENTS.md`](../AGENTS.md#auth-and-the-http-gate) |
-| Admin bootstrap | `leankg auth admin init` creates one site-admin account; only the PBKDF2 hash is stored, credentials go to a 0600 env file | [`cmd/leankg/auth.go`](../cmd/leankg/auth.go) |
+| Admin bootstrap | `leankg auth admin init` creates one site-admin account with a generated password; only the PBKDF2 hash is stored, credentials go to a 0600 env file that git does not track | [`cmd/leankg/auth.go`](../cmd/leankg/auth.go) |
+| Accounts and project claims | With the gate on, only a server admin (no org or project scope) may register an account or claim a project | [`internal/auth/http.go`](../internal/auth/http.go) |
+| Browser guard | Refuses cross-origin state-changing requests and non-protocol browser bodies; while the gate is off, a loopback connection also needs a `localhost` or loopback `Host`, so a proxy or container using another name needs a token | [`internal/httpx/browser.go`](../internal/httpx/browser.go) |
+| Request body limit | A body has 30 seconds to arrive; the bearer gate lifts the limit for an accepted caller (MCP bodies keep it) | [`internal/httpx/deadline.go`](../internal/httpx/deadline.go) |
 | Password storage | PBKDF2-HMAC-SHA256 at 600,000 iterations (standard library) | [`internal/auth/accounts.go`](../internal/auth/accounts.go) |
 | Login throttling | After 5 consecutive failures for a username, `authenticate` locks that username for 60 seconds | [`internal/auth/login_throttle.go`](../internal/auth/login_throttle.go) |
 | Exposure guard | A non-loopback `--http`, `--rest` or `--rpc` bind exits unless a bearer token is configured | [`cmd/leankg/main.go`](../cmd/leankg/main.go), [`internal/servebind`](../internal/servebind) |

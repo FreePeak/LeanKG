@@ -219,6 +219,10 @@ leankg auth token list
 leankg auth token revoke --token-id ID
 ```
 
+`auth admin init` generates the password. It refuses an env file that git
+tracks, and one that already sets `LEANKG_ADMIN_PASSWORD` while the account does
+not exist; `--env-file` picks another file.
+
 ### Authentication and the HTTP gate
 
 A client calls the `authenticate` tool with `{"username": ..., "password": ...}`
@@ -248,8 +252,18 @@ withheld project and an unknown name get the same refusal, so the response
 never reveals which projects exist. A token with no `project:` scope is
 unrestricted for projects.
 
+A token minted over REST by another token keeps its org and project scopes,
+expires no later than it and stops working when it is revoked. With the gate on,
+registering an account and claiming a project need an admin token with no org or
+project scope.
+
 stdio is not gated: it runs as a local subprocess started by the user, and
 runs as Admin.
+
+While the gate is off, a connection over loopback must name `localhost` or a
+loopback address in `Host`. Every listener also refuses cross-origin
+state-changing requests from a browser. CLI, curl and agent clients, which send
+no `Origin`, are unaffected.
 
 ### Non-loopback binds
 
