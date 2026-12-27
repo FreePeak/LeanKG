@@ -53,27 +53,39 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   (default 2) and also takes a file. `--scope prod` leaves tests out.
 - `implementers` (alias `implements`) lists what implements a Go interface or
   one of its methods: the `implements` rows of `callers` on their own. `impact`
-  of an interface says how many it does not list. An interface that only embeds
-  others is `not verified`, as is any language but Go.
+  of an interface says how many it does not list. A Go type implements when its
+  method set holds every method, embedded interfaces and struct embedding
+  included, with the same parameter and result types; a pointer and a value
+  receiver both count. Aliases and definitions from an interface are followed,
+  and `any` is said to be implemented by every type. `?name` marks a type the
+  index cannot tell (a type parameter, a name it cannot resolve, an embedded
+  interface it does not hold), and then the answer is `not verified`, as it is
+  when a struct embeds a type that is not indexed and the signatures name no
+  type of the indexed code, and in any language but Go. A method declared in a
+  test file counts only for a type of a test file.
 - `path A --to B` follows calls from A to B, one line per call:
   `file:line caller -> callee | source`, then
   `-- path of A to B: N hops, ...`. It searches from both ends to depth 32
   (`--depth` lowers it) and stops at 5,000 symbols. Without a path it says how
-  far each end got, and prints the reverse path if only B reaches A. A name of
-  several symbols is searched from, or to, all of them.
+  far each end got, and prints the reverse path when B reaches A (`only the
+  reverse exists` when the whole graph was walked). A name of several symbols is
+  searched from, or to, all of them. A path is `index fresh` only when no
+  indexable file has uncommitted changes.
 - `impact` rows are short: a row that starts with `:12` is in the file of the
   row before it, no relation means `calls` and no `dN` means depth 1.
   `internal/x/a.go:12 Engine.run` then `:40 Engine.stop references d2`. Search,
   callers and callees rows are whole.
 - `?iface`, `?name`: the call may reach something else. `implements` rows are
-  implementers (by method name); `calls-impl` calls one directly.
+  implementers the index cannot tell; `calls-impl` calls one directly.
 - Possible sites are listed after the certain rows, in the lines of `--limit`
   that those leave (at least 10) and in the token budget. When all of them fit,
   all are listed, production files first, then near ones first. When they do
-  not, only the near ones are, at most 30, and one line says how many far ones
-  share only the name, in how many files, and which call lists them all. Near
-  is the asked symbol's directory, then the directories that import it; only Go
-  imports are indexed, so for every other language near is the directory alone.
+  not, a compact answer lists only the near ones, at most 30, and one line says
+  how many far ones share only the name, in how many files, and which call
+  lists them all. Near is the asked symbol's directory, then the directories
+  that import it; only Go imports are indexed, so for every other language near
+  is the directory alone and the line says how many more are in other files.
+  JSON `possible_callers` lists the first that fit, near ones first.
   A site of the file above is `:line possible | source`.
 - A name that no symbol spells is answered for the one that differs in case:
   the first line says `no symbol is spelled X: answered for ...`, and the answer
@@ -93,7 +105,8 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - An unknown name is an answer, not an error: `-- not found: X; did you mean
   a, b, c?`, exit 0 (JSON `did_you_mean`). A file with no symbol says
   `is indexed and holds no symbol`; a member or a TypeScript type the index has
-  no element for says where the type is declared.
+  no element for says where the type is declared, in the language of the file
+  or package asked; declarations in several languages are not named.
 - Go: no type checker. A method call resolves through the receiver's declared
   type or the value it is set from: parameters, locals, struct fields
   (embedded ones by name too) and package variables, also `pkg.Var`. An
