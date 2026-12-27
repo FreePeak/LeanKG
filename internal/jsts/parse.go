@@ -171,6 +171,25 @@ func (p *parser) typeArgs(i int) int {
 	return -1
 }
 
+// onlyTypes reports that nothing between the "<" at i and the ">" at c can run:
+// "a < b ? f() : c > (d)" is no type argument list.
+func (p *parser) onlyTypes(i, c int) bool {
+	for j := i + 1; j < c; j++ {
+		switch {
+		case p.is(j, "{"), p.is(j, "["):
+			j = p.end(j)
+		case p.is(j, "("):
+			if p.ident(j-1) && !p.is(j-1, "import") && !p.is(j-1, "extends") && !p.is(j-1, "new") && !p.is(j-1, "keyof") {
+				return false
+			}
+			j = p.end(j)
+		case p.is(j, "?"), p.is(j, ":"), p.is(j, "="), p.is(j, "-"):
+			return false
+		}
+	}
+	return true
+}
+
 // skipType marks the type that starts at i and returns the token after it.
 func (p *parser) skipType(i int) int {
 	j := p.typeEnd(i)
@@ -370,6 +389,11 @@ func (p *parser) declare(i int) {
 			p.arrow(i)
 		case t.text == "{" && !p.skip[i] && p.objectStart(i):
 			p.object(i, "")
+		case t.text == "<" && !p.skip[i]:
+			// The type arguments of a call, or the type parameters of an arrow.
+			if c := p.typeArgs(i); c >= 0 && p.is(c+1, "(") && p.onlyTypes(i, c) {
+				p.mark(i, c)
+			}
 		}
 		return
 	}

@@ -129,3 +129,16 @@ func TestScriptDottedBaseClass(t *testing.T) {
 		}},
 	})
 }
+
+// A name inside a type argument list is a type, not a use.
+func TestScriptTypeArgumentsAreNoUse(t *testing.T) {
+	lib := "export function save() {}\n"
+	app := "import { useState } from 'react'\nimport { save } from './lib'\nexport function f(o) {\n" +
+		"  useState<{ save: () => void }>(null)\n  new Map<string, { save(): void }>()\n  o.on<{ save: 1 }>('x')\n  return o\n}\n" +
+		"export const id = <T extends { save(): void }>(x: T) => x\n" +
+		"export function g(a, b) { return a < save() && b > (a) }\n" +
+		"export function h(a, b) { return a < 0 ? save() : b > (a) }\n"
+	checkUses(t, []syntaxCase{
+		{"type arguments", "lib.ts::save", []string{"app.ts:10", "app.ts:11"}, map[string]string{"lib.ts": lib, "app.ts": app, "package.json": `{"dependencies": {"react": "1"}}`}},
+	})
+}
