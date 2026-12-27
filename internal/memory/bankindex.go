@@ -37,7 +37,7 @@ func (m *Memory) ensureIndex(ctx context.Context) error {
 
 // rebuildIndex re-derives every index row and cursor from the source files.
 func (m *Memory) rebuildIndex(ctx context.Context) error {
-	unlock, err := m.lockBanks()
+	unlock, err := m.lockBanks(ctx)
 	if err != nil {
 		return err
 	}

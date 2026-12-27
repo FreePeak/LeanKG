@@ -452,7 +452,7 @@ func (m *Memory) RetainReplacing(ctx context.Context, bank string, entries []Ent
 	}
 	start := time.Now()
 	applyEntryDefaults(entries)
-	unlock, err := m.lockBanks()
+	unlock, err := m.lockBanks(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -507,7 +507,7 @@ func (m *Memory) DeleteDocuments(ctx context.Context, bank string, ids []string)
 		return 0, nil
 	}
 	start := time.Now()
-	unlock, err := m.lockBanks()
+	unlock, err := m.lockBanks(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -644,7 +644,7 @@ func (m *Memory) compactBanks(ctx context.Context, prefix string) error {
 		if !strings.HasPrefix(bank, prefix) {
 			continue
 		}
-		unlock, err := m.lockBanks()
+		unlock, err := m.lockBanks(ctx)
 		if err != nil {
 			return err
 		}
@@ -751,7 +751,7 @@ func (m *Memory) compactBankLocked(ctx context.Context, bank string) (int, error
 // appendBank writes rows to the bank's JSONL, creating the banks dir on
 // first use. Raw append, no cursor logic — callers own idempotency.
 func (m *Memory) appendBank(ctx context.Context, bank string, entries []Entry) error {
-	unlock, err := m.lockBanks()
+	unlock, err := m.lockBanks(ctx)
 	if err != nil {
 		return err
 	}

@@ -81,7 +81,7 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 
 | ID | Title | Status | Evidence |
 |----|-------|--------|----------|
-| CAM-21 | `remember` / `forget` / `supersede` as file-backed notes, synced as a second source; Vietnamese `đ` and NFD folding; cross-process bank lock | **DONE** (not merged) | `internal/ccmemory/notes_test.go`, `internal/core/memory_write_test.go`, `internal/memory/fold_test.go`, `internal/memory/banklock_test.go` |
+| CAM-21 | `remember` / `forget` / `supersede` as file-backed notes, synced as a second source; Vietnamese `đ` and NFD folding; cross-process bank lock (a writer waits at most 2 s, so a stuck holder cannot hang a session start) | **DONE** (not merged) | `internal/ccmemory/notes_test.go`, `internal/core/memory_write_test.go`, `internal/memory/fold_test.go`, `internal/memory/banklock_test.go` |
 
 ## central-agent-memory - Claude Code memories shared across repositories (2026-11-27, branch docs/central-agent-memory)
 
