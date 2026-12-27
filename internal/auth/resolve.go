@@ -73,6 +73,7 @@ type AuthContext struct {
 	Role      Role
 	Scopes    []string
 	TokenID   string
+	ExpiresAt int64 // of the bearer token; 0 = never expires
 	Via       string
 }
 
@@ -267,6 +268,7 @@ func resolveGrant(ctx context.Context, st Store, g Grant, target Target) (AuthCo
 		Role:      g.Role,
 		Scopes:    g.Scopes,
 		TokenID:   g.TokenID,
+		ExpiresAt: g.ExpiresAt,
 		Via:       ViaToken,
 	}
 	if st == nil || g.AccountID == "" {

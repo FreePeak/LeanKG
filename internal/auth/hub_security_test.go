@@ -2,8 +2,10 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -124,5 +126,47 @@ func TestOnlyAServerAdminClaimsResources(t *testing.T) {
 	admin := f.mint(t, MintRequest{Name: "a", Role: "admin", AccountID: f.other.ID})
 	if code, resp := doJSON(t, f.h, "POST", "/api/v1/auth/resource/claim", admin, claim); code != http.StatusOK {
 		t.Fatalf("admin claim = %d %v; want 200", code, resp)
+	}
+}
+
+// A token minted by a token may not outlive it: it expires no later, and
+// revoking the minter, at any level above, disables it.
+func TestMintedTokenDiesWithItsParent(t *testing.T) {
+	f := newHubFixture(t)
+	ctx := context.Background()
+	parent, row, err := Mint(ctx, f.st, MintRequest{Name: "p", Role: "contributor", AccountID: f.low.ID, TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mint(t, MintRequest{Name: "bystander", Role: "admin"}) // keeps the gate on
+	issue := func(bearer string, body map[string]any) string {
+		t.Helper()
+		body["account_id"], body["role"] = f.low.ID, "contributor"
+		code, resp := doJSON(t, f.h, "POST", "/api/v1/auth/token", bearer, body)
+		if code != http.StatusOK {
+			t.Fatalf("issue = %d %v", code, resp)
+		}
+		data := dataMap(t, resp)
+		if exp, _ := data["expires_at"].(float64); int64(exp) == 0 || int64(exp) > row.ExpiresAt {
+			t.Fatalf("child expires_at = %v; want at most the parent's %d", data["expires_at"], row.ExpiresAt)
+		}
+		secret, _ := data["access_token"].(string)
+		return secret
+	}
+	child := issue(parent, map[string]any{})
+	grandchild := issue(child, map[string]any{"ttl_secs": 86400})
+	for name, secret := range map[string]string{"child": child, "grandchild": grandchild} {
+		ac, err := Resolve(f.st, reqWith(secret))
+		if err != nil || ac.Role != Contributor || len(ac.Scopes) != 0 {
+			t.Fatalf("live %s = %+v, %v; want an unrestricted contributor", name, ac, err)
+		}
+	}
+	if err := f.st.TokenRevoke(ctx, row.ID, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	for name, secret := range map[string]string{"child": child, "grandchild": grandchild} {
+		if _, err := Resolve(f.st, reqWith(secret)); !errors.Is(err, store.ErrTokenRevoked) {
+			t.Fatalf("%s after the parent was revoked = %v; want ErrTokenRevoked", name, err)
+		}
 	}
 }

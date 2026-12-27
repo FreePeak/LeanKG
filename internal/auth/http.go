@@ -157,6 +157,10 @@ func Routes(st Store) http.Handler {
 			OrgID:     orgID,
 			Scopes:    ctx.ProjectScopes(),
 			TTL:       ttl,
+			// The new token ends with the one minting it (env and open callers
+			// have no stored token and no parent).
+			ParentID:        ctx.TokenID,
+			ParentExpiresAt: ctx.ExpiresAt,
 		})
 		if err != nil {
 			httpx.WriteErrorAs(w, http.StatusBadRequest, err)
