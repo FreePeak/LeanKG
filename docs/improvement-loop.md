@@ -58,7 +58,7 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 2. Search gate: a `/` or `(` in a prose question must not disable semantic search; a weak ontology match must not disable it either.
 3. `callers` must not include callers of a same-named method on another type; uncertain edges are marked.
 4. Compact relation output for the CLI, and shorter tool descriptions and answers for MCP.
-5. A/B round 2 on a frozen hard set: 8 relation questions, 4 others.
+5. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI. Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes).
 6. `harness status` and `harness apply` from one source repository.
 7. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
 8. Shadow router for bounded contexts, only if 5 to 7 leave goal 1 or 2 open.
