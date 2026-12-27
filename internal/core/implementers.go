@@ -1,0 +1,190 @@
+package core
+
+import (
+	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// The index links an implementer only when a caller dispatches to it, and it
+// links none past its candidate cap. implementers reads the method sets
+// instead, so an interface lists its implementers whoever calls them.
+//
+// Method names are compared, not signatures, and a type that gets a method by
+// embedding another is not found.
+
+// elementByQN is the element whose qualified name is exactly qn.
+func elementByQN(ctx context.Context, st store.ElementReader, qn string) (store.Element, bool, error) {
+	els, err := st.FindExact(ctx, qn)
+	if err != nil {
+		return store.Element{}, false, err
+	}
+	el, ok := graph.ExactQN(els, qn)
+	return el, ok, nil
+}
+
+// receiverOf is the directory and receiver type of a method element:
+// "d/f.go::T.M" -> ("d", "T"). ok is false for a plain function.
+func receiverOf(qn string) (dir, owner string, ok bool) {
+	file, sym, _ := strings.Cut(qn, "::")
+	owner, _, ok = strings.Cut(sym, ".")
+	return path.Dir(file), owner, ok
+}
+
+// implementers answers for el, a Go interface type or one of its method specs:
+// for a spec the implementing methods of that name, for a type the
+// implementing types, sorted by qualified name. It is empty for anything else.
+// loose reports that the set may hold types that do not implement: a
+// one-method interface matches on that one name, and the methods of an
+// embedded interface are not required.
+func (e *Engine) implementers(ctx context.Context, el store.Element) (out []store.Element, loose bool, err error) {
+	ifaceQN := el.QualifiedName
+	if graph.IsInterfaceSpec(el) {
+		ifaceQN = el.ParentQualified
+	}
+	if el.Language != "go" || (!graph.IsInterfaceSpec(el) && el.ElementType != "type") {
+		return nil, false, nil
+	}
+	inFile, err := e.st.ElementsInFile(ctx, el.FilePath)
+	if err != nil {
+		return nil, false, err
+	}
+	var need []string
+	var iface store.Element
+	for _, c := range inFile {
+		if c.QualifiedName == ifaceQN {
+			iface = c
+		}
+		if c.ParentQualified == ifaceQN && graph.IsInterfaceSpec(c) {
+			need = append(need, c.Name)
+		}
+	}
+	if len(need) == 0 {
+		return nil, false, nil
+	}
+	name := need[0]
+	if graph.IsInterfaceSpec(el) {
+		name = el.Name
+	}
+	// methods[name] holds the receivers ("dir owner") that declare name.
+	receivers := func(name string) (map[string]store.Element, error) {
+		els, err := e.st.FindExact(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		got := map[string]store.Element{}
+		for _, m := range els {
+			if m.Name != name || m.Language != "go" || m.ElementType != "method" || graph.IsInterfaceSpec(m) {
+				continue
+			}
+			if dir, owner, ok := receiverOf(m.QualifiedName); ok {
+				got[dir+" "+owner] = m
+			}
+		}
+		return got, nil
+	}
+	found, err := receivers(name)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, n := range need {
+		if n == name || len(found) == 0 {
+			continue
+		}
+		have, err := receivers(n)
+		if err != nil {
+			return nil, false, err
+		}
+		for k := range found {
+			if _, ok := have[k]; !ok {
+				delete(found, k)
+			}
+		}
+	}
+	for _, m := range found {
+		if !graph.IsInterfaceSpec(el) {
+			dir, owner, _ := receiverOf(m.QualifiedName)
+			t, ok, err := e.typeNamed(ctx, dir, owner)
+			if err != nil {
+				return nil, false, err
+			}
+			if !ok {
+				continue
+			}
+			m = t
+		}
+		out = append(out, m)
+	}
+	slices.SortFunc(out, func(a, b store.Element) int { return strings.Compare(a.QualifiedName, b.QualifiedName) })
+	return out, len(need) == 1 || embedsInterface(iface.Content), nil
+}
+
+// typeNamed is the type element called name declared in directory dir.
+func (e *Engine) typeNamed(ctx context.Context, dir, name string) (store.Element, bool, error) {
+	els, err := e.st.FindExact(ctx, name)
+	if err != nil {
+		return store.Element{}, false, err
+	}
+	for _, t := range els {
+		if t.Name == name && t.ElementType == "type" && path.Dir(t.FilePath) == dir {
+			return t, true, nil
+		}
+	}
+	return store.Element{}, false, nil
+}
+
+// embedsInterface reports whether the interface declared by src embeds another.
+// Source that does not parse counts as embedding: the set is then not exact.
+func embedsInterface(src string) bool {
+	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+src, parser.SkipObjectResolution)
+	if err != nil {
+		return true
+	}
+	embeds := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if it, ok := n.(*ast.InterfaceType); ok {
+			for _, m := range it.Methods.List {
+				embeds = embeds || len(m.Names) == 0
+			}
+			return false
+		}
+		return true
+	})
+	return embeds
+}
+
+// siteDoubt says why a call edge is not certain, or "" when it is. Go edges at
+// dispatch confidence may reach another implementation at run time, unless the
+// edge is the static call of the interface method itself (spec). Other
+// languages link calls by name below 0.8.
+func siteDoubt(file string, conf float64, spec bool) string {
+	if strings.HasSuffix(file, ".go") {
+		if !spec && conf <= goDispatchConfidence {
+			return doubtInterface
+		}
+		return ""
+	}
+	if conf < nameMatchConfidence {
+		return doubtName
+	}
+	return ""
+}
+
+const (
+	// goDispatchConfidence is the confidence of the index's interface edges
+	// (internal/index/crosspkg.go dispatchConf).
+	goDispatchConfidence = 0.3
+	// nameMatchConfidence is the lowest confidence of a non-Go edge that was not
+	// read from a name alone.
+	nameMatchConfidence = 0.8
+
+	doubtInterface = "iface"
+	doubtName      = "name"
+)

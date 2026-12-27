@@ -27,6 +27,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/docindex"
 	"github.com/FreePeak/LeanKG/internal/errs"
+	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/harnessdocs"
 	"github.com/FreePeak/LeanKG/internal/index"
@@ -279,7 +280,7 @@ func (e *Engine) querySemantic(ctx context.Context, req QueryRequest, env envelo
 }
 
 // queryLadder is the ladder router: L0 cold, then L1 exact, L2 fuzzy, L3
-// semantic, with the Noul confidence gate and the prose route.
+// semantic, with the prose route. No ontology score switches a rung off.
 func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelopeArgs) (map[string]any, error) {
 	s, err := e.searchPrelude(ctx, req, env)
 	if err != nil {
@@ -310,17 +311,10 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 	// fused) whenever a query embedder is wired. The keyword rung ORs every
 	// term, so it is never empty for prose and the ladder used to stop there:
 	// 16 of 16 natural-language questions were answered by keyword alone.
-	// Identifier-shaped queries keep L1 → L2 → L3. The Noul confidence gate
-	// still holds L3 back for queries the ontology rates as noise.
+	// Identifier-shaped queries keep L1 → L2 → L3.
 	if e.embedder != nil && isProse(req.Query) {
-		conf, err := ontology.OntologyConfidence(ctx, e.st, req.Query)
-		if err != nil {
-			return nil, err
-		}
-		if conf == 0 || conf >= ontology.MinConfidence {
-			delete(resp, "guidance")
-			return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
-		}
+		delete(resp, "guidance")
+		return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
 	}
 	// pin=true: the rung knows which keyword arm served the hits, so it owns
 	// the reason (an L2 miss is overwritten by L3 below, which always sets one).
@@ -328,15 +322,6 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 		return nil, err
 	} else if len(hitsOf(resp)) > 0 {
 		return resp, nil
-	}
-	// Noul L3 gate: ontology confidence below MinConfidence
-	// (0.3) justifies no embedding call — degrade to L2.
-	conf, err := ontology.OntologyConfidence(ctx, e.st, req.Query)
-	if err != nil {
-		return nil, err
-	}
-	if conf > 0 && conf < ontology.MinConfidence {
-		return withEmptyHint(e.rungFuzzy(ctx, lookup, limit, resp, true, keep, sha))
 	}
 	// The empty L2 pass above left "No keyword match…" guidance; L3 sets its
 	// own (an outage reads as an outage, not as a phrasing problem — RS-15).
@@ -417,8 +402,8 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 			return out, err
 		}
 		var notes []string
-		if aliased && len(seeds) >= 2 {
-			notes = append(notes, fmt.Sprintf("The seed %q matched %d elements (%s); retry with one qualified name to narrow it.", req.Query, len(seeds), strings.Join(seeds, ", ")))
+		if len(seeds) >= 2 {
+			notes = append(notes, fmt.Sprintf("%d different symbols are named %q and their answers are merged here (%s); pass one qualified name for one of them.", len(seeds), req.Query, strings.Join(seeds[:min(len(seeds), graphSeedLead)], ", ")))
 		}
 		if truncated {
 			out["seeds_truncated"] = true
@@ -598,20 +583,36 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	if err != nil {
 		return nil, err
 	}
-	walk := seeds
-	var expandTruncated bool
-	if incoming {
-		walk, expandTruncated, err = graph.ExpandSpecSeeds(ctx, e.st, seeds)
+	walk, bySeed, expandTruncated, err := e.walkSites(ctx, seeds, incoming, a.RelType)
+	if err != nil {
+		return nil, err
+	}
+	if expandTruncated {
+		resp["seeds_truncated"] = true
+	}
+	// An interface seed lists its implementers; a call through it is certain.
+	var specSites []graph.Site
+	if len(seeds) == 1 {
+		el, ok, err := elementByQN(ctx, e.st, seeds[0])
 		if err != nil {
 			return nil, err
 		}
-		if expandTruncated {
-			resp["seeds_truncated"] = true
+		if ok && graph.IsInterfaceSpec(el) {
+			specSites = bySeed[seeds[0]]
 		}
-	}
-	bySeed, err := graph.SitesBySeed(ctx, e.st, walk, incoming, a.RelType)
-	if err != nil {
-		return nil, err
+		if ok && incoming {
+			impls, _, err := e.implementers(ctx, el)
+			if err != nil {
+				return nil, err
+			}
+			if len(impls) > 0 {
+				names := make([]string, len(impls))
+				for i, m := range impls {
+					names[i] = m.QualifiedName
+				}
+				resp["implementers"] = names
+			}
+		}
 	}
 	all := graph.UnionSites(walk, bySeed)
 	bySeed = keepSiteFiles(bySeed, keep)
@@ -644,6 +645,15 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	resp["total_sites"] = len(lined)
 	resp["site_limit"] = limit
 	resp["rel_types"] = graph.SiteRelTypes(sites)
+	uncertain := 0
+	for _, s := range lined {
+		if siteDoubt(s.File, s.Confidence, !incoming || slices.Contains(specSites, s)) != "" {
+			uncertain++
+		}
+	}
+	if uncertain > 0 {
+		resp["uncertain_sites"] = uncertain
+	}
 	if len(shown) < len(lined) {
 		resp["truncated"] = true
 	}
@@ -657,6 +667,22 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		resp["guidance"] = strings.TrimSpace("Some implementers of this interface spec were not expanded (seeds_truncated is true), so the answer covers the expanded seeds only. " + g)
 	}
 	return graphDone(resp, req)
+}
+
+// walkSites reads the call sites of seeds, per seed. A caller walk of an
+// interface spec also walks the implementers and the sharing specs it
+// dispatches through (graph.ExpandSpecSeeds); truncated reports that the
+// expansion was capped.
+func (e *Engine) walkSites(ctx context.Context, seeds []string, incoming bool, relType string) (walk []string, bySeed map[string][]graph.Site, truncated bool, err error) {
+	walk, reads := seeds, e.graphReads()
+	if incoming {
+		walk, truncated, err = graph.ExpandSpecSeeds(ctx, reads, seeds)
+		if err != nil {
+			return nil, nil, false, err
+		}
+	}
+	bySeed, err = graph.SitesBySeed(ctx, reads, walk, incoming, relType)
+	return walk, bySeed, truncated, err
 }
 
 // graphUnknownSeed answers a seed that names no indexed element and no edge.
@@ -1239,8 +1265,11 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 	lctx, cancel := context.WithTimeout(ctx, importLockWait)
 	defer cancel()
 	unlock, err := index.Lock(lctx, e.lockDir(target))
-	if err != nil {
+	if errors.Is(err, flock.ErrHeld) {
 		return nil, fmt.Errorf("import %s: another index of this project is still running, retry when it finishes: %w", req.Action, err)
+	}
+	if err != nil {
+		return nil, err
 	}
 	defer unlock()
 	res, err := index.IndexDirWith(ctx, e.st, target, e.langsReg)
@@ -1286,6 +1315,9 @@ func (e *Engine) importOntology(ctx context.Context, req ImportRequest) (map[str
 	if info, err := os.Stat(opath); err == nil && info.IsDir() {
 		stats, err := ontology.LoadWorkflows(ctx, e.st, opath)
 		if err != nil {
+			return nil, err
+		}
+		if _, err := e.refreshInventory(ctx); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ontology": "synced", "stats": stats}, nil

@@ -1233,19 +1233,18 @@ func NLRoute(q string) string {
 }
 
 // isProse reports whether q reads as a natural-language question rather than
-// a symbol lookup: at least two words, none of them code-shaped (camelCase,
-// snake_case, dotted/qualified paths, call syntax).
+// a symbol lookup: at least two words that are not code-shaped (camelCase,
+// snake_case, dotted/qualified paths, call syntax). A sentence that names a
+// path or a call is still a sentence; a path or identifier with one word
+// beside it is a lookup.
 func isProse(q string) bool {
-	fields := strings.Fields(q)
-	if len(fields) < 2 {
-		return false
-	}
-	for _, f := range fields {
-		if codeShaped(strings.Trim(f, ".,;:?!\"'`")) {
-			return false
+	plain := 0
+	for _, f := range strings.Fields(q) {
+		if !codeShaped(strings.Trim(f, ".,;:?!\"'`")) {
+			plain++
 		}
 	}
-	return true
+	return plain >= 2
 }
 
 func codeShaped(w string) bool {
@@ -1362,7 +1361,8 @@ var aliasElementTypes = map[string]bool{
 }
 
 // seedAliases resolves a seed written without its exact qualified name to the
-// elements it names, sorted by qualified name. Two forms are accepted:
+// elements it names, sorted by qualified name. Three forms are accepted:
+//   - Type.Method: the element's qualified name ends in ::Type.Method;
 //   - pkg.Name or pkg.Type.Method: the element's file directory is named pkg
 //     (its last path element), and it is named Name, or its qualified name ends
 //     in Type.Method;
@@ -1393,8 +1393,10 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, tr
 		case pathSuffix:
 			ok = el.QualifiedName == seed || strings.HasSuffix(el.QualifiedName, "/"+seed)
 		case dotted:
-			ok = filepath.Base(filepath.Dir(el.FilePath)) == pkg &&
-				(el.Name == tail || strings.HasSuffix(el.QualifiedName, "::"+tail))
+			// Type.Method names the receiver, pkg.Name the directory.
+			ok = strings.HasSuffix(el.QualifiedName, "::"+seed) ||
+				filepath.Base(filepath.Dir(el.FilePath)) == pkg &&
+					(el.Name == tail || strings.HasSuffix(el.QualifiedName, "::"+tail))
 		}
 		if ok {
 			out = append(out, el.QualifiedName)

@@ -618,6 +618,12 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 |----|-------|--------|----------|
 | FR-REG-01 | A project that cannot be written is still locked and indexed; a server does not exit while the memory index is busy; rows of an older writer stay searchable; the summarize pass runs outside the index lock; `--model=path` changes are seen; an ignored `"embed": false` is reported where it embeds | **DONE** (unmerged) | `internal/index/lock.go`, `internal/memory/prepare.go`, `internal/memory/search.go`, `cmd/leankg/helpers.go`, `internal/embed/idle.go`, `internal/refresh/refresh.go`. Tests `TestLockReadOnlyProject`, `TestOpenServingDoesNotWaitForTheIndex`, `TestSearchReadsRowsOfAnOlderWriter`, `TestIndexSummarizesWithoutTheIndexLock` |
 
+## search-quality - compact, trustworthy relation answers (2026-12-27, branch loop/search-quality)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-SEARCH-QUALITY-01 | A sentence with a path or call reaches semantic search; a weak ontology match disables no stage; callers resolve by receiver and list every implementer; `query --compress` for callers, callees, impact; smaller MCP surface and answers; imports leave the index fresh; lock errors reported as they are | **DONE** (unmerged) | `internal/core/relations.go`, `cmd/leankg/query_compact.go`, `internal/mcp/trim.go`. Tests `TestIsProse`, `TestWeakOntologyMatchKeepsSemantic`, `TestCallersResolveByReceiver`, `TestCallersListEveryImplementer`, `TestQueryCompactRelations`, `TestToolListStaysSmall`, `TestImportLeavesTheIndexFresh` |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |

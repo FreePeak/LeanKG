@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
@@ -48,7 +49,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 	kind := fs.String("kind", "name", "query type: name (exact+fuzzy fallback) | impact")
 	action := fs.String("action", "", "envelope action: "+queryActionList())
 	depth := fs.Int("depth", 2, "traversal depth (--kind impact, or args.depth for --action)")
-	compressOut := fs.Bool("compress", false, "RTK-style compact output (one line per result)")
+	compressOut := fs.Bool("compress", false, "compact output, one line per result; with --action callers|callees|impact: path:line symbol relation depth, then a summary line")
 	project := fs.String("project", "", "project directory (default cwd, or LEANKG_PROJECT)")
 	to := fs.String("to", "", "action path: target qualified name")
 	lang := fs.String("lang", "", "action pattern/lsp: language id")
@@ -91,6 +92,16 @@ func cmdQuery(ctx context.Context, args []string) error {
 		if !cliQueryActions[*action] {
 			fmt.Fprintf(os.Stderr, "query: unknown --action %q\nvalid: %s\n", *action, queryActionList())
 			return cliexit.Code(2)
+		}
+		if *compressOut && core.IsRelationVerb(*action) {
+			suffix := " --action " + *action + " --compress"
+			if provided["depth"] {
+				suffix += " --depth " + strconv.Itoa(*depth)
+			}
+			if provided["project"] {
+				suffix += " --project " + shellQuote(*project)
+			}
+			return compactRelations(ctx, dir, *action, q, *depth, *limit, suffix)
 		}
 		engine, st, err := openEngine(ctx, dir, store.RO)
 		if err != nil {

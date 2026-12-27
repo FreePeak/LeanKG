@@ -13,11 +13,36 @@ leankg index <dir> --hook               # session-start mode with a time budget
 leankg writer --project <dir>           # index once, then re-index on each new commit
 leankg query "parseConfig"              # name lookup (exact, then fuzzy), JSON output
 leankg query "parseConfig" --compress   # one line per result
+leankg query Engine.IndexDir --action callers --compress   # or callees, impact
 leankg impact src/main.go --depth 3     # blast radius of a file or element
 leankg status                           # health, inventory, freshness, embed state, uncommitted changes
 leankg doctor                           # store path, element and file counts, watermark
 leankg doctor --deep                    # extended checks
 ```
+
+## Relation queries
+
+`leankg query <symbol> --action callers|callees|impact --compress` reads the
+store directly (no server) and prints one line per result, then one summary line:
+
+```
+internal/x/a.go:12,30 Engine.run calls d1
+internal/x/b.go:8 Sink.Put calls d1 ?iface
+-- callers of internal/x/c.go::Mem.Put: 2, complete; 1 uncertain (?); index fresh
+```
+
+- `<symbol>` is a qualified name, `Type.Method`, `pkg.Name` or a bare name. A
+  symbol that names several elements lists one command per candidate. An unknown
+  symbol prints one line and exits 1.
+- Callers show the use lines; callees and impact show the definition line.
+- `?iface`: the call may dispatch to another implementation. `?name`: matched by
+  name only (non-Go, or a one-method or embedding interface).
+- `implements` rows list the implementers of an interface or interface method
+  (method names compared, not signatures; methods promoted by embedding are not
+  seen). `calls-impl` is a direct call of an implementation.
+- "complete" means nothing was cut; a call on a receiver whose type the index
+  cannot read has no edge. `--limit` defaults to 200.
+- Without `--compress` the JSON answer is unchanged.
 
 `leankg index --hook` exits 0 without indexing when HEAD has more than
 `LEANKG_HOOK_MAX_FILES` (default 10000) indexable files, or when another index

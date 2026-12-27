@@ -774,25 +774,6 @@ func ScoreLevel(score float64) MatchLevel {
 	return MatchNone
 }
 
-// OntologyConfidence returns the aggregated ontology match score
-// (sum of node MatchScores / count). It is the input to the Noul
-// L3 gate in internal/core/core.go: confidence < MinConfidence →
-// skip L3, degrade to L2. Returns 0 when nothing matches.
-func OntologyConfidence(ctx context.Context, st ontologyStore, query string) (float64, error) {
-	nodes, err := SearchOntologyNodes(ctx, st, query)
-	if err != nil {
-		return 0, err
-	}
-	if len(nodes) == 0 {
-		return 0, nil
-	}
-	var sum float64
-	for _, n := range nodes {
-		sum += n.MatchScore
-	}
-	return sum / float64(len(nodes)), nil
-}
-
 // MatchScore calculates the match score for a (lowercased) query against an
 // ontology node's name, aliases and description (parity with
 // calculate_match_score; reasons are identical strings).
