@@ -738,6 +738,15 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	}
 	resp["sites"] = rendered
 	resp["total_sites"] = len(lined)
+	inTests := 0
+	for _, s := range lined {
+		if isTestPath(s.File) {
+			inTests++
+		}
+	}
+	if inTests > 0 {
+		resp["test_sites"] = inTests
+	}
 	resp["site_limit"] = limit
 	resp["rel_types"] = graph.SiteRelTypes(sites)
 	uncertain := 0
@@ -754,7 +763,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	}
 	if len(sites) == 0 {
 		resp["guidance"] = graphEmptyGuidance(key, strings.Join(seeds, ", "))
-	} else if g := graphSitesGuidance(seeds, counts, len(shown), len(lined)); g != "" {
+	} else if g := graphSitesGuidance(seeds, counts, len(shown), len(lined), inTests); g != "" {
 		resp["guidance"] = g
 	}
 	if expandTruncated {
@@ -877,7 +886,7 @@ func seedCounts(seeds []string, bySeed map[string][]graph.Site) map[string]int {
 // resolved to more than graphSeedLead seeds gets the top seeds by caller count
 // as the qualified names to retry with. A cut answer says how many sites it
 // shows of how many it found.
-func graphSitesGuidance(seeds []string, counts map[string]int, shown, total int) string {
+func graphSitesGuidance(seeds []string, counts map[string]int, shown, total, inTests int) string {
 	var parts []string
 	if len(seeds) > graphSeedLead {
 		ranked := slices.Clone(seeds)
@@ -894,7 +903,7 @@ func graphSitesGuidance(seeds []string, counts map[string]int, shown, total int)
 		}
 	}
 	if shown < total {
-		parts = append(parts, fmt.Sprintf("Showing %d of %d sites (production callers first); raise limit or pass a qualified name to narrow.", shown, total))
+		parts = append(parts, fmt.Sprintf("Showing %d of %d sites%s (production callers first); raise limit or pass a qualified name to narrow.", shown, total, InTests(inTests)))
 	}
 	return strings.Join(parts, " ")
 }

@@ -32,11 +32,12 @@ type unresolvedSites struct {
 	Sites      []string // "<file>:<line>", production files first, capped
 	Text       []string // the source line of each site
 	Total      int
+	InTests    int // sites of Total in test files
 	Unverified bool
 }
 
 func (u unresolvedSites) note() string {
-	return fmt.Sprintf("%d call site(s) with that name have an unresolved receiver (possible, not counted): check them.", u.Total)
+	return fmt.Sprintf("%d call site(s)%s with that name have an unresolved receiver (possible, not counted): check them.", u.Total, InTests(u.InTests))
 }
 
 type wantedName struct {
@@ -292,6 +293,11 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, match func
 		return cmp.Or(boolCompare(isTestPath(fa), isTestPath(fb)), cmp.Compare(fa, fb), cmp.Compare(la, lb))
 	})
 	out.Total = len(out.Sites)
+	for _, site := range out.Sites {
+		if file, _ := splitSite(site); isTestPath(file) {
+			out.InTests++
+		}
+	}
 	out.Sites = out.Sites[:min(out.Total, possibleShown)]
 	for _, site := range out.Sites {
 		out.Text = append(out.Text, found[site])
@@ -312,4 +318,13 @@ func (u unresolvedSites) lines() []string {
 		out[i] = site + " | " + u.Text[i]
 	}
 	return out
+}
+
+// InTests says how many of a printed count are in test files, so that a mixed
+// number does not read as production use.
+func InTests(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d in tests)", n)
 }

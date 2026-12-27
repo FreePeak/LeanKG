@@ -21,6 +21,7 @@ type Relations struct {
 	Groups     []Relations // one answer per symbol, when it names a few
 	Rows       []Relation  // production files first, then depth, file and line
 	Total      int         // rows before the limit cut
+	InTests    int         // rows of Total in test files
 	Partial    bool        // a traversal budget stopped the walk
 	Uncertain  int         // rows of Total with a Doubt
 	Head       string      // freshness against HEAD, or the store's freshness label
@@ -31,6 +32,7 @@ type Relations struct {
 
 	Possible      []string // "<file>:<line> | <source>" sites no edge explains, capped
 	PossibleTotal int
+	PossibleTests int  // sites of PossibleTotal in test files
 	Unverified    bool // unresolved sites could not be checked
 }
 
@@ -231,6 +233,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	}
 	rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
 	out.Possible, out.PossibleTotal, out.Unverified = missed.lines(), missed.Total, missed.Unverified
+	out.PossibleTests = missed.InTests
 
 	changed := <-dirty
 	slices.SortFunc(rows, func(a, b Relation) int {
@@ -245,6 +248,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	})
 	for i := range rows {
 		_, rows[i].Changed = slices.BinarySearch(changed, rows[i].File)
+		if isTestPath(rows[i].File) {
+			out.InTests++
+		}
 		if rows[i].Doubt != "" {
 			out.Uncertain++
 		}

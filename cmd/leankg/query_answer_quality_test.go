@@ -161,7 +161,7 @@ func TestRelationAnswersCarryTheCallSiteLine(t *testing.T) {
 func TestCallersDepthWalksCallersByLevel(t *testing.T) {
 	dir := answerFixture(t)
 	out := queryOK(t, dir, "cart.round", "--action", "callers", "--depth", "3", "--compress")
-	for _, want := range []string{" Total calls d1 ", " checkout calls d2 ", " handle calls d3 ", " TestTotal calls d2 ", "(depth 3): 4, complete"} {
+	for _, want := range []string{" Total calls d1 ", " checkout calls d2 ", " handle calls d3 ", " TestTotal calls d2 ", "(depth 3): 4 (1 in tests), complete"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in %q", want, out)
 		}
@@ -169,6 +169,10 @@ func TestCallersDepthWalksCallersByLevel(t *testing.T) {
 	out = queryOK(t, dir, "cart.round", "--action", "callers", "--depth", "3", "--scope", "prod", "--compress")
 	if strings.Contains(out, "TestTotal") || !strings.Contains(out, "(depth 3, tests left out): 3, complete") {
 		t.Fatalf("--scope prod = %q", out)
+	}
+	out = queryOK(t, dir, "cart.Total", "--action", "callers")
+	if !strings.Contains(out, `"total_sites": 2`) || !strings.Contains(out, `"test_sites": 1`) {
+		t.Fatalf("test sites are counted apart: %s", out)
 	}
 	out = queryOK(t, dir, "cart.round", "--action", "callers", "--depth", "2", "--scope", "prod")
 	if !strings.Contains(out, `cart/checkout.go:3 cart/checkout.go::checkout d2 | func checkout() int { return Total(nil) }`) || strings.Contains(out, "TestTotal") {
