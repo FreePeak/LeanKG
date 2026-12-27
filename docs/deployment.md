@@ -139,8 +139,9 @@ PostgreSQL, model keys only for the embed provider (and `LEANKG_LLM_*` with
 process that indexes this checkout: a `leankg writer`, a cron job, and a
 `leankg serve` with no webhook secret whose checkout other people can push to.
 
-Under the same three settings the repository also does not choose where the
-store is: `db.standalone_db_path` and `db.url` in `leankg.yaml` are not used (set
+Under the same three settings, and for every project of a server that serves
+several (`LEANKG_PROJECT_DIRS`, `--hosted`, registered projects) whether or not a
+webhook is on, the repository also does not choose where the store is: `db.standalone_db_path` and `db.url` in `leankg.yaml` are not used (set
 `LEANKG_DB_PATH` for one hub-wide file, `LEANKG_PG_URL` for PostgreSQL), and a
 `project.project_path` or `project.root` that leads outside the project is ignored, so a push cannot make one project
 answer with another project's rows. The process that ignores a value logs it

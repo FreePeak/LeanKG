@@ -69,18 +69,44 @@ func RepoExecForbidden() string {
 	return ""
 }
 
-var ignoredStoreSettings sync.Map
+var ignoredStoreSettings, sharedProjects sync.Map
+
+// MarkShared records that the project at dir is served next to other projects,
+// so the files of its repository choose nothing outside it.
+func MarkShared(dir string) { sharedProjects.Store(canonical(dir), true) }
+
+func canonical(dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return dir
+}
+
+// distrust says why the files of the project at dir may not reach outside it,
+// or "" for a local run, where they are the user's own.
+func distrust(dir string) string {
+	if why := RepoExecForbidden(); why != "" {
+		return why + " is set"
+	}
+	if _, shared := sharedProjects.Load(canonical(dir)); shared {
+		return "the server serves several projects"
+	}
+	return ""
+}
 
 // IgnoreRepoStoreSetting reports whether a leankg.yaml setting of the project
 // at dir that chooses the store is to be ignored: content other people control
 // never chooses it. It logs once per project and key, and never the value.
 func IgnoreRepoStoreSetting(dir, key string) bool {
-	why := RepoExecForbidden()
+	why := distrust(dir)
 	if why == "" {
 		return false
 	}
 	if _, logged := ignoredStoreSettings.LoadOrStore(dir+"\x00"+key, true); !logged {
-		log.Printf("config: %q: %s in leankg.yaml ignored: %s is set", dir, key, why)
+		log.Printf("config: %q: %s in leankg.yaml ignored: %s", dir, key, why)
 	}
 	return true
 }

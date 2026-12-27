@@ -502,6 +502,7 @@ func serve(ctx context.Context, args []string) error {
 	// leankg.yaml project.project_path / project.root anchor, canonicalized
 	// before use (Rust MCPServer::resolve_project_root, N3); the writer applies
 	// the same rule (anchorProjectDir).
+	markSharedServe(dir, *hosted)
 	dir = anchorProjectDir(dir)
 
 	eng := *engineName
