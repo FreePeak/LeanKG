@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -311,5 +312,53 @@ func TestScopedTokenCannotCreateAnOrg(t *testing.T) {
 	unscoped := f.mint(t, MintRequest{Name: "u", Role: "viewer", AccountID: f.low.ID})
 	if code, resp := doJSON(t, f.h, "POST", "/api/v1/auth/org", unscoped, "New org"); code != http.StatusOK {
 		t.Fatalf("unscoped create org = %d %v; want 200", code, resp)
+	}
+}
+
+// A token minted by an environment token has no row to revoke, so it ends when
+// that environment token is rotated, and so does everything it minted.
+func TestEnvTokenChildrenDieWithTheEnvToken(t *testing.T) {
+	clearTokenEnv(t)
+	st := openAuthStore(t)
+	h := newAuthServer(t, st)
+	t.Setenv("LEANKG_TOKEN_CONTRIBUTOR", "env-before")
+	issue := func(bearer string) string {
+		t.Helper()
+		code, resp := doJSON(t, h, "POST", "/api/v1/auth/token", bearer, map[string]any{"role": "contributor", "name": "n"})
+		if code != http.StatusOK {
+			t.Fatalf("issue = %d %v", code, resp)
+		}
+		secret, _ := dataMap(t, resp)["access_token"].(string)
+		return secret
+	}
+	child := issue("env-before")
+	grandchild := issue(child)
+	both := map[string]string{"child": child, "grandchild": grandchild}
+	for name, secret := range both {
+		ac, err := Resolve(st, reqWith(secret))
+		if err != nil || ac.Role != Contributor || len(ac.Scopes) != 0 {
+			t.Fatalf("live %s = %+v, %v; want an unrestricted contributor", name, ac, err)
+		}
+	}
+	rows, err := st.TokenList(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if got := summarizeToken(row).Scopes; strings.Contains(strings.Join(got, " "), "env") {
+			t.Errorf("the listing shows the environment token's hash: %v", got)
+		}
+	}
+	for what, env := range map[string][2]string{
+		"rotated": {"env-after", ""},
+		"demoted": {"", "env-before"},
+	} {
+		t.Setenv("LEANKG_TOKEN_CONTRIBUTOR", env[0])
+		t.Setenv("LEANKG_TOKEN_VIEWER", env[1])
+		for name, secret := range both {
+			if _, err := Resolve(st, reqWith(secret)); !errors.Is(err, store.ErrTokenRevoked) {
+				t.Errorf("%s with the environment token %s = %v; want ErrTokenRevoked", name, what, err)
+			}
+		}
 	}
 }

@@ -59,3 +59,56 @@ func TestIndexLeavesSecretFilesOut(t *testing.T) {
 		t.Fatal("a secret file is indexable from HEAD")
 	}
 }
+
+// A case- or normalization-insensitive filesystem opens one file under many
+// spellings. Each spelling it answers to must be refused.
+func TestSecretFileRefusesEverySpellingTheFilesystemOpens(t *testing.T) {
+	dir := t.TempDir()
+	for _, rel := range []string{"credentials.yaml", ".ssh/deploy", ".pgpass", "kubeconfig", "app.keystore", ".kube/config"} {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, spelled := range []string{
+		"credential\u017f.yaml", // long s
+		".\u017f\u017fh/deploy", // long s, twice
+		".\u00dfh/deploy",       // sharp s
+		".pgpa\u00df",           // sharp s
+		"\u212aubeconfig",       // Kelvin sign
+		"kubecon\ufb01g",        // fi ligature
+		"app.key\ufb06ore",      // st ligature
+		".\u212aube/config",     // Kelvin sign in a folder
+		"CREDENTIALS.YAML",
+	} {
+		if !SecretPath(spelled) {
+			t.Errorf("SecretPath(%q) = false", spelled)
+		}
+		abs := filepath.Join(dir, spelled)
+		if _, err := os.Stat(abs); err == nil && !SecretFile(dir, spelled, abs) {
+			t.Errorf("SecretFile(%q) = false and the filesystem opens it", spelled)
+		}
+	}
+}
+
+func TestSecretVariantsAndBackups(t *testing.T) {
+	for _, p := range []string{
+		"secrets.prod.yaml", "config/secrets.enc.yml", "secrets.local.json", "credentials.dev.toml",
+		"certs/server.key.bak", "tls.pem.old", "id_rsa.orig", "keys/id_ed25519.bak", "secrets.yaml.bak",
+	} {
+		if !SecretPath(p) {
+			t.Errorf("SecretPath(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{
+		"internal/secrets.go", "secrets.test.ts", "secrets_manager.py", "secrets.go.orig",
+		"main.go.bak", "README.md.old", "notes.orig",
+	} {
+		if SecretPath(p) {
+			t.Errorf("SecretPath(%q) = true, want false", p)
+		}
+	}
+}

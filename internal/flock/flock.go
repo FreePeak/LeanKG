@@ -63,6 +63,35 @@ func LockContext(ctx context.Context, path string) (func(), error) {
 	}
 }
 
+// LockFileContext is LockContext on a file the caller opened, for one that must
+// be opened through an os.Root. It owns f: release closes it, and so does a
+// failure.
+func LockFileContext(ctx context.Context, f *os.File) (func(), error) {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return releaser(f), nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			return nil, fmt.Errorf("flock: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, fmt.Errorf("%w: %w", ErrHeld, ctx.Err())
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
+func releaser(f *os.File) func() {
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+	}
+}
+
 func lock(path string, how int) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
@@ -75,8 +104,5 @@ func lock(path string, how int) (func(), error) {
 		}
 		return nil, fmt.Errorf("flock: %s: %w", path, err)
 	}
-	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		f.Close()
-	}, nil
+	return releaser(f), nil
 }

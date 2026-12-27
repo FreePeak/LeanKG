@@ -5,8 +5,10 @@
 package envfile
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,13 +118,32 @@ func isPlain(v string) bool {
 // WriteAtomic writes content to a temp file beside path, syncs it, sets mode,
 // and renames it over path, so a reader sees either the old or the new file.
 func WriteAtomic(path, content string, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".envfile-*")
+	return WriteAtomicIn(osPaths{}, path, content, mode)
+}
+
+// Dir is where WriteAtomicIn writes: an *os.Root, or plain paths.
+type Dir interface {
+	OpenFile(name string, flag int, perm fs.FileMode) (*os.File, error)
+	Rename(oldName, newName string) error
+	Remove(name string) error
+}
+
+type osPaths struct{}
+
+func (osPaths) OpenFile(name string, flag int, perm fs.FileMode) (*os.File, error) {
+	return os.OpenFile(name, flag, perm)
+}
+func (osPaths) Rename(oldName, newName string) error { return os.Rename(oldName, newName) }
+func (osPaths) Remove(name string) error             { return os.Remove(name) }
+
+// WriteAtomicIn is WriteAtomic of the file name inside in.
+func WriteAtomicIn(in Dir, name, content string, mode os.FileMode) error {
+	tmpName := filepath.Join(filepath.Dir(name), ".envfile-"+rand.Text())
+	tmp, err := in.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("envfile: temp file in %s: %w", dir, err)
+		return fmt.Errorf("envfile: temp file for %s: %w", name, err)
 	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
+	defer func() { _ = in.Remove(tmpName) }()
 
 	if _, err := tmp.WriteString(content); err != nil {
 		_ = tmp.Close()
@@ -132,14 +153,15 @@ func WriteAtomic(path, content string, mode os.FileMode) error {
 		_ = tmp.Close()
 		return fmt.Errorf("envfile: sync %s: %w", tmpName, err)
 	}
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("envfile: chmod %s: %w", tmpName, err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("envfile: close %s: %w", tmpName, err)
 	}
-	if err := os.Chmod(tmpName, mode); err != nil {
-		return fmt.Errorf("envfile: chmod %s: %w", tmpName, err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("envfile: rename into %s: %w", path, err)
+	if err := in.Rename(tmpName, name); err != nil {
+		return fmt.Errorf("envfile: rename into %s: %w", name, err)
 	}
 	return nil
 }

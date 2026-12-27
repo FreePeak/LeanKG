@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/text/cases"
+
 	"github.com/FreePeak/LeanKG/internal/errs"
 )
 
@@ -27,12 +29,18 @@ var (
 	// source code.
 	secretStems = []string{"secret", "secrets", "credential", "credentials"}
 	dataExts    = []string{"", ".json", ".yaml", ".yml", ".toml", ".ini", ".xml", ".properties", ".txt"}
+	// variantExts are the data formats of secrets.<word>.<ext>; secrets_test.go
+	// and secrets.test.ts stay source code.
+	variantExts = []string{".json", ".yaml", ".yml", ".toml"}
+	backupExts  = []string{".bak", ".old", ".orig"}
 )
 
 // SecretPath reports whether the root-relative path rel names a secret-bearing
-// file, ignoring case.
+// file, under full Unicode case folding: a case-insensitive filesystem opens
+// ".ssh" for a sharp s or a long s too, which lowercasing leaves alone. Every
+// name above is ASCII, so no normalization form of them differs.
 func SecretPath(rel string) bool {
-	parts := strings.Split(strings.ToLower(filepath.ToSlash(filepath.Clean(rel))), "/")
+	parts := strings.Split(cases.Fold().String(filepath.ToSlash(filepath.Clean(rel))), "/")
 	for i, p := range parts {
 		if slices.Contains(secretDirs, p) {
 			return true
@@ -46,12 +54,18 @@ func SecretPath(rel string) bool {
 		}
 	}
 	name := parts[len(parts)-1]
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
+	// A backup of a secret file holds the same secret.
+	original := name
+	for _, suffix := range backupExts {
+		original = strings.TrimSuffix(original, suffix)
+	}
+	ext := filepath.Ext(original)
+	stem := strings.TrimSuffix(original, ext)
+	first, _, _ := strings.Cut(original, ".")
 	switch {
 	case slices.Contains(envTemplates, name):
 		return false
-	case slices.Contains(secretNames, name), slices.Contains(secretExts, ext):
+	case slices.Contains(secretNames, original), slices.Contains(secretExts, ext):
 		return true
 	case strings.HasPrefix(name, ".env."), strings.HasPrefix(name, ".env-"), strings.HasPrefix(name, ".env_"):
 		return true
@@ -59,10 +73,12 @@ func SecretPath(rel string) bool {
 		return true
 	case slices.Contains(secretStems, stem) && slices.Contains(dataExts, ext):
 		return true
+	case slices.Contains(secretStems, first) && slices.Contains(variantExts, ext):
+		return true
 	case ext == ".json" && (strings.HasPrefix(stem, "service-account") || strings.HasPrefix(stem, "serviceaccount")):
 		return true
 	}
-	return name == "config.json" && len(parts) > 1 && parts[len(parts)-2] == ".docker"
+	return original == "config.json" && len(parts) > 1 && parts[len(parts)-2] == ".docker"
 }
 
 // SecretFile is SecretPath for a file about to be opened: asked is the path the

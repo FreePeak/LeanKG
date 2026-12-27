@@ -578,11 +578,7 @@ func rowKey(e Entry) string {
 // Lines that fail to parse are kept verbatim: a rewrite must never be the
 // thing that loses data. Callers hold lockBanks.
 func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(Entry) bool) (int, error) {
-	path, err := m.file(bankRel(bank))
-	if err != nil {
-		return 0, err
-	}
-	data, err := os.ReadFile(path)
+	data, err := m.readFile(bankRel(bank))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
@@ -606,7 +602,7 @@ func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(E
 	if removed == 0 {
 		return 0, nil
 	}
-	if err := writeBankFile(path, kept.String()); err != nil {
+	if err := m.writeBank(bank, kept.String()); err != nil {
 		return 0, err
 	}
 	if err := m.reindexBankLocked(ctx, bank); err != nil {
@@ -615,13 +611,18 @@ func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(E
 	return removed, nil
 }
 
-// writeBankFile replaces a bank file atomically and durably: the new content
-// goes to a synced temp file next to it and a rename puts it in place. A crash
+// writeBank replaces a bank file atomically and durably: the new content goes
+// to a synced temp file next to it and a rename puts it in place. A crash
 // leaves the old bank intact — a compaction must never be the thing that loses
 // data.
-func writeBankFile(path, content string) error {
-	if err := envfile.WriteAtomic(path, content, 0o644); err != nil {
-		return fmt.Errorf("memory: rewrite bank %s: %w", path, err)
+func (m *Memory) writeBank(bank, content string) error {
+	tree, err := m.files()
+	if err == nil {
+		defer tree.Close()
+		err = confined(bankRel(bank), envfile.WriteAtomicIn(tree, bankRel(bank), content, 0o644))
+	}
+	if err != nil {
+		return fmt.Errorf("memory: rewrite bank %s: %w", bank, err)
 	}
 	return nil
 }
@@ -678,11 +679,7 @@ func (m *Memory) compactBanks(ctx context.Context, prefix string) error {
 // crash-safe (temp file + rename) and the index is re-derived from the
 // rewritten file. Callers hold bankMu.
 func (m *Memory) compactBankLocked(ctx context.Context, bank string) (int, error) {
-	path, err := m.file(bankRel(bank))
-	if err != nil {
-		return 0, err
-	}
-	data, err := os.ReadFile(path)
+	data, err := m.readFile(bankRel(bank))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
@@ -741,7 +738,7 @@ func (m *Memory) compactBankLocked(ctx context.Context, bank string) (int, error
 	if removed == 0 && !rewritten {
 		return 0, nil
 	}
-	if err := writeBankFile(path, kept.String()); err != nil {
+	if err := m.writeBank(bank, kept.String()); err != nil {
 		return 0, err
 	}
 	if err := m.reindexBankLocked(ctx, bank); err != nil {
@@ -767,7 +764,12 @@ func (m *Memory) appendBank(ctx context.Context, bank string, entries []Entry) e
 }
 
 func (m *Memory) appendBankLocked(ctx context.Context, bank string, entries []Entry) error {
-	if err := os.MkdirAll(filepath.Join(m.root, "banks"), leankghome.DirMode); err != nil {
+	tree, err := m.files()
+	if err != nil {
+		return err
+	}
+	defer tree.Close()
+	if err := confined("banks", tree.MkdirAll("banks", leankghome.DirMode)); err != nil {
 		return fmt.Errorf("memory: create banks dir: %w", err)
 	}
 	// The dedupe runs BEFORE the append: a row written without a client
@@ -779,12 +781,8 @@ func (m *Memory) appendBankLocked(ctx context.Context, bank string, entries []En
 	if err := m.dedupeBankLocked(ctx, bank, entries); err != nil {
 		return err
 	}
-	path, err := m.file(bankRel(bank))
-	if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
+	f, err := tree.OpenFile(bankRel(bank), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err = confined(bankRel(bank), err); err != nil {
 		return fmt.Errorf("memory: open bank %s: %w", bank, err)
 	}
 	defer f.Close()

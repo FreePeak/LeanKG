@@ -98,7 +98,7 @@ The full action vocabulary is listed by `leankg help` and in the
 
 A file read or import refuses files that may hold secrets (`.env`, keys,
 credentials, `.git/`); see [deployment](deployment.md#security-and-access-control).
-On a server of several projects, `lsp` is refused and `pattern` answers with
+On a server of several projects, or one others can reach, `lsp` is refused and `pattern` answers with
 keyword search.
 
 `session_retain` is idempotent per session through a cursor:
@@ -630,6 +630,7 @@ leankg harness search <query...> [--kind K] [--harness H] [--limit N]
 | `LEANKG_DB_ENGINE` | `sqlite` (default) or `postgres` |
 | `LEANKG_PG_URL` | PostgreSQL URL when `LEANKG_DB_ENGINE=postgres` |
 | `LEANKG_PROJECT_DIRS` | Comma-separated repositories served by one process |
+| `LEANKG_TRUST_REPO` | `1` lets a server that others can reach trust the repository's own settings and links again; ignored with a webhook secret ([deployment](deployment.md#updating-a-hub-from-git-webhook)) |
 | `LEANKG_PROJECT` | Default project for `query` and `impact` |
 | `LEANKG_EMBED_PROVIDER` | `local` (default), `openai`, `deterministic` (tests) |
 | `LEANKG_EMBED_*` | Model, dimensions, endpoint, prefixes and timeouts |

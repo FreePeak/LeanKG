@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode"
 
@@ -86,7 +85,7 @@ func (m *Memory) reindex(ctx context.Context, key string) error {
 	if err := m.deleteRows(wctx, key); err != nil {
 		return err
 	}
-	data, err := os.ReadFile(filepath.Join(m.real, filepath.FromSlash(key)))
+	data, err := m.readNote(key)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil

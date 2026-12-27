@@ -515,6 +515,10 @@ func serve(ctx context.Context, args []string) error {
 	// before use (Rust MCPServer::resolve_project_root, N3); the writer applies
 	// the same rule (anchorProjectDir).
 	markSharedServe(dir, *hosted)
+	// A listener beyond loopback decides before the first leankg.yaml setting is
+	// read; an auth gate is added once the store holding the accounts is open.
+	exposed := exposedBy(addr, *restAddr, *rpcAddr, *uiAddr)
+	defer setupcfg.Serving(exposed, nil)()
 	dir = anchorProjectDir(dir)
 
 	eng := *engineName
@@ -568,6 +572,10 @@ afterSidecars:
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
+	if !*stdio {
+		setupcfg.Serving(exposed, servingGate(ctx, st))
+	}
+	logRepoTrust(dir)
 	// FR-ZCP-13: the auto-index gates the mcp.auto_index_* keys configure, in
 	// the background. It reads the store to decide, so it starts once the store
 	// exists: a first start finds it empty and indexes.

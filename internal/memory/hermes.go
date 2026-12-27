@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -14,11 +13,11 @@ func (m *Memory) Add(ctx context.Context, file, text string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	full, key, err := m.resolve(file)
+	key, err := m.resolve(file)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(full)
+	data, err := m.readNote(key)
 	if err != nil {
 		return err
 	}
@@ -32,7 +31,7 @@ func (m *Memory) Add(ctx context.Context, file, text string) error {
 	if err := bound(key, out); err != nil {
 		return err
 	}
-	if err := writeMemoryFile(full, out); err != nil {
+	if err := m.writeNote(key, out); err != nil {
 		return err
 	}
 	return m.reindex(ctx, key)
@@ -52,11 +51,11 @@ func (m *Memory) Remove(ctx context.Context, file, substr string) error {
 	if err := m.ready(ctx); err != nil {
 		return err
 	}
-	full, key, err := m.resolve(file)
+	key, err := m.resolve(file)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(full)
+	data, err := m.readNote(key)
 	if err != nil {
 		return err
 	}
@@ -70,7 +69,7 @@ func (m *Memory) Remove(ctx context.Context, file, substr string) error {
 	if err := bound(key, out); err != nil {
 		return err
 	}
-	if err := writeMemoryFile(full, out); err != nil {
+	if err := m.writeNote(key, out); err != nil {
 		return err
 	}
 	return m.reindex(ctx, key)

@@ -33,7 +33,7 @@ should know before adopting it. Setup steps are in
 | Password storage | PBKDF2-HMAC-SHA256 at 600,000 iterations (standard library) | [`internal/auth/accounts.go`](../internal/auth/accounts.go) |
 | Login throttling | After 5 consecutive failures for a username, `authenticate` locks that username for 60 seconds | [`internal/auth/login_throttle.go`](../internal/auth/login_throttle.go) |
 | Exposure guard | A non-loopback `--http`, `--rest` or `--rpc` bind exits unless a bearer token is configured | [`cmd/leankg/main.go`](../cmd/leankg/main.go), [`internal/servebind`](../internal/servebind) |
-| Secret files | No surface reads or imports a file that may hold secrets, also through a symlink or another letter case: `.env*` and `*.env` (the `.env.example`, `.sample`, `.template` and `.dist` templates stay readable), key and certificate files, credential files (`.netrc`, `.npmrc`, `.git-credentials`, `.mcp.json`, `secrets.*` and `credentials.*` data files), `.git/`, `.ssh/` and similar, and `.leankg/` except `ontology/` and `memory/`. Other dot files stay readable | [`internal/index/secretfile.go`](../internal/index/secretfile.go) |
+| Secret files | No surface reads or imports a file that may hold secrets, also through a symlink or any spelling the filesystem treats as the same name, and not a `.bak`, `.old` or `.orig` copy of one: `.env*` and `*.env` (the `.env.example`, `.sample`, `.template` and `.dist` templates stay readable), key and certificate files, credential files (`.netrc`, `.npmrc`, `.git-credentials`, `.mcp.json`, `secrets.*` and `credentials.*` data files, including `secrets.<word>.yaml`, `.yml`, `.json` and `.toml`), `.git/`, `.ssh/` and similar, and `.leankg/` except `ontology/` and `memory/`. Other dot files stay readable | [`internal/index/secretfile.go`](../internal/index/secretfile.go) |
 | File reads and project grants | A caller limited to some projects reads files only below the project it is served; the `LEANKG_PROJECT_DIRS` sibling lookup of `/api/file` is for unlimited callers | [`internal/web/api_file.go`](../internal/web/api_file.go) |
 | Shared memory | Under `--memory-global` a caller limited to some projects reaches only the bank named for the project it is served; other banks, the shared bank, and the memory files and search are refused | [`internal/core/memorybanks.go`](../internal/core/memorybanks.go) |
 | Read-only serving | `serve --read-only` opens the store read-only and skips migrations | [`cmd/leankg/main.go`](../cmd/leankg/main.go), [`internal/errs`](../internal/errs) |
@@ -142,8 +142,8 @@ says so. The child also gets a reduced environment: `LEANKG_*` settings without
 the webhook secret, tokens and admin credentials, database variables only for
 PostgreSQL, model keys only for the embed provider (and `LEANKG_LLM_*` with
 `LEANKG_SUMMARIZE_AFTER_INDEX`). Set `LEANKG_NO_REPO_EXEC=1` on every other
-process that indexes this checkout: a `leankg writer`, a cron job, and a
-`leankg serve` with no webhook secret whose checkout other people can push to.
+process that indexes this checkout and takes no requests: a `leankg writer` and
+a cron job.
 
 A server that serves several projects (`LEANKG_PROJECT_DIRS`, `--hosted`,
 registered projects) runs no repository tool either, with or without those
@@ -174,9 +174,20 @@ neither read nor written, on any run. Your own `~/.leankg/memory` (and
 checkout with such links should delete that tree's `index.db`, which is rebuilt
 from the files.
 
-A single-project server that other people can reach, and that has no webhook
-secret, should set `LEANKG_NO_REPO_EXEC=1`, because without a marker the server
-trusts the repository's own settings and folder links.
+**A server others can reach trusts no repository setting.** `leankg serve` needs
+no marker for this: it applies when the auth gate is on (an env token, a token or
+a site admin exists, also one created while it runs) and when any listener is
+beyond loopback, with one project or many. Such a server starts no language
+server from `leankg.yaml` and refuses repository links that lead out of the
+project; the start log says which state applies. The exception is the choice of
+store (`db.url`, `db.standalone_db_path`, `project.project_path`): a listener
+beyond loopback ignores it, but a gate on loopback keeps it, because the accounts
+live in the store it chooses. Set `LEANKG_PG_URL` or `--db` to fix the store
+yourself. CLI commands, `serve --stdio`, and an open server on loopback with one
+project trust the repository as before. To get that trust back on a server,
+for example when only you can push to the checkout, set `LEANKG_TRUST_REPO=1`;
+it is ignored when `LEANKG_WEBHOOK_SECRET` is set, and it overrides neither
+`LEANKG_NO_REPO_EXEC`, `LEANKG_SETUP` nor the several-projects rule.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked

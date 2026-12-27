@@ -62,6 +62,14 @@ func openServing(ctx context.Context, root, repo string) (*Memory, error) {
 	return m, nil
 }
 
+// usable is ready once the index is prepared.
+func (m *Memory) usable() error {
+	if m.prepareErr != nil {
+		return m.prepareErr
+	}
+	return m.checkIndex()
+}
+
 // indexBusy reports that another process held the index: worth another try.
 func indexBusy(err error) bool {
 	return errors.Is(err, flock.ErrHeld) || leankghome.IsBusy(err)
@@ -75,16 +83,16 @@ func (m *Memory) ready(ctx context.Context) error {
 		return err
 	}
 	if m.prepared == nil {
-		return nil
+		return m.checkIndex()
 	}
 	select {
 	case <-m.prepared:
-		return m.prepareErr
+		return m.usable()
 	default:
 	}
 	select {
 	case <-m.prepared:
-		return m.prepareErr
+		return m.usable()
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-time.After(prepareWait):

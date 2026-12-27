@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"log"
 	"os"
 	"path/filepath"
 
+	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/projects"
+	"github.com/FreePeak/LeanKG/internal/servebind"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -61,4 +64,35 @@ func markSharedServe(dir string, hosted bool) {
 	if hosted || len(projects.ParseDirs(os.Getenv("LEANKG_PROJECT_DIRS"))) > 0 {
 		setupcfg.MarkShared(dir)
 	}
+}
+
+// exposedBy says why others can reach a serve listening on addrs from the start,
+// "" when every listener is on loopback (setupcfg.Serving).
+func exposedBy(addrs ...string) string {
+	for _, addr := range addrs {
+		if addr != "" && !servebind.IsLoopback(addr) {
+			return "a listener is reachable beyond loopback"
+		}
+	}
+	return ""
+}
+
+// servingGate reports whether st authenticates callers (setupcfg.Serving). An
+// unknown state counts as gated, the stricter side for repository settings.
+func servingGate(ctx context.Context, st auth.Store) func() bool {
+	ctx = context.WithoutCancel(ctx)
+	return func() bool {
+		gated, err := auth.GateEnabled(ctx, st)
+		return gated || err != nil
+	}
+}
+
+// logRepoTrust says once, at start, how the repository's settings are treated.
+func logRepoTrust(dir string) {
+	why := setupcfg.Distrust(dir)
+	if why == "" {
+		log.Printf("repository settings: trusted: leankg.yaml may name language servers and links are followed")
+		return
+	}
+	log.Printf("repository settings: not trusted (%s): leankg.yaml runs no command and links out of the project are refused", why)
 }

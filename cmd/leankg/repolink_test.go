@@ -60,6 +60,47 @@ func TestWebhookIndexWritesNothingThroughAPushedLink(t *testing.T) {
 	}
 }
 
+// The refusal must not stop the push that takes the link away again: the hub
+// still moves its checkout, and indexes once the link is gone.
+func TestWebhookRecoversWhenAPushRemovesTheLink(t *testing.T) {
+	for _, name := range []string{".leankg", ".leankg/index.lock", ".leankg/summarize"} {
+		t.Run(name, func(t *testing.T) {
+			exe, checkout, push := hubCheckout(t)
+			t.Setenv(webhook.SecretEnv, "s3cret") // the serving process
+			writer := filepath.Join(filepath.Dir(checkout), "writer")
+			outside := t.TempDir()
+			run := updateAndIndex(exe, func(string) []string { return os.Environ() })
+			push(".gitignore", ".leankg\n") // git replaces the indexed folder only when it is ignored
+			if _, err := run(context.Background(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(outside, "planted")
+			if name == ".leankg" {
+				target = outside
+			} else if err := os.RemoveAll(filepath.Join(checkout, name)); err != nil { // index.lock is left by the run above
+				t.Fatal(err)
+			}
+			pushLink(t, checkout, name, target)
+			if _, err := run(context.Background(), checkout); err == nil || !strings.Contains(err.Error(), "resolves outside the project") {
+				t.Fatalf("run with the link = %v, want a refusal", err)
+			}
+			gittest.Git(t, writer, "rm", "-q", name)
+			gittest.Git(t, writer, "commit", "-m", "remove the link")
+			gittest.Git(t, writer, "push", "origin", "HEAD")
+			push("new.go", pushedSource)
+			if _, err := run(context.Background(), checkout); err != nil {
+				t.Fatalf("run after the link was removed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(checkout, "new.go")); err != nil {
+				t.Errorf("the checkout did not move: %v", err)
+			}
+			if left, _ := os.ReadDir(outside); len(left) != 0 {
+				t.Errorf("written outside the checkout: %v", left)
+			}
+		})
+	}
+}
+
 // A user's own .leankg may be a link, to another disk for instance.
 func TestLocalIndexFollowsItsOwnLeanKGLink(t *testing.T) {
 	isolate(t)

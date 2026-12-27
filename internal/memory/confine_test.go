@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,5 +155,138 @@ func TestOwnTreeMayBeASymlink(t *testing.T) {
 			t.Errorf("global=%v: %v", global, err)
 		}
 		m.Close()
+	}
+}
+
+// A push swaps the tree, or the folder above it, for a link while a server
+// holds the handle. No later read or write may follow it out of the project.
+func TestRepositoryTreeSwappedWhileOpenStaysInside(t *testing.T) {
+	for _, level := range []string{".leankg/memory", ".leankg"} {
+		clearMarkers(t)
+		ctx := context.Background()
+		project, host := t.TempDir(), t.TempDir()
+		setupcfg.MarkShared(project)
+		m, err := Open(ctx, project, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.Close() })
+		rel, _ := filepath.Rel(level, ".leankg/memory")
+		outside := filepath.Join(host, rel)
+		if err := os.MkdirAll(filepath.Join(outside, "banks"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		canary := []byte("HOST-CANARY zebra\n")
+		for _, f := range []string{"MEMORY.md", "USER.md", "banks/seen.jsonl"} {
+			if err := os.WriteFile(filepath.Join(outside, f), canary, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		at := filepath.Join(project, level)
+		if err := os.Rename(at, at+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(host, at); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := m.Snapshot(ctx); strings.Contains(out, "CANARY") || err == nil {
+			t.Errorf("%s: snapshot = %q %v", level, out, err)
+		}
+		if out, err := m.View(ctx, "MEMORY.md", 0); err == nil {
+			t.Errorf("%s: view = %q", level, out)
+		}
+		if names, _ := m.Banks(); len(names) != 0 {
+			t.Errorf("%s: banks = %v", level, names)
+		}
+		if rows, _ := m.readBankRows("seen"); len(rows) != 0 {
+			t.Errorf("%s: rows = %v", level, rows)
+		}
+		for name, write := range map[string]func() error{
+			"bank":   func() error { return m.RetainRaw(ctx, "planted", []Entry{{Content: "planted"}}) },
+			"create": func() error { return m.Create(ctx, "topics/planted.md", "planted") },
+			"append": func() error { return m.Append(ctx, "MEMORY.md", "planted") },
+			"delete": func() error { return m.Delete(ctx, "USER.md") },
+			"search": func() error { _, err := m.Search(ctx, "zebra", 5); return err },
+		} {
+			if err := write(); !errors.Is(err, ErrOutsideRoot) {
+				t.Errorf("%s: %s = %v, want ErrOutsideRoot", level, name, err)
+			}
+		}
+		var found []string
+		filepath.WalkDir(host, func(p string, d os.DirEntry, _ error) error {
+			if !d.IsDir() {
+				b, _ := os.ReadFile(p)
+				if string(b) != string(canary) {
+					found = append(found, d.Name())
+				}
+			}
+			return nil
+		})
+		if len(found) != 0 {
+			t.Errorf("%s: written outside the project: %v", level, found)
+		}
+		// The next push removes the link: the same handle works again.
+		if err := os.Remove(at); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(at+".moved", at); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Append(ctx, "MEMORY.md", "back"); err != nil {
+			t.Errorf("%s: after the link is gone: %v", level, err)
+		}
+	}
+}
+
+// The user may keep the banks of their own tree elsewhere: appends and the
+// atomic rewrite both follow the link.
+func TestOwnTreeBanksFolderMayBeLinked(t *testing.T) {
+	home, disk := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(GlobalRoot(home), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(disk, filepath.Join(GlobalRoot(home), "banks")); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Open(context.Background(), "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	for range 2 { // the second write rewrites the bank to drop the duplicate
+		if err := m.RetainRaw(context.Background(), "notes", []Entry{{Content: "mine"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows, err := m.readBankRows("notes"); err != nil || len(rows) != 1 {
+		t.Errorf("rows = %v %v", rows, err)
+	}
+	if _, err := os.Stat(filepath.Join(disk, "notes.jsonl")); err != nil {
+		t.Error(err)
+	}
+}
+
+// SQLite opens index.db by path, so a handle refuses one that is not the file it
+// opened.
+func TestReplacedIndexIsRefused(t *testing.T) {
+	clearMarkers(t)
+	ctx := context.Background()
+	project := t.TempDir()
+	setupcfg.MarkShared(project)
+	m, err := Open(ctx, project, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	index := filepath.Join(m.Root(), "index.db")
+	if err := os.Rename(index, index+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "x.db"), index); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Search(ctx, "zebra", 5); !errors.Is(err, ErrOutsideRoot) {
+		t.Errorf("search over a replaced index = %v, want ErrOutsideRoot", err)
 	}
 }
