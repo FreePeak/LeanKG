@@ -1047,7 +1047,7 @@ func (p *parser) importDecl(i int) {
 					continue
 				}
 				n := name{p.t[k].text, p.t[k].text}
-				if p.is(k+1, "as") {
+				if p.is(k+1, "as") && k+2 < len(p.t) {
 					k += 2
 					n.local = p.t[k].text
 				}
@@ -1104,7 +1104,7 @@ func (p *parser) exportDecl(i int) {
 				continue
 			}
 			local, exported := p.t[k].text, p.t[k].text
-			if p.is(k+1, "as") {
+			if p.is(k+1, "as") && k+2 < len(p.t) {
 				k += 2
 				exported = p.t[k].text
 			}

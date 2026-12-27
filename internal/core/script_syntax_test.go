@@ -142,3 +142,16 @@ func TestScriptTypeArgumentsAreNoUse(t *testing.T) {
 		{"type arguments", "lib.ts::save", []string{"app.ts:10", "app.ts:11"}, map[string]string{"lib.ts": lib, "app.ts": app, "package.json": `{"dependencies": {"react": "1"}}`}},
 	})
 }
+
+// Input that stops in the middle of a clause loses only what it cut off.
+func TestScriptCutOffClausesAreRead(t *testing.T) {
+	head := "import { brew } from './pot'\nbrew()\n"
+	for name, tail := range map[string]string{"import as": "import ${\nb\nas ", "export as": "export { a as", "exports": "module.exports =", "export star": "export * as"} {
+		t.Run(name, func(t *testing.T) {
+			sites, _, note := usesOf(t, map[string]string{"pot.ts": "export function brew() {}\n", "bad.js": head + tail}, "pot.ts::brew")
+			if !slices.Equal(sites, []string{"bad.js:2"}) {
+				t.Errorf("sites %v (%s), want the call above the cut", sites, note)
+			}
+		})
+	}
+}
