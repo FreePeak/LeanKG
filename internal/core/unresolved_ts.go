@@ -100,12 +100,28 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	}
 	found := map[string]string{}
 	unread := map[string]bool{} // files that hold a name and were not parsed
-	for _, file := range files {
+	// Reading and parsing are most of the time, so those run side by side.
+	parsed := make([]*index.ParsedScript, len(files)) // the files that spell a name
+	sideBySide(ctx, len(files), func(i int) {
+		if !keep(files[i]) {
+			return
+		}
+		// A file that cannot be read is kept: the scan reports it.
+		if src, ok := e.readProjectFile(files[i]); !ok || spells(src, names) {
+			p := scan.Parse(files[i], []byte(src))
+			parsed[i] = &p
+		}
+	})
+	var holds []string
+	for i, file := range files {
+		if parsed[i] != nil {
+			holds = append(holds, file)
+			scan.Add(*parsed[i])
+		}
+	}
+	for _, file := range holds {
 		if err := ctx.Err(); err != nil {
 			return out, err
-		}
-		if !keep(file) || !e.spells(file, names) {
-			continue
 		}
 		uses, ok := scan.Uses(file)
 		if !ok || scan.Partial(file) {
@@ -163,13 +179,9 @@ func addSites(found map[string]string, file string, lines []int) {
 	}
 }
 
-// spells reports whether file holds one of names as a word. "default", the
-// name of every default export, counts only as a property.
-func (e *Engine) spells(file string, names map[string]bool) bool {
-	src, ok := e.readProjectFile(file)
-	if !ok {
-		return true // let the scan report it
-	}
+// spells reports whether src holds one of names as a word. "default", the name
+// of every default export, counts only as a property.
+func spells(src string, names map[string]bool) bool {
 	for name := range names {
 		if name == "default" {
 			name = ".default"

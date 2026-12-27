@@ -38,6 +38,7 @@ type lexer struct {
 // lex returns the tokens of src; lost reports text it could not account for.
 func lex(src string, jsx bool) (out []token, lost bool) {
 	l := &lexer{src: src, line: 1, jsx: jsx, budget: budget{baseSteps + lexStepsPerByte*len(src)}}
+	l.out = make([]token, 0, len(src)/6) // about a token each six bytes: grow once
 	for l.pos < len(l.src) {
 		l.code(false)
 		if l.pos < len(l.src) {

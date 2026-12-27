@@ -268,6 +268,20 @@ func eachSite(ctx context.Context, reads qnReads, qns []string, incoming bool, v
 	return nil
 }
 
+// sideBySide runs do for 0 to n-1 on all processors and stops when ctx ends.
+func sideBySide(ctx context.Context, n int, do func(int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(n, runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < n && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
+				do(i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
 // scanUses parses the files that spell one of names (all files when names is
 // nil), takes the uses of the stored files from the index, and collects those
 // match accepts. Files are read and parsed side by side, most of the time being
@@ -322,16 +336,7 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 			}
 		}
 	}
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	for range min(len(files), runtime.GOMAXPROCS(0)) {
-		wg.Go(func() {
-			for i := int(next.Add(1)) - 1; i < len(files) && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
-				scan(files[i])
-			}
-		})
-	}
-	wg.Wait()
+	sideBySide(ctx, len(files), func(i int) { scan(files[i]) })
 	err = ctx.Err()
 	if err != nil {
 		return out, err

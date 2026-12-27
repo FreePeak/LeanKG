@@ -213,24 +213,45 @@ func (p *tsProject) module(rel string) *tsModule {
 	if m, ok := p.mods[rel]; ok {
 		return m
 	}
-	lang, ok := p.files[rel]
-	if !ok {
+	if _, ok := p.files[rel]; !ok {
 		return nil
 	}
 	src, ok := p.read(rel)
 	if !ok {
-		p.mods[rel] = nil
-		return nil
+		src = nil
 	}
-	var fe fileElements
-	if err := recoverExtract(func() { fe = scriptElements(rel, lang, src, nil) }); err != nil {
-		p.mods[rel] = nil
+	return p.keep(p.parse(rel, src))
+}
+
+// ParsedScript is one script file read and parsed, not yet part of a scan.
+type ParsedScript struct {
+	rel string
+	fe  fileElements
+	ok  bool
+}
+
+// parse parses the source of rel, nil when it could not be read. It changes
+// nothing in p, so calls may run side by side.
+func (p *tsProject) parse(rel string, src []byte) ParsedScript {
+	out := ParsedScript{rel: rel}
+	lang := p.files[rel]
+	if lang == "" || src == nil || len(src) > tsMaxFileSize {
+		return out
+	}
+	out.ok = recoverExtract(func() { out.fe = scriptElements(rel, lang, src, nil) }) == nil
+	return out
+}
+
+// keep adds a parsed file to p and returns its module.
+func (p *tsProject) keep(s ParsedScript) *tsModule {
+	if !s.ok {
+		p.mods[s.rel] = nil
 		return nil
 	}
 	if !p.keepUses {
-		fe.script.Refs = nil
+		s.fe.script.Refs = nil
 	}
-	return p.add(rel, fe)
+	return p.add(s.rel, s.fe)
 }
 
 // tsValue is what a name resolves to: a definition, a whole module, a value the
@@ -534,6 +555,12 @@ func NewTSScan(root string, files []string) *TSScan {
 	p.keepUses = true
 	return &TSScan{p}
 }
+
+// Parse parses the source of rel for Add; calls may run side by side.
+func (s *TSScan) Parse(rel string, src []byte) ParsedScript { return s.p.parse(rel, src) }
+
+// Add puts a parsed file into the scan, so that Uses does not parse it again.
+func (s *TSScan) Add(f ParsedScript) { s.p.keep(f) }
 
 // Partial reports that rel was not parsed to its end: Uses may lack some.
 func (s *TSScan) Partial(rel string) bool {
