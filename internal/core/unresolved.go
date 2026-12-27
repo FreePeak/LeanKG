@@ -117,7 +117,10 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	for name := range wanted {
 		names = append(names, name)
 	}
-	stored, files, err := e.storedUses(ctx, records, names)
+	// A function that shadows a predeclared name is called by an unqualified
+	// use, which the index does not store.
+	shadows := func(name string) bool { return len(wanted[name].dirs) > 0 && !store.StoresBareUses(name) }
+	stored, files, err := e.storedUses(ctx, records, names, slices.ContainsFunc(names, shadows))
 	if err != nil {
 		return out, err
 	}

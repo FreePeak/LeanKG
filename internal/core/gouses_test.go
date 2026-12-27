@@ -102,6 +102,22 @@ func TestCallersReadOnlyListedFiles(t *testing.T) {
 	}
 }
 
+// The unqualified uses of a predeclared name are not stored, so a function that
+// shadows one is answered from the sources.
+func TestCallersOfAShadowingFunction(t *testing.T) {
+	dir := t.TempDir()
+	gittest.WriteFile(t, dir, "a/a.go", "package a\n\nfunc max(int) int { return 0 }\n")
+	gittest.WriteFile(t, dir, "a/b.go", "package a\n\nvar _ = max\n")
+	e := indexedEngine(t, dir)
+	res, err := e.Relations(context.Background(), "callers", "a/a.go::max", 0, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total+res.PossibleTotal != 1 {
+		t.Fatalf("callers = %d and %d possible; want the one use", res.Total, res.PossibleTotal)
+	}
+}
+
 // A store behind HEAD, or with uncommitted changes, reads the files that differ.
 func TestCallersSeeFilesChangedSinceTheIndex(t *testing.T) {
 	gittest.SkipWithoutGit(t)
