@@ -1,0 +1,38 @@
+package index
+
+import (
+	"slices"
+	"testing"
+)
+
+// A receiver's type follows method results, fields, promoted members, make and
+// conversions, also across packages and after an incremental run.
+func TestReceiverTypesAcrossPackages(t *testing.T) {
+	files := map[string]string{
+		"go.mod":            "module ex\n",
+		"types/types.go":    "package types\n\ntype Type struct{}\n\nfunc (*Type) Kind() int { return 0 }\n\ntype Header map[string]string\n\nfunc (Header) Set(k string) {}\n\ntype Other struct{}\n\nfunc (Other) Kind() int { return 1 }\n\nfunc (Other) Set(k string) {}\n",
+		"ir/ir.go":          "package ir\n\nimport \"ex/types\"\n\ntype Node interface{ Type() *types.Type }\n\ntype mini struct{ typ *types.Type }\n\nfunc (m *mini) Type() *types.Type { return m.typ }\n\ntype Expr struct {\n\tmini\n\tX Node\n}\n",
+		"use/use.go":        "package use\n\nimport (\n\t\"ex/ir\"\n\t\"ex/types\"\n)\n\nfunc viaIface(n ir.Node) { n.Type().Kind() }\n\nfunc viaPromoted(e *ir.Expr) {\n\tt := e.Type()\n\tt.Kind()\n}\n\nfunc viaField(e *ir.Expr) { e.X.Type().Kind() }\n\nfunc viaMake() {\n\th := make(types.Header)\n\th.Set(\"a\")\n}\n\nfunc viaConv(m map[string]string) { types.Header(m).Set(\"a\") }\n",
+		"types/dot_test.go": "package types_test\n\nimport . \"ex/types\"\n\nfunc useDot() { Free() }\n",
+		"types/free.go":     "package types\n\nfunc Free() {}\n",
+	}
+	dir := writeTree(t, files)
+	st := newParityStore(t)
+	index(t, st, dir)
+	check := func() {
+		t.Helper()
+		for qn, want := range map[string][]string{
+			"types/types.go::Type.Kind":  {"use/use.go::viaField", "use/use.go::viaIface", "use/use.go::viaPromoted"},
+			"types/types.go::Other.Kind": nil,
+			"types/types.go::Other.Set":  nil,
+		} {
+			if got := callersIn(t, st, qn); !slices.Equal(got, want) {
+				t.Errorf("callers of %s = %v, want %v", qn, got, want)
+			}
+		}
+	}
+	check()
+	writeInto(t, dir, "use/use.go", files["use/use.go"]+"\n// changed\n")
+	index(t, st, dir)
+	check()
+}

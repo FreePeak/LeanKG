@@ -52,6 +52,9 @@ type typeRef struct {
 //
 // Field may also follow Ctor: a field of a constructed value.
 //
+// Then lists the further steps, applied last: " .f" is field f of the value,
+// " ()m" the first result of its method m (a chain such as n.X.Type()).
+//
 // Elem, when set, says the receiver is not that value but an element of it: a
 // range or index variable over a container ("[]" for the values of a slice,
 // array or map, "chan " for what a channel delivers).
@@ -63,6 +66,7 @@ type recvRef struct {
 	Qual   string
 	Method string
 	Index  int
+	Then   string
 }
 
 // goDecls are the type declarations of a Go package (or one file of it) that
@@ -243,6 +247,14 @@ func (w *seedWalker) typeDecl(decls *goDecls, ts *ast.TypeSpec) {
 	switch t := ts.Type.(type) {
 	case *ast.InterfaceType:
 		decls.ifaces[ts.Name.Name] = w.ifaceOf(t)
+		// A call through the interface has the results its spec states.
+		for _, f := range t.Methods.List {
+			if ft, ok := f.Type.(*ast.FuncType); ok {
+				for _, n := range f.Names {
+					decls.ctors[ts.Name.Name+"."+n.Name] = w.resultTypes(ft)
+				}
+			}
+		}
 	case *ast.StructType:
 		s := goStruct{fields: map[string]typeRef{}}
 		for _, f := range t.Fields.List {
@@ -530,11 +542,15 @@ func (w *seedWalker) recvOf(e ast.Expr) recvRef {
 	case *ast.Ident:
 		return w.env[x.Name]
 	case *ast.SelectorExpr:
-		if base, ok := x.X.(*ast.Ident); ok {
-			if r := w.env[base.Name]; r.Field == "" && r.Elem == "" && (r.Type.Name != "" || r.Ctor != "") {
-				r.Field = x.Sel.Name
-				return r
-			}
+		r := w.recvOf(x.X)
+		switch {
+		case r == (recvRef{}):
+		case r.Field == "" && r.Elem == "" && r.Method == "" && r.Then == "":
+			r.Field = x.Sel.Name
+			return r
+		default:
+			r.Then += " ." + x.Sel.Name
+			return r
 		}
 	case *ast.CallExpr, *ast.TypeAssertExpr:
 		return w.callRef(e, 0)
@@ -567,11 +583,15 @@ func (w *seedWalker) callRef(e ast.Expr, index int) recvRef {
 			if alias, ok := w.qualifiedAlias(fn); ok {
 				return recvRef{Ctor: fn.Sel.Name, Qual: w.imports[alias], Index: index}
 			}
-			// A method of a value whose type the declaration states.
-			if base, ok := fn.X.(*ast.Ident); ok {
-				if r := w.env[base.Name]; r.Type.Name != "" && r.Field == "" && r.Method == "" && r.Elem == "" {
-					return recvRef{Type: r.Type, Method: fn.Sel.Name, Index: index}
-				}
+			// A method of a value the syntax can type.
+			r := w.recvOf(fn.X)
+			switch {
+			case r == (recvRef{}):
+			case r.Type.Name != "" && r.Field == "" && r.Method == "" && r.Elem == "" && r.Then == "":
+				return recvRef{Type: r.Type, Method: fn.Sel.Name, Index: index}
+			case index == 0:
+				r.Then += " ()" + fn.Sel.Name
+				return r
 			}
 		}
 	}
@@ -669,7 +689,7 @@ func (w *seedWalker) container(kind string, elem ast.Expr) (typeRef, bool) {
 // elemOf is the receiver an element of r has. An element of an element is not
 // followed.
 func elemOf(r recvRef, kind string) recvRef {
-	if r == (recvRef{}) || r.Elem != "" {
+	if r == (recvRef{}) || r.Elem != "" || r.Then != "" {
 		return recvRef{}
 	}
 	if r.Field == "" && r.Method == "" && r.Ctor == "" {
