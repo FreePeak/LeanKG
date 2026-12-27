@@ -73,9 +73,8 @@ import (
 //     the table they were indexed with. The extractor version bump re-resolves
 //     stores once; a later go.mod edit is picked up with the next change to the
 //     packages it covers.
-//   - Dot imports (import . "p") make the imports edge only. The unqualified
-//     calls they bring into scope make no call edge, because a bare identifier is
-//     resolved in its own package and the dot-imported names are not prefetched.
+//   - Dot imports (import . "p"): an exported unqualified name is looked up in
+//     p as well as in the file's own package (addDotNames).
 //   - Testdata directories take no cross-package links: they are not packages of
 //     the module (goPackageDirs), so their declarations are left out of the
 //     name, declaration and import tables.
@@ -269,9 +268,12 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		solo := separatePrograms(files)
 		for _, fe := range files {
 			facts := ""
+			if isTestFile(fe.rel) && strings.HasSuffix(fe.pkg, "_test") {
+				found.xtest[fe.rel], facts = true, "\x01xtest"
+			}
 			if fe.build != "" {
 				found.builds[fe.rel] = fe.build
-				facts = "\x01" + fe.build
+				facts += "\x01" + fe.build
 			}
 			if solo[fe.rel] {
 				// A program of its own is its own directory to the lookups.
@@ -499,15 +501,69 @@ func (cx *crossIndex) receiverType(dir string, r recvRef) (typeRef, bool) {
 		t, ok = cx.methodResult(dir, t, r.Method, r.Index)
 	}
 	if ok && r.Field != "" {
-		if t.Path != "" {
-			return typeRef{}, false
-		}
-		t, ok = cx.decls[dir].structs[t.Name].fields[r.Field]
+		t, ok = cx.fieldType(dir, t, r.Field)
 	}
 	if ok && r.Elem != "" {
 		t, ok = cx.elemType(dir, t, r.Elem)
 	}
+	for _, step := range strings.Fields(r.Then) {
+		if !ok {
+			break
+		}
+		if name, isCall := strings.CutPrefix(step, "()"); isCall {
+			t, ok = cx.methodResult(dir, t, name, 0)
+		} else {
+			t, ok = cx.fieldType(dir, t, step[1:])
+		}
+	}
 	return t, ok
+}
+
+// promoted looks for a member of type t, written in dir, on t and then on the
+// types it embeds, the shallowest first. look sees each type with its package's
+// directory; declared says the type has the member, result is what it gives.
+// Two types at the same depth that have it make the member ambiguous. A result
+// without a package path is in the package of the type that declares it.
+func (cx *crossIndex) promoted(dir string, t typeRef, look func(tdir, name string) (result typeRef, declared bool)) (typeRef, bool) {
+	level := []typeRef{t}
+	for depth := 0; depth <= maxEmbedDepth && len(level) > 0; depth++ {
+		var next []typeRef
+		var found []typeRef
+		for _, t := range level {
+			tdir := cx.typeDir(t, dir)
+			if tdir == "" {
+				continue
+			}
+			cx.use(typeKey(tdir, t.Name))
+			if out, ok := look(tdir, t.Name); ok {
+				if out.Path == "" {
+					out.Path = t.Path
+				}
+				found = append(found, out)
+				continue
+			}
+			decls := cx.decls[tdir]
+			for _, e := range slices.Concat(decls.structs[t.Name].embedded, decls.ifaces[t.Name].embeds) {
+				if e.Path == "" {
+					e.Path = t.Path
+				}
+				next = append(next, e)
+			}
+		}
+		if len(found) > 0 {
+			return found[0], len(found) == 1 && found[0].Name != ""
+		}
+		level = next
+	}
+	return typeRef{}, false
+}
+
+// fieldType is the type of field name of type t, written in dir.
+func (cx *crossIndex) fieldType(dir string, t typeRef, name string) (typeRef, bool) {
+	return cx.promoted(dir, t, func(tdir, owner string) (typeRef, bool) {
+		out, ok := cx.decls[tdir].structs[owner].fields[name]
+		return out, ok
+	})
 }
 
 // elemType is the element type of container t, written in dir: "[]T" itself, or
@@ -543,26 +599,41 @@ func (cx *crossIndex) baseType(dir string, r recvRef) (typeRef, bool) {
 		if t.Path == "" {
 			t.Path = r.Qual
 		}
+		if !ok && cx.isType(dir, r.Ctor) {
+			return typeRef{Path: r.Qual, Name: r.Ctor}, true // a conversion
+		}
 		return t, ok
 	case r.Ctor != "":
-		return cx.resultOf(dir, r.Ctor, r.Index)
+		t, ok := cx.resultOf(dir, r.Ctor, r.Index)
+		if !ok && cx.isType(dir, r.Ctor) {
+			return typeRef{Name: r.Ctor}, true
+		}
+		return t, ok
 	case r.Type.Name != "":
 		return r.Type, true
 	}
 	return typeRef{}, false
 }
 
+// isType reports whether name is a type of dir that a receiver can be converted
+// to: one with methods, or whose members are known.
+func (cx *crossIndex) isType(dir, name string) bool {
+	cx.use(typeKey(dir, name))
+	d := cx.decls[dir]
+	_, isStruct := d.structs[name]
+	return isStruct || len(d.methods[name]) > 0
+}
+
 // methodResult is result index of method name of type t, written in dir.
 func (cx *crossIndex) methodResult(dir string, t typeRef, name string, index int) (typeRef, bool) {
-	tdir := cx.typeDir(t, dir)
-	if tdir == "" {
-		return typeRef{}, false
-	}
-	out, ok := cx.resultOf(tdir, t.Name+"."+name, index)
-	if out.Path == "" && tdir != dir {
-		out.Path = t.Path
-	}
-	return out, ok
+	return cx.promoted(dir, t, func(tdir, owner string) (typeRef, bool) {
+		d := cx.decls[tdir]
+		if !slices.Contains(d.methods[owner], name) && !slices.Contains(d.ifaces[owner].methods, name) {
+			return typeRef{}, false
+		}
+		out, _ := cx.resultOf(tdir, owner+"."+name, index)
+		return out, true
+	})
 }
 
 // resultOf is result index of function fn declared in dir, when its type is a
@@ -601,17 +672,14 @@ func (cx *crossIndex) typedTargets(file, dir string, t typeRef, name string) []m
 	if qns := cx.methodsOf(file, tdir, t.Name, name); len(qns) > 0 {
 		return byName(qns)
 	}
-	// Promotion is followed in the caller's package only: struct fields are
-	// read for that package alone, so another package's embedded types are
-	// not visible to an incremental run that did not re-extract it.
-	if tdir == dir {
-		for _, e := range cx.decls[tdir].structs[t.Name].embedded {
-			if qns := cx.methodsOf(file, cx.typeDir(e, tdir), e.Name, name); len(qns) > 0 {
-				return byName(qns)
-			}
-		}
-	}
-	return nil
+	// Promoted from an embedded type.
+	var qns []string
+	cx.promoted(dir, t, func(edir, owner string) (typeRef, bool) {
+		out := cx.methodsOf(file, edir, owner, name)
+		qns = append(qns, out...)
+		return typeRef{}, len(out) > 0
+	})
+	return byName(qns)
 }
 
 func byName(qns []string) []methodTarget {
@@ -763,10 +831,15 @@ func (d goDecls) declLines() string {
 		}
 	}
 	for t, s := range d.structs {
-		for _, kind := range []string{sliceOf, chanOf} {
-			if e, ok := s.fields[kind]; ok {
-				lines = append(lines, strings.Join([]string{t, "c", kind, e.Path, e.Name}, "\t"))
+		for name, e := range s.fields {
+			kind := "f"
+			if name == sliceOf || name == chanOf {
+				kind = "c"
 			}
+			lines = append(lines, strings.Join([]string{t, kind, name, e.Path, e.Name}, "\t"))
+		}
+		for _, e := range s.embedded {
+			lines = append(lines, strings.Join([]string{t, "E", e.Path, e.Name}, "\t"))
 		}
 	}
 	for fn, results := range d.ctors {
@@ -782,6 +855,9 @@ func (d goDecls) declLines() string {
 	for rel := range d.solo {
 		lines = append(lines, rel+"\ts")
 	}
+	for rel := range d.xtest {
+		lines = append(lines, rel+"\tx")
+	}
 	slices.Sort(lines)
 	return strings.Join(lines, "\n")
 }
@@ -794,8 +870,12 @@ func parseDeclLines(v string) goDecls {
 	}
 	for _, line := range strings.Split(v, "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) > 1 && f[1] == "s" {
-			d.solo[f[0]] = true
+		if len(f) == 2 && (f[1] == "s" || f[1] == "x") {
+			if f[1] == "s" {
+				d.solo[f[0]] = true
+			} else {
+				d.xtest[f[0]] = true
+			}
 			continue
 		}
 		if len(f) == 3 && f[1] == "b" {
@@ -813,8 +893,17 @@ func parseDeclLines(v string) goDecls {
 			d.ifaces[f[0]] = i
 		case len(f) == 3 && f[1] == "k":
 			d.methods[f[0]] = append(d.methods[f[0]], f[2])
-		case len(f) == 5 && f[1] == "c":
-			d.structs[f[0]] = goStruct{fields: map[string]typeRef{f[2]: {Path: f[3], Name: f[4]}}}
+		case len(f) == 5 && (f[1] == "c" || f[1] == "f"):
+			s := d.structs[f[0]]
+			if s.fields == nil {
+				s.fields = map[string]typeRef{}
+			}
+			s.fields[f[2]] = typeRef{Path: f[3], Name: f[4]}
+			d.structs[f[0]] = s
+		case len(f) == 4 && f[1] == "E":
+			s := d.structs[f[0]]
+			s.embedded = append(s.embedded, typeRef{Path: f[2], Name: f[3]})
+			d.structs[f[0]] = s
 		case len(f) == 5 && f[1] == "r":
 			idx, err := strconv.Atoi(f[2])
 			if err != nil || idx < 0 {
