@@ -59,6 +59,7 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 | ID | Title | Status | Evidence |
 |----|-------|--------|----------|
 | HUB-01 | A rejected push or pull exits 1 with the reason on stderr | **DONE** | `cmd/leankg/federation.go`. Test `cmd/leankg/federation_test.go`. |
+| HUB-02 | Push is batched under the 1 MiB cap, sends changed files only and removes what was deleted locally from the same source | **DONE** | `internal/federation/sync.go`, `internal/store/elements.go` (`DeleteRows`). Tests `internal/federation/sync_test.go`, `cmd/leankg/push_project_test.go`. `TestPGDeleteRows` needs `LEANKG_TEST_PG_URL`. |
 
 ## In Progress
 

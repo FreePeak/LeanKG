@@ -89,6 +89,12 @@ Both exit 0 on success, 1 when the remote cannot be reached or refuses the
 request (the reason goes to stderr), and 2 when `--remote` or `--token` is
 missing.
 
+`push` sends only the files the remote does not already hold, in requests under
+1 MiB, and then removes on the remote what you deleted locally. A query on the
+remote URL selects the project on a multi-project server
+(`--remote 'https://leankg.example.com?project=my-repo'`). See
+[Keeping a hub current](deployment.md#keeping-a-hub-current).
+
 ## Authentication
 
 ```bash

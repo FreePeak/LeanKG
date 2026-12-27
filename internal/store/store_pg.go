@@ -327,6 +327,32 @@ func (s *PGStore) DeleteByFile(ctx context.Context, path string) error {
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
+// DeleteRows removes the named elements and edges (see RowDeleter). The
+// keyword index is a generated column, so it goes with its row.
+func (s *PGStore) DeleteRows(ctx context.Context, qualifiedNames []string, edges []Relationship) error {
+	if len(qualifiedNames) == 0 && len(edges) == 0 {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM code_elements WHERE qualified_name = ANY($1)`, qualifiedNames); err != nil {
+		return err
+	}
+	for _, r := range edges {
+		if _, err := tx.Exec(ctx, `DELETE FROM relationships WHERE source_qualified = $1 AND target_qualified = $2 AND rel_type = $3`,
+			r.Source, r.Target, r.RelType); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
 // DeleteFileRecord removes a file's row from code_files (file deleted from disk).
 func (s *PGStore) DeleteFileRecord(ctx context.Context, path string) error {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM code_files WHERE path = $1`, path); err != nil {

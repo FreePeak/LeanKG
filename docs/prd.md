@@ -14,6 +14,8 @@
 
 **HUB-01, exit status.** A rejected `leankg push` or `leankg pull` exits 1 with the reason on stderr. Before this a `413` or `401` exited 0 and looked like a success. Acceptance: `TestPushAndPullExitNonZeroWhenTheRemoteRefuses` (`cmd/leankg/federation_test.go`).
 
+**HUB-02, batched push with deletes.** `leankg push` compares a hash per file with the receiver (`GET /api/v2/graph/manifest`), sends the changed files in requests under the unchanged 1 MiB cap (`POST /api/v2/graph/push`), and then removes stale rows (`POST /api/v2/graph/commit`). Provenance stays in row metadata (`federation_source`, `federation_push`, `federation_shared`), so there is no migration. Acceptance: a symbol and a file deleted locally leave the hub; rows the hub indexed, or another source wrote, stay; an interrupted push removes nothing and repeating it converges; `?project=` obeys the project grant; a read-only project refuses (`internal/federation/sync_test.go`, `cmd/leankg/push_project_test.go`).
+
 ### graph-accuracy: callers and callees answer per call site; the Go extractor reads the AST (2026-11-20)
 
 **Trigger:** callers returned a name list with no call lines, a bare name shared by several functions answered for one of them only, and the Go regex tier missed package-level constants, variables and interface methods.

@@ -4,11 +4,11 @@
 // server never registered the routes, so the protocol here is the client's
 // payload plus the apply policy a partial sync needs (server.go).
 //
-// One document moves in both directions:
+// The graph document moves in both directions:
 //
 //	POST {remote}/api/v2/graph/push   upsert a graph into the receiver
 //	  headers: Authorization: Bearer, X-LeanKG-Token, X-LeanKG-Engineer, X-LeanKG-Env
-//	  body:    {"env":…,"service":…,"elements":[…],"relationships":[…]}
+//	  body:    {"env":…,"service":…,"push_id":…,"elements":[…],"relationships":[…]}
 //
 //	GET  {remote}/api/v2/graph        publish the receiver's own graph
 //	  headers: Authorization: Bearer, X-LeanKG-Token, X-LeanKG-Env
@@ -16,11 +16,22 @@
 //
 // Both ends apply through the same applyGraph, so a push and a pull cannot
 // disagree about what "synced" means: rows are upserted by identity key
-// (qualified_name; source/target/rel_type), arrival order wins, rows the
-// document does not mention are never deleted, and each applied row records
+// (qualified_name; source/target/rel_type), arrival order wins, applying a
+// document never deletes a row, and each applied row records
 // MetaSource/MetaEnv/MetaPushedAt in its metadata. Provenance lives in metadata
 // rather than a column, so a graph merged from several services stays
 // separable with no schema change.
+//
+// A push is three steps, so that a graph of any size fits under the request
+// cap and a symbol deleted locally leaves the receiver (sync.go):
+//
+//  1. GET  /api/v2/graph/manifest?service=S  a hash per file of the rows the
+//     receiver holds from S, and the id of this push
+//  2. POST /api/v2/graph/push                the rows of every file whose hash
+//     differs, in batches under httpx.MaxBodyBytes
+//  3. POST /api/v2/graph/commit              only once every batch landed:
+//     remove the rows of S in those files, and in files S no longer has, that
+//     this push did not write
 //
 // Deliberate deviations from the Rust source:
 //
@@ -54,7 +65,6 @@
 package federation
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,6 +76,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -117,8 +128,8 @@ type Options struct {
 	// whose Rust file_name() is None — send "unknown".
 	ProjectDir string
 	// Client is the HTTP client; nil uses http.DefaultClient, which like
-	// reqwest::blocking::Client::new() applies no timeout (a whole-graph
-	// upload must not be cut off mid-flight).
+	// reqwest::blocking::Client::new() applies no timeout (a large graph
+	// transfer must not be cut off mid-flight).
 	Client *http.Client
 }
 
@@ -126,32 +137,53 @@ type Options struct {
 type PushResult struct {
 	// Service is the payload's service name (basename of Options.ProjectDir).
 	Service string
-	// Elements and Relationships are what was read locally and sent.
+	// Elements and Relationships are what was sent and accepted.
 	Elements      int
 	Relationships int
-	// StatusCode and Status describe the response. Status mirrors the Rust
+	// Unchanged counts the files the receiver already held, so they were not
+	// sent; Removed counts the stale rows the commit removed there.
+	Unchanged int
+	Removed   int
+	// TooLarge names the rows that do not fit in one request. They were not
+	// sent, and the receiver's copy of their files was left alone.
+	TooLarge []string
+	// NoManifest reports a receiver without the manifest route: everything was
+	// sent and nothing could be removed there.
+	NoManifest bool
+	// StatusCode and Status describe the last response. Status mirrors the Rust
 	// "{status}" formatting, which printed the code with its reason phrase.
 	StatusCode int
 	Status     string
-	// Body is the response body, reported verbatim on failure and exposed on
-	// success for callers (the Rust command never read it on success).
+	// Body is that response body, reported verbatim on failure.
 	Body string
 
 	remote string
 	env    string
 }
 
-// Failed reports a non-2xx response.
-func (r PushResult) Failed() bool { return r.StatusCode < 200 || r.StatusCode >= 300 }
+// Failed reports a push that did not deliver the whole graph: a non-2xx
+// response, or rows too large to send.
+func (r PushResult) Failed() bool { return !ok2xx(r.StatusCode) || len(r.TooLarge) > 0 }
 
-// Message is the exact line the Rust command printed: the success summary on
-// stdout, or "Push failed (…)" on stderr.
+// Message is the line the command prints: the Rust success summary on stdout,
+// or "Push failed (…)" on stderr.
 func (r PushResult) Message() string {
-	if r.Failed() {
+	if !ok2xx(r.StatusCode) {
 		return fmt.Sprintf("Push failed (%s): %s", r.Status, r.Body)
 	}
-	return fmt.Sprintf("Pushed %d elements and %d relationships to %s (env: %s)",
+	msg := fmt.Sprintf("Pushed %d elements and %d relationships to %s (env: %s)",
 		r.Elements, r.Relationships, r.remote, r.env)
+	if r.Unchanged > 0 {
+		msg += fmt.Sprintf("; %d unchanged files skipped", r.Unchanged)
+	}
+	if r.Removed > 0 {
+		msg += fmt.Sprintf("; %d stale rows removed", r.Removed)
+	}
+	if len(r.TooLarge) > 0 {
+		msg = fmt.Sprintf("Push incomplete: not sent, each larger than the %d byte request limit: %s. %s",
+			httpx.MaxBodyBytes, strings.Join(r.TooLarge, ", "), msg)
+	}
+	return msg
 }
 
 // Report writes Message where the Rust command wrote it: stdout on success,
@@ -162,6 +194,10 @@ func (r PushResult) Report(stdout, stderr io.Writer) {
 		return
 	}
 	fmt.Fprintln(stdout, r.Message())
+	if r.NoManifest {
+		fmt.Fprintln(stderr, "warning: this server has no push manifest (an older LeanKG), "+
+			"so symbols and files deleted locally stay on it; upgrade the server")
+	}
 }
 
 // PullResult is the outcome of one pull: a graph applied locally, or the
@@ -186,7 +222,7 @@ type PullResult struct {
 }
 
 // Failed reports a non-2xx response.
-func (r PullResult) Failed() bool { return r.StatusCode < 200 || r.StatusCode >= 300 }
+func (r PullResult) Failed() bool { return !ok2xx(r.StatusCode) }
 
 // Message is the line the command prints: Rust's exact connectivity line for a
 // probe or a rejection, and an applied-graph summary for a real pull.
@@ -220,64 +256,6 @@ type graphStore interface {
 	RelationshipCount(ctx context.Context) (int, error)
 	UpsertElements(ctx context.Context, els []store.Element) error
 	UpsertRelationships(ctx context.Context, rels []store.Relationship) error
-}
-
-// Push sends the whole local graph to {remote}/api/v2/graph/push.
-//
-// Only a local read, request-build, transport or response-read failure is
-// returned as an error; a rejected request comes back as a PushResult with
-// Failed() set.
-func Push(ctx context.Context, st graphStore, opts Options) (PushResult, error) {
-	els, err := st.Elements(ctx)
-	if err != nil {
-		return PushResult{}, fmt.Errorf("federation: read local elements: %w", err)
-	}
-	rels, err := readRelationships(ctx, st)
-	if err != nil {
-		return PushResult{}, err
-	}
-
-	payload := pushPayload{
-		Env:           opts.Env,
-		Service:       serviceName(opts.ProjectDir),
-		Elements:      wireElements(els),
-		Relationships: wireRelationships(rels),
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return PushResult{}, fmt.Errorf("federation: encode push payload: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint(opts.Remote, PushPath), bytes.NewReader(body))
-	if err != nil {
-		return PushResult{}, fmt.Errorf("federation: build push request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	authHeaders(req, opts)
-	req.Header.Set(HeaderEngineer, engineer(opts.Engineer))
-
-	resp, err := client(opts.Client).Do(req)
-	if err != nil {
-		return PushResult{}, fmt.Errorf("federation: push to %s: %w", opts.Remote, err)
-	}
-	defer resp.Body.Close()
-
-	// Rust read the body only on failure (and propagated a read error there).
-	text, rerr := io.ReadAll(resp.Body)
-	res := PushResult{
-		Service:       payload.Service,
-		Elements:      len(els),
-		Relationships: len(rels),
-		StatusCode:    resp.StatusCode,
-		Status:        resp.Status,
-		Body:          string(text),
-		remote:        opts.Remote,
-		env:           opts.Env,
-	}
-	if rerr != nil && res.Failed() {
-		return PushResult{}, fmt.Errorf("federation: read push response: %w", rerr)
-	}
-	return res, nil
 }
 
 // Pull fetches the shared server's graph via GET {remote}/api/v2/graph and
@@ -445,10 +423,12 @@ func readRelationships(ctx context.Context, st graphStore) ([]store.Relationship
 	return rels, nil
 }
 
-// pushPayload is the Rust serde_json::json!({...}) envelope.
+// pushPayload is the Rust serde_json::json!({...}) envelope. PushID is
+// additive: the id the manifest issued, which marks the rows this push wrote.
 type pushPayload struct {
 	Env           string             `json:"env"`
 	Service       string             `json:"service"`
+	PushID        string             `json:"push_id,omitempty"`
 	Elements      []wireElement      `json:"elements"`
 	Relationships []wireRelationship `json:"relationships"`
 }
@@ -559,10 +539,16 @@ func engineer(override string) string {
 	return "unknown"
 }
 
-// endpoint builds the request URL the way Rust did: every trailing slash of
-// the remote is trimmed before the path is appended.
+// endpoint builds the request URL: every trailing slash of the remote is
+// trimmed before the path is appended, and a query on the remote (?project=,
+// which selects the hub project) stays a query.
 func endpoint(remote, path string) string {
-	return strings.TrimRight(remote, "/") + path
+	base, query, ok := strings.Cut(remote, "?")
+	out := strings.TrimRight(base, "/") + path
+	if ok {
+		out += "?" + query
+	}
+	return out
 }
 
 func client(c *http.Client) *http.Client {

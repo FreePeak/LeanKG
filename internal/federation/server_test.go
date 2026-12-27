@@ -378,6 +378,9 @@ func TestReceiverRefusesAPushOverOneMiBWith413(t *testing.T) {
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", rec.Code)
 	}
+	if msg := decodeError(t, rec); !strings.Contains(msg, "upgrade the leankg client") {
+		t.Errorf("error = %q, want it to tell an old client what to do", msg)
+	}
 	if after := elementCount(t, st); after != before {
 		t.Errorf("element count changed from %d to %d on a refused push", before, after)
 	}

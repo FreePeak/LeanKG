@@ -46,6 +46,33 @@ Admin.
 | Shared database | PostgreSQL with pgvector, schema per project, per-model HNSW index |
 | Shared SQLite (default) | `$LEANKG_HOME/leankg.db` with WAL, partitioned by `project_id`; no server process. `LEANKG_STORE_LAYOUT=project` restores per-repository `.leankg/leankg.db` |
 
+## Keeping a hub current
+
+A hub is a shared server that answers for several repositories. `leankg push`
+sends a repository's graph to it:
+
+```bash
+leankg index .
+leankg push --remote 'https://leankg.example.com?project=my-repo' --token "$LEANKG_PUSH_TOKEN"
+```
+
+- The token needs the Contributor role. `?project=` picks a registered project
+  on the hub and follows the same project grant as every other request.
+- The graph travels in requests under the 1 MiB body cap, and only the files the
+  hub does not already hold are sent. A single row larger than a request is
+  named in the output and the push exits 1.
+- A symbol or file deleted locally is removed on the hub after every batch has
+  arrived. A push that stops halfway removes nothing; run it again.
+- The hub removes only rows that came from a push by the same source, which is
+  the repository's directory name. It never removes rows from a file it indexed
+  itself, rows another source or its own index also wrote, or rows from a newer
+  push. Two repositories with the same directory name count as one source.
+- A hosted server's routed projects, and any `serve --read-only` server, refuse
+  a push.
+- An older server takes the whole graph in batches and cannot remove anything;
+  the client says so. An older client against a newer server still works for a
+  graph under 1 MiB and is otherwise told to upgrade.
+
 ## Operations
 
 | Capability | How it works |

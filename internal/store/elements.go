@@ -289,6 +289,36 @@ func (s *Store) DeleteByFile(ctx context.Context, path string) error {
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
+// DeleteRows removes the named elements and edges (see RowDeleter).
+func (s *Store) DeleteRows(ctx context.Context, qualifiedNames []string, edges []Relationship) error {
+	if len(qualifiedNames) == 0 && len(edges) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, qn := range qualifiedNames {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid IN (SELECT id FROM code_elements WHERE project_id = ? AND qualified_name = ?)`, s.project, qn); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM code_elements WHERE project_id = ? AND qualified_name = ?`, s.project, qn); err != nil {
+			return err
+		}
+	}
+	for _, r := range edges {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM relationships WHERE project_id = ? AND source_qualified = ? AND target_qualified = ? AND rel_type = ?`,
+			s.project, r.Source, r.Target, r.RelType); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
 // DeleteFileRecord removes a file's row from code_files (file deleted from disk).
 func (s *Store) DeleteFileRecord(ctx context.Context, path string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM code_files WHERE project_id = ? AND path = ?`, s.project, path); err != nil {

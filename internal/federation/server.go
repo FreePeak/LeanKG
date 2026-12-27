@@ -1,11 +1,13 @@
-// The server side of #372: the two routes the client half of this package
+// The server side of #372: the routes the client half of this package
 // pushes to and pulls from. Rust shipped that client against a shared server no
 // LeanKG codebase ever implemented, so the contract here is derived from the
 // client's own payload (pushPayload) plus the apply policy a partial sync
 // needs — see the package comment for the full set of rules.
 //
-//	POST /api/v2/graph/push  Contributor+  upsert the received graph
-//	GET  /api/v2/graph       any valid role  publish the local graph
+//	GET  /api/v2/graph/manifest  Contributor+  hash per file of a source's rows
+//	POST /api/v2/graph/push      Contributor+  upsert the received graph
+//	POST /api/v2/graph/commit    Contributor+  remove a source's stale rows
+//	GET  /api/v2/graph           any valid role  publish the local graph
 //
 // Auth is self-contained. The process-wide gate in internal/auth classifies
 // writes from a prefix list that does not name these paths, so a Viewer bearer
@@ -24,6 +26,7 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
+	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -46,20 +49,27 @@ type badPayload struct{ err error }
 func (b *badPayload) Error() string { return b.err.Error() }
 func (b *badPayload) Unwrap() error { return b.err }
 
-// Register mounts both federation routes on a mux, so a server adds one line
+// Register mounts the federation routes on a mux, so a server adds one line
 // instead of re-deriving the method/path pairing the receiver serves.
 // Patterns are exact: /api/v2/graph/push and /api/v2/graph are different
 // documents, and a Go mux matches a bare pattern literally.
 func Register(mux *http.ServeMux, fed http.Handler) {
 	mux.Handle("POST "+PushPath, auth.Require(auth.Contributor, fed))
+	mux.Handle("GET "+ManifestPath, auth.Require(auth.Contributor, fed))
+	mux.Handle("POST "+CommitPath, auth.Require(auth.Contributor, fed))
 	mux.Handle("GET "+GraphPath, auth.Require(auth.Viewer, fed))
 }
 
 // receiverStore is what a receiver needs: the graph surface plus the token and
-// identity tables the caller's role resolves against.
+// identity tables the caller's role resolves against. The commit also needs the
+// hub's own file records and row deletion, and the mode decides whether this
+// server writes the project at all.
 type receiverStore interface {
 	graphStore
 	auth.Store
+	store.RowDeleter
+	Files(ctx context.Context) ([]store.FileRecord, error)
+	Mode() store.Mode
 }
 
 // Receiver serves one project's graph over the federation protocol.
@@ -71,9 +81,13 @@ func Receiver(st receiverStore, projectDir string) http.Handler {
 			r.push(w, req)
 		case req.Method == http.MethodGet && req.URL.Path == GraphPath:
 			r.publish(w, req)
+		case req.Method == http.MethodGet && req.URL.Path == ManifestPath:
+			r.manifest(w, req)
+		case req.Method == http.MethodPost && req.URL.Path == CommitPath:
+			r.commit(w, req)
 		default:
 			httpx.WriteMessage(w, http.StatusMethodNotAllowed, fmt.Sprintf(
-				"federation: %s %s is not a graph route (expected POST %s or GET %s)",
+				"federation: %s %s is not a graph route (expected POST %s, GET %s or a push step)",
 				req.Method, req.URL.Path, PushPath, GraphPath))
 		}
 	})
@@ -84,23 +98,46 @@ type receiver struct {
 	service string
 }
 
-// push applies the received graph and answers with the envelope plus the
-// transfer's own counts.
-func (h *receiver) push(w http.ResponseWriter, req *http.Request) {
-	ctx := req.Context()
+// writer admits a push step: a Contributor+ caller, on a project this server
+// may write. It answers the refusal itself.
+func (h *receiver) writer(w http.ResponseWriter, req *http.Request) bool {
 	role, err := h.callerRole(req)
 	if err != nil {
 		httpx.WriteMessage(w, http.StatusUnauthorized, err.Error())
-		return
+		return false
 	}
 	if role < auth.Contributor {
 		httpx.WriteMessage(w, http.StatusForbidden, fmt.Sprintf(
 			"federation: pushing needs a Contributor token, this caller is %s", role))
+		return false
+	}
+	// A hosted server's routed projects, and --read-only serving, stay
+	// read-only: a push does not get a writer of its own.
+	if h.st.Mode() == store.RO {
+		httpx.WriteMessage(w, http.StatusForbidden, readOnlyRefusal)
+		return false
+	}
+	return true
+}
+
+const readOnlyRefusal = "federation: this server serves the project read-only (hosted or --read-only), " +
+	"so it cannot take a push; update the project on the server with its writer (`leankg index DIR`)"
+
+// push applies the received graph and answers with the envelope plus the
+// transfer's own counts.
+func (h *receiver) push(w http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+	if !h.writer(w, req) {
 		return
 	}
 
 	var payload pushPayload
 	if err := httpx.DecodeJSON(w, req, &payload); err != nil {
+		// A client from before batching sends the whole graph in one request.
+		if httpx.CodeOf(err) == errs.RequestTooLarge.Code {
+			err = errs.NewError(errs.RequestTooLarge, errs.RequestTooLarge.Cause,
+				"upgrade the leankg client, which pushes a large graph in batches")
+		}
 		httpx.WriteError(w, err)
 		return
 	}
@@ -143,12 +180,7 @@ func (h *receiver) publish(w http.ResponseWriter, req *http.Request) {
 	}
 	relationships, err := readRelationships(req.Context(), h.st)
 	if err != nil {
-		var capped *publishCapError
-		if errors.As(err, &capped) {
-			httpx.WriteMessage(w, http.StatusInternalServerError, err.Error())
-		} else {
-			httpx.WriteError(w, store.Fail("publish", err))
-		}
+		writeReadError(w, "publish", err)
 		return
 	}
 	now := time.Now().UTC()
@@ -167,10 +199,15 @@ func (h *receiver) publish(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
-// callerRole resolves the request against the token store. A bearer is
-// preferred; Rust-era clients that only send X-LeanKG-Token are lifted into one
-// so the same token table decides them.
+// callerRole is the role the listener's gate resolved. A routed project's
+// receiver holds the project store, where a token minted in the home store is
+// unknown, so the gate's answer comes first. Without one, the request resolves
+// against this store: a bearer is preferred, and Rust-era clients that only
+// send X-LeanKG-Token are lifted into one so the same token table decides them.
 func (h *receiver) callerRole(req *http.Request) (auth.Role, error) {
+	if role, ok := auth.RoleFrom(req.Context()); ok {
+		return role, nil
+	}
 	if req.Header.Get("Authorization") == "" {
 		if token := strings.TrimSpace(req.Header.Get(HeaderToken)); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
@@ -193,6 +230,8 @@ type graphDocument struct {
 // and pull both apply through here, so neither direction can disagree about
 // what "synced" means.
 //
+// Applying never deletes: removal is the push's commit step (sync.go).
+//
 // Two store transactions (elements, then relationships) rather than one: the
 // store contract exposes no cross-table transaction, and both writes are
 // idempotent upserts, so re-running a sync that failed between them converges.
@@ -211,12 +250,13 @@ func applyGraph(ctx context.Context, st graphStore, payload pushPayload, at time
 		// ponytail: reads the whole local graph per sync that carries elements.
 		// Upgrade path is a qualified-name-batched read, or a content-preserving
 		// upsert in internal/store — both outside this package's ownership.
-		content, err := localContent(ctx, st)
+		local, err := localElements(ctx, st)
 		if err != nil {
 			return 0, 0, err
 		}
 		elements := make([]store.Element, 0, len(payload.Elements))
 		for _, in := range payload.Elements {
+			prior, exists := local[in.QualifiedName]
 			element := store.Element{
 				QualifiedName: in.QualifiedName,
 				ElementType:   in.ElementType,
@@ -225,8 +265,8 @@ func applyGraph(ctx context.Context, st graphStore, payload pushPayload, at time
 				LineStart:     in.LineStart,
 				LineEnd:       in.LineEnd,
 				Language:      in.Language,
-				Content:       content[in.QualifiedName],
-				Metadata:      provenance(in.Metadata, payload, at),
+				Content:       prior.Content,
+				Metadata:      provenance(in.Metadata, payload, at, prior.Metadata, exists),
 			}
 			if in.ParentQualified != nil {
 				element.ParentQualified = *in.ParentQualified
@@ -239,14 +279,19 @@ func applyGraph(ctx context.Context, st graphStore, payload pushPayload, at time
 	}
 
 	if len(payload.Relationships) > 0 {
+		local, err := localEdges(ctx, st)
+		if err != nil {
+			return 0, 0, err
+		}
 		relationships := make([]store.Relationship, 0, len(payload.Relationships))
 		for _, in := range payload.Relationships {
+			prior, exists := local[edgeKey{in.SourceQualified, in.TargetQualified, in.RelType}]
 			relationships = append(relationships, store.Relationship{
 				Source:     in.SourceQualified,
 				Target:     in.TargetQualified,
 				RelType:    in.RelType,
 				Confidence: in.Confidence,
-				Metadata:   provenance(in.Metadata, payload, at),
+				Metadata:   provenance(in.Metadata, payload, at, prior, exists),
 			})
 		}
 		if err := st.UpsertRelationships(ctx, relationships); err != nil {
@@ -277,30 +322,51 @@ func validateGraph(payload pushPayload) error {
 	return nil
 }
 
-// localContent maps every qualified name in the store to its element content.
-func localContent(ctx context.Context, st graphStore) (map[string]string, error) {
+// localElements maps every qualified name in the store to its element.
+func localElements(ctx context.Context, st graphStore) (map[string]store.Element, error) {
 	existing, err := st.Elements(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("federation: read local elements: %w", err)
 	}
-	out := make(map[string]string, len(existing))
+	out := make(map[string]store.Element, len(existing))
 	for _, e := range existing {
-		out[e.QualifiedName] = e.Content
+		out[e.QualifiedName] = e
+	}
+	return out, nil
+}
+
+// edgeKey is a relationship's identity, the store's upsert key.
+type edgeKey struct{ source, target, relType string }
+
+// localEdges maps every edge in the store to its metadata.
+func localEdges(ctx context.Context, st graphStore) (map[edgeKey]map[string]any, error) {
+	existing, err := readRelationships(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[edgeKey]map[string]any, len(existing))
+	for _, r := range existing {
+		out[edgeKey{r.Source, r.Target, r.RelType}] = r.Metadata
 	}
 	return out, nil
 }
 
 // provenance merges the transfer's identity into a row's metadata. The arriving
-// push owns the three provenance keys — recording which service wrote the row
-// last is the whole point — and everything else the row carried survives.
-func provenance(meta map[string]any, payload pushPayload, at time.Time) map[string]any {
-	out := make(map[string]any, len(meta)+3)
-	for k, v := range meta {
-		out[k] = v
-	}
-	out[MetaSource] = firstNonEmpty(strings.TrimSpace(payload.Service), "unknown")
-	out[MetaEnv] = firstNonEmpty(strings.TrimSpace(payload.Env), localEnv)
+// push owns the provenance keys — recording which service wrote the row last is
+// the whole point — and everything else the row carried survives. A row that was
+// already here from anywhere else (the hub's own index, another source) is
+// marked shared, which keeps every later commit from removing it.
+func provenance(meta map[string]any, payload pushPayload, at time.Time, prior map[string]any, exists bool) map[string]any {
+	out := withoutProvenance(meta)
+	out[MetaSource] = sourceName(payload.Service)
+	out[MetaEnv] = envName(payload.Env)
 	out[MetaPushedAt] = at.Format(time.RFC3339)
+	if payload.PushID != "" {
+		out[MetaPush] = payload.PushID
+	}
+	if exists && (prior[MetaSource] != out[MetaSource] || prior[MetaShared] == true) {
+		out[MetaShared] = true
+	}
 	return out
 }
 
