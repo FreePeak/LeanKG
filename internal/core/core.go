@@ -71,6 +71,7 @@ type Engine struct {
 	embedProbe embedHealth                // cached reachability of the embedder (status)
 	compressor *compress.LeanKGCompressor // context compression (reader/cmd/response paths, Rust parity)
 	hosted     bool                       // hosted mode: no portfolio fan-out
+	worktree   worktreeCache              // uncommitted changes of a git-backed project
 
 	// lspMu guards the LSP pool and the closed flag. The pool is created on
 	// the first lsp query and shut down by Close (CX-45).
@@ -136,6 +137,7 @@ func New(st store.Backend, opts Options) *Engine {
 	e := &Engine{
 		st: st, mem: opts.Memory, agentMem: opts.AgentMemory, embedder: opts.Embedder, langsReg: opts.Langs,
 		projectDir: projectDir, compressor: compress.New(), hosted: opts.Hosted,
+		worktree: worktreeCache{ttl: worktreeTTL},
 	}
 	if e.embedder != nil {
 		e.wireMemoryVectors()
@@ -572,6 +574,7 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 		"tools":      []string{ToolImport, ToolQuery, ToolStatus, ToolAuthenticate},
 		"embeddings": emb,
 	}
+	e.stampWorktree(ctx, out)
 	if embErr != nil {
 		// The embeddings state could not be read. Say so in the payload
 		// instead of letting an empty list pass for "nothing is embedded":
@@ -794,6 +797,10 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	if out != nil {
 		out, _ = emptyLists(out).(map[string]any)
+	}
+	// Only an index-backed answer carries freshness, and so the tree signal.
+	if _, ok := out["freshness"]; ok && err == nil {
+		e.stampWorktree(ctx, out)
 	}
 	return out, e.scrubPaths(err)
 }

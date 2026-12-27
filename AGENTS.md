@@ -59,7 +59,7 @@ The `go-engine` CI job runs only the in-process suite (both tag sets) with a
 |`leankg memory recall <query...> [--scope project\|global\|all] [--type KIND] [--limit N] [--dir DIR] [--json]`|Keyword recall over the central banks (same function as the `agent_recall` MCP command)|
 |`leankg memory hook`|Hook handler for three events, read from stdin JSON: SessionStart (sync, then print the cross-repository memory block), PostToolUse on Write or Edit of a Claude Code memory file (sync that project only, no stdout), SessionEnd (sync the session's project, no stdout). Empty stdin runs as SessionStart; stdin that is invalid, over 1 MiB or late prints nothing. Always exits 0|
 |`leankg doctor --project <dir>`|Store diagnostics|
-|`leankg status [--project <dir>]`|Health, inventory, freshness and embed state (JSON)|
+|`leankg status [--project <dir>]`|Health, inventory, freshness, embed state and uncommitted changes (`worktree`) (JSON)|
 |`leankg dashboard [--addr 127.0.0.1:9701] [--no-open]`|Web dashboard (embedded `ui-dashboard`): per-session efficiency metrics, failures, memory, replay; `--format text\|json` keeps the usage tables|
 |`leankg telemetry status\|enable\|disable\|purge\|link\|import-ab`|Consent-gated capture (off by default) and transcript linking; see `docs/telemetry.md`|
 |`leankg metrics --session [--session-id ID]`|Latest (or named) agent session from the telemetry ledger|

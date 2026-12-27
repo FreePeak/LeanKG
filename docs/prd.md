@@ -26,6 +26,12 @@
 - **Store hygiene.** Same-named elements of one file get distinct qualified names (the first repeat is `name (2)`; each later repeat takes the lowest free number). The index sweeps orphan edges next to the orphan vectors, and its summary prints the stored totals, which equal `leankg status`.
 - **extractorVersion 4 to 20.** Stores recorded under another version re-extract every file once. The version history is the comment at `internal/index/index.go:283`.
 
+### dirty-tree-signal: answers say when the working tree has uncommitted changes (2026-12-27)
+
+**Trigger:** on v0.43.0 an uncommitted function is absent from the graph (by design), yet answers read `freshness=fresh head_sync=match`.
+
+**Acceptance** (`internal/core/worktree_test.go`): `status` and `query` of a git-backed project carry `worktree {dirty, files, sample, guidance}` when indexable files differ from HEAD, and a hit in such a file carries `file_changed: true`. A clean tree, a non-git project, ignored or unindexed files, and a failing git leave both out. `freshness` and `head_sync` are unchanged. One `git status` (1 s bound, no index lock) answers for 3 s per project.
+
 ### central-agent-memory - memories shared across repositories, derived from Claude Code's files (CAM-00..CAM-20) (2026-11-27)
 
 **Requirement (CAM-00..CAM-20).** A `user` or `feedback` memory written in one repository is recallable from, and injected into, a session in any other repository. `project` and `reference` memories stay repository-scoped unless a caller asks for all memories. Claude Code's memory files stay canonical: LeanKG keeps a derived, one-way, idempotent copy in `cc-` banks, synced at `SessionStart`. The hook fails open, a deny-list masks secrets and user-listed patterns before any store write, and the MCP surface stays at four tools. Plan, decisions and task breakdown: `docs/plan-central-agent-memory.md`.

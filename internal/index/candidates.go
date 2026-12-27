@@ -54,6 +54,13 @@ func gitCandidates(blobs []gitobj.Blob, owner extOwnerFunc, res *Result) []candi
 	return cands
 }
 
+// Indexable reports whether an index run takes the repo-relative file rel of
+// size bytes from HEAD: gitCandidates' own rules under the static language gate.
+func Indexable(rel string, size int64) bool {
+	var res Result
+	return len(gitCandidates([]gitobj.Blob{{Path: rel, Size: size}}, staticOwner, &res)) == 1
+}
+
 // HeadIndexableFiles counts the files an index run over dir would take from
 // HEAD: the git candidates under the static owner, size cap applied. ok is false
 // when dir is not a repository root with a commit, since that run walks the disk

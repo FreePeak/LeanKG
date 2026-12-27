@@ -14,7 +14,7 @@ leankg writer --project <dir>           # index once, then re-index on each new 
 leankg query "parseConfig"              # name lookup (exact, then fuzzy), JSON output
 leankg query "parseConfig" --compress   # one line per result
 leankg impact src/main.go --depth 3     # blast radius of a file or element
-leankg status                           # health, inventory, freshness, embed state
+leankg status                           # health, inventory, freshness, embed state, uncommitted changes
 leankg doctor                           # store path, element and file counts, watermark
 leankg doctor --deep                    # extended checks
 ```

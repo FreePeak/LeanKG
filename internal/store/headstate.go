@@ -106,6 +106,21 @@ func CompareHead(stored, current string) string {
 	}
 }
 
+// GitSource returns the commit id and the root of the git tree the store was
+// indexed from. ok is false when the store records none. It makes no git call:
+// most stores are in that state, and status asks on every request.
+func GitSource(ctx context.Context, st KV) (head, root string, ok bool) {
+	head, ok, err := Head(ctx, st)
+	if err != nil || !ok || head == "" {
+		return "", "", false
+	}
+	root, ok, err = RecordedRoot(ctx, st)
+	if err != nil || !ok {
+		return "", "", false
+	}
+	return head, root, true
+}
+
 // HeadSync reports whether the store still mirrors the tree it was indexed
 // from.
 //
@@ -118,15 +133,8 @@ func CompareHead(stored, current string) string {
 // so a store keeps reporting its own tree's state even when it is served
 // from somewhere else.
 func HeadSync(ctx context.Context, st Backend) string {
-	head, ok, err := Head(ctx, st)
-	if err != nil || !ok || head == "" {
-		// No head id: the store was not built from a git tree (or predates
-		// the fact). No git call is made — most stores are in this state,
-		// and the status path runs it on every request.
-		return HeadSyncUnknown
-	}
-	root, ok, err := RecordedRoot(ctx, st)
-	if err != nil || !ok || root == "" {
+	head, root, ok := GitSource(ctx, st)
+	if !ok {
 		return HeadSyncUnknown
 	}
 	current, ok, err := gitobj.HeadCommit(ctx, root)
