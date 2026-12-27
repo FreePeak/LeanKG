@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/FreePeak/LeanKG/internal/envfile"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/memory/reserved"
 )
 
@@ -766,7 +767,7 @@ func (m *Memory) appendBank(ctx context.Context, bank string, entries []Entry) e
 }
 
 func (m *Memory) appendBankLocked(ctx context.Context, bank string, entries []Entry) error {
-	if err := os.MkdirAll(filepath.Join(m.root, "banks"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(m.root, "banks"), leankghome.DirMode); err != nil {
 		return fmt.Errorf("memory: create banks dir: %w", err)
 	}
 	// The dedupe runs BEFORE the append: a row written without a client

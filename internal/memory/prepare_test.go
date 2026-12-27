@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -127,5 +128,19 @@ func TestCloseStopsPreparing(t *testing.T) {
 	}
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// SQLite's extended busy codes carry no SQLITE_BUSY name, and they are just as
+// much worth another try.
+func TestIndexBusyCoversExtendedBusyCodes(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"database is locked (5) (SQLITE_BUSY)": true,
+		"database is locked (261)":             true, // SQLITE_BUSY_RECOVERY
+		"no such table: memories (1)":          false,
+	} {
+		if got := indexBusy(fmt.Errorf("memory: schema: %s", msg)); got != want {
+			t.Errorf("indexBusy(%q) = %v, want %v", msg, got, want)
+		}
 	}
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/cliargs"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/embed"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -179,7 +180,7 @@ func lock(dir string) (func(), error) {
 	if lockDir == "" || lockDir == "." {
 		lockDir = filepath.Join(dir, ".leankg")
 	}
-	if err := os.MkdirAll(lockDir, 0o755); err != nil {
+	if err := os.MkdirAll(lockDir, leankghome.DirMode); err != nil {
 		return nil, err
 	}
 	lockPath := filepath.Join(lockDir, "embed.lock")

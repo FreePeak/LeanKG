@@ -3,10 +3,10 @@ package memory
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/flock"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
 
 // ErrIndexPreparing is returned by the calls that need index.db while a server
@@ -64,7 +64,7 @@ func openServing(ctx context.Context, root, repo string) (*Memory, error) {
 
 // indexBusy reports that another process held the index: worth another try.
 func indexBusy(err error) bool {
-	return errors.Is(err, flock.ErrHeld) || (err != nil && strings.Contains(err.Error(), "SQLITE_BUSY"))
+	return errors.Is(err, flock.ErrHeld) || leankghome.IsBusy(err)
 }
 
 // ready waits a short time for the index of a serving handle. Every exported

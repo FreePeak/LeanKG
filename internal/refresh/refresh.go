@@ -23,6 +23,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/sources"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -229,7 +230,7 @@ func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func
 		lockDir = filepath.Join(storeDir, ".leankg")
 	}
 	lockPath := filepath.Join(lockDir, "embed.lock")
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(lockPath), leankghome.DirMode); err != nil {
 		return embed.Report{}, "", fmt.Errorf("embed lock dir: %w", err)
 	}
 	unlock, err := flock.TryLock(lockPath)

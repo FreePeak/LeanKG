@@ -11,6 +11,8 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 	_ "modernc.org/sqlite"
+
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
 
 // openFTS opens (creating if needed) the FTS5 side index at path and applies
@@ -28,10 +30,11 @@ func openFTS(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// openDB is openFTS without the schema: it does not touch the file yet.
+// openDB is openFTS without the schema: it creates the file but does not read
+// or write it yet.
 func openDB(path string) (*sql.DB, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("memory: create root: %w", err)
+	if err := leankghome.PrepareDatabase(path); err != nil {
+		return nil, fmt.Errorf("memory: %w", err)
 	}
 	dsn := "file:" + path + "?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)

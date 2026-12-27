@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/flock"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
 
 // bankLockFile guards the bank files across processes. It sits under the root,
@@ -57,7 +58,7 @@ func (m *Memory) lockBanksWithin(ctx context.Context, wait time.Duration) (func(
 }
 
 func lockFile(ctx context.Context, path string, wait time.Duration) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), leankghome.DirMode); err != nil {
 		return nil, fmt.Errorf("memory: create root: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)

@@ -23,10 +23,9 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
-	"time"
 
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	_ "modernc.org/sqlite"
 )
 
@@ -65,17 +64,11 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		if _, err := os.Stat(path); err != nil {
 			return nil, fmt.Errorf("store: read-only open of missing store %s: %w", path, err)
 		}
-	} else {
-		if err := os.MkdirAll(filepath.Dir(path), storeDirMode); err != nil {
-			return nil, fmt.Errorf("store: create store dir: %w", err)
-		}
-		if err := createStoreFile(path); err != nil {
-			return nil, err
-		}
-		tightenOwnStore(path)
+	} else if err := leankghome.PrepareDatabase(path); err != nil {
+		return nil, fmt.Errorf("store: %w", err)
 	}
 
-	dsn := "file:" + path + "?_pragma=busy_timeout(" + strconv.Itoa(int(busyTimeout/time.Millisecond)) + ")"
+	dsn := "file:" + path + "?_pragma=busy_timeout(" + strconv.FormatInt(leankghome.BusyTimeout.Milliseconds(), 10) + ")"
 	newFile := false
 	if mode == RO {
 		dsn += "&_pragma=query_only(ON)"
@@ -115,39 +108,13 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		}
 	}
 	if mode == RW {
-		if err := enableWAL(ctx, db); err != nil {
+		if err := leankghome.EnableWAL(ctx, db); err != nil {
 			db.Close()
-			return nil, err
+			return nil, fmt.Errorf("store: %w", err)
 		}
 	}
 	s := &Store{db: db, mode: mode, path: path, project: project}
 	return s, nil
-}
-
-// busyTimeout bounds how long a statement waits for another process's lock.
-const busyTimeout = 10 * time.Second
-
-// enableWAL puts the database into WAL mode, which is a no-op when it already
-// is. The switch itself needs the file alone and SQLite does not apply
-// busy_timeout to it, so processes that open a new store at the same moment
-// get SQLITE_BUSY at once; they retry for as long as busy_timeout would wait.
-func enableWAL(ctx context.Context, db *sql.DB) error {
-	ctx, cancel := context.WithTimeout(ctx, busyTimeout)
-	defer cancel()
-	for {
-		_, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL")
-		if err == nil {
-			return nil
-		}
-		if !isBusy(err) {
-			return fmt.Errorf("store: enable WAL: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("store: enable WAL: %w: %w", ctx.Err(), err)
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
 }
 
 // Close closes the underlying database.
