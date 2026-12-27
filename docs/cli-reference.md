@@ -695,6 +695,11 @@ the usage API needs a server admin token (no org or `project:` scope). With
 server admin token, and the value of `--token` is not accepted on its own; with
 the gate off, every request must carry the `--token` value.
 
+The usage ledger is one per home, so its protection does not depend on the
+folder. Where the store of the folder has no accounts but the shared store, or
+the store of a project the ledger holds calls of, has them, the usage API answers
+403: start the dashboard from the project that has the accounts.
+
 ### Benchmark pass rule results
 
 `leankg telemetry import-ab <dir>` also reads one record per question group that

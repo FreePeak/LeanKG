@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"sync"
@@ -191,4 +192,38 @@ func OpenStore(ctx context.Context, home string, readOnly bool) (Store, error) {
 		return nil, err
 	}
 	return st, nil
+}
+
+// Projects lists the directories the ledger of home holds rows about: whose
+// data is in it. A home without a ledger has none.
+func Projects(ctx context.Context, home string) ([]string, error) {
+	st, err := OpenSQLite(ctx, DBPath(home), true)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer st.Close()
+	return st.projects(ctx)
+}
+
+// projects is the distinct directories calls, sessions and memory events name.
+func (s *SQLiteStore) projects(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT project FROM calls WHERE project <> ''
+		UNION SELECT project FROM sessions WHERE project <> ''
+		UNION SELECT cwd FROM memory_events WHERE cwd <> ''`)
+	if err != nil {
+		return nil, fmt.Errorf("telemetry: projects: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("telemetry: projects: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

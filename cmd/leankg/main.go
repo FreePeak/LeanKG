@@ -457,7 +457,7 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 	// is on, loopback only when it is off.
 	if usage != nil {
 		uiMux.Handle("/api/dashboard/v1/", auth.Public(uiOpenGate(st, addr, "usage data",
-			auth.MiddlewareWithStore(st, auth.RequireServerAdmin(usage.API())))))
+			auth.MiddlewareWithStore(st, auth.RequireServerAdmin(guardHomeLedger(st, usage.API()))))))
 	}
 	uiMux.Handle("/", auth.Public(dashboard.Shell()))
 	return uiMux
