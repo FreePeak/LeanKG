@@ -31,7 +31,7 @@ r.get("/z", h)
 // A long chain costs no elements, and one past the bound is reported.
 func TestEntryPointsLongChain(t *testing.T) {
 	chain := func(n int) string {
-		return "function h() {}\nbuilder" + strings.Repeat("\n  .add(h)", n) + "\n"
+		return "function h() {}\nbuilder" + strings.Repeat("\n  .add('x', h)", n) + "\n"
 	}
 	e := engineOver(t, map[string]string{"a.ts": chain(600)})
 	got, err := e.Query(context.Background(), core.QueryRequest{Action: "explain", Query: "a.ts::h"})
