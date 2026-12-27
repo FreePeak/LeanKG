@@ -1,107 +1,53 @@
-import { useState } from 'react';
-import { AsyncBody, PageHeader } from '@/components/page-state';
-import { BarList } from '@/components/charts/bar-list';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { useAsync } from '@/api/hooks';
-import { FAILURE_GROUPS } from '@/lib/options';
-import { formatDateTime, formatNumber, formatRatio, humanize } from '@/lib/format';
+import { apiGet } from '@/api/client';
 import type { Failures } from '@/api/types';
+import { useLoad } from '@/api/use-load';
+import { Copy, Loading } from '@/components/ui';
+import { clientName, fmtInt } from '@/lib/format';
+import { causeHeadline } from '@/lib/verdict';
+import { scopeOf, windowKey, windowParams, type View } from '@/view';
+import { WindowFilters } from './overview';
 
-export function FailuresPage() {
-  const [group, setGroup] = useState<string>('reason');
-  const state = useAsync((api, signal) => api.failures(group, signal), [group]);
-
+export function FailuresPage({ view }: { view: View }) {
+  const state = useLoad(`failures ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal));
   return (
-    <>
-      <PageHeader
-        title="Failures"
-        description="Failed or empty LeanKG calls, grouped. Each group shows the guidance that was returned and sample calls."
-      />
-      <Tabs value={group} onValueChange={setGroup} className="mb-5">
-        <TabsList aria-label="Group failures by">
-          {FAILURE_GROUPS.map((g) => (
-            <TabsTrigger key={g.value} value={g.value}>
-              By {g.label.toLowerCase()}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </Tabs>
-      <AsyncBody
-        data={state.data}
-        error={state.error}
-        loading={state.loading}
-        reload={state.reload}
-        isEmpty={(f: Failures) => f.groups.length === 0}
-        emptyTitle="No failures in this window."
-      >
-        {(f: Failures) => (
-          <div className="flex flex-col gap-5">
-            <p className="text-sm text-muted-foreground">{formatNumber(f.total)} failed or empty calls.</p>
-            <Card>
-              <CardHeader>
-                <CardTitle>Share by {f.group}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <BarList
-                  items={f.groups.map((g) => ({ key: g.key, count: g.count }))}
-                  label={humanize}
-                  color="var(--status-critical)"
-                />
-              </CardContent>
-            </Card>
-            {f.groups.map((g) => (
-              <Card key={g.key}>
-                <CardHeader>
-                  <CardTitle>
-                    {humanize(g.key)}{' '}
-                    <span className="text-sm font-normal text-muted-foreground">
-                      {formatNumber(g.count)} ({formatRatio(g.share)})
-                    </span>
-                  </CardTitle>
-                  {g.guidance ? (
-                    <CardDescription>
-                      <span className="font-medium text-foreground">Guidance returned: </span>
-                      {g.guidance}
-                    </CardDescription>
-                  ) : null}
-                </CardHeader>
-                <CardContent>
-                  {g.samples.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">No sample calls for this group.</p>
-                  ) : (
-                    <Table>
-                      <caption className="sr-only">Sample calls for {g.key}</caption>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Time</TableHead>
-                          <TableHead>Call</TableHead>
-                          <TableHead>Command</TableHead>
-                          <TableHead>Reason</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {g.samples.map((c) => (
-                          <TableRow key={c.id}>
-                            <TableCell className="whitespace-nowrap text-xs">{formatDateTime(c.ts)}</TableCell>
-                            <TableCell className="font-mono text-xs">
-                              {c.tool}
-                              {c.action ? `.${c.action}` : ''}
-                            </TableCell>
-                            <TableCell className="max-w-xs truncate font-mono text-xs" title={c.command}>{c.command || '-'}</TableCell>
-                            <TableCell className="text-xs">{c.outcome_reason ?? humanize(c.outcome)}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
-      </AsyncBody>
-    </>
+    <Loading state={state} what="the failures">
+      {(data) => {
+        const causes = [...data.causes].sort((a, b) => b.count - a.count);
+        const current = causes.find((c) => c.key === view.url.cause) ?? causes[0];
+        return (
+          <>
+            <h1>{view.caps?.recording === 'off' && !data.total ? 'No data yet: recording is off' : causeHeadline(data.total, causes)}</h1>
+            <p className="sub">{current ? 'Select a reason to see the look-ups behind it and how to fix it.' : <a href={view.href({ page: 'overview' })}>Back to the overview</a>}</p>
+            <div className="filters"><WindowFilters view={view} clients={data.causes.flatMap((c) => c.calls.map((x) => x.client))} /></div>
+            {current ? (
+              <div className="row fail">
+                <div>
+                  {causes.map((c) => (
+                    <a key={c.key} className="pick" aria-current={c === current || undefined} href={view.href({ cause: c.key })}>
+                      <span className="t"><span>{c.title}</span><span>{fmtInt(c.count)}</span></span>
+                      <i style={{ width: `${(c.count / causes[0].count) * 100}%` }} />
+                    </a>
+                  ))}
+                </div>
+                <section className="plate">
+                  <h2>{current.title}</h2>
+                  <div className="muted">{current.explanation}</div>
+                  <div className="fix"><span>{current.fix.text}</span>{current.fix.command ? <Copy primary text={current.fix.command} /> : null}</div>
+                  <div className="scroll">
+                    <table className="stack">
+                      <thead><tr><th scope="col">What was asked</th><th scope="col">Agent</th><th scope="col">What LeanKG saw</th></tr></thead>
+                      <tbody>{current.calls.map((c) => (
+                        <tr key={c.id}><td><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{c.question}</a></td><td data-label="Agent">{clientName(c.client)}</td><td data-label="LeanKG saw">{c.saw}</td></tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                  <p className="muted">Showing {current.calls.length} of {fmtInt(current.count)}</p>
+                </section>
+              </div>
+            ) : null}
+          </>
+        );
+      }}
+    </Loading>
   );
 }

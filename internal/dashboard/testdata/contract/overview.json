@@ -1,0 +1,785 @@
+{
+  "totals": {
+    "lookups": 6,
+    "first_time": 2,
+    "second_search": 1,
+    "failed": 1,
+    "unknown": 2
+  },
+  "daily": [
+    {
+      "date": "2026-01-14",
+      "first_time": 0,
+      "second_search": 0,
+      "failed": 0,
+      "by_client": {},
+      "lookups": [],
+      "unknown": 0
+    },
+    {
+      "date": "2026-01-15",
+      "first_time": 2,
+      "second_search": 1,
+      "failed": 1,
+      "by_client": {
+        "claude-code": 4,
+        "codex": 2
+      },
+      "lookups": [
+        {
+          "id": "call-0001",
+          "session_id": "claude-code:synthetic-1",
+          "question": "Who calls ParseOrder?",
+          "verdict": "full"
+        },
+        {
+          "id": "call-0002",
+          "session_id": "claude-code:synthetic-1",
+          "question": "Who calls ParseOrder?",
+          "verdict": "partial"
+        },
+        {
+          "id": "call-0003",
+          "session_id": "claude-code:synthetic-1",
+          "question": "Find RefundOrder",
+          "verdict": "none"
+        },
+        {
+          "id": "call-0004",
+          "session_id": "claude-code:synthetic-1",
+          "question": "What does Create call?",
+          "verdict": "full"
+        },
+        {
+          "id": "call-0005",
+          "session_id": "codex:synthetic-2",
+          "question": "Find Order",
+          "verdict": "unknown"
+        },
+        {
+          "id": "call-0006",
+          "session_id": "codex:synthetic-2",
+          "question": "Who calls Create?",
+          "verdict": "unknown"
+        }
+      ],
+      "unknown": 2
+    }
+  ],
+  "clients": [
+    {
+      "client": "claude-code",
+      "lookups": 4
+    },
+    {
+      "client": "codex",
+      "lookups": 2
+    }
+  ],
+  "causes": [
+    {
+      "key": "not_found",
+      "count": 1
+    }
+  ],
+  "benchmark": {
+    "date": "2026-01-10T09:00:00Z",
+    "enough_runs": true,
+    "runs": 12,
+    "questions": 2,
+    "note": "controlled A/B runs imported into the ledger",
+    "metrics": [
+      {
+        "metric": "tokens",
+        "unit": "tokens",
+        "with": {
+          "n": 6,
+          "mean": 4000, "median": 4000,
+          "p25": 3999,
+          "p75": 4001
+        },
+        "without": {
+          "n": 6,
+          "mean": 4400, "median": 4400,
+          "p25": 4399,
+          "p75": 4401
+        }
+      }
+    ],
+    "rules": [
+      {
+        "group": "synthetic relation questions",
+        "token_change_pct": -9.1,
+        "target_pct": -20,
+        "score": 0.9,
+        "score_target": 0.9,
+        "met": false
+      }
+    ]
+  },
+  "metrics": [
+    {
+      "group": "answers",
+      "key": "lookups",
+      "label": "Look-ups",
+      "value": 6,
+      "unit": "count",
+      "previous": 4,
+      "basis": "measured",
+      "n": 6,
+      "method": "",
+      "link": "sessions"
+    },
+    {
+      "group": "answers",
+      "key": "sessions",
+      "label": "Sessions",
+      "value": 2,
+      "unit": "count",
+      "previous": 1,
+      "basis": "measured",
+      "n": 2,
+      "method": "",
+      "link": "sessions"
+    },
+    {
+      "group": "answers",
+      "key": "full",
+      "label": "Answered in full",
+      "value": 2,
+      "unit": "count",
+      "previous": 1,
+      "basis": "measured",
+      "n": 2,
+      "method": "",
+      "link": "sessions?verdict=full"
+    },
+    {
+      "group": "answers",
+      "key": "partial",
+      "label": "Needed a second search",
+      "value": 1,
+      "unit": "count",
+      "previous": 1,
+      "basis": "measured",
+      "n": 1,
+      "method": "",
+      "link": "sessions?verdict=partial"
+    },
+    {
+      "group": "answers",
+      "key": "none",
+      "label": "Failed",
+      "value": 1,
+      "unit": "count",
+      "previous": 0,
+      "basis": "measured",
+      "n": 1,
+      "method": "",
+      "link": "failures"
+    },
+    {
+      "group": "answers",
+      "key": "unknown",
+      "label": "Not checked",
+      "value": 2,
+      "unit": "count",
+      "previous": 2,
+      "basis": "measured",
+      "n": 2,
+      "method": "",
+      "link": "sessions?verdict=unknown"
+    },
+    {
+      "group": "answers",
+      "key": "searched_again",
+      "label": "Searched again",
+      "value": 1,
+      "unit": "count",
+      "previous": 1,
+      "basis": "measured",
+      "n": 1,
+      "method": "",
+      "link": "sessions?searched_again=1"
+    },
+    {
+      "group": "answers",
+      "key": "fell_back",
+      "label": "Fell back to plain search",
+      "value": 0,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 3,
+      "method": "linked look-ups followed by a search outside the returned files",
+      "link": "sessions"
+    },
+    {
+      "group": "answers",
+      "key": "results_used",
+      "label": "Results used of results returned",
+      "value": 50.0,
+      "unit": "percent",
+      "previous": null,
+      "basis": "measured",
+      "n": 8,
+      "method": "returned files the agent then opened or named",
+      "link": "sessions"
+    },
+    {
+      "group": "answers",
+      "key": "guidance_followed",
+      "label": "Guidance followed",
+      "value": null,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 0,
+      "method": "",
+      "link": "sessions"
+    },
+    {
+      "group": "answers",
+      "key": "abandoned",
+      "label": "Abandoned",
+      "value": 0,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 1,
+      "method": "",
+      "link": "sessions"
+    },
+    {
+      "group": "speed",
+      "key": "p50_ms",
+      "label": "Latency p50",
+      "value": 40.0,
+      "unit": "ms",
+      "previous": 44.0,
+      "basis": "measured",
+      "n": 6,
+      "method": "",
+      "link": "sessions"
+    },
+    {
+      "group": "speed",
+      "key": "p95_ms",
+      "label": "Latency p95",
+      "value": 120.0,
+      "unit": "ms",
+      "previous": 130.0,
+      "basis": "measured",
+      "n": 6,
+      "method": "",
+      "link": "sessions"
+    },
+    {
+      "group": "tokens",
+      "key": "out_tokens",
+      "label": "Tokens returned",
+      "value": 1800,
+      "unit": "tokens",
+      "previous": 1200,
+      "basis": "measured",
+      "n": 6,
+      "method": "",
+      "link": "sessions"
+    },
+    {
+      "group": "tokens",
+      "key": "baseline_tokens",
+      "label": "Baseline tokens",
+      "value": 9000,
+      "unit": "tokens",
+      "previous": null,
+      "basis": "estimate",
+      "n": 4,
+      "method": "whole-file token count of the returned files; tokens are bytes/4",
+      "link": "sessions"
+    },
+    {
+      "group": "tokens",
+      "key": "tokens_saved",
+      "label": "Estimated saving",
+      "value": 7200,
+      "unit": "tokens",
+      "previous": null,
+      "basis": "estimate",
+      "n": 4,
+      "method": "baseline minus delivered tokens",
+      "link": "sessions"
+    },
+    {
+      "group": "tokens",
+      "key": "budget_trimmed_tokens",
+      "label": "Cut to fit the token budget",
+      "value": 0,
+      "unit": "tokens",
+      "previous": null,
+      "basis": "measured",
+      "n": 6,
+      "method": "",
+      "link": "sessions"
+    },
+    {
+      "group": "usage",
+      "key": "clients",
+      "label": "Clients",
+      "value": 2,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 2,
+      "method": "",
+      "link": "overview#usage"
+    },
+    {
+      "group": "usage",
+      "key": "projects",
+      "label": "Projects",
+      "value": 1,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 1,
+      "method": "",
+      "link": "overview#usage"
+    },
+    {
+      "group": "usage",
+      "key": "actions",
+      "label": "Actions used",
+      "value": 2,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 2,
+      "method": "",
+      "link": "overview#actions"
+    },
+    {
+      "group": "usage",
+      "key": "transports",
+      "label": "Transports",
+      "value": 1,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 1,
+      "method": "",
+      "link": "overview#usage"
+    },
+    {
+      "group": "quality",
+      "key": "degraded_share",
+      "label": "Cold, stale or degraded",
+      "value": 0.0,
+      "unit": "percent",
+      "previous": null,
+      "basis": "measured",
+      "n": 6,
+      "method": "",
+      "link": "overview#quality"
+    },
+    {
+      "group": "quality",
+      "key": "low_confidence",
+      "label": "Low confidence answers",
+      "value": 0,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 6,
+      "method": "",
+      "link": "overview#quality"
+    },
+    {
+      "group": "memory",
+      "key": "recalls",
+      "label": "Recalls",
+      "value": 4,
+      "unit": "count",
+      "previous": 2,
+      "basis": "measured",
+      "n": 4,
+      "method": "",
+      "link": "overview#memory"
+    },
+    {
+      "group": "memory",
+      "key": "recall_hit_rate",
+      "label": "Recall hit rate",
+      "value": 75.0,
+      "unit": "percent",
+      "previous": null,
+      "basis": "measured",
+      "n": 4,
+      "method": "",
+      "link": "overview#memory"
+    },
+    {
+      "group": "memory",
+      "key": "written",
+      "label": "Memories written",
+      "value": 2,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 2,
+      "method": "",
+      "link": "overview#memory"
+    },
+    {
+      "group": "memory",
+      "key": "skipped",
+      "label": "Writes skipped",
+      "value": 0,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 0,
+      "method": "",
+      "link": "overview#memory"
+    },
+    {
+      "group": "memory",
+      "key": "replaced",
+      "label": "Memories replaced",
+      "value": 0,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 0,
+      "method": "",
+      "link": "overview#memory"
+    },
+    {
+      "group": "memory",
+      "key": "deleted",
+      "label": "Memories deleted",
+      "value": 0,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 0,
+      "method": "",
+      "link": "overview#memory"
+    },
+    {
+      "group": "memory",
+      "key": "never_recalled",
+      "label": "Never recalled",
+      "value": 50.0,
+      "unit": "percent",
+      "previous": null,
+      "basis": "estimate",
+      "n": 2,
+      "method": "1 minus distinct ids returned over rows written",
+      "link": "overview#memory"
+    },
+    {
+      "group": "memory",
+      "key": "injected_tokens",
+      "label": "Injected tokens",
+      "value": 0,
+      "unit": "tokens",
+      "previous": null,
+      "basis": "measured",
+      "n": 0,
+      "method": "",
+      "link": "overview#memory"
+    },
+    {
+      "group": "index",
+      "key": "indexed_projects",
+      "label": "Indexed projects",
+      "value": 1,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 1,
+      "method": "",
+      "link": "overview#index"
+    },
+    {
+      "group": "index",
+      "key": "files_changed",
+      "label": "Files changed since indexing",
+      "value": 0,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 0,
+      "method": "",
+      "link": "overview#index"
+    },
+    {
+      "group": "index",
+      "key": "days_since_index",
+      "label": "Days since last index",
+      "value": 0.5,
+      "unit": "days",
+      "previous": null,
+      "basis": "measured",
+      "n": 1,
+      "method": "",
+      "link": "overview#index"
+    },
+    {
+      "group": "benchmark",
+      "key": "benchmark_runs",
+      "label": "Benchmark runs",
+      "value": 12,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 12,
+      "method": "",
+      "link": "overview#benchmark"
+    },
+    {
+      "group": "recording",
+      "key": "capture_level",
+      "label": "Recording level: bodies",
+      "value": 2,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 2,
+      "method": "0 off, 1 metadata, 2 bodies",
+      "link": "overview#recording"
+    },
+    {
+      "group": "recording",
+      "key": "transcript_clients",
+      "label": "Clients with transcripts",
+      "value": 1,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 1,
+      "method": "",
+      "link": "overview#recording"
+    },
+    {
+      "group": "recording",
+      "key": "dropped_events",
+      "label": "Dropped events",
+      "value": 0,
+      "unit": "count",
+      "previous": null,
+      "basis": "measured",
+      "n": 0,
+      "method": "",
+      "link": "overview#recording"
+    },
+    {
+      "group": "recording",
+      "key": "store_bytes",
+      "label": "Store size",
+      "value": 40960,
+      "unit": "bytes",
+      "previous": null,
+      "basis": "measured",
+      "n": 40960,
+      "method": "",
+      "link": "overview#recording"
+    },
+    {
+      "group": "recording",
+      "key": "retention_days",
+      "label": "Retention",
+      "value": 30,
+      "unit": "days",
+      "previous": null,
+      "basis": "measured",
+      "n": 30,
+      "method": "",
+      "link": "overview#recording"
+    }
+  ],
+  "breakdowns": {
+    "by_client": [
+      {
+        "key": "claude-code",
+        "label": "claude-code",
+        "count": 4,
+        "share": 0.67
+      },
+      {
+        "key": "codex",
+        "label": "codex",
+        "count": 2,
+        "share": 0.33
+      }
+    ],
+    "by_project": [
+      {
+        "key": "demo-shop",
+        "label": "demo-shop",
+        "count": 6,
+        "share": 1,
+        "detail": "/synthetic/demo-shop"
+      }
+    ],
+    "by_action": [
+      {
+        "key": "callers",
+        "label": "callers",
+        "count": 4,
+        "share": 0.67
+      },
+      {
+        "key": "search",
+        "label": "search",
+        "count": 2,
+        "share": 0.33
+      }
+    ],
+    "by_transport": [
+      {
+        "key": "stdio",
+        "label": "stdio",
+        "count": 6,
+        "share": 1
+      }
+    ],
+    "rung": [
+      {
+        "key": "exact",
+        "label": "exact",
+        "count": 4,
+        "share": 0.67
+      },
+      {
+        "key": "keyword",
+        "label": "keyword",
+        "count": 2,
+        "share": 0.33
+      }
+    ],
+    "confidence": [
+      {
+        "key": "high",
+        "label": "high",
+        "count": 6,
+        "share": 1
+      }
+    ],
+    "freshness": [
+      {
+        "key": "fresh",
+        "label": "fresh",
+        "count": 6,
+        "share": 1
+      }
+    ],
+    "outcome_reason": [
+      {
+        "key": "no element matched the query",
+        "label": "no element matched the query",
+        "count": 1,
+        "share": 1,
+        "detail": "no element matched the query"
+      }
+    ],
+    "error_code": [],
+    "correlation": [
+      {
+        "key": "exact",
+        "label": "exact",
+        "count": 6,
+        "share": 1
+      }
+    ],
+    "link_status": [
+      {
+        "key": "linked",
+        "label": "linked",
+        "count": 4,
+        "share": 0.67
+      },
+      {
+        "key": "none",
+        "label": "none",
+        "count": 2,
+        "share": 0.33
+      }
+    ],
+    "by_bank": [
+      {
+        "key": "demo-bank",
+        "label": "demo-bank",
+        "count": 5,
+        "share": 1.0
+      }
+    ],
+    "memory_verb": [
+      {
+        "key": "recall",
+        "label": "recall",
+        "count": 4,
+        "share": 0.8
+      },
+      {
+        "key": "retain",
+        "label": "retain",
+        "count": 1,
+        "share": 0.2
+      }
+    ],
+    "transcripts": [
+      {
+        "key": "claude-code",
+        "label": "claude-code",
+        "count": 1,
+        "share": 1
+      }
+    ]
+  },
+  "actions": [
+    {
+      "action": "callers",
+      "lookups": 4,
+      "full": 2,
+      "partial": 1,
+      "none": 0,
+      "unknown": 1,
+      "p50_ms": 40.0,
+      "p95_ms": 120.0,
+      "out_tokens": 1200,
+      "tokens_saved": 5200
+    },
+    {
+      "action": "search",
+      "lookups": 2,
+      "full": 0,
+      "partial": 0,
+      "none": 1,
+      "unknown": 1,
+      "p50_ms": 30.0,
+      "p95_ms": 35.0,
+      "out_tokens": 600,
+      "tokens_saved": 2000
+    }
+  ],
+  "daily_metrics": [
+    {
+      "date": "2026-01-14",
+      "p50_ms": null,
+      "p95_ms": null,
+      "out_tokens": 0,
+      "tokens_saved": 0,
+      "sessions": 0
+    },
+    {
+      "date": "2026-01-15",
+      "p50_ms": 40.0,
+      "p95_ms": 120.0,
+      "out_tokens": 1800,
+      "tokens_saved": 7200,
+      "sessions": 2
+    }
+  ]
+}

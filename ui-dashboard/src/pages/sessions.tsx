@@ -1,148 +1,172 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router';
-import { AsyncBody, PageHeader } from '@/components/page-state';
-import { ProvenanceBadge } from '@/components/provenance-badge';
-import { OutcomeBar } from '@/components/charts/outcome-bar';
-import { Card } from '@/components/ui/card';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Input } from '@/components/ui/input';
-import { useAsync } from '@/api/hooks';
-import { CLIENT_OPTIONS, SINCE_OPTIONS } from '@/lib/options';
-import { formatDateTime, formatDuration, formatNumber, formatRatio, humanize } from '@/lib/format';
-import type { Provenance } from '@/lib/provenance';
-import type { SessionSummary } from '@/api/types';
+import { apiGet } from '@/api/client';
+import type { Compare, Lookup, Overview, SessionDetail, SessionRow, Transcript } from '@/api/types';
+import { useLoad } from '@/api/use-load';
+import { BenchPairs } from '@/components/charts';
+import { Icon, Loading, Pair, Seg, verdictIcon } from '@/components/ui';
+import { compareView, noCompare, type RowFilter } from '@/lib/compare';
+import { clientName, fmtDay, fmtInt, fmtWhen, plural } from '@/lib/format';
+import { insightSentence } from '@/lib/insight';
+import { basisText, sessionHeadline, sessionSummary, verdictKind, verdictLabel } from '@/lib/verdict';
+import { scopeOf, windowKey, windowParams, type View } from '@/view';
 
-const ALL = '__all__';
+const PAGE = 50;
+const NEXT: Record<string, string> = { searched_again: 'Searched again', searched_elsewhere: 'Searched elsewhere', used_result: 'Used the result', moved_on: 'Moved on' };
 
-export function SessionsPage() {
-  const navigate = useNavigate();
-  const [client, setClient] = useState(ALL);
-  const [project, setProject] = useState('');
-  const [since, setSince] = useState('30d');
-  const state = useAsync(
-    (api, signal) => api.sessions({ client: client === ALL ? undefined : client, project: project.trim() || undefined, since }, signal),
-    [client, project, since],
+function CompareBlock({ view, id }: { view: View; id: string }) {
+  const [filter, setFilter] = useState<RowFilter>('all');
+  const [all, setAll] = useState(false);
+  const state = useLoad(`compare ${id}`, scopeOf(view), (signal) => apiGet<Compare>(`calls/${encodeURIComponent(id)}/compare`, { project: view.url.project }, signal));
+  const why = state.error ? noCompare(state.error) : null;
+  if (why) return <p className="muted">{why} <a href={view.href({ page: 'overview', section: 'recording' })}>Recording</a></p>;
+  return (
+    <Loading state={state} what="the comparison with a plain search">
+      {(c) => {
+        const t = compareView(c, filter);
+        const shown = all ? t.rows : t.rows.slice(0, 8);
+        const found = (yes: boolean) => <span className="state"><Icon kind={yes ? 'ok' : 'miss'} />{yes ? 'Found' : 'Missed'}</span>;
+        return (
+          <>
+            <h2 style={{ marginTop: 22 }}>{t.heading}</h2>
+            <div className="pairs">
+              <Pair title={t.unit} a={c.leankg.found} b={c.plain.found} note={c.leankg.source === 'run again' ? 'LeanKG was asked again for this comparison' : 'From the recorded answer'} />
+              <Pair title="Lines to read" a={c.leankg.lines} b={c.plain.lines} note={c.noise_lines ? `${plural(c.noise_lines, 'plain search line is', 'plain search lines are')} not a match` : 'Every line is relevant'} />
+              <Pair title="Tokens" a={c.leankg.tokens} b={c.plain.tokens} note="Estimated from the size of the answer" />
+            </div>
+            <div className="filters"><Seg label="Rows" value={filter} options={[['all', `All ${t.total}`], ['missed', `Missed by LeanKG ${t.missed}`]]} onPick={setFilter} /></div>
+            {shown.length ? (
+              <div className="scroll">
+                <table className="stack">
+                  <thead><tr>{['Place', 'Code', 'LeanKG', 'Plain search'].map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
+                  <tbody>{shown.map((r) => (
+                    <tr key={`${r.path}:${r.line}`}><td className="strong">{r.path}{r.line ? `:${r.line}` : ''}</td><td data-label="Code"><code>{r.text}</code></td><td data-label="LeanKG">{found(r.leankg)}</td><td data-label="Plain search">{found(r.plain)}</td></tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            ) : <p>LeanKG missed nothing here.</p>}
+            <p className="muted">Showing {shown.length} of {t.rows.length}. {c.truncated ? 'The plain search stopped at its limit. ' : ''}{t.rows.length > shown.length ? <button type="button" className="quiet" onClick={() => setAll(true)}>Show all</button> : null}</p>
+          </>
+        );
+      }}
+    </Loading>
   );
+}
 
+function Conversation({ view, session }: { view: View; session: SessionRow }) {
+  const [open, setOpen] = useState(false);
+  const state = useLoad(open ? `transcript ${session.id}` : null, scopeOf(view), (signal) => apiGet<Transcript>(`sessions/${encodeURIComponent(session.id)}/transcript`, { project: view.url.project }, signal));
+  return (
+    <details className="astable" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Full conversation</summary>
+      {view.caps && !view.caps.transcripts[session.client] ? <p className="muted">Allow reading {clientName(session.client)} sessions under <a href={view.href({ page: 'overview', section: 'recording' })}>Recording</a> to see the conversation.</p> : (
+        <Loading state={state} what="the conversation">
+          {(t) => t.messages.length ? (
+            <>{t.messages.map((m) => (
+              <div className="turn" key={m.id}>
+                <b>{m.role === 'user' ? 'You' : clientName(session.client)}</b>{' '}
+                {m.content.map((p, i) => p.tool ? <div key={i}><code>{p.tool.toolName} {p.tool.argsText}</code><div className="muted">{p.tool.isError ? 'Failed: ' : ''}{typeof p.tool.result === 'string' ? p.tool.result : JSON.stringify(p.tool.result ?? '')}</div></div> : <div key={i}>{p.text}</div>)}
+              </div>
+            ))}</>
+          ) : <p>No conversation was recorded.</p>}
+        </Loading>
+      )}
+    </details>
+  );
+}
+
+function Detail({ view, detail }: { view: View; detail: SessionDetail }) {
+  const [picked, setPicked] = useState<string[]>([]);
+  const { session, lookups, prompts } = detail;
+  const current = lookups.find((l) => l.id === view.url.lookup) ?? lookups[0];
+  const sentences = (detail.insight ?? []).map((i) => ({ ...i, text: insightSentence(i) })).filter((i) => i.text).slice(0, 4);
+  const card = (l: Lookup) => (
+    <a key={l.id} aria-current={l.id === current?.id || undefined} className={picked.includes(l.id) ? 'picked' : undefined} href={view.href({ session: session.id, lookup: l.id })}>
+      <span className="state"><Icon kind={verdictIcon(l.verdict)} /><b>{verdictLabel(l.verdict)}</b></span>
+      <span className="q">{l.question}</span>
+      <span>{l.result.summary}</span>
+      <span className="muted">{NEXT[l.next_step.kind] ?? 'Next step not known'}{l.next_step.detail ? `: ${l.next_step.detail}` : ''}</span>
+    </a>
+  );
+  return (
+    <section className="plate">
+      <div className="said"><span className="muted">You asked the agent</span><div>{prompts[0]?.text || session.title || 'The question was not recorded'}</div></div>
+      {sentences.length ? (
+        <div className="insight">
+          <h2>What happened in this session</h2>
+          {sentences.map((s) => (
+            <p key={s.key}>
+              <button type="button" aria-pressed={picked === s.lookup_ids} onClick={() => { setPicked(s.lookup_ids); if (s.lookup_ids[0]) view.go({ session: session.id, lookup: s.lookup_ids[0] }); }}>{s.text}</button>
+              {s.key === 'action' && s.text_values.command ? <code>{s.text_values.command}</code> : null}
+            </p>
+          ))}
+          {view.caps && !view.caps.transcripts[session.client] ? <p className="muted">Allow reading {clientName(session.client)} sessions to also see what the agent did with each answer.</p> : null}
+        </div>
+      ) : null}
+      <div className="steps" role="group" aria-label="Look-ups in this session">{lookups.map(card)}</div>
+      {current ? (
+        <>
+          <p className="muted">{basisText(current.verdict_basis)}{verdictKind(current.verdict) === 'unknown' ? ', so it is not counted as answered' : ''}. Asked {fmtWhen(current.at)}, answered in {fmtInt(current.latency_ms)} ms.</p>
+          <CompareBlock key={current.id} view={view} id={current.id} />
+        </>
+      ) : <p>No look-ups were recorded in this session.</p>}
+      {detail.answer ? <><h3>What the agent answered</h3><p>{detail.answer}</p></> : null}
+      <Conversation key={session.id} view={view} session={session} />
+    </section>
+  );
+}
+
+export function SessionsPage({ view }: { view: View }) {
+  const { verdict, again, day } = view.url;
+  const scope = scopeOf(view);
+  const [pages, setPages] = useState(1);
+  const limit = day || verdict || again ? 200 : PAGE * pages;
+  const list = useLoad(`sessions ${windowKey(view)} ${limit}`, scope, (signal) => apiGet<SessionRow[]>('sessions', { ...windowParams(view), limit }, signal));
+  const shown = (list.data ?? []).filter((s) => (!day || new Date(s.started_at).toLocaleDateString('en-CA') === day) && (!verdict || s.lookups.includes(verdict)) && (!again || s.searched_again > 0));
+  const id = view.url.session ?? shown[0]?.id;
+  const detail = useLoad(id ? `session ${id}` : null, scope, (signal) => apiGet<SessionDetail>(`sessions/${encodeURIComponent(id!)}`, { project: view.url.project }, signal));
+  const bench = useLoad(`bench ${windowKey(view)}`, scope, (signal) => apiGet<Overview>('overview', windowParams(view), signal)).data?.benchmark;
+  const clients = [...new Set([...(list.data ?? []).map((s) => s.client), ...(view.url.client ? [view.url.client] : [])])];
+  const filtered = verdict || again || day;
+  const matches = verdict ? shown.reduce((a, s) => a + s.lookups.filter((v) => v === verdict).length, 0) : again ? shown.reduce((a, s) => a + s.searched_again, 0) : 0;
   return (
     <>
-      <PageHeader title="Sessions" description="Agent sessions that used LeanKG. Open one for its calls and replay." />
-      <Card className="mb-4 flex flex-col gap-3 p-3 sm:flex-row sm:flex-wrap sm:items-end">
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          Client
-          <Select value={client} onValueChange={setClient}>
-            <SelectTrigger aria-label="Filter by client" className="min-w-40">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All clients</SelectItem>
-              {CLIENT_OPTIONS.map((c) => (
-                <SelectItem key={c} value={c}>
-                  {humanize(c)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          Project
-          <Input value={project} onChange={(e) => setProject(e.target.value)} placeholder="Any project" className="min-w-44" />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          Window
-          <Select value={since} onValueChange={setSince}>
-            <SelectTrigger aria-label="Time window" className="min-w-40">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {SINCE_OPTIONS.map((o) => (
-                <SelectItem key={o.value} value={o.value}>
-                  {o.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </label>
-      </Card>
-
-      <AsyncBody
-        data={state.data}
-        error={state.error}
-        loading={state.loading}
-        reload={state.reload}
-        isEmpty={(d) => d.sessions.length === 0}
-        emptyTitle="No sessions match these filters."
-        emptyHint="Sessions appear when capture is on and an agent calls LeanKG."
-      >
-        {(d) => {
-          const tokensProvenance: Provenance = {
-            kind: 'estimate',
-            label: 'estimate',
-            method: 'Baseline tokens minus delivered tokens, summed per session. The baseline is an estimate.',
-          };
-          return (
-            <>
-              <p className="mb-2 text-sm text-muted-foreground">
-                {formatNumber(d.total)} session{d.total === 1 ? '' : 's'}
-              </p>
-              <Card>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Client</TableHead>
-                      <TableHead>Project</TableHead>
-                      <TableHead>Started</TableHead>
-                      <TableHead className="text-right">Duration</TableHead>
-                      <TableHead className="text-right">Calls</TableHead>
-                      <TableHead className="text-right">Success</TableHead>
-                      <TableHead className="text-right">
-                        <span className="inline-flex items-center gap-1">
-                          Tokens saved
-                          <ProvenanceBadge provenance={tokensProvenance} />
-                        </span>
-                      </TableHead>
-                      <TableHead>Outcome mix</TableHead>
-                      <TableHead>Link</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {d.sessions.map((s: SessionSummary) => (
-                      <TableRow
-                        key={s.id}
-                        className="cursor-pointer hover:bg-surface-muted"
-                        onClick={() => navigate(`/sessions/${encodeURIComponent(s.id)}`)}
-                      >
-                        <TableCell className="font-medium">
-                          <Link to={`/sessions/${encodeURIComponent(s.id)}`} className="underline-offset-2 hover:underline" onClick={(e) => e.stopPropagation()}>
-                            {humanize(s.client_name)}
-                          </Link>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">{s.project || '-'}</TableCell>
-                        <TableCell className="whitespace-nowrap text-xs">{formatDateTime(s.first_ts)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{formatDuration(s.duration_s)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{formatNumber(s.calls)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{formatRatio(s.success_rate)}</TableCell>
-                        <TableCell className="text-right tabular-nums">{formatNumber(s.tokens_saved)}</TableCell>
-                        <TableCell className="min-w-44">
-                          <OutcomeBar mix={s.outcome_mix} compact />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-1">
-                            <Badge variant="outline">{s.link_status === 'linked' ? 'Linked' : humanize(s.link_status)}</Badge>
-                            <span className="text-xs text-muted-foreground">{humanize(s.correlation)}</span>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </Card>
-            </>
-          );
-        }}
-      </AsyncBody>
+      <h1>{detail.data && detail.data.session.id === id ? sessionHeadline(detail.data.lookups.map((l) => l.verdict)) : list.data && !shown.length ? 'No data yet: no sessions in this period' : 'Sessions'}</h1>
+      <p className="sub">See what was asked, what LeanKG returned, what the agent did next, and what a plain search finds for the same question.</p>
+      <div className="row ses">
+        <div>
+          <div className="filters"><Seg label="Agent" value={view.url.client ?? ''} options={[['', 'All'], ...clients.map((c): [string, string] => [c, clientName(c)])]} onPick={(c) => view.go({ client: c || undefined, session: undefined })} /></div>
+          {filtered ? (
+            <p className="muted">
+              {verdict ? `${plural(matches, 'look-up')} with "${verdictLabel(verdict)}" in ` : again ? `${plural(matches, 'repeated search', 'repeated searches')} in ` : ''}{plural(shown.length, 'session')}{day ? ` on ${fmtDay(day)}` : ''}.{' '}
+              <a href={view.href({ verdict: undefined, again: undefined, day: undefined })}>Show all</a>
+            </p>
+          ) : null}
+          <Loading state={list} what="the sessions">
+            {() => (
+              <>
+                {shown.map((s) => (
+                  <a key={s.id} className="pick" aria-current={s.id === id || undefined} href={view.href({ session: s.id })}>
+                    <span className="strong" style={{ display: 'block' }}>{s.title || 'No question recorded'}</span>
+                    <span className="muted">{clientName(s.client)}, {fmtWhen(s.started_at)}</span>
+                    <span className="vs">{s.lookups.map((v, i) => <span key={i} title={verdictLabel(v)}><Icon kind={verdictIcon(v)} /><span className="sr">{verdictLabel(v)}</span></span>)}<span className="sum">{sessionSummary(s.lookups)}</span></span>
+                  </a>
+                ))}
+                {!shown.length ? <p>No data yet.</p> : null}
+                {!filtered && list.data?.length === limit ? <button type="button" className="quiet" onClick={() => setPages(pages + 1)}>Load more</button> : null}
+              </>
+            )}
+          </Loading>
+        </div>
+        {id ? <Loading state={detail} what="this session">{(d) => <Detail key={d.session.id} view={view} detail={d} />}</Loading> : <div />}
+      </div>
+      {bench ? (
+        <section style={{ marginTop: 30 }}>
+          <h2>The same questions, with and without LeanKG</h2>
+          <div className="muted">Benchmark{bench.date ? ` of ${fmtDay(bench.date)}` : ''}, {plural(bench.questions, 'question')}, {plural(bench.runs, 'run')}. It shows cost only.</div>
+          {bench.enough_runs ? null : <p className="warn">Too few runs to conclude anything.</p>}
+          <BenchPairs bench={bench} />
+        </section>
+      ) : null}
     </>
   );
 }

@@ -50,7 +50,6 @@ var readsMany = []string{
 	"SELECT name, qualified_name FROM code_elements WHERE project_id = ?",
 	"SELECT COUNT(*) FROM code_elements WHERE project_id = ?",
 	"SELECT EXISTS(SELECT 1 FROM code_elements WHERE project_id = ? LIMIT 1)",
-	"WITH RECURSIVE f(path)",
 }
 
 // No statement of a query may read every element or edge: a store holds
@@ -102,11 +101,14 @@ func TestQueryStatementsUseAnIndex(t *testing.T) {
 	e := core.New(st, core.Options{ProjectDir: dirs[0]})
 	defer e.Close()
 
-	for _, q := range []struct{ verb, symbol string }{
-		{"callers", "helper"}, {"callers", "Reader"}, {"callers", "pkg/a.go::File.Read"},
-		{"callers", "NoSuchName"}, {"callees", "Use"}, {"impact", "helper"}, {"impact", "pkg/a.go"},
+	for _, q := range []struct {
+		verb, symbol string
+		depth        int
+	}{
+		{"callers", "helper", 3}, {"callers", "Reader", 1}, {"callers", "pkg/a.go::File.Read", 1},
+		{"callers", "NoSuchName", 1}, {"callees", "Use", 1}, {"impact", "helper", 3}, {"impact", "pkg/a.go", 3},
 	} {
-		if _, err := e.Relations(ctx, q.verb, q.symbol, 3, 0); err != nil && q.symbol != "NoSuchName" {
+		if _, err := e.Relations(ctx, q.verb, q.symbol, q.depth, 0, ""); err != nil && q.symbol != "NoSuchName" {
 			t.Fatalf("%s %s: %v", q.verb, q.symbol, err)
 		}
 	}

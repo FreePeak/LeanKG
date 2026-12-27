@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
@@ -65,6 +67,7 @@ type Memory struct {
 	repo    string // the project a repository tree belongs to; "" for the user's own
 	fts     *sql.DB
 	ftsPath string
+	reads   *sql.DB     // recall's own connection to index.db (readDB)
 	index   os.FileInfo // the index.db of a repository tree, as opened
 
 	// bankMu serializes bank JSONL writes inside this process: appends and
@@ -75,6 +78,7 @@ type Memory struct {
 	// vec is the optional dense recall arm (dense.go); vecMu guards it.
 	vecMu sync.Mutex
 	vec   *denseArm
+	dense denseJobs
 	// prepared is closed when a serving handle's index is ready (prepare.go);
 	// nil for a handle that Open prepared before returning it.
 	prepared      chan struct{}
@@ -132,7 +136,7 @@ func openPrepared(ctx context.Context, root, repo string) (*Memory, error) {
 		return nil, err
 	}
 	if err := m.prepare(ctx); err != nil {
-		m.fts.Close()
+		m.closeIndex()
 		return nil, err
 	}
 	return m, nil
@@ -159,10 +163,14 @@ func openTree(ctx context.Context, root, repo string) (*Memory, error) {
 	if m.fts, err = openDB(m.ftsPath); err != nil {
 		return nil, err
 	}
-	// openDB leaves index.db in place; SQLite connects in prepare.
+	if m.reads, err = openDB(m.ftsPath); err != nil {
+		m.fts.Close()
+		return nil, err
+	}
+	// openDB leaves index.db in place; SQLite connects on first use.
 	if m.repo != "" {
 		if m.index, err = m.statFile("index.db"); err != nil {
-			m.fts.Close()
+			m.closeIndex()
 			return nil, fmt.Errorf("memory: %w", err)
 		}
 	}
@@ -216,7 +224,23 @@ func (m *Memory) Close() error {
 		m.stopPreparing()
 		<-m.prepared
 	}
-	return m.fts.Close()
+	m.dense.stop()
+	return m.closeIndex()
+}
+
+func (m *Memory) closeIndex() error {
+	return errors.Join(m.reads.Close(), m.fts.Close())
+}
+
+// readDB is the connection recall reads on. It is not the writer's, so a recall
+// does not wait for a write transaction: WAL shows it the last committed rows.
+// A tree confined to its repository keeps to the one connection checkIndex
+// vouches for.
+func (m *Memory) readDB() *sql.DB {
+	if m.confinedToRepo() {
+		return m.fts
+	}
+	return m.reads
 }
 
 // resolve validates rel against the path rules and returns the tree-relative
@@ -552,10 +576,24 @@ func redactEntry(e Entry) Entry {
 // row written before write-side redaction existed is masked on read too.
 // Redaction is idempotent, so a row already redacted is returned unchanged.
 func redactEntries(rows []Entry) []Entry {
-	for i := range rows {
-		rows[i] = redactEntry(rows[i])
-	}
+	eachParallel(len(rows), func(i int) { rows[i] = redactEntry(rows[i]) })
 	return rows
+}
+
+// eachParallel calls fn for every index below n on up to GOMAXPROCS
+// goroutines and returns when all are done. Redaction is most of what a bank
+// read or rewrite costs, and rows are independent.
+func eachParallel(n int, fn func(i int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(n, runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				fn(i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // redactMetadata copies m with every string value redacted. Tags arrive as a

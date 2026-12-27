@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // Engine names the storage backends.
@@ -76,27 +78,24 @@ func (s *Store) ElementPresence(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// ElementFiles returns the sorted paths of the files that hold an element. It
-// seeks from one path to the next instead of reading every element.
-func (s *Store) ElementFiles(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE f(path) AS (
-			SELECT MIN(file_path) FROM code_elements WHERE project_id = ?
-			UNION ALL
-			SELECT (SELECT MIN(file_path) FROM code_elements WHERE project_id = ? AND file_path > f.path)
-			FROM f WHERE f.path IS NOT NULL
-		) SELECT path FROM f WHERE path IS NOT NULL`, s.project, s.project)
+// GoTypes returns the Go type declarations, ordered by qualified_name, with
+// only the identity, the file and the content set.
+func (s *Store) GoTypes(ctx context.Context) ([]Element, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT qualified_name, name, file_path, content FROM code_elements
+		WHERE project_id = ? AND element_type = 'type' AND language = 'go'`, s.project)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	var out []Element
 	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
+		e := Element{ElementType: "type", Language: "go"}
+		if err := rows.Scan(&e.QualifiedName, &e.Name, &e.FilePath, &e.Content); err != nil {
 			return nil, err
 		}
-		out = append(out, p)
+		out = append(out, e)
 	}
+	slices.SortFunc(out, func(a, b Element) int { return strings.Compare(a.QualifiedName, b.QualifiedName) })
 	return out, rows.Err()
 }
 

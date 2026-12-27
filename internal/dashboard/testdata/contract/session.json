@@ -1,0 +1,96 @@
+{
+  "session": {
+    "id": "claude-code:synthetic-1",
+    "title": "Who calls ParseOrder?",
+    "title_source": "prompt",
+    "client": "claude-code",
+    "started_at": "2026-01-15T09:05:00Z",
+    "duration_s": 420,
+    "lookups": [
+      "full",
+      "partial",
+      "none",
+      "unknown"
+    ],
+    "searched_again": 1
+  },
+  "prompts": [
+    {
+      "at": "2026-01-15T09:05:00Z",
+      "text": "Who calls ParseOrder?"
+    }
+  ],
+  "lookups": [
+    {
+      "id": "call-0001",
+      "at": "2026-01-15T09:06:00Z",
+      "question": "Who calls ParseOrder?",
+      "action": "callers",
+      "query": "ParseOrder",
+      "verdict": "partial",
+      "verdict_basis": "next step",
+      "result": {
+        "count": 3,
+        "unit": "callers",
+        "summary": "3 callers"
+      },
+      "next_step": {
+        "kind": "searched_again",
+        "detail": "grep ParseOrder"
+      },
+      "latency_ms": 42,
+      "tokens": 310,
+      "freshness": "fresh"
+    }
+  ],
+  "answer": "ParseOrder is called from three handlers.",
+  "insight": [
+    {
+      "key": "result",
+      "text_values": {
+        "full": 0,
+        "partial": 1,
+        "none": 0,
+        "unknown": 0
+      },
+      "lookup_ids": [
+        "call-0001"
+      ]
+    },
+    {
+      "key": "effect",
+      "text_values": {
+        "used": 0,
+        "searched_again": 1,
+        "searched_elsewhere": 0
+      },
+      "lookup_ids": [
+        "call-0001"
+      ]
+    },
+    {
+      "key": "cost",
+      "text_values": {
+        "time_ms": 42,
+        "tokens": 310,
+        "plain_tokens": 120
+      },
+      "lookup_ids": [
+        "call-0001"
+      ]
+    },
+    {
+      "key": "action",
+      "text_values": {
+        "cause": "not_found",
+        "title": "Nothing found",
+        "count": 1,
+        "text": "Re-index the project, then ask again with the exact name.",
+        "command": "leankg index"
+      },
+      "lookup_ids": [
+        "call-0001"
+      ]
+    }
+  ]
+}

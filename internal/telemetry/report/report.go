@@ -25,27 +25,6 @@ type Count struct {
 	Count int64  `json:"count"`
 }
 
-// DayPoint is one day of the overview series.
-type DayPoint struct {
-	Day         string `json:"day"` // YYYY-MM-DD, local time
-	Calls       int64  `json:"calls"`
-	Errors      int64  `json:"errors"`
-	TokensSaved int64  `json:"tokens_saved"`
-	Sessions    int64  `json:"sessions"`
-}
-
-// Overview is GET /overview.
-type Overview struct {
-	Since        time.Time  `json:"since"`
-	KPIs         []KPI      `json:"kpis"`
-	Series       []DayPoint `json:"series"`
-	TopFailures  []Count    `json:"top_failures"`
-	ByClient     []Count    `json:"by_client"`
-	OutcomeMix   []Count    `json:"outcome_mix"`
-	CaptureLevel string     `json:"capture_level"`
-	SessionsOn   bool       `json:"sessions_on"`
-}
-
 // SessionSummary is one row of GET /sessions.
 type SessionSummary struct {
 	ID              string    `json:"id"`
@@ -159,40 +138,6 @@ type Transcript struct {
 	Messages  []Message `json:"messages"`
 }
 
-// FailureGroup is one group of GET /failures.
-type FailureGroup struct {
-	Key      string    `json:"key"`
-	Count    int64     `json:"count"`
-	Share    float64   `json:"share"`
-	Guidance string    `json:"guidance,omitempty"`
-	Samples  []CallRow `json:"samples"`
-}
-
-// Failures is GET /failures?group=reason|tool|client.
-type Failures struct {
-	Group  string         `json:"group"`
-	Total  int64          `json:"total"`
-	Groups []FailureGroup `json:"groups"`
-}
-
-// ToolStat is one row of the Tools page.
-type ToolStat struct {
-	Tool        string  `json:"tool"`
-	Action      string  `json:"action"`
-	Calls       int64   `json:"calls"`
-	SuccessRate float64 `json:"success_rate"`
-	P50MS       float64 `json:"p50_ms"`
-	P95MS       float64 `json:"p95_ms"`
-	RungMix     []Count `json:"rung_mix"`
-	OutcomeMix  []Count `json:"outcome_mix"`
-	TokensSaved int64   `json:"tokens_saved"`
-}
-
-// Tools is GET /tools.
-type Tools struct {
-	Tools []ToolStat `json:"tools"`
-}
-
 // MemoryRow is one memory event as the UI shows it.
 type MemoryRow struct {
 	ID        string    `json:"id"`
@@ -226,9 +171,10 @@ type Memory struct {
 	Recent []MemoryRow `json:"recent"`
 }
 
-// Dist is a median + IQR + n summary.
+// Dist is a mean, median, IQR and n summary.
 type Dist struct {
 	N      int     `json:"n"`
+	Mean   float64 `json:"mean"`
 	Median float64 `json:"median"`
 	P25    float64 `json:"p25"`
 	P75    float64 `json:"p75"`

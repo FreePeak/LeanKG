@@ -175,10 +175,19 @@ func (ms goModules) resolve(imp string, known map[string]bool) string {
 			best = m
 		}
 	}
-	if best == nil {
-		return ""
+	var rest string
+	switch {
+	case best != nil:
+		rest = strings.TrimPrefix(strings.TrimPrefix(imp, best.path), "/")
+	default:
+		// The standard library is the module "std", imported without that prefix.
+		i := slices.IndexFunc(ms, func(m goModule) bool { return m.path == "std" })
+		if first, _, _ := strings.Cut(imp, "/"); i < 0 || strings.Contains(first, ".") {
+			return ""
+		}
+		best, rest = &ms[i], imp
 	}
-	dir := path.Join(best.dir, strings.TrimPrefix(strings.TrimPrefix(imp, best.path), "/"))
+	dir := path.Join(best.dir, rest)
 	if !known[dir] || ms.owner(dir) != best.dir {
 		return ""
 	}

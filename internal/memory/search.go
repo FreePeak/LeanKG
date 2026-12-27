@@ -191,6 +191,12 @@ func init() {
 // matchQuery turns free text into a safe FTS5 OR expression of quoted terms,
 // stopwords removed. "" when nothing searchable remains.
 func matchQuery(query string) string {
+	return strings.Join(matchTerms(query), " OR ")
+}
+
+// matchTerms is the FTS5 phrases of a query: its words without stopwords, or
+// all of them when it has nothing else.
+func matchTerms(query string) []string {
 	words := strings.FieldsFunc(strings.ToLower(norm.NFC.String(query)), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
@@ -210,7 +216,7 @@ func matchQuery(query string) string {
 	if len(kept) == 0 {
 		kept = all
 	}
-	return strings.Join(kept, " OR ")
+	return kept
 }
 
 // SpaceReport is the FTS side index's on-disk footprint: total bytes, the

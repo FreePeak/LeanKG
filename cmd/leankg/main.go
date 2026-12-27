@@ -34,8 +34,8 @@ import (
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/dashboard"
 	"github.com/FreePeak/LeanKG/internal/doctor"
-	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/httpx"
@@ -128,6 +128,7 @@ var verbs = map[string]verbFunc{
 	"register-project":   cmdRegisterProject,
 	"projects":           cmdProjects,
 	"memory":             cmdMemory,
+	"hook":               cmdHook,
 	"harness":            cmdHarness,
 	"help":               showUsage,
 	"-h":                 showUsage,
@@ -178,6 +179,7 @@ Usage:
                  [--lines SPEC] [--fresh] [--limit N] [--depth N]
                  [--service NAME] [--env E] [--base REF] [--head REF]
   leankg run [--compress] -- <command> [args...]
+  leankg hook search < hook.json   (one line of graph facts after a search, or nothing)
   leankg detect-clusters [--path DIR] [--min-hub-edges N]
   leankg report [--project DIR] [--project-name NAME] [--out FILE]
   leankg gods [--project DIR] [--limit N] [--exclude-hubs-percentile N]
@@ -350,12 +352,12 @@ func centralMemoryWired(gateOn bool, binds []string) bool {
 // so the file reader would serve any file under the project root to the LAN.
 // The gate is read per request, so a token revoked while serving closes the
 // route at once. An unknown gate state counts as off (fail closed).
-func uiFileGate(st auth.Store, addr string, next http.Handler) http.Handler {
+func uiOpenGate(st auth.Store, addr, what string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gated, err := auth.GateEnabled(r.Context(), st)
 		if servebind.Exposed(addr, err == nil && gated) {
 			httpx.WriteError(w, errs.NewError(errs.PermissionDenied,
-				"the dashboard file viewer is refused on a non-loopback --ui bind while no auth token is configured",
+				what+" is refused on a non-loopback bind while no auth token is configured",
 				"bind 127.0.0.1 (--ui 127.0.0.1:PORT), or configure a token (leankg auth token create, or LEANKG_TOKEN_VIEWER)"))
 			return
 		}
@@ -392,8 +394,8 @@ func rpcHandler(st auth.Store, router *projects.Router, engine *core.Engine, rec
 }
 
 // dashboardHandler is the dashboard listener's handler. One address, two
-// surfaces: /api/ wins, the SPA fallback serves everything else (web.Handler
-// returns JSON 404 for unknown api/* paths). The API handler routes ?project=
+// surfaces: /api/ wins, the dashboard shell serves everything else (unknown
+// api/* paths are a JSON 404). The API handler routes ?project=
 // like the REST and MCP mounts, so the dashboard follows the selected project.
 // The dashboard's project switcher is real only when this listener serves
 // several projects: hand the handler the router's AuthorizeAs, which bounds the
@@ -401,7 +403,7 @@ func rpcHandler(st auth.Store, router *projects.Router, engine *core.Engine, rec
 // decision REST routing makes (unknown selectors still refuse). It never opens a
 // store or starts language servers, so asking the UI about a path has no side
 // effect.
-func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory) http.Handler {
+func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory, usage *dashboard.Server) http.Handler {
 	switcher := func(ctx context.Context, path string) (string, error) {
 		if router == nil {
 			return "", errors.New("no project registry")
@@ -419,11 +421,15 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 		}
 		return dir, err
 	}
-	dash := routeByProject(router, st, nil,
-		web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),
-		func(p *projects.Project) http.Handler {
-			return web.APIHandler(p.Engine, p.Memory, web.WithProjectDir(p.Dir), web.WithProjectSwitcher(switcher))
-		})
+	// A directory that was never indexed has no code to serve.
+	var dash http.Handler
+	if router != nil {
+		dash = routeByProject(router, st, nil,
+			web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),
+			func(p *projects.Project) http.Handler {
+				return web.APIHandler(p.Engine, p.Memory, web.WithProjectDir(p.Dir), web.WithProjectSwitcher(switcher))
+			})
+	}
 	uiMux := http.NewServeMux()
 	// Liveness for container/orchestrator probes on this listener: the
 	// SPA fallback would answer 200 for /health anyway, but with HTML,
@@ -436,14 +442,24 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 	// D1: /api/file serves any file under the project root. It needs the
 	// bearer token (Viewer minimum) whenever the gate is on. With the gate off
 	// it is served only on a loopback --ui bind; any other bind refuses it
-	// (uiFileGate), because the middleware resolves every caller to Admin when
+	// (uiOpenGate), because the middleware resolves every caller to Admin when
 	// no token exists. The Render demo therefore needs a token for the viewer.
-	uiMux.Handle("GET /api/file", auth.Public(uiFileGate(st, addr, auth.MiddlewareWithStore(st, auth.Require(auth.Viewer, dash)))))
-	// The data routes are gated like REST: the gate resolves the caller (401 on
-	// no or unknown token while it is on) and the grant rides the request
-	// context into the router. The static shell below stays public.
-	uiMux.Handle("/api/", auth.Public(auth.MiddlewareWithStore(st, dash)))
-	uiMux.Handle("/", auth.Public(web.Handler()))
+	if engine != nil {
+		uiMux.Handle("GET /api/file", auth.Public(uiOpenGate(st, addr, "the dashboard file viewer", auth.MiddlewareWithStore(st, auth.Require(auth.Viewer, dash)))))
+		// The data routes are gated like REST: the gate resolves the caller (401 on
+		// no or unknown token while it is on) and the grant rides the request
+		// context into the router. The static shell below stays public.
+		uiMux.Handle("/api/", auth.Public(auth.MiddlewareWithStore(st, dash)))
+	} else {
+		uiMux.Handle("/api/", auth.Public(http.NotFoundHandler()))
+	}
+	// Usage data holds prompts and code: an unscoped server admin when the gate
+	// is on, loopback only when it is off.
+	if usage != nil {
+		uiMux.Handle("/api/dashboard/v1/", auth.Public(uiOpenGate(st, addr, "usage data",
+			auth.MiddlewareWithStore(st, auth.RequireServerAdmin(usage.API())))))
+	}
+	uiMux.Handle("/", auth.Public(dashboard.Shell()))
 	return uiMux
 }
 
@@ -459,7 +475,7 @@ func serve(ctx context.Context, args []string) error {
 	engineName := fs.String("engine", "", "storage engine: sqlite|postgres (default: LEANKG_DB_ENGINE, else sqlite; postgres needs LEANKG_PG_URL)")
 	embedProvider := fs.String("embed-provider", "", "query-time embedder: openai|local|deterministic (env LEANKG_EMBED_* configure it; empty = L3 degrades with reason)")
 	rpcAddr := fs.String("rpc", "", "ConnectRPC address (gRPC + gRPC-Web + JSON, e.g. 127.0.0.1:9090; a non-loopback address needs an auth token)")
-	uiAddr := fs.String("ui", "", "dashboard address serving the embedded ui-v2 build (e.g. 127.0.0.1:8081; deliberately public — its API is unauthenticated)")
+	uiAddr := fs.String("ui", "", "dashboard address serving the embedded ui-dashboard build (e.g. 127.0.0.1:8081; deliberately public — its API is unauthenticated)")
 	hindsightCompat := fs.Bool("hindsight-compat", false, "on the REST listener, mount the Hindsight-wire compat aliases (/v1/default/banks/...) that omp's memory.backend=hindsight speaks; requires --memory")
 	memoryGlobal := fs.Bool("memory-global", false, "keep the memory layer in ~/.leankg/memory instead of <project>/.leankg/memory (shared/portfolio memory root; requires --memory)")
 	hosted := fs.Bool("hosted", false, "serve a hosted control plane: every call names its project, routed project stores are read-only, the portfolio fan-out and the maintenance fleet are off, and POST/DELETE /api/v1/projects register projects (needs --rest and a token source; refuses --read-only, --memory-global, --ui, --rpc, --stdio)")
@@ -630,28 +646,8 @@ afterSidecars:
 	if *embedProvider != "" {
 		embedCfg.Provider = *embedProvider
 	}
-	var embedder embed.Provider
-	if embedCfg.Provider != "" {
-		// A query-time embedder is an OPTION on the serve path, not a
-		// precondition: the engine serves exact (L1), fuzzy (L2), graph,
-		// memory, REST and UI without it, and the L3 rung already degrades
-		// with a reason when no embedder is wired (core.rungSemantic). So a
-		// provider that will not start — no llama.cpp installed, a port held
-		// by something else, a model that will not load — costs L3 and
-		// nothing else. It used to be log.Fatalf, which meant one failed
-		// sidecar took the whole MCP server down with it: an operator's
-		// server answered no health probe at all, and the client reported
-		// "unreachable" with no clue why (found 2026-10-03 driving
-		// xdev's autostart, where LEANKG_EMBED_SIDECAR_PORT pointed at a
-		// port a previous sidecar still held).
-		p, release, perr := embedStart(embedCfg, embedCfgErr)(ctx)
-		if perr != nil {
-			log.Printf("embed provider unavailable — serving without L3 semantic: %v", perr)
-		} else {
-			defer release()
-			embedder = p
-		}
-	}
+	embedder, releaseEmbedder := startQueryEmbedder(ctx, dir, embedCfg, embedCfgErr)
+	defer releaseEmbedder()
 	// Lazy language activation: detect the languages this codebase (incl.
 	// nested repos) actually uses; everything else stays idle.
 	langReg := langs.DefaultRegistry()
@@ -892,7 +888,18 @@ afterSidecars:
 		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec), open: openGate(st)})
 	}
 	if *uiAddr != "" {
-		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem)
+		usage, err := newUsageServer(router, dashboard.Options{})
+		if err != nil {
+			return err
+		}
+		lctx, stopLinking := context.WithCancel(ctx)
+		linkDone := make(chan struct{})
+		go func() {
+			defer close(linkDone)
+			usage.Run(lctx)
+		}()
+		defer func() { stopLinking(); <-linkDone }()
+		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem, usage)
 		log.Printf("leankg serve (UI) on %s", *uiAddr)
 		// The UI listener is deliberately NOT gated by the exposure rule: the
 		// dashboard is public by design (the Render demo serves

@@ -12,7 +12,7 @@ leankg index . --no-embed               # index only
 leankg index <dir> --hook               # session-start mode with a time budget
 leankg writer --project <dir>           # index once, then re-index on each new commit
 leankg query "parseConfig"              # name lookup (exact, then fuzzy), JSON output
-leankg query "parseConfig" --compress   # one line per result
+leankg query "parseConfig" --compress   # path:line name | source line
 leankg query Engine.IndexDir --action callers --compress   # or callees, impact
 leankg impact src/main.go --depth 3     # blast radius of a file or element
 leankg status                           # health, inventory, freshness, embed state, uncommitted changes
@@ -22,32 +22,25 @@ leankg doctor --deep                    # extended checks
 
 ## Relation queries
 
-`leankg query <symbol> --action callers|callees|impact --compress` reads the
-store directly (no server) and prints one line per result, then one summary line:
+`leankg query <symbol> --action callers|callees|impact --compress` (or
+`leankg query "callers <symbol>"`) reads the store directly and prints one line
+per result, then one summary line. Do not open a file for a line it shows.
 
 ```
-internal/x/a.go:12,30 Engine.run calls d1
-internal/x/b.go:8 Sink.Put calls d1 ?iface
--- callers of internal/x/c.go::Mem.Put: 2, complete; 1 uncertain (?); index fresh
+internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
+  :30 | return m.Put(w)
+-- callers of internal/x/c.go::Mem.Put: 1, complete; index fresh
 ```
 
-- `<symbol>` is a qualified name, `Type.Method`, `pkg.Name` or a bare name. A
-  symbol that names several elements lists one command per candidate. An unknown
-  symbol prints one line and exits 1.
-- Callers show the use lines; callees and impact show the definition line.
-- `?iface`: the call may dispatch to another implementation. `?name`: matched by
-  name only (non-Go, or a one-method or embedding interface).
-- `implements` rows list the implementers of an interface or interface method
-  (method names compared, not signatures; methods promoted by embedding are not
-  seen). `calls-impl` is a direct call of an implementation.
-- "complete" means nothing was cut and no unresolved call site was found. A Go
-  call whose receiver or package the index cannot resolve is listed as
-  `path:line possible (receiver not resolved)` (the first 10, production files
-  first) and counted in the last line instead of "complete"; check those sites.
-  Other languages say "not verified for unresolved call sites".
-- `impact <file>` seeds every element defined in the file and reports the seed
-  count. A path the index lacks is the error "file not in the index".
-- Without `--compress` the JSON answer is unchanged.
+- `<symbol>`: a bare name works, as do `Type.Method`, `pkg.Name` and a qualified
+  name. Two or three matches are all answered; more are listed.
+- `--depth N` (up to 5): transitive callers, level `dN`. `impact` is transitive
+  (default 2) and also takes a file. `--scope prod` leaves tests out.
+- `path A --to B` follows calls from A to B and says if only B reaches A.
+- `?iface`, `?name`: the call may reach something else. `implements` rows are
+  implementers (by method name); `calls-impl` calls one directly.
+- "complete": nothing cut, no open use. Check each `path:line possible` line.
+  Non-Go code says "not verified for unresolved call sites".
 
 `leankg index --hook` exits 0 without indexing when HEAD has more than
 `LEANKG_HOOK_MAX_FILES` (default 10000) indexable files, or when another index
@@ -61,9 +54,18 @@ of the store is running. It runs under a time budget (`--hook-budget`, else
 `--hook`), `refresh`, the `serve` setup pipeline and auto-config. Nothing is
 spawned or contacted, and one `embed skipped: turned off by <file>` line names
 the file. Precedence: `--no-embed` or `setup --embed`, then the project file,
-then the home file, then on. `leankg-embed run|full` always embeds. The key is
-about writing vectors: a `serve` started with `LEANKG_EMBED_PROVIDER` still
-uses the provider for query-time semantic search.
+then the home file, then on. `leankg-embed run|full` always embeds.
+
+The key covers queries too: `serve` (also with `--embed-provider` or
+`LEANKG_EMBED_PROVIDER`) and the one-shot query verbs then start, contact and
+wait for no provider. Semantic search degrades with its reason and memory
+recall answers from the text index; `serve` logs `embed provider not used:
+turned off by <file>`. A routed project whose own file says `false` gets no
+provider either.
+
+With a provider on, a served memory recall waits at most 500 ms for it, then
+answers from the text index; the provider call finishes in the background, and
+no other starts while one is late.
 
 `index` reads and writes the setup config of the directory whose store it writes
 (`--project`, else the path argument, else the current directory), never another one.
@@ -358,6 +360,8 @@ leankg memory forget <name|id> [--scope project|global] [--dir DIR] [--json]
 leankg memory hook                      # SessionStart, PostToolUse and SessionEnd hook; reads hook JSON on stdin
 leankg install --target claude-code --register-memory [--hook-only]
 leankg install --target claude-code --unregister-memory
+leankg install --target claude-code --register-search [--hook-only]
+leankg install --target claude-code --unregister-search
 ```
 
 The `memory` verb with no subcommand prints the usage and exits 1. An unknown
@@ -552,6 +556,33 @@ Nothing is printed when there is nothing to inject. The process always exits 0.
 A failure writes at most a couple of lines on stderr. The run has a 3 s deadline
 inside the process; `settings.json` allows 10 s.
 
+### install --register-search
+
+Opt-in. `leankg install --target claude-code --register-search` adds one
+`PostToolUse` hook (matcher `Grep|Bash`, timeout 5) running `leankg hook search`
+to the Claude Code `settings.json`, beside the hooks already there. The file is
+backed up first. `--unregister-search` removes only that hook.
+`--hook-only` writes no MCP entry.
+
+`leankg hook search` reads one JSON object on stdin: `cwd`, `session_id`,
+optional `agent_id`, `tool_name`, `tool_input`, optional `tool_response`. With
+`hook_event_name` (Claude Code) the answer is
+`hookSpecificOutput.additionalContext`; without it, one plain line.
+
+```
+leankg: function ProjectID at internal/store/tenant.go:24; 3 call sites in 2 files, 0 unresolved. Transitive impact: leankg query ProjectID --action impact --compress
+```
+
+It speaks only when the search was for one plain identifier (the `Grep`,
+`grep` or `grep_search` pattern, or a simple `rg`, `bgrep`, `grep` or
+`git grep` command) that names exactly one function, method or type, and the
+result was cut, the call sites span 3 or more files, or some are unresolved. It
+is silent when the index is missing, unfinished or behind HEAD, when an
+uncommitted change touches the answer, the second time for one session and
+agent, and after 75 ms. It opens the SQLite store read-only and always exits 0.
+`LEANKG_SEARCH_HOOK=off` switches it off. It keeps empty files named by hashes
+under `$LEANKG_HOME/hook-search` (64 sessions, 200 symbols each).
+
 ### install --register-memory
 
 `leankg install --target claude-code --register-memory` writes the leankg MCP
@@ -645,3 +676,22 @@ leankg harness search <query...> [--kind K] [--harness H] [--limit N]
 The commented list with examples is in [`.env.example`](../.env.example).
 PostgreSQL is used only when explicitly requested; unsetting both variables
 returns to the SQLite default.
+
+## The dashboard server
+
+`leankg dashboard` and `leankg serve --ui` serve the same app, the code API
+(`/api/...`) and the usage API (`/api/dashboard/v1/...`). `leankg dashboard`
+opens the index of the working directory (or of `--project` when it names a
+directory) read only. When the auth gate is on, the code API needs a token and
+the usage API needs a server admin token (no org or `project:` scope). With
+`--allow-remote --token` and the gate on, the token must be such a LeanKG token.
+
+### Benchmark pass rule results
+
+`leankg telemetry import-ab <dir>` also reads one record per question group that
+carries the verdict of the benchmark's pass rule. The dashboard shows it as
+"met" or "not met"; without it the page does not say whether LeanKG passed.
+
+```json
+{"group":"relation questions","token_change_pct":-4.5,"target_pct":-20,"score":0.9,"score_target":0.9,"met":false}
+```

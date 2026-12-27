@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,25 +16,31 @@ import (
 // render it themselves (the CLI's --compress). It reads the same graph the
 // query envelope does.
 type Relations struct {
-	Seed       string     // the qualified name answered for
-	Candidates []string   // set instead of an answer when the symbol names several
-	Rows       []Relation // production files first, then depth, file and line
-	Total      int        // rows before the limit cut
-	Partial    bool       // a traversal budget stopped the walk
-	Uncertain  int        // rows of Total with a Doubt
-	Head       string     // freshness against HEAD, or the store's freshness label
-	Dirty      int        // uncommitted indexable files the index does not hold
-	SeedsUsed  int        // elements seeded from a file; 0 for a symbol
+	Seed       string      // the qualified name answered for
+	Candidates []string    // set instead of an answer when the symbol names many
+	Groups     []Relations // one answer per symbol, when it names a few
+	Rows       []Relation  // production files first, then depth, file and line
+	Total      int         // rows before the limit cut
+	InTests    int         // rows of Total in test files
+	Partial    bool        // a traversal budget stopped the walk
+	Uncertain  int         // rows of Total with a Doubt
+	Head       string      // freshness against HEAD, or the store's freshness label
+	Dirty      int         // uncommitted indexable files the index does not hold
+	SeedsUsed  int         // elements seeded from a file; 0 for a symbol
+	Depth      int         // levels of callers walked, when more than one
+	ProdOnly   bool        // the scope left test files out
 
-	Possible      []string // "<file>:<line>" sites with an unresolved receiver, capped
+	Possible      []string // "<file>:<line> | <source>" sites no edge explains, capped
 	PossibleTotal int
+	PossibleTests int  // sites of PossibleTotal in test files
 	Unverified    bool // unresolved sites could not be checked
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
 type Relation struct {
 	File    string
-	Lines   []int // use lines, or the definition line
+	Lines   []int    // use lines, or the definition line
+	Source  []string // callers: the source of each of Lines, "" when unknown
 	Symbol  string
 	Rel     string
 	Depth   int
@@ -90,25 +97,65 @@ func (r qnReads) FindExact(ctx context.Context, name string) ([]store.Element, e
 	return r.ElementReader.FindExact(ctx, name)
 }
 
+// lineAt is the source at file:line, from the smallest element covering it.
+func (r qnReads) lineAt(ctx context.Context, file string, line int) (string, error) {
+	els, read := r.files[file]
+	if !read {
+		var err error
+		if els, err = r.ElementsInFile(ctx, file); err != nil {
+			return "", err
+		}
+		r.files[file] = els
+	}
+	var best store.Element
+	for _, el := range els {
+		if el.LineStart <= line && line <= el.LineEnd && el.Content != "" &&
+			(best.Content == "" || el.LineEnd-el.LineStart < best.LineEnd-best.LineStart) {
+			best = el
+		}
+	}
+	return SourceLine(best, line), nil
+}
+
+// answeredCandidates is the most symbols of one name that are each answered.
+const answeredCandidates = 3
+
 // Relations answers callers, callees or impact for symbol. A symbol that names
-// several elements is answered with the candidates, never with their union.
-// depth applies to impact (<=0 means 2); limit <=0 means graphCallerLimit.
-func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limit int) (Relations, error) {
+// a few elements is answered for each, and one that names more gets the
+// candidates; never their union.
+// depth applies to callers (<=0 means 1) and impact (<=0 means 2); limit <=0
+// means graphCallerLimit; scope is args.scope (all, code, prod).
+func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limit int, scope string) (Relations, error) {
 	var out Relations
 	if !IsRelationVerb(verb) {
 		return out, fmt.Errorf("relations: unknown verb %q", verb)
 	}
+	keep, scopeName, err := graphScope(scope)
+	if err != nil {
+		return out, err
+	}
+	if verb == "callees" && depth > 1 {
+		return out, errCalleeDepth
+	}
+	out.ProdOnly = scopeName != ScopeAll
 	// git status takes about as long as the rest of the answer: run it beside.
 	dirty := make(chan []string, 1)
 	go func() { dirty <- e.changedFiles(ctx) }()
 
 	reads := e.graphReads()
-	if depth <= 0 {
+	switch {
+	case depth > graph.MaxDepth:
+		depth = graph.MaxDepth
+	case depth <= 0 && verb == "impact":
 		depth = graph.DefaultDepth
+	case depth <= 0:
+		depth = 1
+	}
+	if verb == "callers" && depth > 1 {
+		out.Depth = depth
 	}
 	var file string
 	var fileSet []string
-	var err error
 	if verb == "impact" {
 		if file, fileSet, err = e.fileSeeds(ctx, symbol); err != nil {
 			return out, err
@@ -118,7 +165,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	var missed unresolvedSites
 	if file != "" {
 		out.Seed, out.SeedsUsed = file, len(fileSet)
-		if rows, missed, out.Partial, err = e.impactRows(ctx, reads, fileSet, depth); err != nil {
+		if rows, missed, out.Partial, err = e.impactRows(ctx, reads, fileSet, depth, keep); err != nil {
 			return out, err
 		}
 	} else {
@@ -126,8 +173,18 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		if err != nil {
 			return out, err
 		}
-		if len(seeds) > 1 {
+		if len(seeds) > answeredCandidates {
 			out.Candidates = seeds
+			return out, nil
+		}
+		if len(seeds) > 1 {
+			for _, qn := range seeds {
+				one, err := e.Relations(ctx, verb, qn, depth, limit, scope)
+				if err != nil {
+					return out, err
+				}
+				out.Groups = append(out.Groups, one)
+			}
 			return out, nil
 		}
 		out.Seed = seeds[0]
@@ -151,12 +208,18 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 		switch verb {
 		case "impact":
-			rows, missed, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth)
+			rows, missed, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, keep)
 		case "callers":
 			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true); err == nil {
+				rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
+				more, expanded, cut, ferr := e.furtherCallers(ctx, reads, []string{out.Seed}, rows, depth, keep)
+				if ferr != nil {
+					return out, ferr
+				}
+				rows, out.Partial = append(rows, more...), out.Partial || cut
 				var walk []string
-				if walk, _, _, err = e.walkSites(ctx, []string{out.Seed}, true, ""); err == nil {
-					missed, err = e.possibleCallers(ctx, walk)
+				if walk, _, _, err = e.walkSites(ctx, append([]string{out.Seed}, expanded...), true, ""); err == nil {
+					missed, err = e.possibleCallers(ctx, walk, keep)
 				}
 			}
 		default:
@@ -168,7 +231,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			return out, err
 		}
 	}
-	out.Possible, out.PossibleTotal, out.Unverified = missed.Sites, missed.Total, missed.Unverified
+	rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
+	out.Possible, out.PossibleTotal, out.Unverified = missed.lines(), missed.Total, missed.Unverified
+	out.PossibleTests = missed.InTests
 
 	changed := <-dirty
 	slices.SortFunc(rows, func(a, b Relation) int {
@@ -183,6 +248,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	})
 	for i := range rows {
 		_, rows[i].Changed = slices.BinarySearch(changed, rows[i].File)
+		if isTestPath(rows[i].File) {
+			out.InTests++
+		}
 		if rows[i].Doubt != "" {
 			out.Uncertain++
 		}
@@ -192,6 +260,17 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		limit = graphCallerLimit
 	}
 	out.Rows = rows[:min(len(rows), limit)]
+	if verb == "callers" {
+		for i, r := range out.Rows {
+			for _, line := range r.Lines {
+				src, err := reads.lineAt(ctx, r.File, line)
+				if err != nil {
+					return out, err
+				}
+				out.Rows[i].Source = append(out.Rows[i].Source, src)
+			}
+		}
+	}
 	if out.Head = store.HeadSync(ctx, e.st); out.Head == store.HeadSyncUnknown {
 		els, err := e.st.ElementPresence(ctx)
 		if err != nil {
@@ -203,6 +282,66 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 }
 
 const relImplements = "implements"
+
+var errCalleeDepth = errors.New("callees lists direct calls only: depth applies to callers and impact")
+
+// furtherCallers is the callers of level1's callers, levels 2 to depth, each
+// once at its smallest level; a caller reached only through a doubtful one is
+// doubtful. expanded is every symbol whose callers were read, and keep drops
+// the files the scope leaves out.
+func (e *Engine) furtherCallers(ctx context.Context, reads qnReads, seeds []string, level1 []Relation, depth int, keep func(string) bool) (more []Relation, expanded []string, truncated bool, err error) {
+	seen := map[string]bool{}
+	for _, s := range seeds {
+		seen[s] = true
+	}
+	for _, r := range level1 {
+		seen[r.Symbol] = true
+	}
+	frontier := level1
+	for d := 2; d <= depth && len(frontier) > 0; d++ {
+		var next []Relation
+		at, asked := map[string]int{}, map[string]bool{}
+		for _, via := range frontier {
+			if via.Rel == relImplements || asked[via.Symbol] {
+				continue
+			}
+			asked[via.Symbol] = true
+			if len(seen) > graph.NodeBudget {
+				return append(more, next...), expanded, true, nil
+			}
+			el, ok, err := elementByQN(ctx, reads, via.Symbol)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			if !ok {
+				continue
+			}
+			expanded = append(expanded, via.Symbol)
+			rows, cut, err := e.siteRows(ctx, reads, el, via.Symbol, true)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			truncated = truncated || cut
+			for _, r := range rows {
+				if r.Rel == relImplements || !keep(r.File) {
+					continue
+				}
+				r.Depth, r.Doubt = d, cmp.Or(r.Doubt, via.Doubt)
+				if i, ok := at[r.Symbol]; ok {
+					next[i].Lines = slices.Compact(slices.Sorted(slices.Values(append(next[i].Lines, r.Lines...))))
+					if r.Doubt == "" {
+						next[i].Doubt = ""
+					}
+				} else if !seen[r.Symbol] {
+					seen[r.Symbol], at[r.Symbol] = true, len(next)
+					next = append(next, r)
+				}
+			}
+		}
+		more, frontier = append(more, next...), next
+	}
+	return more, expanded, truncated, nil
+}
 
 func boolCompare(a, b bool) int {
 	switch {
@@ -343,13 +482,13 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 // impactRows is the dependents of the seeds, each with the edge it was reached
 // through, and the unresolved sites that could add more. A row reached only
 // through a doubtful edge is doubtful.
-func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth int) ([]Relation, unresolvedSites, bool, error) {
+func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth int, keep func(string) bool) ([]Relation, unresolvedSites, bool, error) {
 	var missed unresolvedSites
 	hits, bounds, err := e.walkImpact(ctx, reads, seeds, depth)
 	if err != nil {
 		return nil, missed, false, err
 	}
-	if missed, err = e.impactPossible(ctx, hits, bounds.Depth); err != nil {
+	if missed, err = e.impactPossible(ctx, hits, bounds.Depth, keep); err != nil {
 		return nil, missed, false, err
 	}
 	at := map[string]int{}
@@ -396,4 +535,17 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		out = append(out, r)
 	}
 	return out, missed, bounds.Truncated, nil
+}
+
+// Knows reports whether symbol names something Relations can answer for: an
+// element, or an indexed file.
+func (e *Engine) Knows(ctx context.Context, symbol string) (bool, error) {
+	if file, _, err := e.fileSeeds(ctx, symbol); err != nil || file != "" {
+		return file != "", err
+	}
+	seeds, err := e.relationSeeds(ctx, symbol)
+	if err != nil || len(seeds) == 0 {
+		return false, err
+	}
+	return graph.Known(ctx, e.graphReads(), seeds[0])
 }

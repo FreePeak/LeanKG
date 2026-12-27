@@ -1,0 +1,25 @@
+{
+  "total": 1,
+  "causes": [
+    {
+      "key": "not_found",
+      "title": "Nothing found",
+      "explanation": "No indexed element matched the query.",
+      "fix": {
+        "text": "Re-index the project, then ask again with the exact name.",
+        "command": "leankg index"
+      },
+      "count": 1,
+      "calls": [
+        {
+          "id": "call-0003",
+          "session_id": "claude-code:synthetic-1",
+          "at": "2026-01-15T09:08:00Z",
+          "question": "Find RefundOrder",
+          "client": "claude-code",
+          "saw": "no element matched the query"
+        }
+      ]
+    }
+  ]
+}

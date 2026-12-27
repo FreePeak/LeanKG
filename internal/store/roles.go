@@ -56,8 +56,9 @@ type ElementReader interface {
 	Elements(ctx context.Context) ([]Element, error)
 	// ElementPresence is 1 when an element is indexed, else 0.
 	ElementPresence(ctx context.Context) (int, error)
-	// ElementFiles is the sorted paths of the files that hold an element.
-	ElementFiles(ctx context.Context) ([]string, error)
+	// GoTypes is the Go type declarations, ordered by qualified_name, with only
+	// the identity, the file and the content set.
+	GoTypes(ctx context.Context) ([]Element, error)
 	// HasMethod reports whether a method is named exactly name.
 	HasMethod(ctx context.Context, name string) (bool, error)
 	// ElementNames is every element with only Name and QualifiedName set.

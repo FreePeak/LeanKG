@@ -2,7 +2,40 @@
 
 The working memory of the loop that improves LeanKG by building, testing and comparing it on its own codebase. Update entries in place: replace a statement that is no longer true, and add a line only for something new. History stays in git.
 
-## Goals and how each is measured
+## What Claude Code must gain
+
+Owner decision of 2026-12-27: LeanKG is judged by the benefit to the harness that uses it, Claude Code first. A fast or correct LeanKG that leaves Claude Code as it was has not met the goal. Every A/B round reports all rows below for Claude Code alone and Claude Code with LeanKG, on the same tasks and model; the first four decide.
+
+| # | Criterion | Formula and source | Target | Baseline |
+| --- | --- | --- | --- | --- |
+| 1 | Task solved | solved runs / all runs, blind grader or the task's own tests | no loss; +0.05 on hard tasks | round 2: 0.957 against 0.954 |
+| 2 | Cost per solved task | cost of all runs, failed ones too / solved runs (`total_cost_usd`) | at most 0.85 of Claude alone | round 2: cost 0.85 ($1.74 / $2.04), equal scores |
+| 3 | Missed places in a change | places missed / places that had to change, against an independent list | half of Claude alone | not measured: needs change tasks |
+| 4 | Steps before the right file | tool calls before the first read or edit of a correct file (tool calls in `stream-json`); runs that never get there count with the maximum | -20% | not measured |
+| 5 | Tokens | input + output + cache read + cache creation, each shown | relation -20%, others at most +5% | round 2: -14%, -15% |
+| 6 | Turns and time | `num_turns`, `duration_ms` | -20%, -10% | round 2: -14%, -17% |
+| 7 | Text returned by tools | sum of tool result sizes; repeated reads of the same lines | -20% | not measured per arm |
+| 8 | Context at the end | input and cache of the last request; number of compactions | -10%, no extra compaction | not measured per arm |
+| 9 | Fixed overhead | tokens of the first request, with minus without | at most 500 | MCP: 2,959; CLI: not measured |
+| 10 | Used without being told | sessions that call LeanKG / sessions with relation questions, 7 days | at least 30% | 11 look-ups by Claude Code in 30 days |
+| 11 | Memory | corrections and repeated explanations per session, over a series of tasks | -30% | not measured |
+| 12 | Harm | tasks solved only without LeanKG against tasks solved only with it | not more harm than help | round 2: one question scored lower with LeanKG, two higher |
+
+Difficulty (owner decision of 2026-12-27): every round reports each criterion for easy, medium and hard tasks, never only one average. The level is set from the verified answer before the first run and is not changed afterwards.
+
+| Level | Rule (the first that fits, from hard to easy) | What LeanKG must show |
+| --- | --- | --- |
+| Hard | 7 or more places in 4 or more files; or a place that a search for the name does not find (interface, embedding, alias, value passed on, 2 or more calls away); or a name shared by 3 or more symbols | score +0.05, missed places halved, tokens -25% |
+| Medium | 3 to 6 places, or 2 to 3 files; a search for the name finds them all, among other lines | score no loss, tokens -15%, steps -20% |
+| Easy | 1 or 2 places in one file; the prompt names the symbol or the file | no harm: score no loss, tokens and turns at most 5% up |
+
+These targets come on top of the pass rule for each question type, which stays as it is. At least 6 tasks per level and 3 runs per arm; with fewer, a level is reported as a direction, not as met or missed.
+
+Room for improvement, measured on one long session of 35 transcripts on this repository (2026-12-27, 1,862 tool calls): commands with a code search were 47% of the calls and 58% of the returned text, viewing files 19% and 26%. Only 23% of the search patterns held a code name, the part a graph can answer; batched commands are counted as searches, so the first figures are upper bounds.
+
+Statistics: median of the paired log ratios with a bootstrap interval over tasks, and a sign test; totals beside it. At the usual spread about 20 pairs show a 20% effect and 37 a 15% effect, so a result near the target needs more tasks before it is called met or missed.
+
+## Goals of LeanKG and how each is measured
 
 | Goal | Target | Latest measurement (2026-12-27) | State |
 | --- | --- | --- | --- |
@@ -58,22 +91,23 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 
 - Two of eight relation runs in round 2 never called LeanKG, and one of them held most of the saving: without them relation tokens fell 7%, not 14%. Count the calls per run and report the effect without the runs that made none.
 - A side-by-side list with rg showed a caller answer marked "complete" that missed 5 of 14 call sites, the main production caller among them. A token benchmark did not show it: check answers against an independent list, and never print "complete" beside unresolved call sites.
+- Every speed test ran on this repository, where reading a whole table takes milliseconds. On golang/go the same query took seconds. Test speed on a large repository and assert the query plan, not the time.
+- Sample data made the dashboard look finished. A copy of real usage showed an empty comparison, a page 14,400 pixels high and unchecked look-ups drawn as answered. Look at real data before calling a screen done.
 
 ## Queue
 
 State on 2026-12-27: work is merged into `feat/lightweight-agent-hub`; nothing is on origin.
 
-1. A server with accounts on loopback still takes its store from the repository settings: a pusher can swap the store, skip the login and get a command run (found by the third review, 2026-12-27). The same way moves the project root (`project.project_path`) and lets a viewer read outside it. Fix: a listening server refuses to start when repository files name a store or an outside root, unless `LEANKG_TRUST_REPO=1`. Blocks every release.
-2. Callers through a differently named receiver or interface are missed while the answer says "complete", and impact does not accept a file path (`fix/relation-gaps`). Measure precision and recall against the Go type checker.
-3. Memory recall over HTTP failed in 240 of 572 real calls (42%, 2026-11-25 to 2026-12-25): the client leaves after about 3 seconds. Find the cause and answer without embeddings (`fix/recall-timeouts`).
-4. Search without embeddings, the owner's default since 2026-12-27 (`feat/word-hints`): the agent sends likely identifiers in one query, LeanKG says which words exist in the code. Then one at a time, each kept only if held-out questions improve: weights per field before saturation (Sourcegraph BM25F), a second retrieval for definitions and paths (Google Code Search), whole-file scoring. Basis: arXiv 2611.20455, where identifiers written by a model let BM25 match dense retrieval on the Python pools, and prose synonyms did not help.
-5. Steps 1, 3, 4 and 5 of [code-map-research.md](code-map-research.md), in that order: source line in relation answers, an opt-in search hook (agents often never call a tool that is merely available), no repeats within a session, one index state per answer. Commit messages as search text come after these. No graph ranking for plain-language questions.
-6. `freshness` still says `fresh` beside `worktree.dirty: true`.
-7. A short commit id made only of letters is not recognised as a commit (`internal/core/core.go`, `commitRef`: 7 to 12 characters must hold a digit, so that a word such as "defaced" is not read as one). `TestShortAndFullSHAFindTheCommit` fails when HEAD gets such an id, about 1 run in 1000.
-8. `TestSuiteIsGreenUnderAnExportedEmbedEnv` (`no_sidecar_binary`) failed once in a full run and passed twice after it; cause unknown.
-9. Race tests and the full suite again after the last merge; then one more short security review.
-10. One dashboard instead of two: every measured metric on the first page, session insight, side-by-side with a plain search (`feat/dashboard-one`).
-11. A/B round 3, after the missing callers and file impact are fixed: new frozen questions, at least 3 runs per arm, on this repository and on golang/go (owner decision 2026-12-27). It does not test calls between repositories. Same pass rule as round 2, which failed on 2026-12-27 at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%).
-12. The shared rules are applied to agy on one real machine since 2026-12-27. Next: memory and harness hooks there, then measure real use for 7 days.
-13. Shadow router for bounded contexts, only if the A/B round and real use leave goal 1 or 2 open.
-14. PostgreSQL migrations have the same first-start race by reading (`internal/store/pgmigrate.go`): waits for the owner's permission to work on PostgreSQL.
+1. Speed on a large repository, golang/go with 10,327 files. Causes, all of one kind (SQLite read the whole project for a few rows): `DeleteByFile` read every edge for each file, `FindExact` every element, and each relation query loaded all elements to look for unresolved sites. First index 649 s to 42 s, exact name 1,375 to 25 ms cold, callers of io.ReadAll 1,013 to 370 ms warm; same content and answers (`fix/perf-index`, `fix/perf-query`). Open: relation queries at most 0.1 s warm and 0.3 s cold, one changed file at most 2 s (now 3.9 s), and a new measurement with the 40% more edges from standard library imports.
+2. Correct answers (`fix/answer-quality`): imports of the standard library, every wrong "complete", one line per hit, the source line of each call site, `--depth`, two or three candidates in one reply, direction of `path`. Pass: no wrong "complete" on 60 random functions against the Go type checker.
+3. Memory recall over HTTP failed in 240 of 572 real calls (42%, 2026-11-25 to 2026-12-25), because the client leaves after about 3 seconds (`fix/recall-timeouts`). Pass: p95 below 0.5 s while memories are written; then measure real use for 7 days.
+4. One dashboard is merged and `ui-v2` is removed. Open, blocks a release: the access review found that switching recording off does not reach a running server, that a comparison can tie up the server for 40 s, and that opening a comparison can turn an unchecked look-up into an answered one (`fix/dashboard-review`). Also open: one browser test against the real binary, average values below 1 shown as 0 or 1, a judge score of 0 is dropped from the average (`internal/telemetry/metrics/evidence.go`).
+5. A/B round 3: 24 frozen questions (6 easy, 6 medium, 12 hard) on this repository and on golang/go, 3 runs per arm, no embeddings, no Go toolchain for either arm; a second track with behaviour questions. Starts after items 1 and 2 are merged. Same pass rule as round 2, which failed at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%). It also decides whether the new ranking of several-word queries stays: labelled questions improved (52 to 55 first places, 25% fewer tokens), new held-out ones were mixed (first place 4 to 2, first five 10 to 12, of 20).
+6. The search hook (`leankg hook search`, opt-in) works in a live Claude Code session, but was silent on both first tries (75 ms limit), added about 90 tokens and saved nothing visible in two sessions. Next: faster lookup after item 1, count test call sites separately. Keep it only if a paired run on relation questions saves at least 10% of the tokens at the same score, and text searches gain no tokens. Adapters for other harnesses only after that.
+7. Change tasks for Claude Code: 18 changes, 6 easy, 6 medium and 6 hard, on this repository and golang/go, graded by an independent list of places (criteria 3 and 4). Then LSP against LSP plus LeanKG, on Go. If LeanKG adds nothing there, narrow it to impact over several levels, memory and rules.
+8. Race tests and the full suite after the last merge. The fourth security review found one gap (`secrets.<language>.yaml`, fixed); not tested: submodules, tokens restored from the environment.
+9. After a commit without a new index, `freshness` can still say `fresh` beside `head_sync: stale`.
+10. No repeats within a session and one index state per answer (steps 4 and 5 of [code-map-research.md](code-map-research.md)).
+11. The shared rules are applied to agy on one real machine since 2026-12-27. Next: memory and harness hooks there, then measure real use for 7 days.
+12. Shadow router for bounded contexts, only if round 3 and real use leave goal 1 or 2 open.
+13. PostgreSQL migrations have the same first-start race by reading (`internal/store/pgmigrate.go`): waits for the owner's permission to work on PostgreSQL.

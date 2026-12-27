@@ -136,7 +136,7 @@ func registerHindsightCompat(mux *http.ServeMux, mem *memory.Memory) {
 		entries, err := mem.RecallFiltered(r.Context(), []string{r.PathValue("bank")}, body.Query, defaultRecallLimit,
 			func(e memory.Entry) bool { return entryHasTags(e, body.Tags, body.TagsMatch) })
 		if err != nil {
-			httpx.WriteError(w, err)
+			writeRecallError(w, err)
 			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": hindsightRows(entries)})

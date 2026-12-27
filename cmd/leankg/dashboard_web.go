@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/dashboard"
-	"github.com/FreePeak/LeanKG/internal/sessionlink/all"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -106,21 +106,38 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	if err != nil {
 		return fmt.Errorf("--since: %w", err)
 	}
-	home := telemetry.Home()
-	srv, err := dashboard.New(dashboard.Options{
-		Home:        home,
+	// --project is the report filter; when it names a directory it is also the
+	// project whose code is served, else the working directory is.
+	dir, filter := ".", f.project
+	if fi, err := os.Stat(f.project); err == nil && fi.IsDir() {
+		if abs, err := filepath.Abs(f.project); err == nil {
+			dir, filter = abs, abs
+		}
+	}
+	code, err := openCodeReadOnly(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer code.close()
+	srv, err := newUsageServer(code.router, dashboard.Options{
 		Since:       start,
-		Project:     f.project,
-		Adapters:    all.Adapters(),
+		Project:     filter,
 		Token:       f.token,
 		AllowRemote: f.allowRemote,
 	})
 	if err != nil {
 		return err
 	}
+	// The token --allow-remote demands on every request is this listener's gate,
+	// so the open-server exposure rule does not apply to it.
+	gateAddr := f.addr
+	if f.allowRemote {
+		gateAddr = "127.0.0.1:0"
+	}
+	h := srv.Wrap(dashboardHandler(code.st, gateAddr, code.router, code.engine, nil, srv))
 	// With --allow-remote every request needs the token, so a proxy may name
 	// this server as it likes; without it the loopback Host rule guards it.
-	ls, err := bindAll(endpoint{addr: f.addr, h: srv.Handler(), open: func(context.Context) bool { return !f.allowRemote }})
+	ls, err := bindAll(endpoint{addr: f.addr, h: h, open: func(context.Context) bool { return !f.allowRemote }})
 	if err != nil {
 		return err
 	}
@@ -137,7 +154,7 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- runServers(ctx, ls...) }()
 
-	fmt.Fprintf(out, "LeanKG dashboard: %s (ledger %s)\n", url, telemetry.DBPath(home))
+	fmt.Fprintf(out, "LeanKG dashboard: %s (ledger %s)\n", url, telemetry.DBPath(telemetry.Home()))
 	if f.allowRemote {
 		fmt.Fprintln(out, "remote mode: every request needs 'Authorization: Bearer <token>'")
 	}

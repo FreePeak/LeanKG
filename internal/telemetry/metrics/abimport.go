@@ -20,6 +20,7 @@ import (
 // ABImport is the outcome of scanning a directory for A/B results.
 type ABImport struct {
 	Runs     []telemetry.ABRun
+	Rules    []telemetry.ABRule
 	Files    int      // data files (.json, .jsonl) read
 	Warnings []string // unreadable files and unrecognised records
 }
@@ -113,6 +114,8 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 		_, hasPins := probe["pins"]
 		_, hasArm := probe["arm"]
 		_, hasRepo := probe["repo"]
+		_, hasGroup := probe["group"]
+		_, hasMet := probe["met"]
 		switch {
 		case hasJudge && hasScore:
 			var s scoreRow
@@ -122,6 +125,15 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 					scores[k] = s
 				}
 			}
+		case hasGroup && hasMet:
+			// A pass rule result for one group of questions.
+			rule := telemetry.ABRule{ImportedAt: now}
+			if err := json.Unmarshal(r.raw, &rule); err != nil || rule.Group == "" {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("%s#%d: unreadable pass rule result", r.file, r.index))
+				continue
+			}
+			rule.ImportedAt = now
+			out.Rules = append(out.Rules, rule)
 		case hasTask && hasPins:
 			trialRecs = append(trialRecs, r)
 		case hasArm && hasRepo:

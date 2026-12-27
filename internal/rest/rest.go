@@ -248,7 +248,7 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 			}
 			entries, err := mem.Recall(r.Context(), bank, body.Query, body.Limit)
 			if err != nil {
-				httpx.WriteError(w, err)
+				writeRecallError(w, err)
 				return
 			}
 			// The list is never null: an empty bank and a bank that was never

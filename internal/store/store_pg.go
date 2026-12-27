@@ -567,20 +567,22 @@ func (s *PGStore) ElementPresence(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// ElementFiles is the sorted paths of the files that hold an element.
-func (s *PGStore) ElementFiles(ctx context.Context) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT file_path FROM code_elements ORDER BY file_path`)
+// GoTypes is the Go type declarations, ordered by qualified_name, with only
+// the identity, the file and the content set.
+func (s *PGStore) GoTypes(ctx context.Context) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT qualified_name, name, file_path, content FROM code_elements
+		WHERE element_type = 'type' AND language = 'go' ORDER BY qualified_name`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	var out []Element
 	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
+		e := Element{ElementType: "type", Language: "go"}
+		if err := rows.Scan(&e.QualifiedName, &e.Name, &e.FilePath, &e.Content); err != nil {
 			return nil, err
 		}
-		out = append(out, p)
+		out = append(out, e)
 	}
 	return out, rows.Err()
 }

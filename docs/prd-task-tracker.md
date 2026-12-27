@@ -585,6 +585,18 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 | FR-GRAPH-04 | Go files are extracted by the `go/parser` AST tier: constants, variables, types, exact ranges, call-site lines, cross-package edges (0.8 / 0.4 / 0.3), `package` elements with `imports` edges | **DONE** | `internal/index/goast.go`, `internal/index/crosspkg.go`, `internal/index/packages.go`. Tests `internal/index/goast_test.go`, `goast_cross_test.go`, `goast_calls_test.go`, `packages_test.go`. |
 | FR-GRAPH-05 | The index keeps stored counts equal to `status`: same-named elements get `name (n)`, orphan edges are swept | **DONE** | `internal/index/index.go` (orphan sweep next to `DeleteOrphanVectors`), `internal/index/extract.go` (`uniqueQNs`). Test `internal/index/count_parity_test.go`. |
 
+## work-2026-12-27 — hub security, memory recall, search, dashboard and index robustness (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| HUB-SEC-03 | A listening server refuses to start when repository files name a store or a root outside the repository, unless `LEANKG_TRUST_REPO=1`; secret files with a language code in the name are refused | **DONE** | Commits `dc62a37`, `1a486fc`, `c0c3fbc`; merge `899ebef`. |
+| MEM-RECALL-01 | Memory recall answers within half a second on a 12 MB bank and does not wait for an embedding provider; `embed: false` stops the provider | **DONE** | Commits `ef8a024`, `64b5e14`, `45bdfb0`; merge `085e8ef`. |
+| SEARCH-WORDS-01 | Queries of several words rank by how many of the words an element holds; guessed names fall back to real ones; no embeddings | **DONE** | Commits `d417819`, `5006f8c`, `52ca293`; merge `e4a9c36`. |
+| SEARCH-HOOK-01 | Opt-in hook for Claude Code, `leankg hook search`, adds one line after a search; live session checked, benefit not shown yet | **DONE** (live session checked; benefit not shown yet) | Commits `6ef1501`, `fea53d1`, `f71552a`; merge `00f2bfd`. |
+| UI-ONE-WEB | One dashboard app for usage, sessions, code map, failures and knowledge, served by `leankg dashboard` and `leankg serve --ui`; ui-v2 removed | **IN PROGRESS** (merged; three high review findings open, blocks a release) | Commits `e335317`, `71df7ac`, `0c56a89`; merges `2f81efd`, `4ab1abd`. |
+| INDEX-ROBUST-01 | Line directives no longer crash the index; a file that cannot be extracted is skipped and counted | **DONE** | Commit `fa99233`; merge `779b987`. |
+| FRESHNESS-02 | An answer that names a file with uncommitted changes is `possibly_stale`; short commit ids of letters only are found | **DONE** | Commits `7ba7930`, `166338e`; merge `2f8407a`. |
+
 ## embed-config-gate — `"embed": false` turns automatic embedding off (2026-12-27, branch fix/embed-config-gate)
 
 | ID | Title | Status | Evidence |

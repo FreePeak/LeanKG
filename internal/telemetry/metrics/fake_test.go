@@ -47,6 +47,9 @@ func (f *fakeStore) InsertABRuns(_ context.Context, rs []telemetry.ABRun) error 
 	return nil
 }
 
+func (f *fakeStore) InsertABRules(context.Context, []telemetry.ABRule) error { return nil }
+func (f *fakeStore) ABRules(context.Context) ([]telemetry.ABRule, error)     { return nil, nil }
+
 func (f *fakeStore) AddDropped(context.Context, int64) error { return nil }
 
 func matchCall(c telemetry.CallEvent, fl telemetry.CallFilter) bool {

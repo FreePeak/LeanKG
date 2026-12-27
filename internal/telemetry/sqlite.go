@@ -149,6 +149,16 @@ CREATE TABLE meta (
   value TEXT NOT NULL
 );
 INSERT INTO meta(key, value) VALUES ('dropped_events', '0');
+`, `
+CREATE TABLE ab_rules (
+  group_name TEXT PRIMARY KEY,
+  token_change REAL NOT NULL,
+  target REAL NOT NULL,
+  score REAL,
+  score_target REAL,
+  met INTEGER NOT NULL,
+  imported_at INTEGER NOT NULL
+);
 `}
 
 // isNewLedger reports whether path is a ledger that does not exist yet (or
@@ -563,6 +573,49 @@ func (s *SQLiteStore) InsertABRuns(ctx context.Context, rs []ABRun) error {
 	})
 }
 
+// InsertABRules stores pass rule results, replacing the group's earlier one.
+func (s *SQLiteStore) InsertABRules(ctx context.Context, rs []ABRule) error {
+	if len(rs) == 0 {
+		return nil
+	}
+	return s.write(ctx, func(q querier) error {
+		for _, r := range rs {
+			if _, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO ab_rules
+				(group_name, token_change, target, score, score_target, met, imported_at) VALUES (?,?,?,?,?,?,?)`,
+				r.Group, r.TokenChangePct, r.TargetPct, r.Score, r.ScoreTarget, boolInt(r.Met), toNanos(r.ImportedAt)); err != nil {
+				return fmt.Errorf("telemetry: insert ab rule: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+// ABRules lists the pass rule results by group. A ledger written before they
+// existed, opened read only, has none.
+func (s *SQLiteStore) ABRules(ctx context.Context) ([]ABRule, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT group_name, token_change, target, score, score_target, met, imported_at
+		FROM ab_rules ORDER BY group_name`)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("telemetry: ab rules: %w", err)
+	}
+	defer rows.Close()
+	var out []ABRule
+	for rows.Next() {
+		var r ABRule
+		var met int
+		var at int64
+		if err := rows.Scan(&r.Group, &r.TokenChangePct, &r.TargetPct, &r.Score, &r.ScoreTarget, &met, &at); err != nil {
+			return nil, fmt.Errorf("telemetry: scan ab rule: %w", err)
+		}
+		r.Met, r.ImportedAt = met != 0, fromNanos(at)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // AddDropped adds n to the dropped_events counter.
 func (s *SQLiteStore) AddDropped(ctx context.Context, n int64) error {
 	if n == 0 {
@@ -912,6 +965,7 @@ func (s *SQLiteStore) Purge(ctx context.Context, before time.Time) (int64, error
 			`DELETE FROM memory_events WHERE ts < ?`,
 			`DELETE FROM session_links WHERE linked_at < ? OR call_id NOT IN (SELECT id FROM calls)`,
 			`DELETE FROM ab_runs WHERE imported_at < ?`,
+			`DELETE FROM ab_rules WHERE imported_at < ?`,
 		} {
 			res, err := q.ExecContext(ctx, stmt, b)
 			if err != nil {
