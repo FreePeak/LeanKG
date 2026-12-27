@@ -1,6 +1,6 @@
 {
  "date": "2026-12-27",
- "leankg": "development, commit 23e1e55",
+ "leankg": "development, commit 89099a5",
  "before": "development build of the same day, before the compact layout",
  "machine": "10 cores, 16 GiB, macOS on Apple silicon",
  "embeddings": "off",

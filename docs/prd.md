@@ -28,13 +28,13 @@
 
 ### hub-auth: a token, account or web page gains nothing beyond what it was given (FR-HUB-AUTH-01) (2026-12-27)
 
-**Trigger:** a review of commit 3591fab: a viewer could become a full admin through an org it created, any account could claim any project, and a web page could mint a token on an open server.
+**Trigger:** a review of commit 6d887c9: a viewer could become a full admin through an org it created, any account could claim any project, and a web page could mint a token on an open server.
 
 **Acceptance:** (1) an org role never raises a token; a minted token keeps its minter's org and project scope and ends with it. (2) Only a server admin claims projects, or registers accounts on a gated hub; a scoped admin manages only its own scope. (3) An open server refuses cross-origin browser requests and, on loopback, foreign `Host` names. (4) `auth admin init` refuses a git-tracked env file and a password it did not generate. (5) An unauthenticated request body that stalls is cut after 30 seconds.
 
 ### hub-files: a shared server keeps files, memory and tools inside the caller's reach (FR-HUBFILE-01) (2026-12-27)
 
-**Trigger:** a review of commit 3591fab: a viewer could read a project's `.env`, which holds the admin password, and host files through pushed memory links.
+**Trigger:** a review of commit 6d887c9: a viewer could read a project's `.env`, which holds the admin password, and host files through pushed memory links.
 
 **Acceptance:** (1) No read, import or index path takes a secret-bearing file, also through a symlink or another letter case. (2) A caller limited to some projects reads only its project's files and, under `--memory-global`, only that project's bank. (3) A link inside a repository's memory tree that leaves the tree is refused on every run; a memory folder link leaving the project is refused on an untrusted server and followed on a local run. (4) A server that indexes pushed content or serves several projects runs no repository tool at index or query time.
 

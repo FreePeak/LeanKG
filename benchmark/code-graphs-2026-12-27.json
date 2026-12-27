@@ -17,7 +17,7 @@
  "tools": [
   {
    "tool": "LeanKG",
-   "version": "development, commit bce2efb",
+   "version": "development, commit 8e470fb",
    "licence": "Apache License",
    "kind": "code graph",
    "store_mib": 150.6,
@@ -229,7 +229,7 @@
   }
  ],
  "call_pairs": {
-  "measured_on": "LeanKG d4d6bd4, before its Go relations were limited to one program and one build",
+  "measured_on": "LeanKG 47cc1dd, before its Go relations were limited to one program and one build",
   "counts": {
    "LeanKG": 341609,
    "CodeGraph": 151234,
@@ -284,7 +284,7 @@
   ]
  },
  "leankg_after_fix": {
-  "commit": "c06810a",
+  "commit": "de1ae44",
   "method": "answers for 60 random functions against the Go type checker, including test/ and platform files",
   "rows_confirmed_percent": 91.8,
   "rows_confirmed_percent_before": 75.6,

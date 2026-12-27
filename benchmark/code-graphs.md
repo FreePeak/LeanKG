@@ -8,7 +8,7 @@ golang/go at go1.26.11 (commit 26b4433, 72 MB of source), 10 cores, 16 GiB, macO
 
 | Tool | Store | Definitions | Relations | First index, CPU / wall | Peak memory | One edited file, CPU / wall | Store growth | Callers found |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **LeanKG** (development, commit bce2efb) | 150.6 MiB | 237,874 | 611,257 | 56.7 / 54.6 s | 0.52 GiB | 1.45 / 1.24 s | 0.1 MiB | 310 / 21 / 270 |
+| **LeanKG** (development, commit 8e470fb) | 150.6 MiB | 237,874 | 611,257 | 56.7 / 54.6 s | 0.52 GiB | 1.45 / 1.24 s | 0.1 MiB | 310 / 21 / 270 |
 | [CodeGraph](https://github.com/colbymchenry/codegraph) 1.6.7 | 606 MiB | 226,000 | 686,537 | 176 / 58 s | 3.7 GiB | 16 / 14 s | 1.8 MiB | 0 / 20 / 1 |
 | [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) 0.13.0 | 1,267 MiB | 165,000 | 1,294,808 | 106 / 26 s | 1.8 GiB | 104 / 31 s | 1 MiB | 310 / 20 / 257 |
 | [GitNexus](https://github.com/abhigyanpatwari/GitNexus) 1.6.12 | 1,903 MiB | 237,000 | 767,591 | 856 / 378 s | 5.6 GiB | 272 / 185 s | 556 MiB | 0 / 2 / 0 |
@@ -30,7 +30,7 @@ Store is every file a tool writes. The edit adds one function to `src/net/http/s
 
 ## Store size after indexing, seven repositories
 
-LeanKG only, first index with the default build at `23e1e55`, no embeddings. Source is the bytes of the indexed files. "Before" is a build of the same day, before names, relations and texts were stored once. Figures: [store-sizes-2026-12-27.json](store-sizes-2026-12-27.json).
+LeanKG only, first index with the default build at `89099a5`, no embeddings. Source is the bytes of the indexed files. "Before" is a build of the same day, before names, relations and texts were stored once. Figures: [store-sizes-2026-12-27.json](store-sizes-2026-12-27.json).
 
 | Repository | Commit | Files | Source | Store before | Store | Store / source | Elements | Relations | CPU | Peak memory |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -54,7 +54,7 @@ With the tree-sitter tier (build tag `tstree`), which reads these languages with
 
 ## Correctness of the call graph
 
-Call pairs are calling function to called function, Go files without testdata and vendor. This was measured on an older LeanKG (`d4d6bd4`) and is **not** the state of the table above.
+Call pairs are calling function to called function, Go files without testdata and vendor. This was measured on an older LeanKG (`47cc1dd`) and is **not** the state of the table above.
 
 | | LeanKG (old) | CodeGraph | GitNexus |
 | --- | --- | --- | --- |
@@ -71,7 +71,7 @@ Call pairs are calling function to called function, Go files without testdata an
 | only GitNexus, against LeanKG | 18 | 8 | 0 | 8 | 26 |
 | only LeanKG, against GitNexus | 24 | 0 | 18 | 16 | 2 |
 
-LeanKG then stopped linking names across programs and builds (`c06810a`). A different test, answers for 60 random functions against the Go type checker, went from 75.6% to 91.8% confirmed rows, and none of the confirmed callers was lost. It finds 422 of 500 direct callers and 5 of 28 through interfaces. The other tools have not been put through this test, so 91.8% must not be ranked against their 96% and 87%.
+LeanKG then stopped linking names across programs and builds (`de1ae44`). A different test, answers for 60 random functions against the Go type checker, went from 75.6% to 91.8% confirmed rows, and none of the confirmed callers was lost. It finds 422 of 500 direct callers and 5 of 28 through interfaces. The other tools have not been put through this test, so 91.8% must not be ranked against their 96% and 87%.
 
 ## Limits
 
