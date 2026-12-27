@@ -31,12 +31,19 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 		return Answer{}, err
 	}
 	if req.Format == FormatCompact {
-		req.Style.maxBytes = compactBudget(req.Action, override)
+		var leftOut int
+		req.Style.maxBytes, req.Style.leftOut = compactBudget(req.Action, override), &leftOut
 		text, raw, err := e.Compact(ctx, req)
 		if err != nil {
 			return Answer{Raw: raw}, err
 		}
-		return Answer{Body: map[string]any{"text": text}, Text: text, Raw: raw}, nil
+		ans := Answer{Body: map[string]any{"text": text}, Text: text, Raw: raw}
+		if leftOut > 0 {
+			ans.Stats = budget.Stats{Truncated: true,
+				PreTruncationToken: (len(text) + leftOut) / budget.TokenCharsPerToken,
+				Actual:             len(text) / budget.TokenCharsPerToken}
+		}
+		return ans, nil
 	}
 	out, err := e.Query(ctx, req)
 	if err != nil {

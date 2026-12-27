@@ -52,7 +52,15 @@ type CompactStyle struct {
 	// SnippetOnly leaves a hit's source line out unless the hit's own snippet
 	// covers it, so that no element is read again.
 	SnippetOnly bool
-	maxBytes    int // the token budget; 0 is uncut
+	maxBytes    int  // the token budget; 0 is uncut
+	leftOut     *int // where a renderer adds the bytes the budget left out
+}
+
+// leave counts n bytes of answer that the budget left out.
+func (s CompactStyle) leave(n int) {
+	if s.leftOut != nil {
+		*s.leftOut += n
+	}
 }
 
 func (s CompactStyle) limit(n int) string {
@@ -170,8 +178,13 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 			hits = append(hits, map[string]any{"file_path": r.File})
 		}
 	}
-	raw := map[string]any{"hits": NonNil(hits), "freshness": freshness,
+	raw := map[string]any{"freshness": freshness,
 		"retrieval": map[string]any{"rung": "graph", "reason": req.Action + " from seed " + res.Seed}}
+	// No row of a known or ambiguous name is no miss: as the JSON answer, say
+	// nothing about hits rather than none.
+	if len(hits) > 0 {
+		raw["hits"] = hits
+	}
 	e.stampAccess(ctx, raw, false)
 	return text, raw, nil
 }
@@ -186,7 +199,9 @@ func fitRelations(verb, symbol string, style CompactStyle, res Relations) string
 	}
 	full := len(text)
 	if len(res.Groups) == 0 {
-		return renderRelations(verb, symbol, style, cutRows(verb, symbol, style, res, full))
+		text = renderRelations(verb, symbol, style, cutRows(verb, symbol, style, res, full))
+		style.leave(full - len(text))
+		return text
 	}
 	res.Groups = slices.Clone(res.Groups)
 	sizes, header := make([]int, len(res.Groups)), full
@@ -199,7 +214,9 @@ func fitRelations(verb, symbol string, style CompactStyle, res Relations) string
 		part.maxBytes = share
 		res.Groups[i] = cutRows(verb, res.Groups[i].Seed, part, res.Groups[i], full)
 	}
-	return renderRelations(verb, symbol, style, res)
+	text = renderRelations(verb, symbol, style, res)
+	style.leave(full - len(text))
+	return text
 }
 
 // cutRows drops rows from the end of res until it renders within the budget;
@@ -296,8 +313,11 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 	var advice string
 	if dropped {
 		full, of := reserved, "all"
-		for _, l := range lines {
+		for i, l := range lines {
 			full += len(l)
+			if i >= len(kept) {
+				req.Style.leave(len(l))
+			}
 		}
 		if resp["truncated"] == true { // the limit cut too
 			of = strconv.Itoa(len(lines))
@@ -533,7 +553,9 @@ func fitList(lines []listLine, reserved, limit int, style CompactStyle) (text, c
 		line := l.render(n)
 		if style.maxBytes > 0 && len(line) > room[i] && n > 0 {
 			var kept int
+			whole := len(line)
 			line, kept = l.fit(room[i])
+			style.leave(whole - len(line))
 			overBudget = overBudget || kept < n
 		}
 		b.WriteString(line)
