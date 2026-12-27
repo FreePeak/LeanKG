@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -127,4 +128,75 @@ func TestScriptUnreadCodeIsNotComplete(t *testing.T) {
 			}
 		})
 	}
+}
+
+// openCase is a use that must not be missing from a complete answer: it is an
+// edge or a possible site.
+type openCase struct {
+	name   string
+	symbol string
+	sites  []string // "<file>:<line>" of each use
+	files  map[string]string
+}
+
+func checkListed(t *testing.T, cases []openCase) {
+	t.Helper()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := engineOver(t, c.files).Relations(context.Background(), "callers", c.symbol, 0, 0, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var seen []string
+			for _, r := range got.Rows {
+				for _, line := range r.Lines {
+					seen = append(seen, fmt.Sprintf("%s:%d", r.File, line))
+				}
+			}
+			for _, s := range got.Possible {
+				site, _, _ := strings.Cut(s, " | ")
+				seen = append(seen, site)
+			}
+			for _, site := range c.sites {
+				if !slices.Contains(seen, site) && !got.Unverified {
+					t.Errorf("%s: %s is missing from a complete answer: rows %v possible %v", c.symbol, site, got.Rows, got.Possible)
+				}
+			}
+		})
+	}
+}
+
+// A call bound to a class may run a method of a class that extends or
+// implements it.
+func TestScriptCallsThroughABaseClass(t *testing.T) {
+	checkListed(t, []openCase{
+		{"parameter typed by the base", "sub.ts::Sub.run", []string{"f.ts:2"}, map[string]string{
+			"base.ts": "export class Base { run() {} }\n",
+			"sub.ts":  "import { Base } from './base'\nexport class Sub extends Base { run() {} }\n",
+			"f.ts":    "import { Base } from './base'\nexport function f(b: Base) { b.run() }\n",
+		}},
+		{"template method, abstract", "impl.ts::Impl.step", []string{"a.ts:3"}, map[string]string{
+			"a.ts":    "export abstract class A {\n  abstract step(): void\n  go() { this.step() }\n}\n",
+			"impl.ts": "import { A } from './a'\nexport class Impl extends A { step() {} }\n",
+		}},
+		{"template method, overridden", "impl.ts::Impl.step", []string{"a.ts:3"}, map[string]string{
+			"a.ts":    "export class A {\n  step() {}\n  go() { this.step() }\n}\n",
+			"impl.ts": "import { A } from './a'\nexport class Mid extends A {}\nexport class Impl extends Mid { step() {} }\n",
+		}},
+		{"injected abstract class", "sql.ts::SqlRepo.save", []string{"svc.ts:4"}, map[string]string{
+			"repo.ts": "export abstract class Repo { abstract save(): void }\n",
+			"sql.ts":  "import { Repo } from './repo'\nexport class SqlRepo extends Repo { save() {} }\n",
+			"svc.ts":  "import { Repo } from './repo'\nexport class Svc {\n  constructor(private repo: Repo) {}\n  add() { this.repo.save() }\n}\n",
+		}},
+		{"injected implemented class", "sql.ts::SqlRepo.save", []string{"svc.ts:4"}, map[string]string{
+			"repo.ts": "export class Repo { save() {} }\n",
+			"sql.ts":  "import { Repo } from './repo'\nexport class SqlRepo implements Comparable<string, number>, Repo { save() {} }\n",
+			"svc.ts":  "import { Repo } from './repo'\nexport class Svc {\n  constructor(private repo: Repo) {}\n  add() { this.repo.save() }\n}\n",
+		}},
+		{"base made by a mixin", "sub.ts::Sub.run", []string{"f.ts:2"}, map[string]string{
+			"base.ts": "export class Base { run() {} }\nexport function mix(b: any) { return b }\n",
+			"sub.ts":  "import { Base, mix } from './base'\nexport class Sub extends mix(Base) { run() {} }\n",
+			"f.ts":    "import { Base } from './base'\nexport function f(b: Base) { b.run() }\n",
+		}},
+	})
 }

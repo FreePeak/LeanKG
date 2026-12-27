@@ -59,6 +59,10 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	wanted, names := map[string]bool{}, map[string]bool{}
 	methods := map[string]bool{} // names a property read may reach
 	all := false                 // a target is used under another name somewhere
+	// A call of a method's name on a class that its class extends or implements
+	// may run it: bases holds those classes by name, anyBase the names for which
+	// one could not be named.
+	bases, anyBase := map[string]map[string]bool{}, map[string]bool{}
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
 		if err != nil {
@@ -70,6 +74,14 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 		wanted[qn], names[el.Name] = true, true
 		methods[el.Name] = methods[el.Name] || el.ElementType == "method"
 		all = all || scan.Aliased(el.FilePath, el.Name)
+		if el.ElementType == "method" {
+			classes, unknown := scan.Ancestors(el.FilePath, qn)
+			if bases[el.Name] == nil {
+				bases[el.Name] = map[string]bool{}
+			}
+			maps.Copy(bases[el.Name], classes)
+			anyBase[el.Name] = anyBase[el.Name] || unknown
+		}
 	}
 	if len(wanted) == 0 {
 		return out, nil
@@ -99,7 +111,8 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 				// An unknown "x.name" that is only read can hand on a method, not a
 				// plain function: whoever put that one on x named it there.
 				open := u.Open && names[u.Name] && (!u.Member || u.Call || methods[u.Name])
-				hit := wanted[u.Target] && u.Source != u.Target || open
+				virtual := u.Member && u.On != "" && (bases[u.Name][u.On] || anyBase[u.Name])
+				hit := wanted[u.Target] && u.Source != u.Target || open || virtual
 				if hit && !attributed[useKey{file: file, line: u.Line}] {
 					sites = append(sites, u.Line)
 				}

@@ -370,6 +370,66 @@ func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	return tsOpen, 0
 }
 
+// classDef is the class of m named name.
+func (m *tsModule) classDef(name string) (tsValue, bool) {
+	for i, d := range m.file.Defs {
+		if d.Kind == "class" && d.Name == name && i < len(m.qns) {
+			return tsValue{mod: m, def: i}, true
+		}
+	}
+	return tsNothing, false
+}
+
+func (v tsValue) isClass() bool { return v.isDef() && v.mod.file.Defs[v.def].Kind == "class" }
+
+// receiver is the class a member use is made on, "" when that is not known.
+func (p *tsProject) receiver(m *tsModule, r jsts.Ref) string {
+	v := tsNothing
+	switch r.RecvKind {
+	case jsts.This:
+		v, _ = m.classDef(r.Class)
+	case jsts.Named, jsts.Field, jsts.Typed:
+		if r.Recv.Kind == jsts.Imported || r.Recv.Kind == jsts.Defined {
+			v = p.value(m, r.Recv, 0)
+			if r.Via != "" && (v.isDef() || v.isModule()) {
+				v = p.member(v, r.Via, 0)
+			}
+		}
+	}
+	if !v.isClass() {
+		return ""
+	}
+	return v.qn()
+}
+
+// lineage adds to classes the classes that the class v extends or implements,
+// and reports whether it extends something the resolver cannot name.
+func (p *tsProject) lineage(v tsValue, classes map[string]bool) (unknown bool) {
+	m, name := v.mod, v.mod.file.Defs[v.def].Name
+	follow := func(b jsts.Binding, extends bool) {
+		to := p.value(m, b, 0)
+		switch {
+		case to.isClass():
+			if !classes[to.qn()] {
+				classes[to.qn()] = true
+				unknown = p.lineage(to, classes) || unknown
+			}
+		case !extends || b.Kind == jsts.Unbound:
+			// An interface, or a global.
+		case b.Kind == jsts.Imported && p.external(m.rel, b.Spec) != "":
+		default: // a mixin, a parameter, a namespace member
+			unknown = true
+		}
+	}
+	if b, ok := m.file.Extends[name]; ok {
+		follow(b, true)
+	}
+	for _, b := range m.file.Implements[name] {
+		follow(b, false)
+	}
+	return unknown
+}
+
 // source is the element that owns a use.
 func (m *tsModule) source(r jsts.Ref) (qn, kind string) {
 	if r.Def >= 0 && r.Def < len(m.qns) {
@@ -416,6 +476,7 @@ type TSUse struct {
 	// module called into, Builtin a global's member, Value a local value.
 	External       string
 	Builtin, Value bool
+	On             string // the class a member use is made on, "" when not known
 }
 
 // TSScan resolves the uses of a project's script files from disk.
@@ -440,6 +501,25 @@ func (s *TSScan) Partial(rel string) bool {
 	return m != nil && m.file.Incomplete
 }
 
+// Ancestors is the classes that the class of the method qn of rel extends or
+// implements: a call of its name on one of them may run it. unknown reports
+// that one of them cannot be named, so a call on any class may.
+func (s *TSScan) Ancestors(rel, qn string) (classes map[string]bool, unknown bool) {
+	classes = map[string]bool{}
+	m := s.p.module(rel)
+	if m == nil {
+		return classes, false
+	}
+	for i, d := range m.file.Defs {
+		if i < len(m.qns) && m.qns[i] == qn && d.Owner != "" {
+			if v, ok := m.classDef(d.Owner); ok {
+				unknown = s.p.lineage(v, classes)
+			}
+		}
+	}
+	return classes, unknown
+}
+
 // Uses is the uses of rel; ok is false when the file cannot be read.
 func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 	m := s.p.module(rel)
@@ -450,6 +530,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 		v, _ := s.p.ref(m, r)
 		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Open: v.open}
 		u.Source, _ = m.source(r)
+		u.On = s.p.receiver(m, r)
 		if r.RecvKind == jsts.Bare {
 			switch r.Bind.Kind {
 			case jsts.Loose:
@@ -477,7 +558,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 				u.Value = r.Bind.Kind == jsts.Local
 			}
 		}
-		if u.Target != "" || u.Open || u.External != "" || u.Builtin || u.Value {
+		if u.Target != "" || u.Open || u.On != "" || u.External != "" || u.Builtin || u.Value {
 			uses = append(uses, u)
 		}
 	}

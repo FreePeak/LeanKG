@@ -73,6 +73,8 @@ type File struct {
 	Exports map[string]Binding // exported name -> what it is
 	Stars   []string           // "export * from" specifiers
 	Extends map[string]Binding // class -> its base class
+	// Implements is what a class names after "implements".
+	Implements map[string][]Binding
 	// Incomplete: text was not read, so anything above may be missing.
 	Incomplete bool
 }
@@ -98,6 +100,7 @@ type field struct{ class, name, typ string }
 
 type pending struct {
 	at       int // token
+	impl     bool
 	ref      int // index into f.Refs, or -1 for an export
 	export   string
 	name     string
@@ -678,6 +681,14 @@ func (p *parser) class(i int) {
 			for j+1 < len(p.t) && !p.is(j+1, "{") {
 				j++
 				p.skip[j] = true
+				if p.is(j, "<") {
+					if c := p.typeArgs(j); c >= 0 {
+						p.mark(j, c)
+						j = c
+					}
+				} else if name != "" && p.ident(j) && (p.is(j-1, "implements") || p.is(j-1, ",")) {
+					p.pend = append(p.pend, pending{at: i, ref: -1, name: p.t[j].text, recvName: name, impl: true})
+				}
 			}
 		case p.is(j, "("):
 			j = p.end(j)
@@ -1338,6 +1349,11 @@ func (p *parser) bind() {
 				b = p.scopes[p.module()][q.name]
 			}
 			p.f.Exports[q.export] = b
+		case q.impl:
+			if p.f.Implements == nil {
+				p.f.Implements = map[string][]Binding{}
+			}
+			p.f.Implements[q.recvName] = append(p.f.Implements[q.recvName], p.lookup(q.at, q.name))
 		default: // base class
 			p.f.Extends[q.recvName] = p.lookup(q.at, q.name)
 		}
