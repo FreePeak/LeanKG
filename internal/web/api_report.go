@@ -67,6 +67,7 @@ type queryGraphResult struct {
 	TokenBudget    int                 `json:"token_budget"`
 	TokensEstimate int                 `json:"tokens_estimate"`
 	Path           *shortestPathResult `json:"path,omitempty"`
+	Relation       *relationSummary    `json:"relation,omitempty"`
 }
 
 const (
@@ -882,6 +883,15 @@ func (h *apiH) queryGraph(w http.ResponseWriter, r *http.Request) {
 	budget, err := core.ResolveQueryGraphBudget(req.TokenBudget)
 	if err != nil {
 		respondErr(w, err)
+		return
+	}
+
+	if result, ok, err := h.relationQuestion(ctx, q, budget, req.MaxDepth); ok {
+		if err != nil {
+			respondErr(w, err)
+			return
+		}
+		respondEnvelope(w, http.StatusOK, okEnvelope(result))
 		return
 	}
 

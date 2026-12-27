@@ -341,7 +341,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // false calls edge from that comment); v5 is already taken above by the
 // doc-comment boundaries, so the merged bump is 20.
 // A store recorded under another version re-extracts every file once.
-const extractorVersion = "20"
+// 21: receivers typed from a method's results and a constructed value's field.
+const extractorVersion = "21"
 
 const extractorKVKey = "extractor_version"
 
