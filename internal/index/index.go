@@ -727,6 +727,10 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				res.ParseFallbacks++
 				log.Printf("index: %s: %v", f.rel, fe.fallbackErr)
 			}
+			cx.ts.link(&fe)
+			if f.lang != "kotlin" {
+				src = nil // only the Kotlin extras read it again
+			}
 			pending = append(pending, pendingFile{changedFile: f, fe: fe, src: src})
 		}
 		// The unchanged files of a directory with a changed file are re-linked:
@@ -740,7 +744,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			for _, f := range files {
 				changed[f.rel] = true
 			}
-			sib, err := extractSiblings(ctx, dirCands[d], changed, rd)
+			sib, err := extractSiblings(ctx, dirCands[d], changed, rd, cx.ts)
 			if err != nil {
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
@@ -930,8 +934,9 @@ func skipFile(ctx context.Context, st store.IndexWriter, rel string, reason erro
 
 // extractSiblings extracts the candidates of one directory that this run does
 // not change, so their elements take part in name resolution. Specialist-claimed
-// files are indexed by their own extractor and are left out.
-func extractSiblings(ctx context.Context, cands []candidate, changed map[string]bool, rd *gitobj.Reader) ([]fileElements, error) {
+// files are indexed by their own extractor and are left out. A script file is
+// linked as it is read.
+func extractSiblings(ctx context.Context, cands []candidate, changed map[string]bool, rd *gitobj.Reader, ts *tsProject) ([]fileElements, error) {
 	var out []fileElements
 	for _, c := range cands {
 		if err := ctx.Err(); err != nil {
@@ -954,6 +959,7 @@ func extractSiblings(ctx context.Context, cands []candidate, changed map[string]
 		if fe.failErr != nil {
 			continue
 		}
+		ts.link(&fe)
 		out = append(out, fe)
 	}
 	return out, nil

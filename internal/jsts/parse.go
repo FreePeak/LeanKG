@@ -132,6 +132,7 @@ func Parse(src []byte, jsx bool) (f *File) {
 		p.use(i)
 	}
 	p.bind()
+	p.f.own()
 	return p.f
 }
 

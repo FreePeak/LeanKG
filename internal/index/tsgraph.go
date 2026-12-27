@@ -51,7 +51,8 @@ func isScriptLang(lang string) bool {
 }
 
 // scriptElements is the TypeScript and JavaScript definitions tier, the same in
-// every build.
+// every build. Without lines, a read for resolution only, no element has its
+// text.
 func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 	file := jsts.Parse(src, lang != "ts")
 	defs := make([]indexDef, len(file.Defs))
@@ -70,7 +71,9 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 		defs = append(defs, indexDef{Kind: tsModuleKind, Name: tsModuleName, StartLine: 1, EndLine: len(lines)})
 	}
 	fe := indexDefsToElements(rel, lang, defs)
-	boundContent(fe.elements, lines)
+	if lines != nil {
+		boundContent(fe.elements, lines)
+	}
 	if top > 0 {
 		// The file's text is its definitions'; the module element repeats none.
 		m := &fe.elements[len(fe.elements)-1]
@@ -220,9 +223,7 @@ func (p *tsProject) module(rel string) *tsModule {
 		return nil
 	}
 	var fe fileElements
-	if err := recoverExtract(func() {
-		fe = scriptElements(rel, lang, src, strings.Split(strings.TrimSuffix(string(src), "\n"), "\n"))
-	}); err != nil {
+	if err := recoverExtract(func() { fe = scriptElements(rel, lang, src, nil) }); err != nil {
 		p.mods[rel] = nil
 		return nil
 	}
@@ -473,9 +474,13 @@ func (m *tsModule) source(r jsts.Ref) (qn, kind string) {
 	return m.top, tsModuleKind
 }
 
-// relationships is the edge batch of one script file.
-func (p *tsProject) relationships(fe fileElements) []store.Relationship {
-	m := p.add(fe.rel, fe)
+// link computes the edges of a script file as soon as it is read, so that a
+// run holds the uses of one file at a time and not of a whole directory.
+func (p *tsProject) link(fe *fileElements) {
+	if fe.script == nil {
+		return
+	}
+	m := p.add(fe.rel, *fe)
 	set := newEdgeSet()
 	for _, e := range fe.elements {
 		if e.parent >= 0 {
@@ -495,7 +500,7 @@ func (p *tsProject) relationships(fe fileElements) []store.Relationship {
 		set.add(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf, Metadata: map[string]any{"line": r.Line}})
 	}
 	m.file.Refs = nil
-	return set.rels()
+	fe.rels = set.rels()
 }
 
 // TSUse is one use in a script file, as the indexer resolves it.

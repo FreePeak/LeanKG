@@ -245,6 +245,8 @@ type fileElements struct {
 	// fallbackErr is the Go parser's error when a Go file fell back to the regex
 	// tier; nil otherwise.
 	fallbackErr error
+	// rels is a script file's edges (tsProject.link).
+	rels []store.Relationship
 	// pkg is the Go package clause ("" for other languages and for a Go file the
 	// parser rejects). Same-directory name lookups are keyed by it (nameTableOf).
 	pkg string

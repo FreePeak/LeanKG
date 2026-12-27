@@ -104,12 +104,12 @@ func relinkScripts(ctx context.Context, st Store, p *tsProject, cands []candidat
 			return ErrBudget
 		default:
 		}
-		fes, err := extractSiblings(ctx, []candidate{c}, nil, rd)
+		fes, err := extractSiblings(ctx, []candidate{c}, nil, rd, p)
 		if err != nil {
 			return err
 		}
 		for _, fe := range fes {
-			if err := st.ReplaceFileRelationships(wctx, fe.rel, callEdgeTypes, callEdges(p.relationships(fe))); err != nil {
+			if err := st.ReplaceFileRelationships(wctx, fe.rel, callEdgeTypes, callEdges(fe.rels)); err != nil {
 				return err
 			}
 		}

@@ -234,7 +234,7 @@ func refreshPackages(ctx context.Context, st Store, cands []candidate, goGone []
 		}
 	}
 	for _, d := range slices.Sorted(maps.Keys(refresh)) {
-		fes, err := extractSiblings(ctx, goCands[d], nil, rd)
+		fes, err := extractSiblings(ctx, goCands[d], nil, rd, nil)
 		if err != nil {
 			return r, err
 		}
