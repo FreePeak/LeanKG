@@ -304,5 +304,10 @@ func ImportNDJSON(ctx context.Context, st Store, cfg Config, modelID, revision, 
 	if err := st.FinishEmbedRun(ledger, runID, "ok", rep.Embedded, rep.Skipped, rep.Failed, rep.Truncations, rep.Orphans); err != nil {
 		return rep, err
 	}
+	// The writes above moved the watermark past the inventory snapshot, which
+	// would read as possibly_stale until the next index (see Run).
+	if _, err := store.RefreshInventory(ctx, st); err != nil {
+		return rep, fmt.Errorf("embed: inventory snapshot: %w", err)
+	}
 	return rep, nil
 }
