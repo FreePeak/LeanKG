@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
 
 // SQLiteStore is the DS-03 ledger. Several processes (one stdio MCP server
@@ -215,8 +216,8 @@ func OpenSQLite(ctx context.Context, path string, readOnly bool) (*SQLiteStore, 
 			return nil, fmt.Errorf("telemetry: open %s: %w", path, err)
 		}
 	} else {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return nil, fmt.Errorf("telemetry: create dir: %w", err)
+		if err := leankghome.PrepareDatabase(path); err != nil {
+			return nil, fmt.Errorf("telemetry: %w", err)
 		}
 		newLedger = isNewLedger(path)
 	}
@@ -227,7 +228,7 @@ func OpenSQLite(ctx context.Context, path string, readOnly bool) (*SQLiteStore, 
 		if newLedger {
 			dsn += "&_auto_vacuum=INCREMENTAL"
 		}
-		dsn += "&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+		dsn += "&_pragma=synchronous(NORMAL)"
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -235,6 +236,14 @@ func OpenSQLite(ctx context.Context, path string, readOnly bool) (*SQLiteStore, 
 	}
 	// One connection per handle keeps this process's writes in order.
 	db.SetMaxOpenConns(1)
+	// The connection's pragmas, auto_vacuum among them, are applied before the
+	// switch writes the file header.
+	if !readOnly {
+		if err := leankghome.EnableWAL(ctx, db); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("telemetry: %w", err)
+		}
+	}
 	s := &SQLiteStore{db: db, path: path, readOnly: readOnly}
 	if !readOnly {
 		if err := s.migrate(ctx); err != nil {

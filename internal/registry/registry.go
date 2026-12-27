@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -79,7 +80,7 @@ func Load() (*Registry, error) {
 func (r *Registry) Save() error {
 	path := Path()
 	if dir := filepath.Dir(path); dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, leankghome.DirMode); err != nil {
 			return fmt.Errorf("registry: create %s: %w", dir, err)
 		}
 	}

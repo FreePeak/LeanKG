@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -134,7 +135,7 @@ func OpenRoot(ctx context.Context, root string) (*Memory, error) {
 // openTree creates the files of the tree and a handle that has not yet read or
 // written index.db; prepare does that.
 func openTree(ctx context.Context, root string) (*Memory, error) {
-	if err := os.MkdirAll(filepath.Join(root, "topics"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "topics"), leankghome.DirMode); err != nil {
 		return nil, fmt.Errorf("memory: create root: %w", err)
 	}
 	for _, core := range []string{"MEMORY.md", "USER.md"} {
@@ -339,7 +340,7 @@ func (m *Memory) Append(ctx context.Context, path, content string) error {
 	if err := bound(key, string(prior)+content); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(full), leankghome.DirMode); err != nil {
 		return err
 	}
 	f, err := os.OpenFile(full, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)

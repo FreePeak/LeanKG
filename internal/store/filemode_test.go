@@ -5,38 +5,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/leankghome/modetest"
 )
-
-// permissiveUmask hides no mode bit for the rest of the test, so that a mode
-// seen here is the one LeanKG asked for.
-func permissiveUmask(t *testing.T) {
-	t.Helper()
-	old := syscall.Umask(0)
-	t.Cleanup(func() { syscall.Umask(old) })
-}
-
-func wantMode(t *testing.T, want fs.FileMode, paths ...string) {
-	t.Helper()
-	for _, p := range paths {
-		fi, err := os.Stat(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := fi.Mode().Perm(); got != want {
-			t.Errorf("%s has mode %o, want %o", p, got, want)
-		}
-	}
-}
-
-// dbFiles is a database and the two files WAL keeps beside it while it is open.
-func dbFiles(path string) []string { return []string{path, path + "-wal", path + "-shm"} }
 
 // A new store is its owner's alone: the database, its -wal and -shm, and every
 // directory made for it. A folder that was already there keeps its mode.
 func TestNewStoreIsReadableByItsOwnerOnly(t *testing.T) {
-	permissiveUmask(t)
+	modetest.PermissiveUmask(t)
 	ctx := context.Background()
 	chosen := t.TempDir()
 	if err := os.Chmod(chosen, 0o755); err != nil {
@@ -54,16 +31,16 @@ func TestNewStoreIsReadableByItsOwnerOnly(t *testing.T) {
 		if err := s.Migrate(ctx); err != nil {
 			t.Fatal(err)
 		}
-		wantMode(t, 0o600, dbFiles(path)...)
+		modetest.Want(t, 0o600, modetest.Database(path)...)
 	}
-	wantMode(t, 0o700, filepath.Join(chosen, "new"), filepath.Join(chosen, "new", "dirs"))
-	wantMode(t, 0o755, chosen)
+	modetest.Want(t, 0o700, filepath.Join(chosen, "new"), filepath.Join(chosen, "new", "dirs"))
+	modetest.Want(t, 0o755, chosen)
 }
 
 // An existing store that others can read is tightened only where LeanKG owns
 // it, by a writer, and never by a reader.
 func TestExistingStoreIsTightenedOnlyInLeanKGHome(t *testing.T) {
-	permissiveUmask(t)
+	modetest.PermissiveUmask(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name  string
@@ -93,23 +70,23 @@ func TestExistingStoreIsTightenedOnlyInLeanKGHome(t *testing.T) {
 			if _, err := openRaw(t, path).Exec(`CREATE TABLE old (x)`); err != nil {
 				t.Fatal(err)
 			}
-			wantMode(t, 0o644, dbFiles(path)...)
+			modetest.Want(t, 0o644, modetest.Database(path)...)
 
 			reader, err := openSQLiteProject(ctx, path, RO, "p")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = reader.Close() }()
-			wantMode(t, 0o644, dbFiles(path)...)
-			wantMode(t, 0o755, dir)
+			modetest.Want(t, 0o644, modetest.Database(path)...)
+			modetest.Want(t, 0o755, dir)
 
 			writer, err := openSQLiteProject(ctx, path, RW, "p")
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = writer.Close() }()
-			wantMode(t, tc.file, dbFiles(path)...)
-			wantMode(t, tc.dir, dir)
+			modetest.Want(t, tc.file, modetest.Database(path)...)
+			modetest.Want(t, tc.dir, dir)
 		})
 	}
 }
