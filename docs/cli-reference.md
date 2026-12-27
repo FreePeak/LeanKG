@@ -65,6 +65,10 @@ recall answers from the text index; `serve` logs `embed provider not used:
 turned off by <file>`. A routed project whose own file says `false` gets no
 provider either.
 
+With a provider on, a served memory recall waits at most 500 ms for it, then
+answers from the text index; the provider call finishes in the background, and
+no other starts while one is late.
+
 `index` reads and writes the setup config of the directory whose store it writes
 (`--project`, else the path argument, else the current directory), never another one.
 
