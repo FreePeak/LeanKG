@@ -1,6 +1,7 @@
 package index
 
 import (
+	"github.com/FreePeak/LeanKG/internal/store"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -68,6 +69,7 @@ type goDecls struct {
 	ifaces  map[string]goIface   // interface type name -> its methods and embedded interfaces
 	ctors   map[string][]typeRef // function name -> the type of each result (zero when not a type name)
 	methods map[string][]string  // type name -> the method names declared on it (all its files)
+	embeds  []store.GoEmbed      // what each top-level struct embeds, as written
 }
 
 // goIface is one interface type as dispatch sees it: the method names it declares
@@ -168,6 +170,11 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 					}
 					w.tparams = tparamsOf(ts)
 					w.typeDecl(&decls, ts)
+					if st, ok := ts.Type.(*ast.StructType); ok && ts.Name.Name != "_" {
+						for _, e := range structEmbeds(st) {
+							decls.embeds = append(decls.embeds, store.GoEmbed{Struct: ts.Name.Name, Embedded: e})
+						}
+					}
 				}
 			case token.CONST, token.VAR:
 				kind := "variable"

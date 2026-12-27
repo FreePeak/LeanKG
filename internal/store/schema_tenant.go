@@ -369,4 +369,5 @@ func applyTypeIndex(ctx context.Context, tx migrationConn) error {
 func init() {
 	migrations = append(migrations, migration{version: 21, name: "shared-store-tenant", ddl: ""})
 	migrations = append(migrations, migration{version: 22, name: "element-type-index", ddl: ""})
+	migrations = append(migrations, migration{version: 23, name: "go-uses", ddl: goUsesDDL})
 }

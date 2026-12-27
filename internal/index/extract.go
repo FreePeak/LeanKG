@@ -128,7 +128,9 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 	if lang == "go" {
 		defs, seeds, imports, bare, decls, pkg, err := goDefinitions(src)
 		if err == nil {
+			uses := goUses(seeds, imports, bare)
 			fe, err := finishDefinitions(ctx, rel, src, lines, lang, defs, imports, seeds)
+			fe.uses = uses
 			fe.bareImports = bare
 			fe.decls = decls
 			fe.setPackage(pkg)
@@ -243,6 +245,8 @@ type fileElements struct {
 	// qualified holds the Go selector calls and references `alias.Name`, which
 	// qualifiedEdges resolves across packages.
 	qualified []qualifiedSeed
+	// uses are the names a parsed Go file uses, stored for the queries.
+	uses []GoUse
 	// decls are the Go type declarations receiver typing reads (goast.go).
 	decls goDecls
 	// fallbackErr is the Go parser's error when a Go file fell back to the regex

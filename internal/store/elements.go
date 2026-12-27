@@ -292,6 +292,9 @@ func (s *Store) DeleteByFile(ctx context.Context, path string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM code_elements WHERE project_id = ? AND file_path = ?`, s.project, path); err != nil {
 		return err
 	}
+	if err := deleteGoUses(ctx, tx, s.project, path); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

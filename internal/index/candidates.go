@@ -179,6 +179,9 @@ const gitKeyPrefix = "git:"
 
 func gitKey(oid string) string { return gitKeyPrefix + oid }
 
+// GitKey is the content hash of a file record read from the git blob oid.
+func GitKey(oid string) string { return gitKey(oid) }
+
 func isGitKey(contentHash string) bool { return strings.HasPrefix(contentHash, gitKeyPrefix) }
 
 // docKeyPrefix marks a ContentHash written by internal/docindex (`import docs`,

@@ -349,7 +349,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 22: //line directives no longer move Go lines, and std-module imports resolve.
 // 23: method expressions (T.M) and method values sent or ranged over make edges,
 // and the per-file edge ceiling no longer drops Go calls.
-const extractorVersion = "23"
+// 24: the uses of each Go file are stored by name (go_uses).
+const extractorVersion = "24"
 
 const extractorKVKey = "extractor_version"
 
@@ -418,6 +419,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	marked := resumed
 	// A finished store that takes changes is swept for those alone. A new,
 	// interrupted or upgraded one is swept whole.
+	uses, _ := st.(store.GoUseStore) // nil on a store that keeps none
 	var scope *sweepScope
 	if sw, ok := st.(scopedSweeper); ok && len(prev) > 0 && !resumed && !reextract {
 		scope = &sweepScope{Store: st, sweeper: sw, names: map[string]bool{}}
@@ -759,7 +761,20 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 					}
 				}
 			}
-			return nil
+			if uses == nil {
+				return nil
+			}
+			// After the file records, so a cut run leaves no mark that agrees.
+			var read []store.GoFileUses
+			for _, p := range pending {
+				if p.lang == "go" {
+					read = append(read, store.GoFileUses{
+						Path: p.rel, Hash: UsesMark(p.hash, p.fe.fallbackErr == nil),
+						Uses: p.fe.uses, Embeds: p.fe.decls.embeds,
+					})
+				}
+			}
+			return uses.ReplaceGoUses(wctx, read)
 		}()
 		if err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
