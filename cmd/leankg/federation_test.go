@@ -12,6 +12,8 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // TestPushAndPullExitNonZeroWhenTheRemoteRefuses: a rejected push or pull is a
@@ -62,5 +64,46 @@ func TestPushSendsTheSourceNameAndIdentity(t *testing.T) {
 		if got.Get("service") != name || len(got.Get("identity")) != 64 {
 			t.Errorf("sent %v, want service %s and a hashed identity", got, name)
 		}
+	}
+}
+
+// pull downloads first and writes under the index lock, as a received push does.
+func TestPullWritesUnderTheIndexLock(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LEANKG_HOME", t.TempDir())
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"env":"production","service":"s","relationships":[],"elements":[`+
+			`{"qualified_name":"a.go::Pulled","element_type":"function","name":"Pulled","file_path":"a.go"}]}`)
+	}))
+	defer remote.Close()
+	prev := pullLockWait
+	pullLockWait = 0
+	t.Cleanup(func() { pullLockWait = prev })
+	dir := t.TempDir()
+	args := []string{"--remote", remote.URL, "--token", "t", "--project", dir}
+	pulled := func() int {
+		t.Helper()
+		st, err := openStore(context.Background(), dir, "", store.RO)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		found, err := st.FindExact(context.Background(), "Pulled")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(found)
+	}
+
+	unlock, err := index.TryLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdPull(context.Background(), args); err == nil || pulled() != 0 {
+		t.Errorf("pull while the lock is held: err %v, %d rows", err, pulled())
+	}
+	unlock()
+	if err := cmdPull(context.Background(), args); err != nil || pulled() != 1 {
+		t.Fatalf("pull after the lock was released: err %v, %d rows", err, pulled())
 	}
 }

@@ -134,6 +134,8 @@ type Options struct {
 	// Identity is the repository the push comes from (sources.RepositoryID);
 	// the receiver binds the service name to it.
 	Identity string
+	// Lock is held while a pull writes what it downloaded; nil takes none.
+	Lock func(context.Context) (func(), error)
 	// AllowEmpty pushes a store with no elements, which removes every row the
 	// receiver holds from this source.
 	AllowEmpty bool
@@ -320,6 +322,13 @@ func Pull(ctx context.Context, st graphStore, opts Options) (PullResult, error) 
 	var payload pushPayload
 	if err := json.Unmarshal(text, &payload); err != nil {
 		return PullResult{}, fmt.Errorf("federation: decode graph from %s: %w", opts.Remote, err)
+	}
+	if opts.Lock != nil {
+		unlock, err := opts.Lock(ctx)
+		if err != nil {
+			return PullResult{}, fmt.Errorf("federation: not applying the pulled graph: another index of this store is running: %w", err)
+		}
+		defer unlock()
 	}
 	counts, err := applyGraph(ctx, st, payload, time.Now().UTC(), false)
 	if err != nil {

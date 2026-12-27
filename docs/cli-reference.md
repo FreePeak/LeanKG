@@ -166,6 +166,10 @@ from this source. Rows from the server's own index or from another source are
 left unchanged, together with the edges of a skipped element, and the output
 counts them as not written.
 
+`pull` downloads first, then writes under the index lock
+([one index run per store](#one-index-run-per-store)); it gives up (exit 1)
+after two minutes of another run.
+
 `push` sends only the files the remote does not already hold, in requests under
 1 MiB, and then removes on the remote what you deleted locally. A query on the
 remote URL selects the project on a multi-project server

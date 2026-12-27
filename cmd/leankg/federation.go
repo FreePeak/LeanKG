@@ -12,9 +12,14 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/federation"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/sources"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
+
+// pullLockWait bounds how long a pull waits for another index run of the store.
+// Tests set it to zero.
+var pullLockWait = index.LockWait
 
 // cmdPush ports `leankg push --remote URL --token TOKEN [--env local]`.
 //
@@ -97,13 +102,18 @@ func cmdPull(ctx context.Context, args []string) error {
 		return cliexit.Code(2)
 	}
 
-	st, _, err := openVerbStore(ctx, *project, store.RW)
+	st, dir, err := openVerbStore(ctx, *project, store.RW)
 	if err != nil {
 		return verbFatal(err)
 	}
 	defer st.Close()
 
 	res, err := federation.Pull(ctx, st, federation.Options{
+		Lock: func(ctx context.Context) (func(), error) {
+			ctx, cancel := context.WithTimeout(ctx, pullLockWait)
+			defer cancel()
+			return index.Lock(ctx, dir)
+		},
 		Remote: *remote,
 		Token:  *token,
 		Env:    *env,
