@@ -156,3 +156,26 @@ func TestStatusUnsupportedAndSeveralSources(t *testing.T) {
 		t.Errorf("override: true did not win: %+v", report.Results[0])
 	}
 }
+
+// A harness folder linked to the source's own folder is in sync, also for an
+// entry that is a link inside the repository (a vendored skill), and the broken
+// links in that folder are still reported.
+func TestStatusOfAFolderLinkedIntoTheSource(t *testing.T) {
+	home, src, opts := fixture(t, "version: 1\nentries:\n  - {kind: skill, from: skills/vendored, to: [claude-code]}\n")
+	write(t, src, map[string]string{"vendor/pack/SKILL.md": "x\n"})
+	link(t, "../vendor/pack", filepath.Join(src, "skills", "vendored"))
+	link(t, "../nowhere", filepath.Join(src, "skills", "dead"))
+	link(t, filepath.Join(src, "skills"), filepath.Join(home, ".claude", "skills"))
+	got := states(t, opts)
+	if got[".claude/skills/vendored"] != StateOK || got[".claude/skills/dead"] != StateBrokenLink {
+		t.Errorf("states = %v", got)
+	}
+}
+
+func TestLoadRefusesAMarkdownLinkToAnotherKindOfFile(t *testing.T) {
+	dir := repo(t, "version: 1\nentries:\n  - {kind: rule, from: rules/alias.md, to: [claude-code]}\n")
+	link(t, "../auth.json", filepath.Join(dir, "rules", "alias.md"))
+	if _, err := Load(dir); err == nil {
+		t.Error("a .md link to a json file was accepted")
+	}
+}

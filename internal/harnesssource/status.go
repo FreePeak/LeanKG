@@ -222,7 +222,8 @@ func (o Options) evaluate(it *item, res *Result, where places, l ledger) (string
 	}
 	var source string
 	if it.Mode == ModeLink {
-		source = it.From[0]
+		// The entry may be a link inside the repository.
+		source, _ = filepath.EvalSymlinks(it.From[0])
 	}
 	real, realErr := filepath.EvalSymlinks(it.Target)
 	isSource := source != "" && realErr == nil && real == source
@@ -354,7 +355,7 @@ func strays(all []*item, where places) []Result {
 		}
 		dir := filepath.Dir(it.Target)
 		real, err := resolve(dir)
-		if err != nil || seen[real] || !within(real, where.harness) {
+		if err != nil || seen[real] || !(within(real, where.harness) || within(real, where.source)) {
 			continue
 		}
 		seen[real] = true

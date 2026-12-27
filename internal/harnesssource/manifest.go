@@ -190,7 +190,8 @@ func (e *Entry) resolveFrom(root string) error {
 			return errors.New("`from` of a skill is a folder with a SKILL.md")
 		}
 	} else {
-		if !info.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(path), ".md") || !strings.EqualFold(filepath.Ext(e.From), ".md") {
+		real, err := filepath.EvalSymlinks(path)
+		if err != nil || !info.Mode().IsRegular() || !strings.EqualFold(filepath.Ext(real), ".md") || !strings.EqualFold(filepath.Ext(e.From), ".md") {
 			return errors.New("`from` must be a markdown file")
 		}
 		e.Name = strings.TrimSuffix(e.Name, filepath.Ext(e.Name))
