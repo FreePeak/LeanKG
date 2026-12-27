@@ -179,7 +179,7 @@ func TestSearch(t *testing.T) {
 	if !env.Success {
 		t.Fatalf("search failed: %v", *env.Error)
 	}
-	var hits []store.Element
+	var hits []searchHit
 	if err := json.Unmarshal(env.Data, &hits); err != nil {
 		t.Fatal(err)
 	}

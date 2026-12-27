@@ -1,0 +1,293 @@
+package web
+
+// GET /api/graph/map: one function, its callers on the left and its callees on
+// the right. Every edge comes from the core callers and callees answers, so the
+// map and an agent's answer cannot disagree.
+
+import (
+	"context"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/core"
+)
+
+const (
+	mapNodeCap  = 60  // drawn; the rest are folded per level
+	mapWalkCap  = 200 // walked per side before the map is marked truncated
+	mapMaxDepth = 3
+)
+
+type mapNode struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Line       int    `json:"line"`
+	Level      int    `json:"level"` // negative: callers, positive: callees
+	EntryPoint bool   `json:"entry_point"`
+	Test       bool   `json:"test"`
+}
+
+type mapEdge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type mapFold struct {
+	Level  int `json:"level"`
+	Hidden int `json:"hidden"`
+}
+
+type mapFile struct {
+	Path     string `json:"path"`
+	Relation string `json:"relation"`
+}
+
+type mapReach struct {
+	Functions   int       `json:"functions"`
+	EntryPoints int       `json:"entry_points"`
+	Files       []mapFile `json:"files"`
+}
+
+type mapFocus struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Line int    `json:"line"`
+}
+
+type callMap struct {
+	Focus       mapFocus  `json:"focus"`
+	Depth       int       `json:"depth"`
+	Nodes       []mapNode `json:"nodes"`
+	Edges       []mapEdge `json:"edges"`
+	Folded      []mapFold `json:"folded"`
+	Reach       mapReach  `json:"reach"`
+	Unresolved  int       `json:"unresolved"`
+	TestsHidden int       `json:"tests_hidden"`
+	Truncated   bool      `json:"truncated"`
+}
+
+type mapWalk struct {
+	engine *core.Engine
+	snap   *snapshot
+	tests  bool
+	nodes  map[string]*mapNode
+	edges  map[mapEdge]bool
+	hidden map[string]bool // test functions left out
+	// answers caches one relation answer per action and symbol.
+	answers map[[2]string]map[string]any
+	cut     bool
+}
+
+// ask is one callers or callees answer for symbol.
+func (m *mapWalk) ask(ctx context.Context, action, symbol string) (map[string]any, error) {
+	key := [2]string{action, symbol}
+	if a, ok := m.answers[key]; ok {
+		return a, nil
+	}
+	a, err := m.engine.Query(ctx, core.QueryRequest{Action: action, Query: symbol, Limit: mapWalkCap})
+	if err != nil {
+		return nil, err
+	}
+	m.answers[key] = a
+	return a, nil
+}
+
+// side walks depth steps from focus; sign -1 follows callers, 1 callees.
+func (m *mapWalk) side(ctx context.Context, focus, action string, sign, depth int) error {
+	walked := 0
+	frontier := []string{focus}
+	for d := 1; d <= depth && len(frontier) > 0; d++ {
+		var next []string
+		for _, qn := range frontier {
+			a, err := m.ask(ctx, action, qn)
+			if err != nil {
+				return err
+			}
+			if t, ok := a[action+"_truncated"].(bool); ok && t {
+				m.cut = true
+			}
+			names, _ := a[action].([]string)
+			for _, n := range names {
+				el, ok := m.snap.byQN[n]
+				if !ok || n == qn {
+					continue
+				}
+				test := core.IsTestPath(el.FilePath)
+				if test && !m.tests {
+					m.hidden[n] = true
+					continue
+				}
+				if _, seen := m.nodes[n]; !seen {
+					if walked == mapWalkCap {
+						m.cut = true
+						continue
+					}
+					walked++
+					m.nodes[n] = &mapNode{ID: n, Name: el.Name, Path: el.FilePath, Line: el.LineStart, Level: sign * d, Test: test}
+					next = append(next, n)
+				}
+				if sign < 0 {
+					m.edges[mapEdge{From: n, To: qn}] = true
+				} else {
+					m.edges[mapEdge{From: qn, To: n}] = true
+				}
+			}
+		}
+		frontier = next
+	}
+	return nil
+}
+
+// result marks entry points, sums the reach and folds what does not fit.
+func (m *mapWalk) result(ctx context.Context, focus string, depth int) (callMap, error) {
+	all := make([]*mapNode, 0, len(m.nodes))
+	for _, n := range m.nodes {
+		all = append(all, n)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		a, b := all[i], all[j]
+		if x, y := max(a.Level, -a.Level), max(b.Level, -b.Level); x != y {
+			return x < y
+		}
+		if a.Test != b.Test {
+			return b.Test
+		}
+		return a.ID < b.ID
+	})
+	f := m.nodes[focus]
+	out := callMap{
+		Focus: mapFocus{ID: f.ID, Name: f.Name, Path: f.Path, Line: f.Line}, Depth: depth,
+		Nodes: []mapNode{}, Edges: []mapEdge{}, Folded: []mapFold{}, Reach: mapReach{Files: []mapFile{}},
+		TestsHidden: len(m.hidden), Truncated: m.cut,
+	}
+	relation := map[string]string{}
+	folded := map[int]int{}
+	kept := map[string]bool{}
+	for _, n := range all {
+		if n.Level <= 0 {
+			// main starts a program; a caller nothing calls starts a path.
+			n.EntryPoint = n.Name == "main"
+			if n.Level < 0 && !n.EntryPoint {
+				a, err := m.ask(ctx, "callers", n.ID)
+				if err != nil {
+					return callMap{}, err
+				}
+				callers, _ := a["callers"].([]string)
+				n.EntryPoint = len(callers) == 0
+			}
+		}
+		switch {
+		case n.Level < 0:
+			out.Reach.Functions++
+			if n.EntryPoint {
+				out.Reach.EntryPoints++
+			}
+			relation[n.Path] = "calls it"
+		case n.Level > 0 && relation[n.Path] == "":
+			relation[n.Path] = "called by it"
+		}
+		if len(out.Nodes) < mapNodeCap {
+			out.Nodes = append(out.Nodes, *n)
+			kept[n.ID] = true
+		} else {
+			folded[n.Level]++
+		}
+	}
+	for level, hidden := range folded {
+		out.Folded = append(out.Folded, mapFold{Level: level, Hidden: hidden})
+	}
+	sort.Slice(out.Folded, func(i, j int) bool { return out.Folded[i].Level < out.Folded[j].Level })
+	for path, rel := range relation {
+		out.Reach.Files = append(out.Reach.Files, mapFile{Path: path, Relation: rel})
+	}
+	sort.Slice(out.Reach.Files, func(i, j int) bool { return out.Reach.Files[i].Path < out.Reach.Files[j].Path })
+	for e := range m.edges {
+		if kept[e.From] && kept[e.To] {
+			out.Edges = append(out.Edges, e)
+		}
+	}
+	sort.Slice(out.Edges, func(i, j int) bool {
+		a, b := out.Edges[i], out.Edges[j]
+		return a.From < b.From || a.From == b.From && a.To < b.To
+	})
+	return out, nil
+}
+
+func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	q := r.URL.Query()
+	symbol := q.Get("symbol")
+	depth := 1
+	if v := q.Get("depth"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > mapMaxDepth {
+			respondEnvelope(w, http.StatusBadRequest, failEnvelope("depth must be 1, 2 or 3"))
+			return
+		}
+		depth = n
+	}
+	if symbol == "" {
+		respondEnvelope(w, http.StatusBadRequest, failEnvelope("symbol is required"))
+		return
+	}
+	snap, err := loadSnapshot(ctx, h.engine)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	m := &mapWalk{engine: h.engine, snap: snap, tests: q.Get("tests") == "1", nodes: map[string]*mapNode{},
+		edges: map[mapEdge]bool{}, hidden: map[string]bool{}, answers: map[[2]string]map[string]any{}}
+	first, err := m.ask(ctx, "callers", symbol)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	focus := symbol
+	if _, ok := snap.byQN[focus]; !ok {
+		// A bare name: the seed with the most callers.
+		seeds, _ := first["seeds"].([]string)
+		counts, _ := first["seed_counts"].(map[string]int)
+		focus = ""
+		for _, s := range seeds {
+			if _, ok := snap.byQN[s]; ok && (focus == "" || counts[s] > counts[focus]) {
+				focus = s
+			}
+		}
+	}
+	if resolved, _ := first["resolved"].(bool); !resolved || focus == "" {
+		names, _ := first["did_you_mean"].([]string)
+		msg := "no indexed symbol is called " + strconv.Quote(symbol)
+		if len(names) > 0 {
+			msg += "; did you mean " + strings.Join(names, ", ") + "?"
+		}
+		respondEnvelope(w, http.StatusNotFound, failEnvelope(msg))
+		return
+	}
+	el := snap.byQN[focus]
+	m.nodes[focus] = &mapNode{ID: focus, Name: el.Name, Path: el.FilePath, Line: el.LineStart, Test: core.IsTestPath(el.FilePath)}
+	for _, side := range []struct {
+		action string
+		sign   int
+	}{{"callers", -1}, {"callees", 1}} {
+		if err := m.side(ctx, focus, side.action, side.sign, depth); err != nil {
+			respondErr(w, err)
+			return
+		}
+	}
+	out, err := m.result(ctx, focus, depth)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	a, err := m.ask(ctx, "callers", focus)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	out.Unresolved, _ = a["uncertain_sites"].(int)
+	respondEnvelope(w, http.StatusOK, okEnvelope(out))
+}

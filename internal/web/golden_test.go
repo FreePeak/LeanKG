@@ -44,7 +44,7 @@ var goldenCases = []goldenCase{
 	{name: "query_graph_depth1", method: http.MethodPost, path: "/api/query-graph",
 		body: `{"question":"authenticate","max_depth":1}`},
 	{name: "search_substring", method: http.MethodGet, path: "/api/search?q=login"},
-	{name: "search_filtered", method: http.MethodGet, path: "/api/search?element_type=function&file_path=src/db"},
+	{name: "search_filtered", method: http.MethodGet, path: "/api/search?q=query&element_type=function&file_path=src/db"},
 	{name: "project_switch_same_dir", method: http.MethodPost, path: "/api/project/switch",
 		body: `{"path":"{{PROJECT}}"}`},
 }

@@ -87,6 +87,7 @@ func APIHandler(engine *core.Engine, mem *memory.Memory, opts ...APIOption) http
 	mux.HandleFunc("POST /api/query-graph", h.queryGraph)
 	mux.HandleFunc("GET /api/search", h.search)
 	mux.HandleFunc("GET /api/file", h.getFile)
+	mux.HandleFunc("GET /api/graph/map", h.graphMap)
 	mux.HandleFunc("GET /api/graph/clusters", h.graphClusters)
 	mux.HandleFunc("GET /api/graph/report", h.graphReport)
 	mux.HandleFunc("GET /api/graph/children", h.graphChildren)
@@ -323,36 +324,6 @@ func (h *apiH) query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondEnvelope(w, http.StatusOK, okEnvelope(map[string]any{"result": ans.Body}))
-}
-
-func (h *apiH) search(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	q := strings.ToLower(r.URL.Query().Get("q"))
-	elementType := r.URL.Query().Get("element_type")
-	filePath := r.URL.Query().Get("file_path")
-
-	snap, err := loadSnapshot(ctx, h.engine)
-	if err != nil {
-		respondErr(w, err)
-		return
-	}
-	out := make([]core.Element, 0, len(snap.elements))
-	for _, e := range snap.elements {
-		if q != "" &&
-			!strings.Contains(strings.ToLower(e.QualifiedName), q) &&
-			!strings.Contains(strings.ToLower(e.Name), q) &&
-			!strings.Contains(strings.ToLower(e.FilePath), q) {
-			continue
-		}
-		if elementType != "" && e.ElementType != elementType {
-			continue
-		}
-		if filePath != "" && !strings.Contains(e.FilePath, filePath) {
-			continue
-		}
-		out = append(out, e)
-	}
-	respondEnvelope(w, http.StatusOK, okEnvelope(out))
 }
 
 // --- /api/project/switch ---
