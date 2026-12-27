@@ -1,0 +1,21 @@
+import type { Compare } from '@/api/types';
+import { plural } from './format';
+
+export type RowFilter = 'all' | 'missed';
+
+/** The table rows, counts and conclusion of one LeanKG against plain search comparison. */
+export function compareView(c: Compare, filter: RowFilter) {
+  const missedRows = c.rows.filter((r) => r.plain && !r.leankg);
+  const missed = missedRows.length;
+  const total = c.rows.length;
+  let heading: string;
+  if (!total) heading = 'Neither search found anything';
+  else if (!c.rows.some((r) => r.leankg)) heading = 'Plain search was the better tool here';
+  else if (missed) heading = `LeanKG missed ${plural(missed, 'place')} that a plain search shows`;
+  else if (c.truncated) heading = 'Nothing missed in the part that was compared';
+  else if (c.leankg.tokens < c.plain.tokens) heading = 'LeanKG found everything, with less to read';
+  else if (c.leankg.tokens > c.plain.tokens) heading = 'LeanKG found everything, but sent more to read';
+  else heading = 'LeanKG and a plain search found the same places';
+  const files = total > 0 && c.rows.every((r) => !r.line);
+  return { rows: filter === 'missed' ? missedRows : c.rows, missed, total, heading, unit: files ? 'Files found' : 'Places found' };
+}
