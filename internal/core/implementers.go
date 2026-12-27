@@ -150,9 +150,10 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 		}
 		out = append(out, m)
 	}
+	_, embeds := goInterface(iface.Content)
 	slices.SortFunc(out, func(a, b store.Element) int { return strings.Compare(a.QualifiedName, b.QualifiedName) })
 	out = slices.CompactFunc(out, func(a, b store.Element) bool { return a.QualifiedName == b.QualifiedName })
-	return out, len(need) == 1 || embedsInterface(iface.Content), nil
+	return out, len(need) == 1 || embeds, nil
 }
 
 // typeEmbedders answers, for a type ("dir name"), which types have a struct
@@ -215,24 +216,28 @@ func (e *Engine) typeNamed(ctx context.Context, dir, name string) (store.Element
 	return store.Element{}, false, nil
 }
 
-// embedsInterface reports whether the interface declared by src embeds another.
-// Source that does not parse counts as embedding: the set is then not exact.
-func embedsInterface(src string) bool {
+// goInterface reports whether src declares an interface, and whether that one
+// embeds another. Source that does not parse counts as both: the set of its
+// implementers is then not exact.
+func goInterface(src string) (is, embeds bool) {
 	f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+src, parser.SkipObjectResolution)
 	if err != nil {
-		return true
+		return true, true
 	}
-	embeds := false
 	ast.Inspect(f, func(n ast.Node) bool {
-		if it, ok := n.(*ast.InterfaceType); ok {
+		spec, ok := n.(*ast.TypeSpec)
+		if !ok {
+			return true
+		}
+		if it, ok := spec.Type.(*ast.InterfaceType); ok {
+			is = true
 			for _, m := range it.Methods.List {
 				embeds = embeds || len(m.Names) == 0
 			}
-			return false
 		}
-		return true
+		return false
 	})
-	return embeds
+	return is, embeds
 }
 
 // siteDoubt says why a call edge is not certain, or "" when it is. Go edges at

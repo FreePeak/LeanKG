@@ -367,6 +367,7 @@ var actionCases = []actionCase{
 	{name: "query_path_missing_to", action: "query/path", setup: seedActionCorpus, run: qry(QueryRequest{Action: "path", Query: "src/alpha.go::Alpha"})},
 	{name: "query_callers", action: "query/callers", setup: seedActionCorpus, run: qry(QueryRequest{Action: "callers", Query: "src/beta.go::Beta"})},
 	{name: "query_callees", action: "query/callees", setup: seedActionCorpus, run: qry(QueryRequest{Action: "callees", Query: "src/alpha.go::Alpha"})},
+	{name: "query_implementers", action: "query/implementers", setup: seedActionCorpus, run: qry(QueryRequest{Action: "implementers", Query: "src/alpha.go::Alpha"})},
 	{name: "query_context", action: "query/context", setup: seedActionCorpus, run: qry(QueryRequest{Action: "context", Query: "src/alpha.go::Alpha"})},
 	{name: "query_explain", action: "query/explain", setup: seedActionCorpus, run: qry(QueryRequest{Action: "explain", Query: "src/alpha.go::Alpha"})},
 

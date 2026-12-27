@@ -26,6 +26,7 @@ type Answer struct {
 // The cap is args.token_budget when the caller sets one, else the budget
 // table's cap for the action (see internal/budget).
 func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, error) {
+	req.Action = CanonicalAction(req.Action)
 	override, err := tokenBudgetArg(req.Args)
 	if err != nil {
 		return Answer{}, err
@@ -58,7 +59,7 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 // router, "search", which answers search hits. Typed engine payloads are
 // round-tripped through JSON so the budget marker can attach to them.
 func EnforceBudget(v any, action string, override int) (any, budget.Stats) {
-	key := action
+	key := budgetAction(action)
 	if key == "" {
 		key = "search"
 	}
@@ -76,6 +77,15 @@ func EnforceBudget(v any, action string, override int) (any, budget.Stats) {
 		}
 	}
 	return budget.TokenBudget{}.ApplyMax(v, key, maxTokens)
+}
+
+// budgetAction is the budget row of action: implementers answers with callers
+// rows and is cut as callers is.
+func budgetAction(action string) string {
+	if CanonicalAction(action) == verbImplementers {
+		return "callers"
+	}
+	return action
 }
 
 // tokenBudgetArg reads args.token_budget, the caller's own cap in tokens. An
@@ -98,7 +108,7 @@ func ResolveTokenBudget(action string, token any) (int, error) {
 	if override > 0 {
 		return override, nil
 	}
-	return budget.TokenBudget{}.MaxTokensForTool(action), nil
+	return budget.TokenBudget{}.MaxTokensForTool(budgetAction(action)), nil
 }
 
 // queryGraphAction names the budget row query-graph is cut by (ToolBudgets).

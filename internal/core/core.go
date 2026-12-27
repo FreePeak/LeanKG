@@ -790,6 +790,7 @@ type QueryRequest struct {
 // Every answer, whatever its shape, carries access (see stampAccess): who the
 // caller is allowed as and which project the answer came from.
 func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, error) {
+	req.Action = CanonicalAction(req.Action)
 	// Resolve the scope ONCE, before the ladder, so an unknown value is refused
 	// even when the ladder answers at L1/L2 — otherwise a caller asking for
 	// `code` over a corpus with no vectors would silently get the full corpus
@@ -909,7 +910,7 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 // carries the worktree signal.
 func readsIndex(action string) bool {
 	switch action {
-	case "", "search", "exact", "fuzzy", "semantic", "callers", "callees", "impact", "path", "context", "explain":
+	case "", "search", "exact", "fuzzy", "semantic", "callers", "callees", "impact", verbImplementers, "path", "context", "explain":
 		return true
 	}
 	return false

@@ -43,6 +43,7 @@ type Relations struct {
 	PossibleAtLeast bool
 	Note            string // calls that leave the repository, or callers outside it
 	ByFramework     bool   // a framework calls the seed: no row is not "no caller"
+	Implementers    int    // impact of a Go interface: the implementers no row holds
 	// What the uncommitted files hold of the asked name: lines the answer
 	// lacks (at most 5 of UncommittedTotal), and rows dropped as gone.
 	Uncommitted      []string
@@ -93,9 +94,22 @@ func (e *UnknownSymbolError) Error() string {
 	return msg
 }
 
+// verbImplementers lists the implements rows of callers on their own, the
+// question as agents ask it.
+const verbImplementers = "implementers"
+
+// CanonicalAction is the action a query name stands for: "implements" is
+// implementers.
+func CanonicalAction(action string) string {
+	if action == relImplements {
+		return verbImplementers
+	}
+	return action
+}
+
 // IsRelationVerb reports whether Relations answers verb.
 func IsRelationVerb(verb string) bool {
-	return verb == "callers" || verb == "callees" || verb == "impact"
+	return verb == "callers" || verb == "callees" || verb == "impact" || verb == verbImplementers
 }
 
 // qnReads answers a qualified-name lookup from the file's elements, one indexed
@@ -285,7 +299,16 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			return out, err
 		}
 		switch verb {
+		case verbImplementers:
+			if rows, out.Partial, err = e.implementerRows(ctx, reads, seed, out.Seed); err == nil {
+				missed.Note, missed.Unverified, err = e.implementersNote(ctx, reads, seed, len(rows))
+			}
 		case "impact":
+			var impls []store.Element
+			if impls, _, err = e.implementers(ctx, seed); err != nil {
+				return out, err
+			}
+			out.Implementers = len(impls)
 			rows, missed, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
 		case "callers":
 			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true, rel); err == nil {
@@ -316,7 +339,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	out.PossibleTotal = missed.Total
 	out.PossibleTests, out.PossibleAtLeast = missed.InTests, missed.AtLeast
 	out.Note = missed.Note
-	if verb != "callees" && file == "" {
+	// Only callers and impact are questions about uses of the name.
+	uses := verb == "callers" || verb == "impact"
+	if uses && file == "" {
 		if out.Note, out.ByFramework, err = e.seedNote(ctx, reads, out.Seed); err != nil {
 			return out, err
 		}
@@ -327,7 +352,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 
 	changed := <-dirty
 	var p pending
-	if verb != "callees" && file == "" {
+	switch {
+	case verb == verbImplementers: // any changed file may add one
+	case uses && file == "":
 		p = e.pendingFor(ctx, changed, out.Seed)
 		if rows, out.Stale, err = dropStale(ctx, reads, p, verb, rows); err != nil {
 			return out, err
@@ -348,8 +375,10 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 		out.Uncommitted, out.UncommittedTotal = p.missing(have, keep)
 		changed = nil // said by the lines above, or not at all
-	} else if _, ok := slices.BinarySearch(changed, fileOfQN(out.Seed)); !ok && file == "" {
-		changed = nil
+	default:
+		if _, ok := slices.BinarySearch(changed, fileOfQN(out.Seed)); !ok && file == "" {
+			changed = nil
+		}
 	}
 	// Implementers lead a callers list. Impact rows of one file stay together,
 	// as a row leaves out the path of the row before it.
@@ -388,7 +417,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	// The possible sites take the lines of the limit that the rows leave.
 	out.Possible = e.listed(&missed, limit, min(limit, out.LineTotal))
 	out.Unverified = missed.Unverified
-	if verb == "callers" {
+	if verb == "callers" || verb == verbImplementers {
 		for i, r := range out.Rows {
 			if r.Source != nil {
 				continue // already read from the working folder
@@ -701,6 +730,45 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 		}
 	}
 	return out, truncated, nil
+}
+
+// implementerRows is the implements rows of the callers of qn, one per symbol.
+func (e *Engine) implementerRows(ctx context.Context, reads qnReads, seed store.Element, qn string) ([]Relation, bool, error) {
+	rows, truncated, err := e.siteRows(ctx, reads, seed, qn, true, relImplements)
+	seen := map[string]bool{}
+	rows = slices.DeleteFunc(rows, func(r Relation) bool {
+		drop := r.Rel != relImplements || seen[r.Symbol]
+		seen[r.Symbol] = true
+		return drop
+	})
+	return rows, truncated, err
+}
+
+// implementersNote says why a list of implementers is not the whole truth:
+// seed is nothing one implements, or one whose implementers are not checked.
+func (e *Engine) implementersNote(ctx context.Context, reads qnReads, seed store.Element, rows int) (note string, unverified bool, err error) {
+	if seed.Language != "go" {
+		return "", true, nil // a class can match without saying so
+	}
+	if graph.IsInterfaceSpec(seed) {
+		return "", false, nil
+	}
+	els, err := reads.withText(ctx, seed.FilePath)
+	if err != nil {
+		return "", false, err
+	}
+	el, _ := graph.ExactQN(els, seed.QualifiedName)
+	is, embeds := false, false
+	if el.ElementType == "type" {
+		is, embeds = goInterface(el.Content)
+	}
+	switch {
+	case !is:
+		return fmt.Sprintf("%s is a %s, not an interface or a method of one: nothing implements it", seed.Name, seed.ElementType), false, nil
+	case embeds && rows == 0:
+		return seed.Name + " embeds other interfaces and they are not expanded: ask implementers of one of them", true, nil
+	}
+	return "", false, nil
 }
 
 // impactRows is the dependents of the seeds, each with the edge it was reached

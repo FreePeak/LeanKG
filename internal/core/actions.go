@@ -131,6 +131,7 @@ func init() {
 		"path":            graphQuery((*Engine).graphPath),
 		"callers":         graphFanQuery((*Engine).graphCallers),
 		"callees":         graphFanQuery((*Engine).graphCallees),
+		"implementers":    graphFanQuery((*Engine).graphImplementers),
 		"context":         graphQuery((*Engine).graphContext),
 		"explain":         graphQuery((*Engine).graphExplain),
 		"memory":          queryMemoryAction,
@@ -650,6 +651,71 @@ func (e *Engine) graphCallers(ctx context.Context, req QueryRequest, a graphArgs
 
 func (e *Engine) graphCallees(ctx context.Context, req QueryRequest, a graphArgs, seeds []string, resp map[string]any) (map[string]any, error) {
 	return e.graphCallSites(ctx, req, a, seeds, false, "callees", resp)
+}
+
+// graphImplementers is the implements rows of the callers answer on their own.
+func (e *Engine) graphImplementers(ctx context.Context, req QueryRequest, a graphArgs, seeds []string, resp map[string]any) (map[string]any, error) {
+	resolved, err := e.seedsResolved(ctx, seeds)
+	if err != nil {
+		return nil, err
+	}
+	if !resolved {
+		return e.graphUnknownSeed(ctx, req, seeds, verbImplementers, resp)
+	}
+	keep, scope, err := graphScope(a.Scope)
+	if err != nil {
+		return nil, err
+	}
+	limit := graphSiteLimit
+	if req.Limit > 0 {
+		limit = req.Limit
+	}
+	reads := e.graphReads()
+	names, sites, notes := []string{}, []string{}, []string{}
+	total := 0
+	for _, qn := range seeds {
+		seed, _, err := elementByQN(ctx, reads, qn)
+		if err != nil {
+			return nil, err
+		}
+		rows, truncated, err := e.implementerRows(ctx, reads, seed, qn)
+		if err != nil {
+			return nil, err
+		}
+		note, _, err := e.implementersNote(ctx, reads, seed, len(rows))
+		if err != nil {
+			return nil, err
+		}
+		if note != "" {
+			notes = append(notes, note+".")
+		}
+		if truncated {
+			resp["truncated"] = true
+		}
+		for _, r := range rows {
+			if !keep(r.File) || slices.Contains(names, r.Symbol) {
+				continue
+			}
+			if total++; total > limit {
+				resp["truncated"] = true
+				continue
+			}
+			site := r.Symbol
+			if len(r.Lines) > 0 {
+				src, err := reads.lineAt(ctx, r.File, r.Lines[0])
+				if err != nil {
+					return nil, err
+				}
+				site = fmt.Sprintf("%s:%d %s | %s", r.File, r.Lines[0], r.Symbol, src)
+			}
+			names, sites = append(names, r.Symbol), append(sites, site)
+		}
+	}
+	resp["seeds"], resp["resolved"] = seeds, true
+	resp["scope"], resp["scope_applied"] = scope, true
+	resp[verbImplementers], resp["sites"], resp["total"] = names, sites, total
+	withGuidance(resp, notes)
+	return graphDone(resp, req)
 }
 
 // graphSiteLimit is the default cap on the sites a caller or callee answer

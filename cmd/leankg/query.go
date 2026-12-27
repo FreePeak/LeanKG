@@ -23,7 +23,8 @@ import (
 var cliQueryActions = map[string]bool{
 	"search": true, "exact": true, "fuzzy": true, "semantic": true, "element": true,
 	"impact": true, "path": true, "callers": true, "callees": true, "context": true,
-	"explain": true, "languages": true, "lsp": true, "pattern": true, "compress": true,
+	"implementers": true,
+	"explain":      true, "languages": true, "lsp": true, "pattern": true, "compress": true,
 	"read":            true, // import{action:"read"}: the reader-mode compression path
 	"prd":             true, // prdindex traceability rows (no extra subsystems needed)
 	"incidents":       true, // orgknowledge reads
@@ -108,6 +109,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 	}
 
 	if *action != "" {
+		*action = core.CanonicalAction(*action)
 		if !cliQueryActions[*action] {
 			fmt.Fprintf(os.Stderr, "query: unknown --action %q\nvalid: %s\n", *action, queryActionList())
 			return cliexit.Code(2)

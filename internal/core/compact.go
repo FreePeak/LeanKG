@@ -122,6 +122,7 @@ func (a *answerText) line(format string, args ...any) {
 // Compact answers req in the compact form. raw is the structured answer behind
 // the text, for accounting.
 func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, raw map[string]any, err error) {
+	req.Action = CanonicalAction(req.Action)
 	switch {
 	case !Compactable(req.Action):
 		return "", nil, errs.NewError(errs.InvalidParam, fmt.Sprintf("action %q has no compact form", req.Action),
@@ -599,6 +600,7 @@ func Strings(v any) []string {
 // token_budget, else the action's cap.
 func compactBudget(action string, override int) int {
 	if override == 0 {
+		action = budgetAction(action)
 		if action == "" {
 			action = "search"
 		}
@@ -855,6 +857,13 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			how = style.tokenBudget(res.fullBytes) + " lists all"
 		}
 		b.line("(%d more possible sites not listed; %s)", n, how)
+	}
+	if n := res.Implementers; n > 0 {
+		ask := "action=" + verbImplementers
+		if style.CLI {
+			ask = "--action " + verbImplementers
+		}
+		b.line("%s not listed here: %s", plural(n, "implementer")+" "+map[bool]string{true: "is", false: "are"}[n == 1], ask)
 	}
 	if res.Note != "" {
 		for note := range strings.SplitSeq(res.Note, "\n") {

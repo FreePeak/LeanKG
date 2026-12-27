@@ -23,7 +23,7 @@ var (
 	compactUnlined = regexp.MustCompile(`^([^ :]+\.\w+) (?:.+ d\d+|[^ ]+(?: [a-z_\-]+)?(?: \?\w+)?(?: \(file changed\))?$)`)
 	// The lines of the asked symbol that call a callee, at the end of its row.
 	compactCalls  = regexp.MustCompile(` @(\d+(?:,\d+)*)$`)
-	compactFooter = regexp.MustCompile(`^-- (callers|callees|impact|context) of (.*?): (.*)$`)
+	compactFooter = regexp.MustCompile(`^-- (callers|callees|impact|implementers|context) of (.*?): (.*)$`)
 	compactTotal  = regexp.MustCompile(`^(?:at least )?(\d+)`)
 	compactForAll = regexp.MustCompile(`(?:limit=|--limit )(\d+) for all`)
 	// The limit that lists all counts the possible sites too.
