@@ -221,6 +221,17 @@ func (s *Store) Files(ctx context.Context) ([]FileRecord, error) {
 	return out, rows.Err()
 }
 
+// edgeSelectSQL reads whole edges; a condition follows it.
+const edgeSelectSQL = `SELECT source_qualified, target_qualified, rel_type, confidence, metadata
+	FROM relationships WHERE `
+
+// fileEdgesWhere selects the edges of some types that the elements of one file
+// source. Its arguments are the project, the types, the project and the path.
+func fileEdgesWhere(types int) string {
+	return `project_id = ? AND rel_type IN (` + sqlPlaceholders(types, false) + `)
+		AND source_qualified IN (SELECT qualified_name FROM code_elements WHERE project_id = ? AND file_path = ?)`
+}
+
 // ReplaceFileRelationships swaps the relTypes edges sourced at file path for
 // rels (see IndexWriter). The compare and the write share one transaction.
 func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTypes []string, rels []Relationship) error {
@@ -229,16 +240,14 @@ func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTy
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	where := `project_id = ? AND rel_type IN (` + sqlPlaceholders(len(relTypes), false) + `)
-		AND source_qualified IN (SELECT qualified_name FROM code_elements WHERE project_id = ? AND file_path = ?)`
+	where := fileEdgesWhere(len(relTypes))
 	args := make([]any, 0, len(relTypes)+3)
 	args = append(args, s.project)
 	for _, t := range relTypes {
 		args = append(args, t)
 	}
 	args = append(args, s.project, path)
-	rows, err := tx.QueryContext(ctx, `SELECT source_qualified, target_qualified, rel_type, confidence, metadata
-		FROM relationships WHERE `+where, args...)
+	rows, err := tx.QueryContext(ctx, edgeSelectSQL+where, args...)
 	if err != nil {
 		return err
 	}
@@ -570,7 +579,7 @@ func (s *Store) FindByNameToken(ctx context.Context, query string, limit int, f 
 	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+`, 0.0 AS score
 		FROM code_elements ce
 		WHERE ce.project_id = ? AND (`+strings.Join(where, " OR ")+`)`+filter+`
-		ORDER BY length(ce.name) ASC, length(ce.qualified_name) ASC
+		ORDER BY length(ce.name) ASC, length(ce.qualified_name) ASC, ce.id ASC
 		LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -772,9 +781,13 @@ func nullIfEmpty(s string) any {
 	return s
 }
 
+// The order is that of writing, whichever index answers.
+const outgoingSQL = `SELECT source_qualified, target_qualified, rel_type, confidence, metadata
+	FROM relationships WHERE project_id = ? AND source_qualified = ? ORDER BY id`
+
 // Outgoing returns relationships sourced at `source`.
 func (s *Store) Outgoing(ctx context.Context, source string) ([]Relationship, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT source_qualified, target_qualified, rel_type, confidence, metadata FROM relationships WHERE project_id = ? AND source_qualified = ?`, s.project, source)
+	rows, err := s.db.QueryContext(ctx, outgoingSQL, s.project, source)
 	if err != nil {
 		return nil, err
 	}
