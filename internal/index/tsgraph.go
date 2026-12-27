@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj"
@@ -93,15 +94,35 @@ type tsModule struct {
 	file *jsts.File
 	qns  []string // qualified name of file.Defs[i]
 	top  string   // qualified name of the module element, "" without one
-	// members is the definitions that have an owner, the first of each name.
+	// members is the definitions that have an owner, named the definitions by
+	// name in order of their first line.
 	members map[tsMember]int
+	named   map[string][]int
 }
 
-type tsMember struct{ owner, name string }
+// A member is told apart by its owner's definition, at: two objects of one
+// name each have their own. at is -1 where no definition holds it.
+type tsMember struct {
+	owner string
+	at    int
+	name  string
+}
 
-// own is the definition that declares owner.name in m.
-func (m *tsModule) own(owner, name string) (int, bool) {
-	i, ok := m.members[tsMember{owner, name}]
+// holder is the innermost definition named owner around the line, or -1.
+func (m *tsModule) holder(owner string, line int) int {
+	list := m.named[owner]
+	i := sort.Search(len(list), func(i int) bool { return m.file.Defs[list[i]].Start > line })
+	for i--; i >= 0; i-- {
+		if m.file.Defs[list[i]].End >= line {
+			return list[i]
+		}
+	}
+	return -1
+}
+
+// own is the definition that declares owner.name of the definition at in m.
+func (m *tsModule) own(owner string, at int, name string) (int, bool) {
+	i, ok := m.members[tsMember{owner, at, name}]
 	return i, ok
 }
 
@@ -162,10 +183,22 @@ func (p *tsProject) add(rel string, fe fileElements) *tsModule {
 		}
 		m.qns = append(m.qns, fe.elements[i].qn)
 	}
-	m.members = map[tsMember]int{}
+	m.members, m.named = map[tsMember]int{}, map[string][]int{}
 	for i, d := range m.file.Defs {
-		if _, ok := m.own(d.Owner, d.Name); !ok && d.Owner != "" && i < len(m.qns) {
-			m.members[tsMember{d.Owner, d.Name}] = i
+		if d.Kind != "method" && i < len(m.qns) {
+			m.named[d.Name] = append(m.named[d.Name], i)
+		}
+	}
+	for _, list := range m.named {
+		slices.SortStableFunc(list, func(a, b int) int { return m.file.Defs[a].Start - m.file.Defs[b].Start })
+	}
+	for i, d := range m.file.Defs {
+		if d.Owner == "" || i >= len(m.qns) {
+			continue
+		}
+		at := m.holder(d.Owner, d.Start)
+		if _, ok := m.own(d.Owner, at, d.Name); !ok {
+			m.members[tsMember{d.Owner, at, d.Name}] = i
 		}
 	}
 	p.mods[rel] = m
@@ -311,7 +344,7 @@ func (p *tsProject) member(v tsValue, name string, depth int) tsValue {
 		return tsNothing
 	}
 	d := v.mod.file.Defs[v.def]
-	if i, ok := v.mod.own(d.Name, name); ok {
+	if i, ok := v.mod.own(d.Name, v.def, name); ok {
 		return tsValue{mod: v.mod, def: i}
 	}
 	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
@@ -330,7 +363,7 @@ func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	case jsts.Bare:
 		return p.value(m, r.Bind, 0), tsConf
 	case jsts.This:
-		if i, ok := m.own(r.Class, r.Name); ok && !r.Super {
+		if i, ok := m.own(r.Class, m.holder(r.Class, r.Line), r.Name); ok && !r.Super {
 			return tsValue{mod: m, def: i}, tsConf
 		}
 		if base, ok := m.file.Extends[r.Class]; ok {
@@ -577,7 +610,8 @@ func (p *tsProject) external(from, spec string) string {
 
 // Module resolution.
 
-var tsExtensions = []string{".ts", ".tsx", ".d.ts", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"}
+// An implementation comes before the declarations written beside it.
+var tsExtensions = []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".d.ts"}
 
 // file is the script a repo-relative module path names, or "".
 func (p *tsProject) file(to string) string {
@@ -609,7 +643,12 @@ func (p *tsProject) file(to string) string {
 // that points into the project even when no module was found.
 func (p *tsProject) resolve(from, spec string) (m *tsModule, internal bool) {
 	if strings.HasPrefix(spec, ".") {
-		if f := p.file(path.Join(path.Dir(from), spec)); f != "" {
+		to := path.Join(path.Dir(from), spec)
+		// "." , ".." and a trailing slash name a directory, never a file beside it.
+		if last := path.Base(spec); last == "." || last == ".." || strings.HasSuffix(spec, "/") {
+			to = path.Join(to, "index")
+		}
+		if f := p.file(to); f != "" {
 			return p.module(f), true
 		}
 		// A stylesheet or an image is no module of the project.

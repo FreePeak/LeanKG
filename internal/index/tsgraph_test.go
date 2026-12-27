@@ -76,6 +76,22 @@ func TestScriptUsesResolve(t *testing.T) {
 			"lib/pot.ts": "export const brew = Effect.fn('brew')(function* (n: number) { return n })\nexport const pour = Effect.fnUntraced(function* () {})\n",
 			"app.ts":     "import { brew } from './lib/pot'\nexport const make = {\n  run: Effect.fn('run')(function* () { yield* brew(1) }),\n}\n",
 		}},
+		{"implementation beside a declaration file", "app.js::run", "calls", "x.js::hello", map[string]string{
+			"x.js":   "export function hello() {}\n",
+			"x.d.ts": "export declare function hello(): void\nexport function hello() {}\n",
+			"app.js": "import { hello } from './x'\nexport function run() { hello() }\n",
+		}},
+		{"index file of a directory beside a file of its name", "lib/sub/app.ts::run", "calls", "lib/index.ts::brew", map[string]string{
+			"lib.ts":         lib,
+			"lib/index.ts":   "export function brew() {}\n",
+			"lib/sub/app.ts": "import { brew } from '..'\nexport function run() { brew() }\n",
+		}},
+		{"member of the second object of a name", "app.ts::two", "calls", "app.ts::h.run (2)", map[string]string{
+			"app.ts": "export function one() {\n  const h = { run() {} }\n  h.run()\n}\nexport function two() {\n  const h = { run() {} }\n  h.run()\n}\n",
+		}},
+		{"this of the second object of a name", "app.ts::h.go (2)", "calls", "app.ts::h.run (2)", map[string]string{
+			"app.ts": "export function one() {\n  const h = { run() {}, go() { this.run() } }\n}\nexport function two() {\n  const h = { run() {}, go() { this.run() } }\n}\n",
+		}},
 		{"use at the top level of a file", "main.ts::(module)", "calls", "lib/pot.ts::brew", map[string]string{
 			"lib/pot.ts": lib,
 			"main.ts":    "import { brew } from './lib/pot'\nbrew(1)\n",
@@ -131,5 +147,17 @@ func TestScriptStarCycleEnds(t *testing.T) {
 	case <-done:
 	case <-time.After(20 * time.Second):
 		t.Fatal("indexing 9 barrels did not end")
+	}
+}
+
+// "this" in a plain function is not the module: nothing says what it is.
+func TestScriptThisOfAFunctionIsNoModuleMember(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"app.ts": "export function save() {}\nexport function setup(this: any) {\n  this.save()\n}\n",
+	})
+	indexTree(t, st, dir)
+	if got := targetsFrom(t, st, "app.ts::setup", "calls"); len(got) != 0 {
+		t.Fatalf("calls = %v, want none", got)
 	}
 }
