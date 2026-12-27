@@ -790,18 +790,27 @@ func (s *Store) RelationshipsAll(ctx context.Context, limit int) ([]Relationship
 
 // KVSet writes a namespaced key (upsert).
 func (s *Store) KVSet(ctx context.Context, namespace, key, value string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO kv (project_id, key, value) VALUES (?, ?, ?)
-		ON CONFLICT(project_id, key) DO UPDATE SET value=excluded.value`, s.project, namespace+"\x1f"+key, value)
-	if err != nil {
+	if err := s.kvPut(ctx, s.db, namespace, key, value); err != nil {
 		return err
 	}
 	return s.BumpWatermark(ctx)
 }
 
+// kvPut is KVSet's write on q, without the watermark bump.
+func (s *Store) kvPut(ctx context.Context, q migrationConn, namespace, key, value string) error {
+	_, err := q.ExecContext(ctx, `INSERT INTO kv (project_id, key, value) VALUES (?, ?, ?)
+		ON CONFLICT(project_id, key) DO UPDATE SET value=excluded.value`, s.project, namespace+"\x1f"+key, value)
+	return err
+}
+
 // KVGet reads a namespaced key.
 func (s *Store) KVGet(ctx context.Context, namespace, key string) (string, bool, error) {
+	return s.kvGet(ctx, s.db, namespace, key)
+}
+
+func (s *Store) kvGet(ctx context.Context, q migrationConn, namespace, key string) (string, bool, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM kv WHERE project_id = ? AND key = ?`, s.project, namespace+"\x1f"+key).Scan(&v)
+	err := q.QueryRowContext(ctx, `SELECT value FROM kv WHERE project_id = ? AND key = ?`, s.project, namespace+"\x1f"+key).Scan(&v)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}

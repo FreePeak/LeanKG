@@ -71,6 +71,12 @@ func canonicalProjectDir(abs string) string {
 	}
 }
 
+// isBusy reports whether err is SQLite refusing because another connection
+// holds a lock it needs.
+func isBusy(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "SQLITE_BUSY")
+}
+
 // isNoSuchTable reports whether err is SQLite's "no such table" (a partial
 // synthetic schema that predates the table a probe looked for).
 func isNoSuchTable(err error) bool {

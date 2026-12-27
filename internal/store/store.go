@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -68,7 +69,7 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		return nil, fmt.Errorf("store: create store dir: %w", err)
 	}
 
-	dsn := "file:" + path + "?_pragma=busy_timeout(10000)"
+	dsn := "file:" + path + "?_pragma=busy_timeout(" + strconv.Itoa(int(busyTimeout/time.Millisecond)) + ")"
 	newFile := false
 	if mode == RO {
 		dsn += "&_pragma=query_only(ON)"
@@ -77,9 +78,6 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		// only while a VACUUM rewrites the file, and that rewrite is the
 		// operator's call (UpgradePageSize), never this package's.
 		newFile = newStoreFile(path)
-		if !newFile {
-			dsn += "&_pragma=journal_mode(WAL)"
-		}
 		dsn += "&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)"
 		// A transaction takes the write lock when it begins, where
 		// busy_timeout applies. A deferred one that reads before it writes
@@ -102,20 +100,48 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		// The order is the whole trick: SQLite keeps the page size in the
 		// file header, and switching the database into WAL writes that
 		// header — so the page size has to be set BEFORE the journal mode,
-		// which is why a NEW store does not take journal_mode from the DSN
-		// (the driver's pragmas run at connect, before this code can set
-		// the page size on an empty file).
+		// which is why journal_mode is not in the DSN (the driver's pragmas
+		// run at connect, before this code can set the page size on an empty
+		// file).
 		if _, err := db.ExecContext(ctx, "PRAGMA page_size = "+strconv.Itoa(DefaultPageSize)); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("store: set page size: %w", err)
 		}
-		if _, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL"); err != nil {
+	}
+	if mode == RW {
+		if err := enableWAL(ctx, db); err != nil {
 			db.Close()
-			return nil, fmt.Errorf("store: enable WAL: %w", err)
+			return nil, err
 		}
 	}
 	s := &Store{db: db, mode: mode, path: path, project: project}
 	return s, nil
+}
+
+// busyTimeout bounds how long a statement waits for another process's lock.
+const busyTimeout = 10 * time.Second
+
+// enableWAL puts the database into WAL mode, which is a no-op when it already
+// is. The switch itself needs the file alone and SQLite does not apply
+// busy_timeout to it, so processes that open a new store at the same moment
+// get SQLITE_BUSY at once; they retry for as long as busy_timeout would wait.
+func enableWAL(ctx context.Context, db *sql.DB) error {
+	ctx, cancel := context.WithTimeout(ctx, busyTimeout)
+	defer cancel()
+	for {
+		_, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL")
+		if err == nil {
+			return nil
+		}
+		if !isBusy(err) {
+			return fmt.Errorf("store: enable WAL: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("store: enable WAL: %w: %w", ctx.Err(), err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // Close closes the underlying database.
@@ -145,8 +171,13 @@ func (m Mode) String() string {
 }
 
 // Migrate applies all pending migrations (RW only). Migrations are applied in
-// order and recorded in schema_migrations; each runs inside one transaction
-// that holds the write lock (see applyMigration).
+// order and recorded in schema_migrations; each runs inside one transaction.
+//
+// Every step reads without a lock whether it has anything to do, so a start
+// with nothing pending never waits for another process's write. A step with
+// work to do reads that again inside its transaction, which holds the write
+// lock from BEGIN (the DSN's _txlock=immediate): a process that waited for
+// another one to do the work finds it done.
 func (s *Store) Migrate(ctx context.Context) error {
 	if err := migrateModeError(s.mode); err != nil {
 		return err
@@ -167,82 +198,66 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("store: probe watermark table: %w", err)
 	}
 	if watermarks > 0 {
-		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO write_watermark (project_id, seq, at) VALUES (?, 0, 0)`, s.project); err != nil {
-			return fmt.Errorf("store: seed watermark: %w", err)
+		var seeded int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM write_watermark WHERE project_id = ?`, s.project).Scan(&seeded); err != nil {
+			return fmt.Errorf("store: probe watermark: %w", err)
+		}
+		// An INSERT that ignores its conflict still takes the write lock.
+		if seeded == 0 {
+			if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO write_watermark (project_id, seq, at) VALUES (?, 0, 0)`, s.project); err != nil {
+				return fmt.Errorf("store: seed watermark: %w", err)
+			}
 		}
 	}
 	return s.backfillFTSTerms(ctx)
 }
 
-// migrationConn is what a migration applier runs its statements on: the one
-// connection that holds the write lock. *sql.Conn satisfies it.
+// migrationConn is what a Migrate step runs its statements on: the store
+// itself, or the transaction that holds the write lock. *sql.DB and *sql.Tx
+// satisfy it.
 type migrationConn interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// withWriteLock runs fn inside one transaction that holds the write lock from
-// its first statement (BEGIN IMMEDIATE). Two processes can open the same store
-// for the first time after an upgrade (serve and writer started together); a
-// deferred transaction that reads before it writes fails at once with
-// SQLITE_BUSY when the other process commits in between, but BEGIN IMMEDIATE
-// waits out the busy_timeout for the first process to finish. fn must read
-// whatever it re-checks AFTER the lock is held, and must use only conn: the
-// store has a single connection, so s.db would deadlock.
-func (s *Store) withWriteLock(ctx context.Context, fn func(conn migrationConn) error) error {
-	conn, err := s.db.Conn(ctx)
+// migrationApplied reports whether the ledger records version.
+func migrationApplied(ctx context.Context, q migrationConn, version int) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, version).Scan(&n)
+	return n == 1, err
+}
+
+// applyMigration applies m unless the ledger records it. The migration and its
+// ledger row commit or roll back together.
+func (s *Store) applyMigration(ctx context.Context, m migration) error {
+	if done, err := migrationApplied(ctx, s.db, m.version); err != nil || done {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		return fmt.Errorf("store: take write lock: %w", err)
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			// Not ctx: a cancelled context must still release the lock.
-			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
-		}
-	}()
-	if err := fn(conn); err != nil {
+	defer func() { _ = tx.Rollback() }()
+	if done, err := migrationApplied(ctx, tx, m.version); err != nil || done {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		return fmt.Errorf("store: commit: %w", err)
+	if apply := migrationAppliers[m.version]; apply != nil {
+		err = apply(ctx, tx)
+	} else {
+		_, err = tx.ExecContext(ctx, m.ddl)
 	}
-	committed = true
+	if err != nil {
+		return fmt.Errorf("store: migration %03d %s: %w", m.version, m.name, err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, m.version, m.name)
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		return fmt.Errorf("store: record migration %03d: %w", m.version, err)
+	}
 	return nil
-}
-
-// applyMigration applies one pending migration under the write lock. The
-// ledger is read after the lock is held, so the process that waited finds the
-// version already recorded and applies nothing. The migration and its ledger
-// row commit or roll back together.
-func (s *Store) applyMigration(ctx context.Context, m migration) error {
-	return s.withWriteLock(ctx, func(conn migrationConn) error {
-		var done int
-		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, m.version).Scan(&done); err != nil {
-			return err
-		}
-		if done == 1 {
-			return nil
-		}
-		var err error
-		if apply := migrationAppliers[m.version]; apply != nil {
-			err = apply(ctx, conn)
-		} else {
-			_, err = conn.ExecContext(ctx, m.ddl)
-		}
-		if err != nil {
-			return fmt.Errorf("store: migration %03d %s: %w", m.version, m.name, err)
-		}
-		if _, err := conn.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, m.version, m.name); err != nil {
-			return fmt.Errorf("store: record migration %03d: %w", m.version, err)
-		}
-		return nil
-	})
 }
 
 // adoptLegacyRows claims rows written before the store became shared: a
@@ -257,26 +272,38 @@ func (s *Store) adoptLegacyRows(ctx context.Context) error {
 	if s.mode == RO {
 		return nil
 	}
-	tables, err := s.legacyTables(ctx)
+	if tables, err := s.adoptableTables(ctx, s.db); err != nil || len(tables) == 0 {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if len(tables) == 0 {
-		return nil
-	}
-	owned, err := s.hasOtherProjectRows(ctx, tables)
+	defer func() { _ = tx.Rollback() }()
+	tables, err := s.adoptableTables(ctx, tx)
 	if err != nil {
 		return err
-	}
-	if owned {
-		return nil
 	}
 	for _, table := range tables {
-		if _, err := s.db.ExecContext(ctx, `UPDATE `+table+` SET project_id = ? WHERE project_id = ''`, s.project); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET project_id = ? WHERE project_id = ''`, s.project); err != nil {
 			return fmt.Errorf("store: adopt legacy rows in %s: %w", table, err)
 		}
 	}
-	return nil
+	return tx.Commit()
+}
+
+// adoptableTables returns the tables whose legacy rows belong to this project:
+// none when another project already owns rows in one of them.
+func (s *Store) adoptableTables(ctx context.Context, q migrationConn) ([]string, error) {
+	tables, err := legacyTables(ctx, q)
+	if err != nil || len(tables) == 0 {
+		return nil, err
+	}
+	owned, err := s.hasOtherProjectRows(ctx, q, tables)
+	if err != nil || owned {
+		return nil, err
+	}
+	return tables, nil
 }
 
 // legacyScopedTables are the tables that carried project-owned rows before
@@ -291,11 +318,11 @@ var legacyScopedTables = []string{
 // legacyTables returns the scoped tables that hold at least one row with an
 // empty project_id. A table that does not exist in this store (a partial
 // synthetic schema) is skipped, never an error.
-func (s *Store) legacyTables(ctx context.Context) ([]string, error) {
+func legacyTables(ctx context.Context, q migrationConn) ([]string, error) {
 	var out []string
 	for _, table := range legacyScopedTables {
 		var n int
-		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id = '' LIMIT 1`).Scan(&n)
+		err := q.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id = '' LIMIT 1`).Scan(&n)
 		switch {
 		case err == nil:
 			out = append(out, table)
@@ -308,10 +335,10 @@ func (s *Store) legacyTables(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-func (s *Store) hasOtherProjectRows(ctx context.Context, tables []string) (bool, error) {
+func (s *Store) hasOtherProjectRows(ctx context.Context, q migrationConn, tables []string) (bool, error) {
 	for _, table := range tables {
 		var n int
-		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id NOT IN ('', ?) LIMIT 1`, s.project).Scan(&n)
+		err := q.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id NOT IN ('', ?) LIMIT 1`, s.project).Scan(&n)
 		switch {
 		case err == nil:
 			return true, nil
@@ -342,48 +369,54 @@ func (s *Store) backfillFTSTerms(ctx context.Context) error {
 	if n < 3 {
 		return nil // a partial (synthetic upgrade-test) schema: nothing to rebuild
 	}
-	if v, ok, err := s.KVGet(ctx, "fts", "terms_version"); err != nil {
+	if v, _, err := s.kvGet(ctx, s.db, "fts", "terms_version"); err != nil || v == ftsTermsVersion {
 		return err
-	} else if ok && v == ftsTermsVersion {
-		return nil
 	}
-	err := s.withWriteLock(ctx, func(conn migrationConn) error {
-		rows, err := conn.QueryContext(ctx, `SELECT id, name, qualified_name, COALESCE(content,'') FROM code_elements`)
-		if err != nil {
-			return fmt.Errorf("store: fts backfill read: %w", err)
-		}
-		type row struct {
-			id int64
-			e  Element
-		}
-		var all []row
-		for rows.Next() {
-			var r row
-			if err := rows.Scan(&r.id, &r.e.Name, &r.e.QualifiedName, &r.e.Content); err != nil {
-				rows.Close()
-				return err
-			}
-			all = append(all, r)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, r := range all {
-			if _, err := conn.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid = ?`, r.id); err != nil {
-				return fmt.Errorf("store: fts backfill delete: %w", err)
-			}
-			if _, err := conn.ExecContext(ctx, `INSERT INTO elements_fts (rowid, name, qualified_name, content) VALUES (?, ?, ?, ?)`,
-				r.id, r.e.Name, r.e.QualifiedName, ftsContent(r.e)); err != nil {
-				return fmt.Errorf("store: fts backfill insert: %w", err)
-			}
-		}
-		return nil
-	})
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	return s.KVSet(ctx, "fts", "terms_version", ftsTermsVersion)
+	defer func() { _ = tx.Rollback() }()
+	if v, _, err := s.kvGet(ctx, tx, "fts", "terms_version"); err != nil || v == ftsTermsVersion {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, name, qualified_name, COALESCE(content,'') FROM code_elements`)
+	if err != nil {
+		return fmt.Errorf("store: fts backfill read: %w", err)
+	}
+	type row struct {
+		id int64
+		e  Element
+	}
+	var all []row
+	for rows.Next() {
+		var r row
+		if err := rows.Scan(&r.id, &r.e.Name, &r.e.QualifiedName, &r.e.Content); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range all {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid = ?`, r.id); err != nil {
+			return fmt.Errorf("store: fts backfill delete: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO elements_fts (rowid, name, qualified_name, content) VALUES (?, ?, ?, ?)`,
+			r.id, r.e.Name, r.e.QualifiedName, ftsContent(r.e)); err != nil {
+			return fmt.Errorf("store: fts backfill insert: %w", err)
+		}
+	}
+	if err := s.kvPut(ctx, tx, "fts", "terms_version", ftsTermsVersion); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	return s.BumpWatermark(ctx)
 }
 
 // MigrationStep is one embedded schema migration, identified by its
