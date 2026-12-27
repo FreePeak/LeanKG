@@ -498,7 +498,8 @@ func (e *Engine) importAction(ctx context.Context, req ImportRequest) (map[strin
 	}
 	h, ok := importActions[req.Action]
 	if !ok {
-		return nil, fmt.Errorf("unknown import action %q (valid: repo, dir, docs, git, memory, session, ontology, prd)", req.Action)
+		return nil, errs.NewError(errs.UnknownAction, fmt.Sprintf("unknown import action %q", req.Action),
+			"send action: repo, dir, docs, prd, git, memory, session, ontology or read")
 	}
 	return h(e, ctx, req)
 }
@@ -1242,11 +1243,11 @@ func (e *Engine) annotateConfidence(ctx context.Context, resp map[string]any, st
 // MemoryRead handles read-only memory commands: view, snapshot, search.
 func (e *Engine) MemoryRead(ctx context.Context, command, path, query string, limit int) (map[string]any, error) {
 	if e.mem == nil {
-		return nil, fmt.Errorf("memory not initialized")
+		return nil, memoryOff()
 	}
 	h, ok := memoryReadCommands[command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory read command %q (valid: view, snapshot, search)", command)
+		return nil, badValue(fmt.Sprintf("unknown memory read command %q", command), "send args.command as view, snapshot or search")
 	}
 	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir); err != nil {
 		return nil, err
@@ -1623,11 +1624,11 @@ var sessionReadCommands = map[string]sessionReadHandler{
 // SessionRead restores offloaded payloads / lists a session canvas.
 func (e *Engine) SessionRead(command, sessionID, nodeID string) (map[string]any, error) {
 	if e.projectDir == "" {
-		return nil, fmt.Errorf("session access requires a project directory")
+		return nil, noProjectDir("session access")
 	}
 	h, ok := sessionReadCommands[command]
 	if !ok {
-		return nil, fmt.Errorf("unknown session read command %q (valid: recall, canvas, lessons)", command)
+		return nil, badValue(fmt.Sprintf("unknown session read command %q", command), "send args.command as recall, canvas or lessons")
 	}
 	return h(e, session.New(e.projectDir), sessionID, nodeID)
 }
@@ -1838,11 +1839,13 @@ func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp
 		return nil, badValue(fmt.Sprintf("unknown language %q", a.Lang), "send args.lang as a language id that action=languages lists")
 	}
 	if !e.langsReg.IsActive(prof.Language) {
-		return nil, fmt.Errorf("language %q is not active for this codebase (lazy: nothing spawned)", a.Lang)
+		return nil, badValue(fmt.Sprintf("language %q is not active for this codebase (lazy: nothing spawned)", a.Lang),
+			"send args.lang as a language that action=languages reports as active")
 	}
 	spec := e.langsReg.LSPSpec(prof.Language)
 	if spec == nil {
-		return nil, fmt.Errorf("language %q has no LSP tier", a.Lang)
+		return nil, badValue(fmt.Sprintf("language %q has no LSP tier", a.Lang),
+			"drop the lsp action for this language; search, callers and context need no language server")
 	}
 	pool, err := e.lspPool()
 	if err != nil {
@@ -1951,7 +1954,8 @@ func (e *Engine) compressRead(path string, a compressReadArgs) (map[string]any, 
 	}
 	mode, ok := compress.ParseMode(a.Mode)
 	if a.Mode != "" && !ok {
-		return nil, fmt.Errorf("invalid mode %q (valid: adaptive, full, map, signatures, diff, aggressive, entropy, lines)", a.Mode)
+		return nil, badValue(fmt.Sprintf("invalid mode %q", a.Mode),
+			"send args.mode as adaptive, full, map, signatures, diff, aggressive, entropy or lines, or drop it")
 	}
 	res, err := e.compressor.Reduce(compress.Request{
 		Path:      abs,
@@ -2041,9 +2045,9 @@ func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, l
 		return nil, err
 	}
 	if e.mem == nil {
-		return nil, fmt.Errorf("memory not initialized")
+		return nil, memoryOff()
 	}
-	scope, err := memory.ParseScope(scopeName)
+	scope, err := parseScope(scopeName)
 	if err != nil {
 		return nil, err
 	}
@@ -2067,7 +2071,7 @@ func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, l
 		}
 		return map[string]any{"command": "memories", "count": len(entries), "text": text}, nil
 	default:
-		return nil, fmt.Errorf("unknown memory session command %q (valid: session_recall, memories)", command)
+		return nil, badValue(fmt.Sprintf("unknown memory session command %q", command), "send args.command as session_recall or memories")
 	}
 }
 
@@ -2130,7 +2134,7 @@ func parseFusionWeight(raw string) (fusionWeight, error) {
 		nums[i] = v
 	}
 	if nums[0] == 0 && nums[1] == 0 {
-		return fusionWeight{}, fmt.Errorf("query weight %q cannot be \"0,0\": both arms off ranks nothing", raw)
+		return fusionWeight{}, badWeight(fmt.Sprintf("query weight %q cannot be \"0,0\": both arms off ranks nothing", raw))
 	}
 	return fusionWeight{vector: nums[0], keyword: nums[1], raw: raw}, nil
 }

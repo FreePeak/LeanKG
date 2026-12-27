@@ -1,3 +1,3 @@
 {
-  "error": "unknown session read command \"bogus\" (valid: recall, canvas, lessons)"
+  "error": "LEANKG_ERROR_INVALID_PARAM: unknown session read command \"bogus\". Fix: send args.command as recall, canvas or lessons (docs: docs/mcp-tool-contract.md)"
 }
