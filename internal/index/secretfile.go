@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 
 	"github.com/FreePeak/LeanKG/internal/errs"
 )
@@ -32,8 +33,50 @@ var (
 	// variantExts are the data formats of secrets.<word>.<ext>; secrets_test.go
 	// and secrets.test.ts stay source code.
 	variantExts = []string{".json", ".yaml", ".yml", ".toml"}
-	backupExts  = []string{".bak", ".old", ".orig"}
+	// backupExts end a copy that a tool or an editor leaves beside a file.
+	backupExts = []string{".bak", ".old", ".orig", ".save", ".swp", ".swo", "~"}
+	// placeholderWords make secrets.<word>.<ext> something that holds no secret.
+	placeholderWords = []string{"example", "sample", "template", "dist", "schema", "scan"}
 )
+
+// originalName is the file that name is a copy of: name~, name.bak, name.bak.1
+// and vim's .name.swp hold what name holds.
+func originalName(name string) string {
+	for {
+		next := name
+		if i := strings.LastIndexByte(next, '.'); i > 0 && strings.Trim(next[i+1:], "0123456789") == "" &&
+			slices.Contains(backupExts, filepath.Ext(next[:i])) {
+			next = next[:i]
+		}
+		for _, suffix := range backupExts {
+			next = strings.TrimSuffix(next, suffix)
+		}
+		if next == name {
+			return name
+		}
+		// vim hides its swap file, so the dot is not part of the name.
+		if (strings.HasSuffix(name, ".swp") || strings.HasSuffix(name, ".swo")) && !slices.Contains(secretNames, next) {
+			next = strings.TrimPrefix(next, ".")
+		}
+		name = next
+	}
+}
+
+// placeholder reports whether the last word of stem marks a template, a schema,
+// scanner settings or a translation (a two-letter language, with or without a
+// region).
+func placeholder(stem string) bool {
+	word := strings.TrimPrefix(filepath.Ext(stem), ".")
+	if slices.Contains(placeholderWords, word) {
+		return true
+	}
+	lang, region, _ := strings.Cut(strings.ReplaceAll(word, "_", "-"), "-")
+	if len(lang) != 2 || (region != "" && len(region) != 2) {
+		return false
+	}
+	_, err := language.ParseBase(lang)
+	return err == nil
+}
 
 // SecretPath reports whether the root-relative path rel names a secret-bearing
 // file, under full Unicode case folding: a case-insensitive filesystem opens
@@ -54,11 +97,7 @@ func SecretPath(rel string) bool {
 		}
 	}
 	name := parts[len(parts)-1]
-	// A backup of a secret file holds the same secret.
-	original := name
-	for _, suffix := range backupExts {
-		original = strings.TrimSuffix(original, suffix)
-	}
+	original := originalName(name)
 	ext := filepath.Ext(original)
 	stem := strings.TrimSuffix(original, ext)
 	first, _, _ := strings.Cut(original, ".")
@@ -73,7 +112,7 @@ func SecretPath(rel string) bool {
 		return true
 	case slices.Contains(secretStems, stem) && slices.Contains(dataExts, ext):
 		return true
-	case slices.Contains(secretStems, first) && slices.Contains(variantExts, ext):
+	case slices.Contains(secretStems, first) && slices.Contains(variantExts, ext) && !placeholder(stem):
 		return true
 	case ext == ".json" && (strings.HasPrefix(stem, "service-account") || strings.HasPrefix(stem, "serviceaccount")):
 		return true

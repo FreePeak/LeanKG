@@ -112,3 +112,26 @@ func TestSecretVariantsAndBackups(t *testing.T) {
 		}
 	}
 }
+
+// Editors and tools leave copies under more suffixes; templates, schemas,
+// scanner settings and translations named after secrets hold none.
+func TestSecretEditorCopiesAndHarmlessNames(t *testing.T) {
+	for _, p := range []string{
+		"id_rsa~", "server.key.swp", ".secrets.yaml.swp", "deploy/.id_ed25519.swo", ".netrc.swp",
+		"tls.pem.save", "server.key.bak.1", "credentials.yaml.old.2", "secrets.prod.yaml~",
+		"secrets.en.prod.yaml", "secrets.qa.yaml", "secrets.us.json",
+	} {
+		if !SecretPath(p) {
+			t.Errorf("SecretPath(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{
+		"secrets.example.yaml", "secrets.sample.json", "secrets.template.toml", "secrets.dist.yml",
+		"secrets.schema.json", "secrets.scan.yaml", "secrets.en.json", "locales/secrets.pt-BR.yml",
+		"secrets.zh_CN.json", "secrets.example.yaml.bak", "secrets.go~", ".main.go.swp", "release.bak.1",
+	} {
+		if SecretPath(p) {
+			t.Errorf("SecretPath(%q) = true, want false", p)
+		}
+	}
+}
