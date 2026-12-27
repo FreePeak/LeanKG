@@ -226,6 +226,9 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 			}
 			src, err := c.content(rd)
 			if err != nil {
+				if c.oid == "" {
+					continue // unreadable: the directory loop reports it
+				}
 				return nil, err
 			}
 			fe, err := extractFileAs(ctx, c.rel, src, c.lang)

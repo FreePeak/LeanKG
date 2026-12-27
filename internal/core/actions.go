@@ -1334,6 +1334,10 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 	if res.DeletedFiles > 0 {
 		indexed["deleted_files"] = res.DeletedFiles
 	}
+	// Files left out because they could not be read or extracted.
+	if res.Failed > 0 {
+		indexed["failed"] = res.Failed
+	}
 	// Go files the parser rejected and the regex tier indexed instead.
 	if res.ParseFallbacks > 0 {
 		indexed["parse_fallbacks"] = res.ParseFallbacks

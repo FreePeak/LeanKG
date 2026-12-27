@@ -122,7 +122,8 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 	bare = collectBareImports(f)
 	w := &seedWalker{fset: fset, imports: imports, lits: map[string]goIface{}}
 	decls = newGoDecls()
-	line := func(p token.Pos) int { return fset.Position(p).Line }
+	// Unadjusted: a //line directive must not move an element off its source.
+	line := func(p token.Pos) int { return fset.PositionFor(p, false).Line }
 	add := func(kind, name string, start, end token.Pos, owner string, refs []goSeed) {
 		if name == "_" {
 			return
@@ -777,7 +778,7 @@ func (w *seedWalker) ident(id *ast.Ident, call bool) {
 
 func (w *seedWalker) add(s goSeed) { w.out = append(w.out, s) }
 
-func (w *seedWalker) line(p token.Pos) int { return w.fset.Position(p).Line }
+func (w *seedWalker) line(p token.Pos) int { return w.fset.PositionFor(p, false).Line }
 
 // tparamsOf returns the type parameter names a declaration declares: those of
 // its function types and type specs, and the receiver's type arguments.
