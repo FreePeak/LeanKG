@@ -117,7 +117,7 @@ func plainSearch(ctx context.Context, root string, files []string, re *regexp.Re
 				return out, nil
 			}
 			out.files[rel] = lines
-			out.matches = append(out.matches, plainMatch{Path: rel, Line: i + 1, Text: clip(l)})
+			out.matches = append(out.matches, plainMatch{Path: rel, Line: i + 1, Text: l})
 		}
 	}
 	return out, nil

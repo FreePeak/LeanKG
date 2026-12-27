@@ -1,6 +1,7 @@
 package index
 
 import (
+	"cmp"
 	"context"
 	"go/token"
 	"maps"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // Cross-package resolution of Go name seeds (goast.go). A method seed x.Name is
@@ -52,9 +54,9 @@ import (
 // the caller.
 //
 // Documented ceilings:
-//   - FindExact matches case-insensitively and returns at most findExactLimit
-//     rows, so an incremental run can miss a target whose name has more matches
-//     than that. Such a name is marked capped and gets no dispatch edges.
+//   - A store without an exact name lookup (PostgreSQL) answers through
+//     FindExact, at most findExactLimit rows: a name with more gets no
+//     dispatch edges on an incremental run.
 //   - Promoted methods are followed one embedded level in the same package only,
 //     and a type whose methods are promoted is not an implementer of an interface
 //     it satisfies that way.
@@ -63,16 +65,6 @@ import (
 //   - A renamed or removed target leaves an edge from an unchanged importer
 //     pointing at a name that no longer exists. The orphan sweep in indexDir
 //     removes it, because the target is no longer an element.
-//   - A symbol newly added to a changed package gets no edge from importers
-//     that are not re-extracted in the same run. Their outgoing edges are left
-//     as they are, so the edge appears only once the importer changes.
-//   - A change to an interface's method set does not re-link its unchanged
-//     callers. A dispatch edge to an implementer that no longer satisfies the
-//     interface stays until the caller changes, while an implementer that now
-//     does satisfy it gets no edge until then (pinned by
-//     TestGoIfaceMethodSetChangeLeavesStaleDispatchUntilImporterChanges). A
-//     re-link would repeat the per-directory call pass of indexDir for every
-//     importer of the interface, which is not a small change.
 //   - The module root is directory "." in the module table, so an import of the
 //     root package links to it there. The suffix fallback never links it: the
 //     root is not in its last-element index.
@@ -162,6 +154,9 @@ func newNameHits(refs []symRef, capped bool) nameHits {
 // crossIndex is the module-wide view one index run resolves cross-package seeds
 // against. Its maps are filled before the directories are resolved.
 type crossIndex struct {
+	relink  map[string]bool     // directories to link again with no changed file
+	named   goElementsNamer     // nil: the store has FindExact only
+	used    map[string]bool     // lookups of the directory being resolved
 	base    map[string][]string // last path element -> candidate directories
 	changed map[string]bool     // directories this run re-extracts
 	partial bool                // some directory is not re-extracted
@@ -178,22 +173,32 @@ type crossIndex struct {
 	ts *tsProject // the run's TypeScript and JavaScript files (tsgraph.go)
 }
 
-// newCrossIndex reads the interface records of every directory, then pre-passes
-// the Go files of every changed directory: its elements join byName, and its
-// declarations replace the record. dirCands holds the candidates of every
-// directory of the run; changed names the directories with a changed file.
-func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidate, changed map[string]bool, rd *gitobj.Reader, mods goModules) (*crossIndex, error) {
+// newCrossIndex builds the cross-package view of a run. changed are the
+// directories with a changed file, lost those that a deleted file left. The
+// directories to link again although no file of theirs changed are returned in
+// relink.
+func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidate, changed, lost map[string]bool, rd *gitobj.Reader, mods goModules) (*crossIndex, error) {
 	cx := &crossIndex{
 		base:    map[string][]string{},
-		changed: changed,
-		partial: len(changed) < len(dirCands),
+		changed: map[string]bool{},
+		relink:  map[string]bool{},
 		byName:  map[string][]symRef{},
 		decls:   map[string]goDecls{},
 		all:     map[string]nameHits{},
 		mods:    mods,
 	}
-	if len(changed) == 0 {
+	pending, _, err := st.KVGet(ctx, rootKVNamespace, relinkKVKey)
+	if err != nil {
+		return nil, err
+	}
+	if len(changed) == 0 && len(lost) == 0 && pending == "" {
 		return cx, nil
+	}
+	maps.Copy(cx.changed, changed)
+	for _, d := range append(splitLines(pending), slices.Collect(maps.Keys(lost))...) {
+		if len(dirCands[d]) > 0 && !changed[d] {
+			cx.relink[d], cx.changed[d] = true, true
+		}
 	}
 	// Testdata is no package of the module (goPackageDirs), so its directories
 	// are left out of every table here.
@@ -217,11 +222,22 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		stored[d] = v
 		cx.decls[d] = parseDeclLines(v)
 	}
-	for _, d := range dirs {
-		if !changed[d] {
-			continue
+	// The directories to read, and those that are gone: both may answer a
+	// lookup differently than before.
+	read := slices.Sorted(maps.Keys(cx.changed))
+	for d := range lost {
+		if len(dirCands[d]) == 0 && !inTestdata(d) {
+			read = append(read, d)
 		}
-		decls := newGoDecls()
+	}
+	keys := map[string]bool{}
+	surfaces, decls := map[string]string{}, map[string]string{}
+	parse := func(d string) error {
+		if inTestdata(d) {
+			return nil
+		}
+		found := newGoDecls()
+		var surface []string
 		for _, c := range dirCands[d] {
 			if c.lang != "go" || SpecialistClaim(c.rel) {
 				continue
@@ -231,22 +247,78 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 				if c.oid == "" {
 					continue // unreadable: the directory loop reports it
 				}
-				return nil, err
+				return err
 			}
 			fe, err := extractFileAs(ctx, c.rel, src, c.lang)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			for _, e := range fe.elements {
 				cx.byName[e.name] = append(cx.byName[e.name], symRef{rel: c.rel, qn: e.qn, etype: e.etype})
+				surface = append(surface, e.name+"\t"+e.qn+"\t"+e.etype)
 			}
-			decls.merge(fe.decls)
+			found.merge(fe.decls)
 		}
-		cx.decls[d] = decls
-		if joined := decls.declLines(); joined != stored[d] {
-			if err := st.KVSet(ctx, declKVNamespace, d, joined); err != nil {
+		cx.decls[d] = found
+		slices.Sort(surface)
+		surfaces[d], decls[d] = strings.Join(surface, "\n"), found.declLines()
+		return nil
+	}
+	record := func(d string) error {
+		if err := putChanged(ctx, st, surfaceKVNamespace, d, surfaces[d]); err != nil {
+			return err
+		}
+		return putChanged(ctx, st, declKVNamespace, d, decls[d])
+	}
+	// Only a directory this run does not read can miss a change. With none, as
+	// on a first index, the records go out one by one instead of being held.
+	depends := slices.ContainsFunc(dirs, func(d string) bool { return !cx.changed[d] })
+	for _, d := range read {
+		if err := parse(d); err != nil {
+			return nil, err
+		}
+		if inTestdata(d) {
+			continue
+		}
+		if !depends {
+			if err := record(d); err != nil {
 				return nil, err
 			}
+			delete(surfaces, d)
+			delete(decls, d)
+			continue
+		}
+		old, _, err := st.KVGet(ctx, surfaceKVNamespace, d)
+		if err != nil {
+			return nil, err
+		}
+		changedKeys(keys, d, old, surfaces[d], stored[d], decls[d])
+	}
+	if len(keys) > 0 {
+		for _, d := range dirs {
+			if cx.changed[d] {
+				continue
+			}
+			used, _, err := st.KVGet(ctx, usesKVNamespace, d)
+			if err != nil {
+				return nil, err
+			}
+			if used == usesAll || slices.ContainsFunc(splitLines(used), func(k string) bool { return keys[k] }) {
+				cx.relink[d], cx.changed[d] = true, true
+				if err := parse(d); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	cx.partial = len(cx.changed) < len(dirCands)
+	// What is left to link again is written before the records that showed it.
+	if err := putChanged(ctx, st, rootKVNamespace, relinkKVKey, joinSorted(cx.relink)); err != nil {
+		return nil, err
+	}
+	for _, d := range slices.Sorted(maps.Keys(surfaces)) {
+		if err := record(d); err != nil {
+			return nil, err
 		}
 	}
 	return cx, nil
@@ -267,7 +339,7 @@ func (cx *crossIndex) prefetch(ctx context.Context, st Store, els []indexedElem)
 			refs := slices.Clone(cx.byName[s.Name])
 			capped := false
 			if cx.partial {
-				rows, err := st.FindExact(ctx, s.Name)
+				rows, limited, err := cx.goElementsNamed(ctx, st, s.Name)
 				if err != nil {
 					return err
 				}
@@ -278,12 +350,32 @@ func (cx *crossIndex) prefetch(ctx context.Context, st Store, els []indexedElem)
 					}
 					refs = append(refs, symRef{rel: r.FilePath, qn: r.QualifiedName, etype: r.ElementType})
 				}
-				capped = len(rows) >= findExactLimit
+				capped = limited
+				// The order a first index meets them: directory, then file.
+				slices.SortStableFunc(refs, func(a, b symRef) int {
+					return cmp.Or(strings.Compare(dirOf(a.rel), dirOf(b.rel)), strings.Compare(a.rel, b.rel))
+				})
 			}
 			cx.all[s.Name] = newNameHits(refs, capped)
 		}
 	}
 	return nil
+}
+
+// goElementsNamer is a store with an uncapped exact name lookup (SQLite).
+type goElementsNamer interface {
+	GoElementsNamed(ctx context.Context, name string) ([]store.Element, error)
+}
+
+// goElementsNamed returns the elements that can match name, and whether a row
+// cap may have cut them: a store without the exact lookup only has FindExact.
+func (cx *crossIndex) goElementsNamed(ctx context.Context, st Store, name string) ([]store.Element, bool, error) {
+	if cx.named != nil {
+		rows, err := cx.named.GoElementsNamed(ctx, name)
+		return rows, false, err
+	}
+	rows, err := st.FindExact(ctx, name)
+	return rows, len(rows) >= findExactLimit, err
 }
 
 // importDirs maps each import name of a file to the directory of the run that
@@ -309,6 +401,7 @@ func (cx *crossIndex) importDirs(imports map[string]string) map[string]string {
 // resolution of gomod.go; without one it is the longest candidate directory that
 // the import path ends with (the fallback for a run no go.mod covers).
 func (cx *crossIndex) dirForImport(imp string) string {
+	cx.use(importKey(baseOf(imp)))
 	if cx.mods != nil {
 		return cx.mods.resolve(imp, cx.dirSet)
 	}
@@ -340,6 +433,7 @@ func (cx *crossIndex) qualifiedTargets(dir, name string) []string {
 		return nil
 	}
 	cx.refsScanned++
+	cx.use(qualKey(dir, name))
 	return cx.all[name].funcs[dir]
 }
 
@@ -386,6 +480,7 @@ func (cx *crossIndex) elemType(dir string, t typeRef, kind string) (typeRef, boo
 	if tdir == "" {
 		return typeRef{}, false
 	}
+	cx.use(typeKey(tdir, t.Name))
 	elem, ok := cx.decls[tdir].structs[t.Name].fields[kind]
 	if ok && elem.Path == "" && tdir != dir {
 		elem.Path = t.Path
@@ -433,6 +528,7 @@ func (cx *crossIndex) methodResult(dir string, t typeRef, name string, index int
 // resultOf is result index of function fn declared in dir, when its type is a
 // type name.
 func (cx *crossIndex) resultOf(dir, fn string, index int) (typeRef, bool) {
+	cx.use(funcKey(dir, fn))
 	results := cx.decls[dir].ctors[fn]
 	if index >= len(results) || results[index].Name == "" {
 		return typeRef{}, false
@@ -503,6 +599,7 @@ func (cx *crossIndex) ifaceTargets(file, dir, tdir, iface, name string) []method
 // or that an interface it embeds declares (followed to maxEmbedDepth, as
 // ifaceMethods follows embeds).
 func (cx *crossIndex) specOf(dir, iface, name string, depth int) (string, bool) {
+	cx.use(typeKey(dir, iface))
 	decl, ok := cx.decls[dir].ifaces[iface]
 	if !ok || depth > maxEmbedDepth {
 		return "", false
@@ -521,6 +618,7 @@ func (cx *crossIndex) specOf(dir, iface, name string, depth int) (string, bool) 
 // ifaceMethods is the method set of interface name of dir as far as the run knows
 // it: its own methods and those of the interfaces it embeds.
 func (cx *crossIndex) ifaceMethods(dir, name string, depth int) []string {
+	cx.use(typeKey(dir, name))
 	iface, ok := cx.decls[dir].ifaces[name]
 	if !ok || depth > maxEmbedDepth {
 		return nil
@@ -546,6 +644,7 @@ func (cx *crossIndex) hasMethods(dir, owner string, need []string) bool {
 // methodOf is the method owner.name declared in dir, if the module has one.
 func (cx *crossIndex) methodOf(dir, owner, name string) (string, bool) {
 	cx.refsScanned++
+	cx.use(typeKey(dir, owner))
 	qn, ok := cx.all[name].owners[[2]string{dir, owner}]
 	return qn, ok
 }
@@ -554,6 +653,7 @@ func (cx *crossIndex) methodOf(dir, owner, name string) (string, bool) {
 // method set of interface iface (of dir) that a call through it may reach, or nil
 // when the call is not linked (see the package comment).
 func (cx *crossIndex) implementers(name, file, dir, iface string) []string {
+	cx.use(dispatchKey(name))
 	hits := cx.all[name]
 	need := cx.ifaceMethods(dir, iface, 0)
 	callerTest := isTestFile(file)
@@ -587,7 +687,8 @@ func isTestFile(rel string) bool { return strings.HasSuffix(rel, "_test.go") }
 // lines, the form a directory's KV record keeps: "Type\tm\tMethod" for an
 // interface method, "Type\te\tImportPath\tName" for an embedded interface (an
 // empty path for the package's own), "Type\tk\tMethod" for a method of a concrete
-// type and "Func\tr\tIndex\tImportPath\tName" for a named result of a function.
+// type, "Type\tc\tKind\tImportPath\tName" for the element of a named container
+// (read from other packages, unlike the fields of a struct) and "Func\tr\tIndex\tImportPath\tName" for a named result of a function.
 func (d goDecls) declLines() string {
 	var lines []string
 	for t, iface := range d.ifaces {
@@ -601,6 +702,13 @@ func (d goDecls) declLines() string {
 	for t, names := range d.methods {
 		for _, m := range names {
 			lines = append(lines, strings.Join([]string{t, "k", m}, "\t"))
+		}
+	}
+	for t, s := range d.structs {
+		for _, kind := range []string{sliceOf, chanOf} {
+			if e, ok := s.fields[kind]; ok {
+				lines = append(lines, strings.Join([]string{t, "c", kind, e.Path, e.Name}, "\t"))
+			}
 		}
 	}
 	for fn, results := range d.ctors {
@@ -633,6 +741,8 @@ func parseDeclLines(v string) goDecls {
 			d.ifaces[f[0]] = i
 		case len(f) == 3 && f[1] == "k":
 			d.methods[f[0]] = append(d.methods[f[0]], f[2])
+		case len(f) == 5 && f[1] == "c":
+			d.structs[f[0]] = goStruct{fields: map[string]typeRef{f[2]: {Path: f[3], Name: f[4]}}}
 		case len(f) == 5 && f[1] == "r":
 			idx, err := strconv.Atoi(f[2])
 			if err != nil || idx < 0 {

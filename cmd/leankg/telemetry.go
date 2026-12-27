@@ -160,7 +160,7 @@ func telemetryEnable(home string, opts telemetryEnableOpts, in io.Reader, tty bo
 	if err := telemetry.SaveConfig(home, cfg); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "telemetry enabled at %s. Servers read this setting when they start.\n", level)
+	fmt.Fprintf(out, "telemetry enabled at %s. Running processes apply it from their next call, with no restart.\n", level)
 	if env := os.Getenv("LEANKG_TELEMETRY"); env != "" {
 		if eff := telemetry.EffectiveLevel(cfg, env); eff != level {
 			fmt.Fprintf(out, "note: LEANKG_TELEMETRY=%s lowers the effective level to %s.\n", env, eff)

@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"testing"
@@ -141,5 +142,45 @@ func BenchmarkLevelFollowsConsent(b *testing.B) {
 		if rec.Level() != Bodies {
 			b.Fatal("level")
 		}
+	}
+}
+
+// A purge deletes the ledger's files. A recorder that is already running, in
+// this process or another, writes to the new ledger, not to the deleted one.
+func TestOpenRecorderRecordsAfterAPurge(t *testing.T) {
+	home := homeDir(t)
+	t.Setenv("LEANKG_TELEMETRY", "")
+	consentAt(t, home, Metadata)
+	var recs []Recorder
+	for range 2 {
+		rec, err := Open(context.Background(), home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, rec)
+	}
+	record := func(tool string) {
+		for _, rec := range recs {
+			rec.RecordCall(CallEvent{Transport: TransportStdio, Tool: tool})
+		}
+		time.Sleep(2 * flushInterval)
+	}
+	record("before")
+	consentAt(t, home, Off)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(DBPath(home) + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	record("while-off")
+	consentAt(t, home, Metadata)
+	record("after")
+	for _, rec := range recs {
+		if err := rec.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := recorded(t, home); !slices.Equal(got, []string{"after:", "after:"}) {
+		t.Fatalf("ledger = %q, want one row from each recorder", got)
 	}
 }

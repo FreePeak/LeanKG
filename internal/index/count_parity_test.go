@@ -11,37 +11,6 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// newParityStore opens a migrated store under its own temp directory.
-func newParityStore(t *testing.T) store.Backend {
-	t.Helper()
-	dbDir := t.TempDir()
-	st, err := store.OpenBackend(context.Background(), store.OpenOptions{DBPath: filepath.Join(dbDir, "leankg.db"), Mode: store.RW})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	if err := st.Migrate(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	return st
-}
-
-// writeTree writes files (repo-relative path -> content) under a fresh dir.
-func writeTree(t *testing.T, files map[string]string) string {
-	t.Helper()
-	dir := t.TempDir()
-	for rel, body := range files {
-		p := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
-}
-
 // danglingEdges counts stored edges whose source or target is not a stored
 // element: the orphans `leankg status` counts inside relationships.
 func danglingEdges(t *testing.T, st store.Backend) int {

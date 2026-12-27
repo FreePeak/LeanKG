@@ -180,3 +180,15 @@ func TestParseSessionClients(t *testing.T) {
 		t.Fatal("empty list accepted")
 	}
 }
+
+// Recording processes read the consent on every call, and enable says so.
+func TestTelemetryEnableSaysWhenItApplies(t *testing.T) {
+	home := t.TempDir()
+	var out strings.Builder
+	if err := telemetryEnable(home, telemetryEnableOpts{yes: true}, strings.NewReader(""), false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); strings.Contains(got, "when they start") || !strings.Contains(got, "from their next call") {
+		t.Errorf("output %q, want it to say running processes apply it from their next call", got)
+	}
+}
