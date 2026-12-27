@@ -257,7 +257,7 @@ type ABRun struct {
 	ToolCalls  int       `json:"tool_calls"`
 	FileReads  int       `json:"file_reads"`
 	CostUSD    float64   `json:"cost_usd"`
-	JudgeScore float64   `json:"judge_score"`
+	JudgeScore *float64  `json:"judge_score"` // nil: not scored
 	Valid      bool      `json:"valid"`
 	ImportedAt time.Time `json:"imported_at"`
 }

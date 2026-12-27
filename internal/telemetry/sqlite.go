@@ -159,6 +159,10 @@ CREATE TABLE ab_rules (
   met INTEGER NOT NULL,
   imported_at INTEGER NOT NULL
 );
+`, `
+-- scored tells a judge score of 0 from no score. NULL: the row was written
+-- before the column, when 0 meant not scored.
+ALTER TABLE ab_runs ADD COLUMN scored INTEGER;
 `}
 
 // isNewLedger reports whether path is a ledger that does not exist yet (or
@@ -561,11 +565,15 @@ func (s *SQLiteStore) InsertABRuns(ctx context.Context, rs []ABRun) error {
 	}
 	return s.write(ctx, func(q querier) error {
 		for _, r := range rs {
+			score := 0.0
+			if r.JudgeScore != nil {
+				score = *r.JudgeScore
+			}
 			if _, err := q.ExecContext(ctx, `INSERT OR REPLACE INTO ab_runs
-				(id, source, task, arm, repo, tokens, turns, duration_s, tool_calls, file_reads, cost_usd, judge_score, valid, imported_at)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				(id, source, task, arm, repo, tokens, turns, duration_s, tool_calls, file_reads, cost_usd, judge_score, scored, valid, imported_at)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				r.ID, r.Source, r.Task, r.Arm, r.Repo, r.Tokens, r.Turns, r.DurationS, r.ToolCalls,
-				r.FileReads, r.CostUSD, r.JudgeScore, boolInt(r.Valid), toNanos(r.ImportedAt)); err != nil {
+				r.FileReads, r.CostUSD, score, boolInt(r.JudgeScore != nil), boolInt(r.Valid), toNanos(r.ImportedAt)); err != nil {
 				return fmt.Errorf("telemetry: insert ab run: %w", err)
 			}
 		}
@@ -926,8 +934,15 @@ func prefixed(prefix, cols string) string {
 
 // ABRuns lists imported A/B trials in import order.
 func (s *SQLiteStore) ABRuns(ctx context.Context) ([]ABRun, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, source, task, arm, repo, tokens, turns, duration_s, tool_calls,
-		file_reads, cost_usd, judge_score, valid, imported_at FROM ab_runs ORDER BY imported_at, id`)
+	query := func(scored string) (*sql.Rows, error) {
+		return s.db.QueryContext(ctx, `SELECT id, source, task, arm, repo, tokens, turns, duration_s, tool_calls,
+			file_reads, cost_usd, judge_score, `+scored+`, valid, imported_at FROM ab_runs ORDER BY imported_at, id`)
+	}
+	rows, err := query("COALESCE(scored, judge_score != 0)")
+	// A ledger written before the column, opened read only.
+	if err != nil && strings.Contains(err.Error(), "no such column") {
+		rows, err = query("judge_score != 0")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("telemetry: ab runs: %w", err)
 	}
@@ -935,11 +950,15 @@ func (s *SQLiteStore) ABRuns(ctx context.Context) ([]ABRun, error) {
 	var out []ABRun
 	for rows.Next() {
 		var r ABRun
-		var valid int
+		var score float64
+		var scored, valid int
 		var at int64
 		if err := rows.Scan(&r.ID, &r.Source, &r.Task, &r.Arm, &r.Repo, &r.Tokens, &r.Turns, &r.DurationS,
-			&r.ToolCalls, &r.FileReads, &r.CostUSD, &r.JudgeScore, &valid, &at); err != nil {
+			&r.ToolCalls, &r.FileReads, &r.CostUSD, &score, &scored, &valid, &at); err != nil {
 			return nil, fmt.Errorf("telemetry: scan ab run: %w", err)
+		}
+		if scored != 0 {
+			r.JudgeScore = &score
 		}
 		r.Valid = valid != 0
 		r.ImportedAt = fromNanos(at)

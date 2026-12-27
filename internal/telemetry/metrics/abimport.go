@@ -45,11 +45,11 @@ type crossRun struct {
 
 // scoreRow is one judge-blind score from benchmarks/cross_tool/score.py.
 type scoreRow struct {
-	Repo   string  `json:"repo"`
-	Arm    string  `json:"arm"`
-	RunIdx int     `json:"run_idx"`
-	Judge  string  `json:"judge_model"`
-	Score  float64 `json:"score"`
+	Repo   string   `json:"repo"`
+	Arm    string   `json:"arm"`
+	RunIdx int      `json:"run_idx"`
+	Judge  string   `json:"judge_model"`
+	Score  *float64 `json:"score"` // nil: the judge gave none
 }
 
 type record struct {
@@ -176,6 +176,16 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 			out.Warnings = append(out.Warnings, fmt.Sprintf("%s#%d: %v", r.file, r.index, err))
 			continue
 		}
+		// A score of 0 is omitted when a trial is written, so "judged" or
+		// the key itself says that there is one.
+		var keys struct {
+			Score *float64 `json:"judge_score"`
+		}
+		_ = json.Unmarshal(r.raw, &keys) // r.raw already decoded into t
+		score := keys.Score
+		if score == nil && t.Judged {
+			score = new(float64)
+		}
 		leak := t.Arm == "without" && t.MCPAttached
 		out.Runs = append(out.Runs, telemetry.ABRun{
 			ID:         recordID("ab_harness", r),
@@ -184,7 +194,7 @@ func ParseABDir(dir string, now time.Time) (ABImport, error) {
 			Arm:        t.Arm,
 			Tokens:     int64(t.Tokens),
 			ToolCalls:  t.ToolCalls,
-			JudgeScore: float64(t.JudgeScore),
+			JudgeScore: score,
 			Valid:      t.Validate() == nil && !leak && armKnown(t.Arm),
 			ImportedAt: now,
 		})
