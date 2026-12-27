@@ -73,6 +73,9 @@ func redactHome(s string) string {
 	return s
 }
 
+// CapMarker ends a text that Cap cut.
+const CapMarker = "...[truncated]"
+
 // Cap truncates s to at most max bytes (on a rune boundary) with a marker.
 // max <= 0 means no cap.
 func Cap(s string, max int) string {
@@ -83,7 +86,7 @@ func Cap(s string, max int) string {
 	for cut > 0 && (s[cut]&0xC0) == 0x80 {
 		cut--
 	}
-	return s[:cut] + "...[truncated]"
+	return s[:cut] + CapMarker
 }
 
 // ExpandHome reverses the "~" rewrite Redact applies to paths: "~" and "~/x"
