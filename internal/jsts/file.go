@@ -1,0 +1,84 @@
+package jsts
+
+// This file is the whole interface between a parser and the resolver
+// (internal/index/tsgraph.go): Parse(src, jsx) returns a File, and the resolver
+// reads nothing else of the source. A parser that replaces this one fills the
+// same fields and keeps these promises:
+//
+//   - Lines count from 1. Def.Kind is "function", "method", "class" or
+//     "constant"; a "method" has its class or object in Owner, and that
+//     definition spans it.
+//   - Ref.Def is the innermost definition around the use, -1 at module level.
+//     Ref.Bind is what a bare name is, Ref.Recv what the receiver of a member
+//     is; for Field and Typed, Recv.Type is the class as written.
+//   - Exports keys are the exported names, with "default" for the default
+//     export and "=" for "module.exports =" and "export =".
+//   - What cannot be told is said so (Unbound, Loose, Unknown), never guessed.
+//   - Incomplete is set whenever any text was not read as what it is. Parse
+//     returns for every input, in bounded steps, and never panics.
+//   - No string of a File is a slice of src.
+
+// BindKind says what a name stands for where it is used.
+type BindKind uint8
+
+const (
+	Unbound  BindKind = iota // no declaration in this file
+	Local                    // a parameter or variable
+	Defined                  // a definition of this file
+	Imported                 // a name of another module
+	Loose                    // destructured from a value this file cannot see into
+)
+
+// Binding is the declaration behind a name.
+type Binding struct {
+	Kind BindKind
+	Def  int    // Defined: index into File.Defs
+	Spec string // Imported: the module specifier
+	Name string // Imported: the exported name ("default", "*" for the module); Loose: the property
+	Type string // Local: the class named by an annotation or "new"
+}
+
+// Def is one definition.
+type Def struct {
+	Kind, Name, Owner string // Kind: function, method, class or constant; Owner: class or object of a member
+	Start, End        int    // lines
+}
+
+// RecvKind says what stands before the dot of a member use.
+type RecvKind uint8
+
+const (
+	Bare    RecvKind = iota // no receiver
+	This                    // this.Name, or super.Name with Super set
+	Named                   // x.Name, x bound as Ref.Recv
+	Field                   // this.x.Name, x typed Ref.Recv.Type
+	Typed                   // new T().Name
+	Unknown                 // any other expression
+)
+
+// Ref is one use of a name.
+type Ref struct {
+	Line     int
+	Def      int // innermost definition holding the use, -1 at module level
+	Name     string
+	Call     bool // a call, a "new" or a JSX element
+	RecvKind RecvKind
+	Recv     Binding // Named, Field, Typed: what the receiver is
+	Via      string  // Named: the middle name of x.Via.Name
+	Class    string  // This: the enclosing class or object
+	Super    bool
+	Bind     Binding // Bare: what Name is
+}
+
+// File is what one source file declares and uses.
+type File struct {
+	Defs    []Def
+	Refs    []Ref
+	Exports map[string]Binding // exported name -> what it is
+	Stars   []string           // "export * from" specifiers
+	Extends map[string]Binding // class -> its base class
+	// Implements is what a class names after "implements".
+	Implements map[string][]Binding
+	// Incomplete: text was not read, so anything above may be missing.
+	Incomplete bool
+}
