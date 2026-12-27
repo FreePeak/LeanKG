@@ -186,3 +186,14 @@ func TestImplementersFieldsAliasesAndUnresolvedNames(t *testing.T) {
 	wantImplementers(t, e, "a/a.go::S", "Base Through", ": 2, complete;")
 	wantImplementers(t, e, "a/a.go::P", "Dot?", "not verified")
 }
+
+// Aliases of two builds that name each other end somewhere.
+func TestImplementersSurviveAliasesThatNameEachOther(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod":         "module ex\n\ngo 1.24\n",
+		"a/a.go":         "package a\n\ntype S interface {\n\tString() string\n}\n",
+		"b/b_linux.go":   "package b\n\ntype A = B\n",
+		"b/b_windows.go": "package b\n\ntype B = A\n\ntype W struct{ A }\n\nfunc (A) String() string { return \"\" }\n",
+	})
+	implementersOf(t, e, "a/a.go::S")
+}

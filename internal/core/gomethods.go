@@ -659,7 +659,11 @@ func embeddedName(x ast.Expr) string {
 }
 
 // target is the "unit name" the embedded type x of file stands for.
-func (g *goSet) target(x ast.Expr, file string) string {
+func (g *goSet) target(x ast.Expr, file string) string { return g.aliasTarget(x, file, 0) }
+
+// aliasTarget is target after depth aliases: two builds, or broken source, can
+// make aliases name each other.
+func (g *goSet) aliasTarget(x ast.Expr, file string, depth int) string {
 	unit, name := "", ""
 	switch t := bareEmbed(x).(type) {
 	case *ast.Ident:
@@ -685,12 +689,26 @@ func (g *goSet) target(x ast.Expr, file string) string {
 	if !ok {
 		return ""
 	}
-	if ts, ok := g.spec(el); ok && ts.Assign.IsValid() {
-		if t := g.target(ts.Type, el.FilePath); t != "" {
+	if ts, ok := g.spec(el); ok && ts.Assign.IsValid() && depth < maxAliases {
+		if t := g.aliasTarget(ts.Type, el.FilePath, depth+1); t != "" {
 			return t
 		}
 	}
 	return g.unit(el.FilePath) + " " + name
+}
+
+// unknownPackage reports a qualified type whose qualifier no import of file
+// names: a package called otherwise than its directory.
+func (g *goSet) unknownPackage(x ast.Expr, file string) bool {
+	sel, ok := bareEmbed(x).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if ok {
+		_, ok = g.importPath(file, pkg.Name)
+	}
+	return !ok
 }
 
 // goType is a declared type as another one names it.
@@ -830,7 +848,7 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 		}
 		if !seen[from.key] && slices.ContainsFunc(embedded, func(x ast.Expr) bool {
 			to := g.target(x, t.el.FilePath)
-			if to == "" && embeddedName(x) == name {
+			if to == "" && embeddedName(x) == name && g.unknownPackage(x, t.el.FilePath) {
 				g.unread = "an embedded " + name + " could not be resolved"
 			}
 			return to == key
