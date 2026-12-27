@@ -233,3 +233,20 @@ func TestQueryReadsALeadingRelationWord(t *testing.T) {
 		t.Fatalf("unknown symbol = %q", out)
 	}
 }
+
+// A package not named like its directory is called through a name the import
+// path does not give: the call is listed, never dropped under "complete".
+func TestCompactCallersListsCallsOfARenamedPackage(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"go.mod":            "module ex\n",
+		"go-tools/tools.go": "package tools\n\nfunc Ping() {}\n",
+		"app/app.go":        "package app\n\nimport \"ex/go-tools\"\n\nfunc Use() { tools.Ping() }\n",
+	})
+	if _, stderr, code := runCLI(t, "index", dir, "--no-embed"); code != 0 {
+		t.Fatalf("index exit %d: %s", code, stderr)
+	}
+	out := queryOK(t, dir, "Ping", "--action", "callers", "--compress")
+	if !strings.Contains(out, "app/app.go:5 possible | func Use() { tools.Ping() }") || strings.Contains(out, "complete") {
+		t.Fatalf("output = %q", out)
+	}
+}
