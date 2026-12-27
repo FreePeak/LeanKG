@@ -113,6 +113,7 @@ type tsModule struct {
 	file *jsts.File
 	qns  []string // qualified name of file.Defs[i]
 	top  string   // qualified name of the module element, "" without one
+	bare bool     // the uses are dropped: full parses the file again for them
 	// members is the definitions that have an owner, named the definitions by
 	// name in order of their first line.
 	members map[tsMember]int
@@ -245,7 +246,30 @@ func (p *tsProject) module(rel string) *tsModule {
 	if !ok {
 		src = nil
 	}
-	return p.keep(p.parse(rel, src))
+	// A module read only to resolve an import keeps what it declares.
+	s := p.parse(rel, src)
+	if s.ok {
+		s.fe.script.Release()
+	}
+	m := p.keep(s)
+	if m != nil {
+		m.bare = true
+	}
+	return m
+}
+
+// full is module with the uses of rel.
+func (p *tsProject) full(rel string) *tsModule {
+	m := p.module(rel)
+	if m == nil || !m.bare {
+		return m
+	}
+	if src, ok := p.read(rel); ok {
+		if s := p.parse(rel, src); s.ok {
+			m.file, m.bare = s.fe.script, false
+		}
+	}
+	return m
 }
 
 // ParsedScript is one script file read and parsed, not yet part of a scan.
@@ -655,6 +679,25 @@ func (s *TSScan) Parse(rel string, src []byte) ParsedScript { return s.p.parse(r
 // Add puts a parsed file into the scan, so that Uses does not parse it again.
 func (s *TSScan) Add(f ParsedScript) { s.p.keep(f) }
 
+// Forget drops the uses of rel, once they are read: the scan keeps what resolving
+// other files needs, and parses rel again if its uses are asked again.
+func (s *TSScan) Forget(rel string) {
+	if m := s.p.mods[rel]; m != nil {
+		m.file.Release()
+		m.bare = true
+	}
+}
+
+// Holding is how many files the scan holds with their uses.
+func (s *TSScan) Holding() (n int) {
+	for _, m := range s.p.mods {
+		if m != nil && !m.bare {
+			n++
+		}
+	}
+	return n
+}
+
 // Partial reports that rel was not parsed to its end: Uses may lack some.
 func (s *TSScan) Partial(rel string) bool {
 	m := s.p.module(rel)
@@ -682,7 +725,7 @@ func (s *TSScan) Ancestors(rel, qn string) (classes map[string]bool, unknown boo
 
 // Uses is the uses of rel; ok is false when the file cannot be read.
 func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
-	m := s.p.module(rel)
+	m := s.p.full(rel)
 	if m == nil {
 		return nil, false
 	}
@@ -747,7 +790,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 // of rel: a NestJS decorator, or a lifecycle hook of a file that uses NestJS.
 // "" when the code shows neither.
 func (s *TSScan) FrameworkCall(rel, qn string) string {
-	m := s.p.module(rel)
+	m := s.p.full(rel)
 	if m == nil {
 		return ""
 	}
@@ -780,7 +823,7 @@ func (s *TSScan) FrameworkCall(rel, qn string) string {
 // definition it is.
 func (s *TSScan) Exported(rel string) map[string]string {
 	out := map[string]string{}
-	m := s.p.module(rel)
+	m := s.p.full(rel)
 	if m == nil {
 		return out
 	}

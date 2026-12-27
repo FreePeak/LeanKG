@@ -189,6 +189,7 @@ func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[
 			continue
 		}
 		uses, _ := scan.Uses(el.FilePath)
+		scan.Forget(el.FilePath)
 		var calls, others []int
 		for _, u := range uses {
 			if u.Line < el.LineStart || u.Line > el.LineEnd {
@@ -222,6 +223,29 @@ func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[
 		addSites(found, el.FilePath, calls)
 	}
 	return nil
+}
+
+// parseAhead bounds the parsed files that wait for their uses to be read.
+const parseAhead = 32
+
+// inOrder runs load for 0 to n-1 side by side and take with each result, in that
+// order and one at a time. At most ahead+1 results are loaded and not yet taken.
+// It starts no load once ctx ends, and waits for those it has started.
+func inOrder[T any](ctx context.Context, n, ahead int, load func(int) T, take func(int, T)) {
+	queue := make(chan chan T, ahead)
+	go func() {
+		defer close(queue)
+		for i := 0; i < n && ctx.Err() == nil; i++ {
+			done := make(chan T, 1)
+			queue <- done
+			go func() { done <- load(i) }()
+		}
+	}()
+	i := 0
+	for done := range queue {
+		take(i, <-done)
+		i++
+	}
 }
 
 // storeRounds bounds how often a function is followed from one property name to
@@ -264,49 +288,64 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 	search := names
 	for round := 0; len(search) > 0 && round < storeRounds; round++ {
 		// Reading and parsing are most of the time, so those run side by side.
-		parsed := make([]*index.ParsedScript, len(files)) // the files to read
-		inTemplate := make([][]index.TSUse, len(files))
+		var exported []string
 		sought := slices.Collect(maps.Keys(search))
-		sideBySide(ctx, len(files), func(i int) {
-			if read[files[i]] || !keep(files[i]) {
-				return
+		// Files are parsed side by side and taken one at a time, each to be
+		// dropped before the next: only parseAhead of them wait, parsed.
+		type loaded struct {
+			parsed     *index.ParsedScript
+			inTemplate []index.TSUse
+		}
+		var added []string
+		// read is not written until every load has run.
+		inOrder(ctx, len(files), parseAhead, func(i int) (l loaded) {
+			file := files[i]
+			if read[file] || !keep(file) {
+				return l
 			}
-			all := bound[files[i]] && round == 0 // parsed whatever it spells
+			all := bound[file] && round == 0 // parsed whatever it spells
 			want := sought
 			if all {
 				want = nil // read whatever it spells
 			}
-			data, skip, err := sets.Read(files[i], want)
+			data, skip, err := sets.Read(file, want)
 			if skip {
-				return
+				return l
 			}
 			// A file that cannot be read is kept: the scan reports it.
 			if data == nil {
 				data = []byte{}
 			}
 			if src := string(data); err != nil || all || spells(src, search) {
-				p := scan.Parse(files[i], data)
-				parsed[i], inTemplate[i] = &p, templateUses(src, search)
+				p := scan.Parse(file, data)
+				l.parsed, l.inTemplate = &p, templateUses(src, search)
 			}
-		})
-		var added []string
-		for i, file := range files {
-			if parsed[i] != nil {
-				added = append(added, file)
-				read[file] = true
-				scan.Add(*parsed[i])
-				if inTemplate[i] != nil {
-					templates[file] = inTemplate[i]
-				}
+			return l
+		}, func(i int, l loaded) {
+			if l.parsed == nil {
+				return
 			}
-		}
-		holds = append(holds, added...)
-		for _, file := range added {
-			if err := ctx.Err(); err != nil {
-				return nil, nil, nil, err
+			file := files[i]
+			added = append(added, file)
+			scan.Add(*l.parsed)
+			if l.inTemplate != nil {
+				templates[file] = l.inTemplate
 			}
 			keepUses(file)
+			for name, target := range scan.Exported(file) {
+				if wanted[target] {
+					exported = append(exported, name)
+				}
+			}
+			scan.Forget(file)
+		})
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
 		}
+		for _, file := range added {
+			read[file] = true
+		}
+		holds = append(holds, added...)
 		next := map[string]bool{}
 		add := func(name string) {
 			if name == "default" { // an import binds a default export
@@ -325,11 +364,9 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 					add(u.Under)
 				}
 			}
-			for name, target := range scan.Exported(file) {
-				if wanted[target] {
-					add(name)
-				}
-			}
+		}
+		for _, name := range exported {
+			add(name)
 		}
 		// What was read before a name was found did not keep its uses under it.
 		if len(next) > 0 {
@@ -338,6 +375,7 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 					return nil, nil, nil, err
 				}
 				keepUses(file)
+				scan.Forget(file)
 			}
 		}
 		search = next

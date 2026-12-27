@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -73,5 +75,54 @@ func TestNameFoundLaterReachesFilesReadBefore(t *testing.T) {
 	}
 	if !slices.ContainsFunc(got.Possible, func(s string) bool { return strings.HasPrefix(s, "both.ts:4 ") }) {
 		t.Errorf("possible %q, want x.pourIt() of both.ts", got.Possible)
+	}
+}
+
+// A parsed file's uses are released once they are read, whether the scan parsed
+// it for the question or to resolve an import.
+func TestScriptUsesLeavesNoFileHeld(t *testing.T) {
+	e := scanEngine(t, map[string]string{
+		"pot.ts": "export function brew() {}\n",
+		"one.ts": "import { brew } from './pot'\nexport function one() { brew() }\n",
+		"two.ts": "import { one } from './one'\nimport { brew } from './pot'\nexport function two() { one(); brew() }\n",
+	})
+	ctx := context.Background()
+	scan, files, err := e.scriptScan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holds, _, _, err := e.scriptUses(ctx, scan, files, func(string) bool { return true },
+		map[string]bool{"brew": true}, map[string]bool{"pot.ts::brew": true}, map[useKey]bool{})
+	if err != nil || len(holds) != 3 {
+		t.Fatalf("read %v: %v", holds, err)
+	}
+	if n := scan.Holding(); n != 0 {
+		t.Errorf("%d files are held with their uses", n)
+	}
+}
+
+// Loads run side by side, so what is loaded and not yet taken is bounded.
+func TestInOrderBoundsWhatWaits(t *testing.T) {
+	const n, ahead = 200, 4
+	var waiting, peak atomic.Int64
+	var taken []int
+	inOrder(context.Background(), n, ahead, func(i int) int {
+		now := waiting.Add(1)
+		for old := peak.Load(); now > old && !peak.CompareAndSwap(old, now); old = peak.Load() {
+		}
+		return i
+	}, func(i, got int) {
+		time.Sleep(100 * time.Microsecond) // slower than the loads
+		waiting.Add(-1)
+		if i != got {
+			t.Errorf("result %d taken as %d", got, i)
+		}
+		taken = append(taken, got)
+	})
+	if len(taken) != n || !slices.IsSorted(taken) {
+		t.Errorf("took %d results in order %v", len(taken), slices.IsSorted(taken))
+	}
+	if p := peak.Load(); p > ahead+1 {
+		t.Errorf("%d results waited, want at most %d", p, ahead+1)
 	}
 }
