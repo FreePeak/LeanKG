@@ -180,7 +180,7 @@ func figures(all []judgedSession, mem []telemetry.MemoryEvent, recorded bool) []
 // benchmark of the overview from the window's judged sessions.
 func (v View) measureAll(ctx context.Context, st telemetry.Store, all []judgedSession, out *report.Usage) error {
 	f := telemetry.CallFilter{Since: v.Since, Client: v.Client, Project: v.Project}
-	mem, err := st.MemoryEvents(ctx, f)
+	mem, err := v.memory(ctx, st, f)
 	if err != nil {
 		return err
 	}
@@ -201,7 +201,7 @@ func (v View) measureAll(ctx context.Context, st telemetry.Store, all []judgedSe
 		}
 		pf := f
 		pf.Since, pf.Until = prev.Since, prev.Until
-		pm, err := st.MemoryEvents(ctx, pf)
+		pm, err := v.memory(ctx, st, pf)
 		if err != nil {
 			return err
 		}
@@ -225,6 +225,8 @@ func (v View) measureAll(ctx context.Context, st telemetry.Store, all []judgedSe
 		}
 	}
 	byAction := map[string][]judged{}
+	folders := map[string]string{}
+	reasons := map[string]string{} // short key -> one full text
 	byDay := map[string][]judged{}
 	for _, js := range all {
 		for _, l := range js.lookups {
@@ -232,13 +234,17 @@ func (v View) measureAll(ctx context.Context, st telemetry.Store, all []judgedSe
 			put("by_client", c.ClientName)
 			if c.Project != "" {
 				put("by_project", filepath.Base(c.Project))
+				folders[filepath.Base(c.Project)] = c.Project
 			}
 			put("by_action", l.lookup.Action)
 			put("by_transport", c.Transport)
 			put("rung", c.Rung)
 			put("confidence", c.Confidence)
 			put("freshness", c.Freshness)
-			put("outcome_reason", c.OutcomeReason)
+			if key := reasonKey(c); key != "" {
+				put("outcome_reason", key)
+				reasons[key] = c.OutcomeReason
+			}
 			put("error_code", c.ErrorCode)
 			put("correlation", c.Correlation)
 			link := js.s.LinkStatus
@@ -259,6 +265,12 @@ func (v View) measureAll(ctx context.Context, st telemetry.Store, all []judgedSe
 	out.Breakdowns = map[string][]report.Share{}
 	for name, k := range keys {
 		out.Breakdowns[name] = Shares(k)
+	}
+	for i, s := range out.Breakdowns["by_project"] {
+		out.Breakdowns["by_project"][i].Label, out.Breakdowns["by_project"][i].Detail = ProjectName(folders[s.Key]), folders[s.Key]
+	}
+	for i, s := range out.Breakdowns["outcome_reason"] {
+		out.Breakdowns["outcome_reason"][i].Label, out.Breakdowns["outcome_reason"][i].Detail = reasonLabel(s.Key), reasons[s.Key]
 	}
 
 	out.Actions = []report.ActionStat{}
@@ -318,7 +330,26 @@ func (v View) measureAll(ctx context.Context, st telemetry.Store, all []judgedSe
 		if err != nil {
 			return err
 		}
-		b := &report.Benchmark{Runs: ev.ControlledRuns, Passed: ev.ControlledValid, Note: ev.ControlledNote, Metrics: ev.Controlled}
+		b := &report.Benchmark{Runs: ev.ControlledRuns, EnoughRuns: ev.ControlledValid, Note: ev.ControlledNote,
+			Metrics: ev.Controlled, Rules: []report.PassRule{}}
+		paired := pairedRuns(runs)
+		questions := map[string]bool{}
+		for _, r := range paired {
+			questions[r.Task] = true
+		}
+		b.Questions = len(questions)
+		// Too few runs to conclude is said, not hidden: the figures still show.
+		if !ev.ControlledValid && len(paired) > 0 {
+			b.Metrics = controlledPanel(paired)
+		}
+		rules, err := st.ABRules(ctx)
+		if err != nil {
+			return err
+		}
+		for _, r := range rules {
+			b.Rules = append(b.Rules, report.PassRule{Group: r.Group, TokenChangePct: r.TokenChangePct, TargetPct: r.TargetPct,
+				Score: r.Score, ScoreTarget: r.ScoreTarget, Met: r.Met})
+		}
 		for _, r := range runs {
 			if r.ImportedAt.After(b.Date) {
 				b.Date = r.ImportedAt

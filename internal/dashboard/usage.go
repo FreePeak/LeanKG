@@ -48,6 +48,7 @@ type project struct {
 	LocalRoot string       `json:"local_root,omitempty"` // to this machine only
 	path      string
 	served    bool
+	Lookups   int `json:"lookups"` // recorded, of any age
 }
 
 type capabilities struct {
@@ -76,26 +77,33 @@ func (s *Server) projects(ctx context.Context, st telemetry.Store) ([]project, e
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
+	// A project only the ledger knows is listed once something was looked up.
+	lookups := map[string]int{}
 	for _, c := range calls {
-		if c.Project != "" && !slices.Contains(served, c.Project) {
-			seen[c.Project] = true
+		if c.Project != "" && metrics.IsLookup(c) {
+			lookups[c.Project]++
+		}
+	}
+	seen := map[string]bool{}
+	for p := range lookups {
+		if !slices.Contains(served, p) {
+			seen[p] = true
 		}
 	}
 	names := map[string]int{}
 	all := append(slices.Clone(served), slices.Sorted(maps.Keys(seen))...)
 	for _, p := range all {
-		names[filepath.Base(p)]++
+		names[metrics.ProjectName(p)]++
 	}
 	out := make([]project, 0, len(all))
 	for i, p := range all {
-		name := filepath.Base(p)
+		name := metrics.ProjectName(p)
 		id := name
 		if names[name] > 1 {
 			sum := sha256.Sum256([]byte(p))
 			id = name + "~" + hex.EncodeToString(sum[:4])
 		}
-		out = append(out, project{ID: id, Name: name, PathLabel: s.pathLabel(p), Index: projectIndex{State: "unknown"}, path: p, served: i < len(served)})
+		out = append(out, project{ID: id, Name: name, PathLabel: s.pathLabel(p), Index: projectIndex{State: "unknown"}, Lookups: lookups[p], path: p, served: i < len(served)})
 	}
 	return out, nil
 }

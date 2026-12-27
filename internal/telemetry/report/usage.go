@@ -45,6 +45,7 @@ type UsageDay struct {
 	FirstTime    int            `json:"first_time"`
 	SecondSearch int            `json:"second_search"`
 	Failed       int            `json:"failed"`
+	Unknown      int            `json:"unknown"`
 	ByClient     map[string]int `json:"by_client"`
 	Lookups      []DayLookup    `json:"lookups"` // oldest first
 }
@@ -84,6 +85,8 @@ type Share struct {
 	Label string  `json:"label"`
 	Count int     `json:"count"`
 	Share float64 `json:"share"`
+	// Detail is the full recorded text behind a short label.
+	Detail string `json:"detail,omitempty"`
 }
 
 // ActionStat is one row of the actions table.
@@ -110,14 +113,28 @@ type DayMetrics struct {
 	Sessions    int      `json:"sessions"`
 }
 
-// Benchmark is the imported controlled A/B evidence; Passed says whether the
-// controlled panel is valid.
+// Benchmark is the imported controlled A/B evidence. EnoughRuns says only that
+// the runs suffice to conclude anything (3 valid ones per arm per question),
+// not that LeanKG won: that is what Rules say, as imported.
 type Benchmark struct {
-	Date    time.Time    `json:"date"`
-	Passed  bool         `json:"passed"`
-	Runs    int          `json:"runs"`
-	Note    string       `json:"note"`
-	Metrics []ArmCompare `json:"metrics"`
+	Date       time.Time    `json:"date"`
+	EnoughRuns bool         `json:"enough_runs"`
+	Runs       int          `json:"runs"`
+	Questions  int          `json:"questions"`
+	Note       string       `json:"note"`
+	Metrics    []ArmCompare `json:"metrics"`
+	Rules      []PassRule   `json:"rules"`
+}
+
+// PassRule is the imported verdict of the benchmark's pass rule for one group
+// of questions.
+type PassRule struct {
+	Group          string   `json:"group"`
+	TokenChangePct float64  `json:"token_change_pct"`
+	TargetPct      float64  `json:"target_pct"`
+	Score          *float64 `json:"score"`
+	ScoreTarget    *float64 `json:"score_target"`
+	Met            bool     `json:"met"`
 }
 
 // Usage is GET /overview.

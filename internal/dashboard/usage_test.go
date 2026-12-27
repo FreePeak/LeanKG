@@ -174,7 +174,7 @@ func TestCountsAgreeAcrossRoutes(t *testing.T) {
 	if causes != num(fail, "total") {
 		t.Errorf("causes sum %d, total %d", causes, num(fail, "total"))
 	}
-	if num(over, "totals", "first_time") != verdicts["full"]+verdicts["unknown"] || num(over, "totals", "second_search") != verdicts["partial"] {
+	if num(over, "totals", "first_time") != verdicts["full"] || num(over, "totals", "unknown") != verdicts["unknown"] || num(over, "totals", "second_search") != verdicts["partial"] {
 		t.Errorf("groups %v disagree with verdicts %v", over["totals"], verdicts)
 	}
 	if d := over["daily"].([]any); len(d) != 7 {

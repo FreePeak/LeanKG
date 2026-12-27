@@ -16,7 +16,8 @@
         "indexed_at": "2026-01-15T09:00:00Z",
         "files_changed": 0
       },
-      "local_root": "/synthetic/demo-shop"
+      "local_root": "/synthetic/demo-shop",
+      "lookups": 6
     },
     {
       "id": "demo-lib",
@@ -26,7 +27,8 @@
         "state": "unknown",
         "indexed_at": null,
         "files_changed": null
-      }
+      },
+      "lookups": 2
     }
   ]
 }

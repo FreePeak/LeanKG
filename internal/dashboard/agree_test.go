@@ -33,13 +33,13 @@ func overviewAgrees(t *testing.T, name string, v any) {
 		}
 		return 0
 	}
-	eq("groups", num(o, "totals", "first_time")+num(o, "totals", "second_search")+num(o, "totals", "failed"), lookups)
-	for _, k := range []string{"first_time", "second_search", "failed"} {
+	eq("groups", num(o, "totals", "first_time")+num(o, "totals", "second_search")+num(o, "totals", "failed")+num(o, "totals", "unknown"), lookups)
+	for _, k := range []string{"first_time", "second_search", "failed", "unknown"} {
 		eq("daily "+k, sum(daily, k), num(o, "totals", k))
 	}
 	for _, d := range daily {
 		day := d.(map[string]any)
-		eq("day lookups "+day["date"].(string), len(list(day["lookups"])), num(day, "first_time")+num(day, "second_search")+num(day, "failed"))
+		eq("day lookups "+day["date"].(string), len(list(day["lookups"])), num(day, "first_time")+num(day, "second_search")+num(day, "failed")+num(day, "unknown"))
 		for client, n := range day["by_client"].(map[string]any) {
 			if n.(float64) < 1 {
 				t.Errorf("%s: empty client %s", name, client)
@@ -52,7 +52,7 @@ func overviewAgrees(t *testing.T, name string, v any) {
 	eq("metric none", value("none"), num(o, "totals", "failed"))
 	eq("metric partial", value("partial"), num(o, "totals", "second_search"))
 	eq("metric unknown", value("unknown"), num(o, "totals", "unknown"))
-	eq("metric full+unknown", value("full")+value("unknown"), num(o, "totals", "first_time"))
+	eq("metric full", value("full"), num(o, "totals", "first_time"))
 	for _, k := range []string{"lookups", "full", "partial", "none", "unknown"} {
 		eq("actions "+k, sum(list(o["actions"]), k), value(k))
 	}

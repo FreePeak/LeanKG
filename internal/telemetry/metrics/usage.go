@@ -49,25 +49,28 @@ type judgedSession struct {
 // sessions judges every look-up of the window, grouped by session, newest
 // session first. id narrows to one session.
 func (v View) sessions(ctx context.Context, st telemetry.Store, id string) ([]judgedSession, error) {
-	f := telemetry.CallFilter{Since: v.Since, Until: v.Until, Client: v.Client, Project: v.Project, SessionID: id}
+	// Clients are grouped after reading, so the store cannot filter on them.
+	f := telemetry.CallFilter{Since: v.Since, Until: v.Until, Project: v.Project, SessionID: id}
 	calls, err := toolCalls(ctx, st, f)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := st.Sessions(ctx, telemetry.CallFilter{Client: v.Client, Project: v.Project})
+	rows, err := st.Sessions(ctx, telemetry.CallFilter{Project: v.Project})
 	if err != nil {
 		return nil, err
 	}
 	sortCalls(calls)
 	by := map[string][]telemetry.CallEvent{}
 	for _, c := range calls {
-		if IsLookup(c) {
+		c.ClientName = ClientGroup(c.ClientName)
+		if IsLookup(c) && (v.Client == "" || c.ClientName == v.Client) {
 			by[c.SessionID] = append(by[c.SessionID], c)
 		}
 	}
 	out := []judgedSession{}
 	for _, s := range sessionsWithCalls(rows, by) {
 		cs := by[s.ID]
+		s.ClientName = ClientGroup(s.ClientName)
 		if len(cs) == 0 {
 			continue
 		}
@@ -319,12 +322,12 @@ func Totals(ctx context.Context, st telemetry.Store, v View) (report.Usage, erro
 		case report.VerdictPartial:
 			out.Totals.SecondSearch++
 			day.SecondSearch++
-		default:
+		case report.VerdictFull:
 			out.Totals.FirstTime++
 			day.FirstTime++
-			if l.lookup.Verdict == report.VerdictUnknown {
-				out.Totals.Unknown++
-			}
+		default:
+			out.Totals.Unknown++
+			day.Unknown++
 		}
 		if ok {
 			out.Daily[i] = day

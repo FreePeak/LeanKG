@@ -651,3 +651,13 @@ opens the index of the working directory (or of `--project` when it names a
 directory) read only. When the auth gate is on, the code API needs a token and
 the usage API needs a server admin token (no org or `project:` scope). With
 `--allow-remote --token` and the gate on, the token must be such a LeanKG token.
+
+### Benchmark pass rule results
+
+`leankg telemetry import-ab <dir>` also reads one record per question group that
+carries the verdict of the benchmark's pass rule. The dashboard shows it as
+"met" or "not met"; without it the page does not say whether LeanKG passed.
+
+```json
+{"group":"relation questions","token_change_pct":-4.5,"target_pct":-20,"score":0.9,"score_target":0.9,"met":false}
+```

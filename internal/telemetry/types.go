@@ -262,6 +262,18 @@ type ABRun struct {
 	ImportedAt time.Time `json:"imported_at"`
 }
 
+// ABRule is the imported result of a benchmark's pass rule for one group of
+// questions.
+type ABRule struct {
+	Group          string    `json:"group"`
+	TokenChangePct float64   `json:"token_change_pct"`
+	TargetPct      float64   `json:"target_pct"`
+	Score          *float64  `json:"score"`
+	ScoreTarget    *float64  `json:"score_target"`
+	Met            bool      `json:"met"`
+	ImportedAt     time.Time `json:"imported_at"`
+}
+
 // CallFilter selects calls for queries. Zero values mean "any".
 type CallFilter struct {
 	Since     time.Time
@@ -301,6 +313,8 @@ type Store interface {
 	UpsertSessions(ctx context.Context, ss []Session) error
 	UpsertLinks(ctx context.Context, ls []SessionLink) error
 	InsertABRuns(ctx context.Context, rs []ABRun) error
+	// InsertABRules stores imported pass rule results, one per group.
+	InsertABRules(ctx context.Context, rs []ABRule) error
 	AddDropped(ctx context.Context, n int64) error
 
 	Calls(ctx context.Context, f CallFilter) ([]CallEvent, error)
@@ -312,6 +326,7 @@ type Store interface {
 	// UnlinkedCalls returns unlinked MCP tool calls (handshake and REST rows
 	// have no transcript entry and are never returned).
 	UnlinkedCalls(ctx context.Context, olderThan time.Time, limit int) ([]CallEvent, error)
+	ABRules(ctx context.Context) ([]ABRule, error)
 	ABRuns(ctx context.Context) ([]ABRun, error)
 
 	Purge(ctx context.Context, before time.Time) (int64, error)

@@ -1,7 +1,7 @@
 {
   "totals": {
     "lookups": 6,
-    "first_time": 4,
+    "first_time": 2,
     "second_search": 1,
     "failed": 1,
     "unknown": 2
@@ -13,11 +13,12 @@
       "second_search": 0,
       "failed": 0,
       "by_client": {},
-      "lookups": []
+      "lookups": [],
+      "unknown": 0
     },
     {
       "date": "2026-01-15",
-      "first_time": 4,
+      "first_time": 2,
       "second_search": 1,
       "failed": 1,
       "by_client": {
@@ -61,7 +62,8 @@
           "question": "Who calls Create?",
           "verdict": "unknown"
         }
-      ]
+      ],
+      "unknown": 2
     }
   ],
   "clients": [
@@ -81,7 +83,10 @@
     }
   ],
   "benchmark": {
+    "date": "2026-01-10T09:00:00Z",
+    "enough_runs": true,
     "runs": 12,
+    "questions": 2,
     "note": "controlled A/B runs imported into the ledger",
     "metrics": [
       {
@@ -101,8 +106,16 @@
         }
       }
     ],
-    "date": "2026-01-10T09:00:00Z",
-    "passed": true
+    "rules": [
+      {
+        "group": "synthetic relation questions",
+        "token_change_pct": -9.1,
+        "target_pct": -20,
+        "score": 0.9,
+        "score_target": 0.9,
+        "met": false
+      }
+    ]
   },
   "metrics": [
     {
@@ -606,7 +619,8 @@
         "key": "demo-shop",
         "label": "demo-shop",
         "count": 6,
-        "share": 1
+        "share": 1,
+        "detail": "/synthetic/demo-shop"
       }
     ],
     "by_action": [
@@ -666,7 +680,8 @@
         "key": "no element matched the query",
         "label": "no element matched the query",
         "count": 1,
-        "share": 1
+        "share": 1,
+        "detail": "no element matched the query"
       }
     ],
     "error_code": [],
