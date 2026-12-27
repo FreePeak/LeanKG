@@ -1233,19 +1233,18 @@ func NLRoute(q string) string {
 }
 
 // isProse reports whether q reads as a natural-language question rather than
-// a symbol lookup: at least two words, none of them code-shaped (camelCase,
-// snake_case, dotted/qualified paths, call syntax).
+// a symbol lookup: at least two words that are not code-shaped (camelCase,
+// snake_case, dotted/qualified paths, call syntax). A sentence that names a
+// path or a call is still a sentence; a path or identifier with one word
+// beside it is a lookup.
 func isProse(q string) bool {
-	fields := strings.Fields(q)
-	if len(fields) < 2 {
-		return false
-	}
-	for _, f := range fields {
-		if codeShaped(strings.Trim(f, ".,;:?!\"'`")) {
-			return false
+	plain := 0
+	for _, f := range strings.Fields(q) {
+		if !codeShaped(strings.Trim(f, ".,;:?!\"'`")) {
+			plain++
 		}
 	}
-	return true
+	return plain >= 2
 }
 
 func codeShaped(w string) bool {

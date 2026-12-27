@@ -53,6 +53,13 @@ func TestLadderRoutesProseToHybrid(t *testing.T) {
 	if r, _ := rung("RenderWidget3"); r != "L1" {
 		t.Fatalf("identifier: %s, want L1", r)
 	}
+	// A path or a call inside a sentence still reaches L3; L2 keyword-only is
+	// for lookups.
+	for _, q := range []string{"how does pkg/w.go draw the frame", "who calls RenderWidget3()"} {
+		if r, reason := rung(q); r != "L3" {
+			t.Fatalf("%q: %s %q, want L3", q, r, reason)
+		}
+	}
 	if r, _ := rung("RenderWidget frame"); r != "L2" {
 		t.Fatalf("code-shaped token: %s, want L2", r)
 	}
@@ -69,6 +76,12 @@ func TestIsProse(t *testing.T) {
 		"single":                          false,
 		"load vectors from JSON lines":    true, // acronyms are not code
 		"construct an RPC client":         true,
+		// A sentence that names a path or a call is still a question.
+		"how does internal/index/lock.go stop two writers": true,
+		"who calls Foo()":            true,
+		"pkg/lock.go":                false,
+		"Store.Upsert":               false,
+		"internal/core Engine.Query": false,
 	} {
 		if got := isProse(q); got != want {
 			t.Errorf("isProse(%q) = %v, want %v", q, got, want)
