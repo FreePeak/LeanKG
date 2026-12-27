@@ -220,7 +220,8 @@ func scratchFrom(ctx context.Context) *callScratch {
 func (s *Server) captureCall(ctx context.Context, level telemetry.Level, rec telemetry.Recorder, next mcp.MethodHandler, method string, req mcp.Request, call *mcp.CallToolRequest) (mcp.Result, error) {
 	started := time.Now()
 	sc := &callScratch{}
-	res, err := next(context.WithValue(ctx, scratchKey{}, sc), method, req)
+	pctx, project := telemetry.WithProjectSlot(context.WithValue(ctx, scratchKey{}, sc))
+	res, err := next(pctx, method, req)
 	latency := time.Since(started)
 
 	// resolveToolNames rewrote the name to its canonical form when it resolved.
@@ -238,7 +239,7 @@ func (s *Server) captureCall(ctx context.Context, level telemetry.Level, rec tel
 		Tool:        call.Params.Name,
 		Action:      top.action,
 		Command:     top.command,
-		Project:     top.project,
+		Project:     project(),
 		Identity:    id,
 		Correlation: id.Correlation(),
 	}
@@ -252,7 +253,7 @@ func (s *Server) captureCall(ctx context.Context, level telemetry.Level, rec tel
 		body = resultText(res)
 	}
 	if sc.set {
-		ev.Project = firstNonEmptyStr(sc.projectDir, top.project)
+		ev.Project = firstNonEmptyStr(sc.projectDir, ev.Project)
 		ev.OutTokensPre = sc.outPre
 		ev.OutTokensPost = sc.outPost
 		ev.BudgetTrimmedTokens = sc.trimmed
@@ -399,22 +400,21 @@ func normalizeClient(raw string) string {
 }
 
 // callFields are the routing fields read from one tools/call argument object.
-// action and project are top-level; command may sit top-level or under args.
+// action is top-level; command may sit top-level or under args.
 type callFields struct {
-	action, command, project string
+	action, command string
 }
 
 func readCallFields(raw []byte) callFields {
 	var top struct {
 		Action  string          `json:"action"`
 		Command string          `json:"command"`
-		Project string          `json:"project"`
 		Args    json.RawMessage `json:"args"`
 	}
 	if len(raw) == 0 || json.Unmarshal(raw, &top) != nil {
 		return callFields{}
 	}
-	f := callFields{action: top.Action, command: top.Command, project: top.Project}
+	f := callFields{action: top.Action, command: top.Command}
 	if f.command == "" && len(top.Args) > 0 {
 		var nested struct {
 			Command string `json:"command"`
