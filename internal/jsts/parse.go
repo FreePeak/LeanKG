@@ -665,10 +665,9 @@ func (p *parser) arrow(i int) {
 // s. Fields of class are recorded for constructor parameter properties.
 func (p *parser) params(open, close int, s span, class string) {
 	for i := open + 1; i < close; i++ {
-		property := false
-		for p.is(i, "public") || p.is(i, "private") || p.is(i, "protected") || p.is(i, "readonly") || p.is(i, "override") || p.is(i, "@") {
+		property, decorated := false, p.is(i, "@")
+		for i = p.decorators(i); p.is(i, "public") || p.is(i, "private") || p.is(i, "protected") || p.is(i, "readonly") || p.is(i, "override"); i = p.decorators(i + 1) {
 			p.skip[i], property = true, true
-			i++
 		}
 		if p.is(i, "...") {
 			i++
@@ -689,7 +688,13 @@ func (p *parser) params(open, close int, s span, class string) {
 		typ := ""
 		if p.is(i, ":") {
 			typ = p.typeName(i + 1)
-			i = p.skipType(i + 1)
+			// The compiler hands the type of a decorated parameter to the
+			// framework, so its name stays a use.
+			if decorated {
+				i = p.typeEnd(i + 1)
+			} else {
+				i = p.skipType(i + 1)
+			}
 		}
 		for _, n := range names {
 			switch from := p.loaded[open]; {
@@ -883,20 +888,27 @@ func (p *parser) class(i int) {
 	p.members(j, name)
 }
 
+// decorators is the token after the decorators that start at i. Their names and
+// arguments stay uses like any other.
+func (p *parser) decorators(i int) int {
+	for p.is(i, "@") {
+		i += 2
+		for p.is(i, ".") {
+			i += 2
+		}
+		if p.is(i, "(") {
+			i = p.end(i) + 1
+		}
+	}
+	return i
+}
+
 var modifiers = map[string]bool{"public": true, "private": true, "protected": true, "static": true, "readonly": true, "abstract": true, "override": true, "async": true, "get": true, "set": true, "declare": true, "accessor": true}
 
 func (p *parser) members(open int, class string) {
 	close := p.end(open)
 	for i := open + 1; i < close; i++ {
-		for p.is(i, "@") { // decorator
-			i += 2
-			for p.is(i, ".") {
-				i += 2
-			}
-			if p.is(i, "(") {
-				i = p.end(i) + 1
-			}
-		}
+		i = p.decorators(i)
 		from := i
 		for p.ident(i) && modifiers[p.t[i].text] && (p.ident(i+1) || p.is(i+1, "*") || p.is(i+1, "[") || p.is(i+1, "{")) {
 			p.skip[i] = true

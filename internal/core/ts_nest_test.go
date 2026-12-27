@@ -72,3 +72,41 @@ export class Worker {
 }
 `, map[string]string{"uc.ts::Uc.execute": "execute", "worker.ts::Worker.run": "run"})
 }
+
+// A decorated parameter keeps its declared type. An interface bound by a token
+// names no implementation.
+func TestScriptDecoratedParameterType(t *testing.T) {
+	boundCallers(t, `
+-- uc.ts --
+export class Uc {
+  execute() {}
+}
+-- mail.ts --
+export interface Mailer {
+  send(): void
+}
+export class Smtp implements Mailer {
+  send() {}
+}
+-- svc.ts --
+import { Body, Inject, forwardRef } from '@nestjs/common'
+import { Uc } from './uc'
+import { Mailer } from './mail'
+export class Service {
+  constructor(
+    @Inject('UC') private uc: Uc, //@Uc
+    @Inject(forwardRef(() => Uc)) private readonly late: Uc, //@Uc
+    @Inject('MAILER') private readonly mailer: Mailer,
+    @Inject('UC') plain: Uc, //@Uc
+  ) {
+    plain.execute() //@execute
+  }
+  go(@Body('a', new Pipe()) body: Uc) { //@Uc
+    this.uc.execute() //@execute
+    this.late.execute() //@execute
+    body.execute() //@execute
+    this.mailer.send()
+  }
+}
+`, map[string]string{"uc.ts::Uc.execute": "execute", "mail.ts::Smtp.send": "none", "uc.ts::Uc": "Uc"})
+}
