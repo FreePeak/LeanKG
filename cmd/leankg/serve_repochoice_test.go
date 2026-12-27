@@ -125,34 +125,36 @@ func TestListeningServeStartsOnAnOrdinarySetup(t *testing.T) {
 		"index":         {"index", ".", "--no-embed"},
 		"setup --index": {"setup", "--index"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			serveEnv(t)
-			t.Setenv(store.StoreLayoutEnv, store.StoreLayoutProject)
-			dir := filepath.Join(t.TempDir(), "proj")
-			gittest.WriteFile(t, dir, "a.go", "package a\n\nfunc A() {}\n")
-			gittest.Git(t, dir, "init", "-q")
-			gittest.Git(t, dir, "add", "a.go")
-			t.Setenv("LEANKG_PROJECT_DIRS", dir)
-			if _, stderr, code := runCLIIn(t, dir, args...); code != 0 {
-				t.Fatalf("%v: exit %d: %s", args, code, stderr)
-			}
-			t.Setenv("LEANKG_PROJECT_DIRS", "")
-			written, err := os.ReadFile(filepath.Join(dir, ".leankg", "leankg.yaml"))
-			if err != nil {
-				t.Logf("%v wrote no .leankg/leankg.yaml", args)
-			} else if !strings.Contains(string(written), "project_path") {
-				t.Errorf("no anchor in the written config:\n%s", written)
-			}
-			alias := filepath.Join(t.TempDir(), "alias")
-			if err := os.Symlink(dir, alias); err != nil {
-				t.Fatal(err)
-			}
-			for _, served := range []string{dir, alias} {
-				if err := startServe(t, served); err != nil {
-					t.Errorf("serve %s refused: %v", served, err)
+		for _, layout := range []string{"", store.StoreLayoutProject} {
+			t.Run(name+" "+layout, func(t *testing.T) {
+				serveEnv(t)
+				t.Setenv(store.StoreLayoutEnv, layout)
+				dir := filepath.Join(t.TempDir(), "proj")
+				gittest.WriteFile(t, dir, "a.go", "package a\n\nfunc A() {}\n")
+				gittest.Git(t, dir, "init", "-q")
+				gittest.Git(t, dir, "add", "a.go")
+				t.Setenv("LEANKG_PROJECT_DIRS", dir)
+				if _, stderr, code := runCLIIn(t, dir, args...); code != 0 {
+					t.Fatalf("%v: exit %d: %s", args, code, stderr)
 				}
-			}
-		})
+				t.Setenv("LEANKG_PROJECT_DIRS", "")
+				written, err := os.ReadFile(filepath.Join(dir, ".leankg", "leankg.yaml"))
+				if err != nil {
+					t.Logf("%v wrote no .leankg/leankg.yaml", args)
+				} else if !strings.Contains(string(written), "project_path") {
+					t.Errorf("no anchor in the written config:\n%s", written)
+				}
+				alias := filepath.Join(t.TempDir(), "alias")
+				if err := os.Symlink(dir, alias); err != nil {
+					t.Fatal(err)
+				}
+				for _, served := range []string{dir, alias} {
+					if err := startServe(t, served); err != nil {
+						t.Errorf("serve %s refused: %v", served, err)
+					}
+				}
+			})
+		}
 	}
 }
 
