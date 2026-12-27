@@ -333,3 +333,27 @@ func TestScriptThenOfADynamicImport(t *testing.T) {
 		}},
 	})
 }
+
+// A template runs names too and is not indexed: an answer over a name it holds
+// is not complete.
+func TestScriptTemplatesAreNamed(t *testing.T) {
+	a := "export class Form { save() {} }\n"
+	for file, src := range map[string]string{
+		"form.component.html": "<button (click)=\"save()\">Save</button>\n",
+		"bind.component.html": "<p>{{ save }}</p>\n",
+		"doc.mdx":             "import { Form } from './a'\n\n<button onClick={new Form().save}>x</button>\n",
+		"index.html":          "<script type=\"module\">\n  import { Form } from './a.js'\n  new Form().save()\n</script>\n",
+		"inline.htm":          "<button onclick=\"form.save()\">x</button>\n",
+	} {
+		t.Run(file, func(t *testing.T) {
+			_, unverified, note := usesOf(t, map[string]string{"a.ts": a, file: src}, "a.ts::Form.save")
+			if !unverified || !strings.Contains(note, file) {
+				t.Errorf("unverified %v note %q, want %s named", unverified, note, file)
+			}
+		})
+	}
+	checkUses(t, []syntaxCase{
+		{"a page of prose", "a.ts::Form.save", nil, map[string]string{"a.ts": a, "about.html": "<p>We save your work.</p>\n"}},
+		{"a template without the name", "a.ts::Form.save", nil, map[string]string{"a.ts": a, "x.component.html": "<p (click)=\"go()\">x</p>\n"}},
+	})
+}

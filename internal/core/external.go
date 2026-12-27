@@ -228,6 +228,15 @@ func signatureOf(src string) string {
 	return "(" + list(fn.Type.Params) + ")" + list(fn.Type.Results)
 }
 
+// markupCode is what makes an HTML page or template run a name: a script, a
+// binding, a handler or a block of a framework. A page of prose has none.
+var markupCode = regexp.MustCompile(`(?i)<script|\{\{|[(\[*#][\w.-]+[)\]]*="|\son\w+=|@(if|for|switch|let|defer)\b`)
+
+func runsCode(rel string, src []byte) bool {
+	ext := filepath.Ext(rel)
+	return ext != ".html" && ext != ".htm" || markupCode.Match(src)
+}
+
 // unsearched says which files left out of the index hold one of names, "" for
 // none.
 func (e *Engine) unsearched(names []string, keep func(string) bool) (string, error) {
@@ -252,7 +261,7 @@ func (e *Engine) unsearched(names []string, keep func(string) bool) (string, err
 		if err != nil {
 			return "", err
 		}
-		if word.Match(src) {
+		if word.Match(src) && runsCode(rel, src) {
 			hit = append(hit, rel)
 		}
 	}
