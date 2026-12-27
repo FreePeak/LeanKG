@@ -121,14 +121,20 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 	if len(walked) > 0 {
 		seed += " (" + strings.Join(walked, ", ") + ")"
 	}
-	fmt.Fprintf(&b, "-- %s of %s: %d%s, ", verb, seed, res.Total, core.InTests(res.InTests))
+	atLeast := func(lower bool) string {
+		if lower {
+			return "at least "
+		}
+		return ""
+	}
+	fmt.Fprintf(&b, "-- %s of %s: %s%d%s, ", verb, seed, atLeast(res.Partial), res.Total, core.InTests(res.InTests))
 	switch {
 	case len(res.Rows) < res.Total:
 		fmt.Fprintf(&b, "cut to %d (--limit %d for all)", len(res.Rows), res.Total)
 	case res.Partial:
 		b.WriteString("partial (traversal budget)")
 	case res.PossibleTotal > 0:
-		fmt.Fprintf(&b, "%d possible%s, receiver not resolved", res.PossibleTotal, core.InTests(res.PossibleTests))
+		fmt.Fprintf(&b, "%s%d possible%s, receiver not resolved", atLeast(res.PossibleAtLeast), res.PossibleTotal, core.InTests(res.PossibleTests))
 	case res.UncommittedTotal > 0:
 		fmt.Fprintf(&b, "%d uncommitted lines not resolved", res.UncommittedTotal)
 	case res.Unverified:
@@ -137,7 +143,7 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 		b.WriteString("complete")
 	}
 	if res.PossibleTotal > 0 && (len(res.Rows) < res.Total || res.Partial) {
-		fmt.Fprintf(&b, "; %d possible%s, receiver not resolved", res.PossibleTotal, core.InTests(res.PossibleTests))
+		fmt.Fprintf(&b, "; %s%d possible%s, receiver not resolved", atLeast(res.PossibleAtLeast), res.PossibleTotal, core.InTests(res.PossibleTests))
 	}
 	if res.Uncertain > 0 {
 		fmt.Fprintf(&b, "; %d uncertain (?)", res.Uncertain)

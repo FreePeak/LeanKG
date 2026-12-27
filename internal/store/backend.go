@@ -120,7 +120,17 @@ func (s *Store) ElementNames(ctx context.Context) ([]Element, error) {
 
 // ElementsInFile returns the elements of one file, ordered by line_start.
 func (s *Store) ElementsInFile(ctx context.Context, path string) ([]Element, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+` FROM code_elements ce
+	return s.elementsInFile(ctx, elementCols, path)
+}
+
+// ElementHeadsInFile is ElementsInFile for a walk over many files: no content,
+// and the metadata only of an interface method, which a walk asks about.
+func (s *Store) ElementHeadsInFile(ctx context.Context, path string) ([]Element, error) {
+	return s.elementsInFile(ctx, elementHeadCols, path)
+}
+
+func (s *Store) elementsInFile(ctx context.Context, cols, path string) ([]Element, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM code_elements ce
 		WHERE ce.project_id = ? AND ce.file_path = ? ORDER BY ce.line_start, ce.qualified_name`, s.project, path)
 	if err != nil {
 		return nil, err

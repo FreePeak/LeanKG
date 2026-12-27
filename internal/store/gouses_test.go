@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -33,8 +34,9 @@ func TestGoUsesSharedFileNumber(t *testing.T) {
 	if err != nil || !maps.Equal(marks, map[string]string{"a.go": "h1"}) {
 		t.Fatalf("marks = %v, %v; want the first file only", marks, err)
 	}
-	uses, err := s.GoUsesNamed(ctx, []string{"Ping"})
-	if err != nil || len(uses) != 1 || len(uses["a.go"]) != 1 {
+	var uses []string
+	err = s.EachGoUse(ctx, []string{"Ping"}, func(file string, _ GoUse) { uses = append(uses, file) })
+	if err != nil || !slices.Equal(uses, []string{"a.go"}) {
 		t.Fatalf("uses = %v, %v; want the first file's one", uses, err)
 	}
 }
