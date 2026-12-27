@@ -25,7 +25,7 @@ The loop ends when every row is met in two rounds in a row.
 
 Checkpoints: stop and report after three items in a row that improve no goal, when the only open items need the owner, or when a check cannot be run honestly.
 
-Limits: at most 10 agents work at the same time. Nothing is pushed, tagged or published without the owner's explicit permission. Changes to a real machine setup are backed up and reversible. No secrets, personal paths or company names in this repository.
+Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until CI has run, a changed PostgreSQL path is reported as not verified. At most 10 agents work at the same time. Nothing is pushed, tagged or published without the owner's explicit permission. Changes to a real machine setup are backed up and reversible. No secrets, personal paths or company names in this repository.
 
 ## Decisions in force
 
@@ -54,7 +54,7 @@ Limits: at most 10 agents work at the same time. Nothing is pushed, tagged or pu
 
 ## Queue
 
-1. Fix the review findings of the merged slices (security of hub and webhook, locks and startup), then the PostgreSQL gate and a second security review. Blocks every release.
+1. Fix the review findings of the merged slices (security of hub and webhook, locks and startup), then a second security review. Blocks every release.
 2. Search gate: a `/` or `(` in a prose question must not disable semantic search; a weak ontology match must not disable it either.
 3. `callers` must not include callers of a same-named method on another type; uncertain edges are marked.
 4. Compact relation output for the CLI, and shorter tool descriptions and answers for MCP.
