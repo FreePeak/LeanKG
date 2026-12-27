@@ -596,6 +596,7 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 | UI-ONE-WEB | One dashboard app for usage, sessions, code map, failures and knowledge, served by `leankg dashboard` and `leankg serve --ui`; ui-v2 removed | **IN PROGRESS** (merged; three high review findings open, blocks a release) | Commits `e335317`, `71df7ac`, `0c56a89`; merges `2f81efd`, `4ab1abd`. |
 | INDEX-ROBUST-01 | Line directives no longer crash the index; a file that cannot be extracted is skipped and counted | **DONE** | Commit `fa99233`; merge `779b987`. |
 | FRESHNESS-02 | An answer that names a file with uncommitted changes is `possibly_stale`; short commit ids of letters only are found | **DONE** | Commits `7ba7930`, `166338e`; merge `2f8407a`. |
+| ANSWER-QUALITY-01 | Relation answers: standard library imports resolve, long files keep all calls, compact search output, source line per call site, depth and scope, up to three symbols of one name answered at once, `complete` only when nothing is open | **DONE** | Commits `fa99233`, `2270339`, `47f7ae4`, `87d3328`, `8404e7b`, `da83e39`, `c113125`, `590ce16`, `fbcb543`, `927e033`, `bd605f6`; merge `296cf8a`. go/types, 2 samples of 60 functions: precision 1.000, wrong `complete` 0. Open: static recall 180 of 184 on the second sample, interface dispatch 14 of 32. |
 
 ## embed-config-gate — `"embed": false` turns automatic embedding off (2026-12-27, branch fix/embed-config-gate)
 
