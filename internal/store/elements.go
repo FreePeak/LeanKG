@@ -331,27 +331,39 @@ func (s *Store) write(ctx context.Context, change func(*graphWriter) error) erro
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
-// ReplaceFile swaps everything stored for a file for what it now says, in one
-// transaction (see FileReplacer), so each row it changes is written once.
-func (s *Store) ReplaceFile(ctx context.Context, f FileWrite) error {
+// ReplaceFiles swaps everything stored for each file for what it now says, all
+// in one transaction (see FileReplacer), so each row and each page it changes
+// is written once.
+func (s *Store) ReplaceFiles(ctx context.Context, files []FileWrite) error {
 	return s.write(ctx, func(w *graphWriter) error {
-		if err := w.deleteFile(ctx, s.project, f.Record.Path); err != nil {
-			return err
+		for _, f := range files {
+			if err := w.replaceFile(ctx, s.project, f); err != nil {
+				return err
+			}
 		}
-		if err := w.elements(ctx, f.Elements); err != nil {
-			return err
-		}
-		if err := w.addEdges(ctx, f.Relationships); err != nil {
-			return err
-		}
-		if err := putFiles(ctx, w, s.project, []FileRecord{f.Record}); err != nil {
-			return err
-		}
-		if f.Uses == nil {
-			return nil
-		}
-		return w.putUses(ctx, *f.Uses)
+		return nil
 	})
+}
+
+func (w *graphWriter) replaceFile(ctx context.Context, project string, f FileWrite) error {
+	if !f.New {
+		if err := w.deleteFile(ctx, project, f.Record.Path); err != nil {
+			return err
+		}
+	}
+	if err := w.elements(ctx, f.Elements); err != nil {
+		return err
+	}
+	if err := w.addEdges(ctx, f.Relationships); err != nil {
+		return err
+	}
+	if err := putFiles(ctx, w, project, []FileRecord{f.Record}); err != nil {
+		return err
+	}
+	if f.Uses == nil {
+		return nil
+	}
+	return w.putUses(ctx, *f.Uses)
 }
 
 // addEdges puts rels in the blobs of their sources' prefixes.

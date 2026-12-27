@@ -146,7 +146,7 @@ func TestGoUsesAreReadBackThroughEditsAndFolds(t *testing.T) {
 	want("folded again", []string{"a.go:9"}, []string{"a.go io.S2"}, 1)
 }
 
-// ReplaceFile is DeleteByFile and the upserts of one file in one transaction.
+// ReplaceFiles is DeleteByFile and the upserts of one file in one transaction.
 func TestReplaceFileSwapsAllAFileSays(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
@@ -160,7 +160,7 @@ func TestReplaceFileSwapsAllAFileSays(t *testing.T) {
 		}
 	}
 	for i, f := range []FileWrite{says("h1", "old", "b.go::f", 3), says("h2", "new", "b.go::g", 5)} {
-		if err := s.ReplaceFile(ctx, f); err != nil {
+		if err := s.ReplaceFiles(ctx, []FileWrite{f}); err != nil {
 			t.Fatal(i, err)
 		}
 	}

@@ -78,7 +78,7 @@ func writeFile(ctx context.Context, st Store, f store.FileWrite) (done bool, err
 			}
 			scope.addEnds(f.Relationships)
 		}
-		return true, r.ReplaceFile(ctx, f)
+		return true, r.ReplaceFiles(ctx, []store.FileWrite{f})
 	}
 	if err := st.DeleteByFile(ctx, f.Record.Path); err != nil {
 		return false, err

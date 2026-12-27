@@ -42,13 +42,17 @@ type FileWrite struct {
 	Elements      []Element
 	Relationships []Relationship
 	Uses          *GoFileUses // the Go uses to keep, nil for none
+	// New says the store holds nothing of this file, so nothing is looked up
+	// to delete: a first index of an empty store.
+	New bool
 }
 
-// FileReplacer is a store that writes a file in one transaction: what
-// DeleteByFile, the upserts and ReplaceGoUses do one by one. SQLite only: a
-// backend without it is written step by step.
+// FileReplacer is a store that writes whole files in one transaction: what
+// DeleteByFile, the upserts and ReplaceGoUses do one by one. All of the files
+// are stored or none is. SQLite only: a backend without it is written step by
+// step.
 type FileReplacer interface {
-	ReplaceFile(ctx context.Context, f FileWrite) error
+	ReplaceFiles(ctx context.Context, files []FileWrite) error
 }
 
 // RowDeleter removes single graph rows by identity in one transaction: the
