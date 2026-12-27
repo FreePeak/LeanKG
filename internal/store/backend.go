@@ -130,7 +130,7 @@ func (s *Store) ElementHeadsInFile(ctx context.Context, path string) ([]Element,
 }
 
 func (s *Store) elementsInFile(ctx context.Context, cols, path string) ([]Element, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM code_elements ce
+	rows, err := s.read(ctx, `SELECT `+cols+` FROM code_elements ce
 		WHERE ce.file = `+fileByPathSQL+` ORDER BY ce.line_start, ce.qualified_name`, s.project, path)
 	if err != nil {
 		return nil, err

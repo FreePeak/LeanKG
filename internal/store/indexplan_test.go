@@ -27,6 +27,7 @@ func TestIndexStatementsDoNotReadTheWholeProject(t *testing.T) {
 		"reading the edges of a file": {edgeSelectSQL + "src IN (" + fileElementsSQL + ") AND rel_type IN (?)", []any{"p", "d", "imports"}},
 		"edges from one element":      {outgoingSQL, names},
 		"edges to one element":        {incomingSQL, names},
+		"a name in any case":          {findExactSQL, []any{"n", "f", "::a", "p", "n", "n"}},
 		"elements of a name":          {goElementsNamedSQL, []any{"n", "n", "p"}},
 		"elements of a file":          {"SELECT " + elementCols + " FROM code_elements ce WHERE ce.file = " + fileByPathSQL, []any{"p", "f"}},
 		"one element by name":         {"SELECT qualified_name FROM code_elements WHERE id = " + symByNameSQL, names},

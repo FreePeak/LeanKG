@@ -600,7 +600,7 @@ func (s *Store) FindByNameToken(ctx context.Context, query string, limit int, f 
 // by file and line. Cross-package resolution needs all of them: a row cap made
 // an incremental index link less than a first one.
 func (s *Store) GoElementsNamed(ctx context.Context, name string) ([]Element, error) {
-	rows, err := s.db.QueryContext(ctx, goElementsNamedSQL, name, name, s.project)
+	rows, err := s.read(ctx, goElementsNamedSQL, name, name, s.project)
 	if err != nil {
 		return nil, err
 	}
@@ -622,6 +622,16 @@ const goElementsNamedSQL = `SELECT qualified_name, element_type, file_path FROM 
 	WHERE id IN (SELECT id FROM elem WHERE name = ? COLLATE NOCASE) AND name = ? AND language = 'go' AND +project_id = ?
 	ORDER BY file_path, line_start, qualified_name`
 
+// A walk looks thousands of names up, so both halves need an index: the name of
+// an element, and the prefix of a symbol without regard to case.
+var findExactSQL = `SELECT ` + elementCols + ` FROM code_elements ce
+	WHERE ce.id IN (SELECT id FROM elem WHERE name = ? COLLATE NOCASE
+		UNION ALL SELECT s.id FROM str p JOIN sym s ON s.pre = p.id
+			WHERE p.text = ? COLLATE NOCASE AND s.local = ? COLLATE NOCASE)
+		AND +ce.project_id = ?
+	ORDER BY (ce.name = ? OR ce.qualified_name = ?) DESC, length(ce.qualified_name) ASC,
+		ce.file_path ASC, ce.qualified_name ASC LIMIT 200`
+
 // FindExact implements the L1 rung: exact (case-insensitive) match on element
 // name or qualified name. An exact-case match ranks first, then the shorter
 // qualified name, then path and qualified name ascending, so the order never
@@ -630,13 +640,7 @@ func (s *Store) FindExact(ctx context.Context, name string) ([]Element, error) {
 	// The name index and the symbols pick the rows. The unary plus keeps the
 	// planner off the project, which would read every element of it.
 	pre, local := splitName(name)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+` FROM code_elements ce
-		WHERE ce.id IN (SELECT id FROM elem WHERE name = ? COLLATE NOCASE
-			UNION ALL SELECT s.id FROM str p JOIN sym s ON s.pre = p.id
-				WHERE p.text = ? COLLATE NOCASE AND s.local = ? COLLATE NOCASE)
-			AND +ce.project_id = ?
-		ORDER BY (ce.name = ? OR ce.qualified_name = ?) DESC, length(ce.qualified_name) ASC,
-			ce.file_path ASC, ce.qualified_name ASC LIMIT 200`, name, pre, local, s.project, name, name)
+	rows, err := s.read(ctx, findExactSQL, name, pre, local, s.project, name, name)
 	if err != nil {
 		return nil, err
 	}
@@ -824,7 +828,7 @@ func (s *Store) RelationshipsAll(ctx context.Context, limit int) ([]Relationship
 }
 
 func (s *Store) edges(ctx context.Context, query string, args ...any) ([]Relationship, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.read(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

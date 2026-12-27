@@ -29,6 +29,7 @@ import (
 const graphDDL = `
 CREATE TABLE graph_project (id INTEGER PRIMARY KEY, project_id TEXT NOT NULL UNIQUE);
 CREATE TABLE str (id INTEGER PRIMARY KEY, pj INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE (pj, text));
+CREATE INDEX idx_str_text ON str (text COLLATE NOCASE);
 CREATE TABLE sym (id INTEGER PRIMARY KEY, pre INTEGER NOT NULL, local TEXT NOT NULL, UNIQUE (pre, local));
 CREATE TABLE elem_kind (id INTEGER PRIMARY KEY, element_type TEXT NOT NULL, language TEXT NOT NULL, UNIQUE (element_type, language));
 CREATE TABLE elem (
