@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -412,6 +413,13 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		return res, err
 	}
 	marked := resumed
+	// A finished store that takes changes is swept for those alone. A new,
+	// interrupted or upgraded one is swept whole.
+	var scope *sweepScope
+	if sw, ok := st.(scopedSweeper); ok && len(prev) > 0 && !resumed && !reextract {
+		scope = &sweepScope{Store: st, sweeper: sw, names: map[string]bool{}}
+		st = scope
+	}
 	mark := func() error {
 		if marked {
 			return nil
@@ -770,8 +778,14 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	//     per-file cascade would also discard the vectors of a changed file's
 	//     UNCHANGED symbols and force them to re-embed.
 	if resumed || res.DeletedFiles > 0 || res.Files > 0 || res.Failed > 0 {
-		if _, err := st.DeleteOrphanRelationships(ctx, graphEdgeTypes...); err != nil {
-			return res, fmt.Errorf("index: reclaim orphan relationships: %w", err)
+		var serr error
+		if scope != nil {
+			_, serr = scope.sweeper.DeleteOrphanRelationshipsAmong(ctx, slices.Sorted(maps.Keys(scope.names)), graphEdgeTypes...)
+		} else {
+			_, serr = st.DeleteOrphanRelationships(ctx, graphEdgeTypes...)
+		}
+		if serr != nil {
+			return res, fmt.Errorf("index: reclaim orphan relationships: %w", serr)
 		}
 		if _, err := st.DeleteOrphanVectors(ctx); err != nil {
 			return res, fmt.Errorf("index: reclaim orphan vectors: %w", err)

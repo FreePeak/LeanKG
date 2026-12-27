@@ -336,40 +336,6 @@ func (s *Store) DeleteFileRecord(ctx context.Context, path string) error {
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
-// DeleteOrphanRelationships removes every edge whose endpoint is neither a live
-// element nor a file in code_files. relTypes limits the sweep to those edge
-// types; none sweeps every type (gc). The watermark bumps only when something
-// actually went.
-func (s *Store) DeleteOrphanRelationships(ctx context.Context, relTypes ...string) (int, error) {
-	if err := requireWritable(s.mode); err != nil {
-		return 0, err
-	}
-	where := `project_id = ? AND (source_qualified NOT IN (SELECT qualified_name FROM code_elements WHERE project_id = ? UNION SELECT path FROM code_files WHERE project_id = ?)
-		   OR target_qualified NOT IN (SELECT qualified_name FROM code_elements WHERE project_id = ? UNION SELECT path FROM code_files WHERE project_id = ?))`
-	args := []any{s.project, s.project, s.project, s.project, s.project}
-	if len(relTypes) > 0 {
-		marks := strings.TrimSuffix(strings.Repeat("?,", len(relTypes)), ",")
-		where = "project_id = ? AND rel_type IN (" + marks + ") AND " + strings.TrimPrefix(where, "project_id = ? AND ")
-		args = []any{s.project}
-		for _, rt := range relTypes {
-			args = append(args, rt)
-		}
-		args = append(args, s.project, s.project, s.project, s.project)
-	}
-	res, err := s.db.ExecContext(ctx, "DELETE FROM relationships WHERE "+where, args...)
-	if err != nil {
-		return 0, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if n == 0 {
-		return 0, nil
-	}
-	return int(n), s.BumpWatermark(context.WithoutCancel(ctx))
-}
-
 // nameTokens extracts the tokens of a query worth searching for in a SYMBOL
 // NAME. It is the gate that keeps the name arm from being a noise machine, and
 // it is deliberately NOT a shape test: measured against the labelled questions

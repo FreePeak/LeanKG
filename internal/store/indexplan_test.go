@@ -20,11 +20,16 @@ func TestIndexStatementsDoNotReadTheWholeProject(t *testing.T) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+	among, amongArgs, err := orphanEdgeAmongWhere("p", []string{"a"}, []string{"calls", "imports"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, q := range map[string]struct {
 		sql  string
 		args []any
 	}{
-		"edges of a file": {deleteFileEdgesSQL, []any{"p", "f", "p", "f"}},
+		"edges of a file":       {deleteFileEdgesSQL, []any{"p", "f", "p", "f"}},
+		"orphans of some names": {"DELETE FROM relationships WHERE " + among, amongArgs},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rows, err := st.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+q.sql, q.args...)
