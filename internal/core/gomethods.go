@@ -38,8 +38,15 @@ type goSet struct {
 	aliases  map[string]string // "unit name" to what the name stands for
 
 	stored store.GoUseStore // nil unless it holds the uses of every Go file
-	byQN   map[string]store.Element
-	users  map[string][]goType // the types whose declaration names a type
+	reads  qnReads          // the elements of a file, read once
+	// Read once per query: many types share a name, and each method walks them.
+	specs      map[string]*ast.TypeSpec
+	embeds     map[string][]goType // by embedded name
+	bareBy     map[string][]string
+	embeddedBy map[goEmbedder][]goEmbedder
+
+	byQN  map[string]store.Element
+	users map[string][]goType // the types whose declaration names a type
 	// unread says what of the embedding could not be followed.
 	unread string
 	err    error
@@ -63,7 +70,9 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 	g := &goSet{e: e, ctx: ctx, programs: index.ProgramsOf(ctx, e.st), dirOf: dirOf,
 		named: map[string][]store.Element{}, texts: map[string][]store.Element{},
 		imports: map[string]map[string]string{}, aliases: map[string]string{},
-		byQN: map[string]store.Element{}, users: map[string][]goType{}}
+		byQN: map[string]store.Element{}, users: map[string][]goType{},
+		specs: map[string]*ast.TypeSpec{}, embeds: map[string][]goType{}, bareBy: map[string][]string{},
+		embeddedBy: map[goEmbedder][]goEmbedder{}, reads: e.graphReads()}
 	if st, ok := e.st.(store.GoUseStore); ok {
 		all, err := e.allRecorded(ctx, st)
 		if err != nil {
@@ -160,25 +169,33 @@ func symbolOf(qn string) string {
 
 // spec is the declaration of the type el.
 func (g *goSet) spec(el store.Element) (*ast.TypeSpec, bool) {
+	ts, ok := g.specs[el.QualifiedName]
+	if !ok {
+		ts = g.parseSpec(el)
+		g.specs[el.QualifiedName] = ts
+	}
+	return ts, ts != nil
+}
+
+func (g *goSet) parseSpec(el store.Element) *ast.TypeSpec {
 	src := g.content(el)
 	for _, form := range []string{"package p\n%s", "package p\ntype (\n%s\n)"} {
 		f, err := parser.ParseFile(token.NewFileSet(), "", fmt.Sprintf(form, src), parser.SkipObjectResolution)
 		if err == nil {
 			if ts := typeSpecNamed(f, el.Name); ts != nil {
-				return ts, true
+				return ts
 			}
 		}
 	}
 	// Content past the index's size cap is clipped: read the file itself.
 	if g.e.projectDir == "" {
-		return nil, false
+		return nil
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(g.e.projectDir, filepath.FromSlash(el.FilePath)), nil, parser.SkipObjectResolution)
 	if err != nil {
-		return nil, false
+		return nil
 	}
-	ts := typeSpecNamed(f, el.Name)
-	return ts, ts != nil
+	return typeSpecNamed(f, el.Name)
 }
 
 func typeSpecNamed(f *ast.File, name string) *ast.TypeSpec {
@@ -679,6 +696,10 @@ func (g *goSet) namedBy(key string) []goType {
 		var rels []store.Relationship
 		rels, g.err = g.e.st.Incoming(g.ctx, el.QualifiedName)
 		for _, r := range rels {
+			// A method is no type: its name holds a dot.
+			if strings.Contains(symbolOf(r.Source), ".") {
+				continue
+			}
 			if from, ok := g.typeByQN(r.Source); ok {
 				if ts, ok := g.spec(from); ok {
 					out = append(out, goType{el: from, spec: ts})
@@ -696,7 +717,7 @@ func (g *goSet) namedBy(key string) []goType {
 func (g *goSet) typeByQN(qn string) (store.Element, bool) {
 	el, ok := g.byQN[qn]
 	if !ok && g.err == nil {
-		el, _, g.err = elementByQN(g.ctx, g.e.st, qn)
+		el, _, g.err = elementByQN(g.ctx, g.reads, qn)
 		g.byQN[qn] = el
 	}
 	return el, el.ElementType == "type" && el.Language == "go"
@@ -716,6 +737,9 @@ func (g *goSet) storedEmbeds(name string) ([]goType, []string, bool) {
 	if g.stored == nil || g.err != nil {
 		return nil, nil, false
 	}
+	if out, ok := g.embeds[name]; ok {
+		return out, g.bareBy[name], true
+	}
 	var found []store.GoEmbedding
 	found, g.err = g.stored.GoEmbeddings(g.ctx, name)
 	var out []goType
@@ -733,12 +757,17 @@ func (g *goSet) storedEmbeds(name string) ([]goType, []string, bool) {
 			}
 		}
 	}
+	g.embeds[name], g.bareBy[name] = out, bare
 	return out, bare, true
 }
 
 // embedders is the types that embed the type of key, a "unit name": the structs
 // and, of an interface, the interfaces and the definitions from it too.
 func (g *goSet) embedders(key string, iface bool) []goEmbedder {
+	asked := goEmbedder{key: key, iface: iface}
+	if out, ok := g.embeddedBy[asked]; ok {
+		return out
+	}
 	_, name, _ := strings.Cut(key, " ")
 	structs, bare, stored := g.storedEmbeds(name)
 	// The predeclared error has no element to be referred to.
@@ -746,14 +775,13 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 		if !stored {
 			g.unread = "the structs that embed error are not all known"
 		}
-		slices.Sort(bare)
 		var out []goEmbedder
-		for _, k := range slices.Compact(bare) {
+		for _, k := range slices.Compact(slices.Sorted(slices.Values(bare))) {
 			out = append(out, goEmbedder{key: k})
 		}
 		return out
 	}
-	types := structs
+	types := slices.Clone(structs)
 	if iface || !stored {
 		types = append(types, g.namedBy(key)...)
 	}
@@ -783,6 +811,7 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 		}
 	}
 	slices.SortFunc(out, func(a, b goEmbedder) int { return strings.Compare(a.key, b.key) })
+	g.embeddedBy[asked] = out
 	return out
 }
 
@@ -815,9 +844,9 @@ type typesRead struct {
 func (g *goSet) readTypes() <-chan typesRead {
 	read := g.e.st.GoTypes
 	if st, ok := g.e.st.(interface {
-		GoTypesByFile(context.Context) ([]store.Element, error)
+		GoTypeSources(context.Context) ([]store.Element, error)
 	}); ok {
-		read = st.GoTypesByFile
+		read = st.GoTypeSources
 	}
 	out := make(chan typesRead, 1)
 	go func() {

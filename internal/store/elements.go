@@ -1032,27 +1032,70 @@ func unpackValue(v any) (string, error) {
 	return s, nil
 }
 
-// The outer table of a CROSS JOIN is read first, so the contents are read file
-// by file and each file's text is inflated once.
-const goTypesByFileSQL = `WITH t AS MATERIALIZED (SELECT id FROM code_elements
-		WHERE project_id = ? AND element_type = 'type' AND language = 'go' ORDER BY file)
-	SELECT c.qualified_name, c.name, c.file_path, c.content FROM t CROSS JOIN code_elements c ON c.id = t.id`
+// The base tables, not the view: a type read needs no qualified name, and each
+// file's text is inflated once for all of its types.
+const goTypeSpansSQL = `SELECT e.file, f.text, e.name, e.off, e.len
+	FROM elem e JOIN elem_kind k ON k.id = e.kind JOIN graph_project g ON g.id = e.pj JOIN str f ON f.id = e.file
+	WHERE g.project_id = ? AND k.element_type = 'type' AND k.language = 'go' AND e.len > 0
+	ORDER BY e.file, e.off`
 
-// GoTypesByFile is GoTypes in the order of their files, which reads a large
-// index several times faster.
-func (s *Store) GoTypesByFile(ctx context.Context) ([]Element, error) {
-	rows, err := s.read(ctx, goTypesByFileSQL, s.project)
+// GoTypeSources is the file, name and source of every Go type, nothing else of
+// GoTypes, several times faster on a large index.
+func (s *Store) GoTypeSources(ctx context.Context) ([]Element, error) {
+	rows, err := s.read(ctx, goTypeSpansSQL, s.project)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Element
+	type span struct {
+		file, off, n int64
+		el           Element
+	}
+	var spans []span
 	for rows.Next() {
-		e := Element{ElementType: "type", Language: "go"}
-		if err := rows.Scan(&e.QualifiedName, &e.Name, &e.FilePath, &e.Content); err != nil {
+		v := span{el: Element{ElementType: "type", Language: "go"}}
+		if err := rows.Scan(&v.file, &v.el.FilePath, &v.el.Name, &v.off, &v.n); err != nil {
 			return nil, err
 		}
-		out = append(out, e)
+		spans = append(spans, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	out := make([]Element, 0, len(spans))
+	var text []byte
+	for i, v := range spans {
+		if i == 0 || v.file != spans[i-1].file {
+			if text, err = s.fileData(ctx, v.file); err != nil {
+				return nil, err
+			}
+		}
+		if v.off >= 0 && v.off+v.n <= int64(len(text)) {
+			v.el.Content = string(text[v.off : v.off+v.n])
+			out = append(out, v.el)
+		}
+	}
+	return out, nil
+}
+
+// fileData is the text of the file with id file.
+func (s *Store) fileData(ctx context.Context, file int64) ([]byte, error) {
+	rows, err := s.read(ctx, `SELECT data FROM source_text WHERE file = ?`, file)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var data []byte
+	if rows.Next() {
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return inflate(data)
 }
