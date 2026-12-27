@@ -614,6 +614,11 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 		"tools":      []string{ToolImport, ToolQuery, ToolStatus, ToolAuthenticate},
 		"embeddings": emb,
 	}
+	if partial, err := index.PartialFiles(ctx, e.st); err != nil {
+		return nil, err
+	} else if len(partial) > 0 {
+		out["partial_files"] = map[string]any{"count": len(partial), "files": partial[:min(len(partial), 3)]}
+	}
 	// status speaks for the whole index, so any uncommitted change counts.
 	if stampWorktree(out, e.changedFiles(ctx)) {
 		demoteFreshness(out)
