@@ -160,7 +160,8 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 	}
 	orgID, _ := org["id"].(string)
 
-	// Creating accounts and claiming resources are a server admin's calls.
+	// Creating accounts and claiming resources are a server admin's calls, and
+	// accessToken is scoped to the bootstrap org, so it manages no other.
 	adminSecret, _, err := Mint(context.Background(), st, MintRequest{Name: "admin", Role: "admin", AccountID: accountID})
 	if err != nil {
 		t.Fatalf("mint admin: %v", err)
@@ -175,7 +176,7 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 	}
 	peerID, _ := dataMap(t, resp)["id"].(string)
 
-	code, resp = doJSON(t, h, "POST", "/api/v1/auth/org/"+orgID+"/member", accessToken, map[string]string{
+	code, resp = doJSON(t, h, "POST", "/api/v1/auth/org/"+orgID+"/member", adminSecret, map[string]string{
 		"account_id": peerID, "role": "member",
 	})
 	if code != http.StatusOK || resp["success"] != true {
@@ -185,7 +186,7 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 		t.Fatalf("added member = %v", member)
 	}
 
-	code, resp = doJSON(t, h, "GET", "/api/v1/auth/org/"+orgID+"/members", accessToken, nil)
+	code, resp = doJSON(t, h, "GET", "/api/v1/auth/org/"+orgID+"/members", adminSecret, nil)
 	if code != http.StatusOK {
 		t.Fatalf("list members = %d %v", code, resp)
 	}

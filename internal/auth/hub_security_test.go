@@ -208,3 +208,91 @@ func TestRegisterOnAGatedHubNeedsAServerAdmin(t *testing.T) {
 		t.Fatalf("admin register = %d; want 200", code)
 	}
 }
+
+// A scoped admin manages only what is inside its own scope; a server admin keeps
+// full rights.
+func TestScopedAdminManagesOnlyItsOwnScope(t *testing.T) {
+	f := newHubFixture(t)
+	ctx := context.Background()
+	// The account also administers the other org, through membership.
+	if _, err := AddOrgMember(ctx, f.st, f.foreignOrg, f.low.ID, OrgRoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	mint := func(req MintRequest) (string, string) {
+		t.Helper()
+		secret, row, err := Mint(ctx, f.st, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return secret, row.ID
+	}
+	_, server := mint(MintRequest{Name: "server", Role: "admin"})
+	_, unscopedOwn := mint(MintRequest{Name: "unscoped-own", Role: "admin", AccountID: f.low.ID})
+	_, foreign := mint(MintRequest{Name: "foreign", Role: "viewer", OrgID: f.foreignOrg})
+	_, inside := mint(MintRequest{Name: "inside", Role: "viewer", OrgID: f.lowOrg})
+	callers := map[string]MintRequest{
+		"org admin":            {Name: "oa", Role: "admin", OrgID: f.lowOrg},
+		"org admin of account": {Name: "oaa", Role: "admin", AccountID: f.low.ID, OrgID: f.lowOrg},
+		"project admin":        {Name: "pa", Role: "admin", Scopes: []string{"project:alpha"}},
+	}
+	revoked := func(id string) bool {
+		t.Helper()
+		rows, err := f.st.TokenList(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.ID == id {
+				return row.RevokedAt != 0
+			}
+		}
+		t.Fatalf("token %s is gone", id)
+		return false
+	}
+	outside := map[string]string{"server": server, "unscoped own": unscopedOwn, "foreign org": foreign}
+	for name, req := range callers {
+		bearer, _ := mint(req)
+		for target, id := range outside {
+			code, resp := doJSON(t, f.h, "POST", "/api/v1/auth/token/revoke", bearer, map[string]string{"token_id": id})
+			if code == http.StatusOK && resp["data"] != false || revoked(id) {
+				t.Fatalf("%s revoked the %s token: %d %v", name, target, code, resp)
+			}
+		}
+		_, resp := doJSON(t, f.h, "GET", "/api/v1/auth/token", bearer, nil)
+		rows, _ := resp["data"].([]any)
+		for _, row := range rows {
+			id, _ := row.(map[string]any)["id"].(string)
+			for target, out := range outside {
+				if id == out {
+					t.Fatalf("%s lists the %s token", name, target)
+				}
+			}
+		}
+	}
+
+	scoped, _ := mint(callers["org admin of account"])
+	member := map[string]string{"account_id": f.other.ID, "role": "viewer"}
+	for _, c := range []struct {
+		method, path string
+		body         any
+		want         int
+	}{
+		{"POST", "/api/v1/auth/org/" + f.foreignOrg + "/member", member, http.StatusForbidden},
+		{"GET", "/api/v1/auth/org/" + f.foreignOrg + "/members", nil, http.StatusForbidden},
+		{"POST", "/api/v1/auth/org/" + f.lowOrg + "/member", member, http.StatusOK},
+		{"GET", "/api/v1/auth/org/" + f.lowOrg + "/members", nil, http.StatusOK},
+	} {
+		if code, resp := doJSON(t, f.h, c.method, c.path, scoped, c.body); code != c.want {
+			t.Fatalf("org-scoped %s %s = %d %v; want %d", c.method, c.path, code, resp, c.want)
+		}
+	}
+
+	// Inside its org the scoped admin revokes; the server admin reaches anything.
+	orgAdmin, _ := mint(callers["org admin"])
+	serverAdmin, _ := mint(MintRequest{Name: "server-2", Role: "admin"})
+	for bearer, id := range map[string]string{orgAdmin: inside, serverAdmin: foreign} {
+		if _, resp := doJSON(t, f.h, "POST", "/api/v1/auth/token/revoke", bearer, map[string]string{"token_id": id}); resp["data"] != true || !revoked(id) {
+			t.Fatalf("revoke inside the caller's rights = %v", resp)
+		}
+	}
+}
