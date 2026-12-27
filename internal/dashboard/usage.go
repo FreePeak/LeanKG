@@ -206,7 +206,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	out := capabilities{
 		Recording:   string(telemetry.EffectiveLevel(rc.cfg, os.Getenv("LEANKG_TELEMETRY"))),
 		Transcripts: map[string]bool{},
-		Knowledge:   s.opts.Knowledge != nil,
+		Knowledge:   s.opts.Harness != nil,
 		Projects:    all,
 	}
 	for _, a := range s.opts.Adapters {

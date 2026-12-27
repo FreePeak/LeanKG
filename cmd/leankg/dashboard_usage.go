@@ -20,6 +20,11 @@ import (
 // over the projects router serves (nil: no code).
 func newUsageServer(router *projects.Router, opts dashboard.Options) (*dashboard.Server, error) {
 	opts.Home, opts.Adapters = telemetry.Home(), all.Adapters()
+	// The knowledge page is `leankg harness status`, which writes nothing.
+	if home, err := os.UserHomeDir(); err == nil {
+		h := harnessState(home)
+		opts.Harness = &h
+	}
 	if router != nil {
 		opts.Dirs = router.List
 		opts.Open = func(ctx context.Context, dir string) (dashboard.Code, func(), error) {

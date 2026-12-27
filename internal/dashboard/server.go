@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/harnesssource"
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/sessionlink"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
@@ -46,9 +47,9 @@ type Options struct {
 
 	// Dirs lists the project directories this server serves code for, and
 	// Open leases the index of one; both nil without code.
-	Dirs      func() []string
-	Open      func(ctx context.Context, dir string) (Code, func(), error)
-	Knowledge func(ctx context.Context) (any, error) // nil = no knowledge page
+	Dirs    func() []string
+	Open    func(ctx context.Context, dir string) (Code, func(), error)
+	Harness *harnesssource.Options // nil = no knowledge page; Sources is filled per request
 
 	openStore func(ctx context.Context, home string, readOnly bool) (telemetry.Store, error) // test seam
 }
@@ -188,6 +189,7 @@ func (s *Server) usageRoutes() http.Handler {
 	mux.HandleFunc("GET "+p+"sessions/{id}", s.session)
 	mux.HandleFunc("GET "+p+"sessions/{id}/transcript", s.transcript)
 	mux.HandleFunc("GET "+p+"failures", s.failures)
+	mux.HandleFunc("GET "+p+"knowledge", s.knowledge)
 	mux.HandleFunc("GET "+p+"calls/{id}/compare", s.compare)
 	mux.HandleFunc("GET "+p+"memory", s.memory)
 	mux.HandleFunc("GET "+p+"consent", s.consentGet)
