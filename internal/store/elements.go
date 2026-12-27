@@ -52,10 +52,11 @@ func (s *Store) UpsertElements(ctx context.Context, els []Element) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	w := prepared(tx)
 	for _, e := range els {
 		e = e.sanitize()
 		meta := ValidText(encodeJSONObject(e.Metadata))
-		if _, err := tx.ExecContext(ctx, `INSERT INTO code_elements
+		if _, err := w.ExecContext(ctx, `INSERT INTO code_elements
 			(project_id, qualified_name, element_type, name, file_path, line_start, line_end, language, parent_qualified, content, metadata)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(project_id, qualified_name) DO UPDATE SET
@@ -65,7 +66,7 @@ func (s *Store) UpsertElements(ctx context.Context, els []Element) error {
 			s.project, e.QualifiedName, e.ElementType, e.Name, e.FilePath, e.LineStart, e.LineEnd, e.Language, nullIfEmpty(e.ParentQualified), e.Content, meta); err != nil {
 			return fmt.Errorf("store: upsert element %s: %w", e.QualifiedName, err)
 		}
-		if err := ftsSync(ctx, tx, s.project, e); err != nil {
+		if err := ftsSync(ctx, w, s.project, e); err != nil {
 			return err
 		}
 	}
@@ -80,7 +81,7 @@ func (s *Store) UpsertElements(ctx context.Context, els []Element) error {
 // ftsSync replaces the FTS row for one element. rowid must match the element
 // id so L2 joins stay cheap. The element id is looked up inside the element's
 // project, so an identical qualified_name in another project is never touched.
-func ftsSync(ctx context.Context, tx *sql.Tx, project string, e Element) error {
+func ftsSync(ctx context.Context, tx execer, project string, e Element) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid = (SELECT id FROM code_elements WHERE project_id = ? AND qualified_name = ?)`, project, e.QualifiedName); err != nil {
 		return fmt.Errorf("store: fts delete %s: %w", e.QualifiedName, err)
 	}
@@ -142,7 +143,7 @@ func ftsContent(e Element) string {
 
 // insertRelationshipTx writes one edge inside tx. Duplicate (source, target,
 // rel_type) rows in the same project are overwritten, not duplicated.
-func insertRelationshipTx(ctx context.Context, tx *sql.Tx, project string, r Relationship) error {
+func insertRelationshipTx(ctx context.Context, tx execer, project string, r Relationship) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO relationships (project_id, source_qualified, target_qualified, rel_type, confidence, metadata)
 		VALUES (?,?,?,?,?,?)
 		ON CONFLICT(project_id, source_qualified, target_qualified, rel_type) DO UPDATE SET
@@ -164,8 +165,9 @@ func (s *Store) UpsertRelationships(ctx context.Context, rels []Relationship) er
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	w := prepared(tx)
 	for _, r := range rels {
-		if err := insertRelationshipTx(ctx, tx, s.project, r); err != nil {
+		if err := insertRelationshipTx(ctx, w, s.project, r); err != nil {
 			return err
 		}
 	}
@@ -250,8 +252,9 @@ func (s *Store) ReplaceFileRelationships(ctx context.Context, path string, relTy
 	if _, err := tx.ExecContext(ctx, `DELETE FROM relationships WHERE `+where, args...); err != nil {
 		return err
 	}
+	w := prepared(tx)
 	for _, r := range rels {
-		if err := insertRelationshipTx(ctx, tx, s.project, r); err != nil {
+		if err := insertRelationshipTx(ctx, w, s.project, r); err != nil {
 			return err
 		}
 	}
