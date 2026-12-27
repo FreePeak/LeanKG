@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"fmt"
 	"go/parser"
 	"regexp"
 	"slices"
@@ -95,7 +96,29 @@ var (
 // language tag (empty or unknown tags yield no elements). The only error is
 // ctx's: a cancelled ctx stops the tree-sitter tier and is returned, while a
 // grammar that fails to parse falls back to regex.
-func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fileElements, error) {
+func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fe fileElements, err error) {
+	if perr := recoverExtract(func() { fe, err = extractElements(ctx, rel, src, lang) }); perr != nil {
+		return fileElements{rel: rel, failErr: perr}, nil
+	}
+	return fe, err
+}
+
+// extractElements is the extractor behind extractFileAs; a test replaces it.
+var extractElements = extractUnguarded
+
+// recoverExtract runs one extractor and returns its panic as an error: a bad
+// file is skipped, it never ends an index run.
+func recoverExtract(fn func()) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("extractor panic: %v", r)
+		}
+	}()
+	fn()
+	return nil
+}
+
+func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) (fileElements, error) {
 	lines := strings.Split(strings.TrimSuffix(string(src), "\n"), "\n")
 
 	// Go: the standard-library parser is the definitions tier in every build
@@ -208,7 +231,9 @@ func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fi
 
 // fileElements holds the extraction output for one file.
 type fileElements struct {
-	rel      string
+	rel string
+	// failErr is why the file could not be extracted; it then has no elements.
+	failErr  error
 	elements []indexedElem
 	// imports maps each Go import name (the alias, or the default package name)
 	// to its import path; nil for other languages.

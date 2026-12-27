@@ -3,6 +3,7 @@ package index
 import (
 	"errors"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path"
@@ -87,6 +88,10 @@ func readGoModFile(root, rel string, oids map[string]string, rd *gitobj.Reader) 
 		return src, err == nil, err
 	}
 	src, err = os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if errors.Is(err, fs.ErrPermission) {
+		log.Printf("index: warning: %s skipped: %v", rel, err)
+		return nil, false, nil
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}

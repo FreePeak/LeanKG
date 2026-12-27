@@ -447,14 +447,19 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 	// and the orphan sweep removes edges the run did not write.
 	// The run already succeeded, so a count that cannot be read is a warning on
 	// stderr with exit 0, and the summary keeps the figures it does have.
+	// Files that could not be read or extracted; each was logged by name.
+	failed := ""
+	if res.Failed > 0 {
+		failed = fmt.Sprintf(" failed=%d", res.Failed)
+	}
 	elements, eerr := st.ElementCount(ctx)
 	relationships, rerr := st.RelationshipCount(ctx)
 	if cerr := errors.Join(eerr, rerr); cerr != nil {
 		fmt.Fprintf(os.Stderr, "index: warning: stored totals unavailable: %v\n", cerr)
-		fmt.Fprintf(out, "indexed %s: files=%d skipped=%d\n", indexTarget, res.Files, res.Skipped)
+		fmt.Fprintf(out, "indexed %s: files=%d skipped=%d%s\n", indexTarget, res.Files, res.Skipped, failed)
 	} else {
-		fmt.Fprintf(out, "indexed %s: files=%d elements=%d relationships=%d skipped=%d\n",
-			indexTarget, res.Files, elements, relationships, res.Skipped)
+		fmt.Fprintf(out, "indexed %s: files=%d elements=%d relationships=%d skipped=%d%s\n",
+			indexTarget, res.Files, elements, relationships, res.Skipped, failed)
 	}
 	// The count line ends the command with no obvious next step, and the one
 	// that matters (wire an agent) lives in a different verb.

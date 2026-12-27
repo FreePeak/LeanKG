@@ -55,6 +55,9 @@ type Result struct {
 	// ParseFallbacks counts changed Go files the parser rejected; the regex tier
 	// indexed them, and each was logged. Zero is omitted from JSON.
 	ParseFallbacks int `json:"parse_fallbacks,omitempty"`
+	// Failed counts changed files that could not be read or extracted. Each was
+	// logged and left out of the store, so the next run tries it again.
+	Failed int `json:"failed,omitempty"`
 }
 
 // skipDirs are skipped path components during the walk and for git candidates;
@@ -528,11 +531,10 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				continue
 			}
 			content, err := c.content(rd)
-			if err != nil {
-				return res, err
-			}
-			hash = sha256Hex(content)
-			if trusted && rec.ContentHash == hash {
+			if err == nil {
+				hash = sha256Hex(content)
+			} // else the directory loop reads it again, and skips it there
+			if err == nil && trusted && rec.ContentHash == hash {
 				// Content identical despite size/mtime signal mismatch: skip, no
 				// writes (the stored record stays as-is per contract, so the next
 				// run re-hashes this file — acceptable).
@@ -621,7 +623,14 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			}
 			src, err := f.content(rd)
 			if err != nil {
-				return dirStart, rollbackDir(wctx, st, touched, err)
+				// A blob read that fails is the object reader, not one file.
+				if f.oid == "" {
+					err = skipFile(wctx, st, f.rel, err, &res)
+				}
+				if err != nil {
+					return dirStart, rollbackDir(wctx, st, touched, err)
+				}
+				continue
 			}
 			handled, err := indexSpecialistFile(wctx, st, f.rel, src, f.size, f.mtimeNS, f.hash, &res)
 			if handled {
@@ -636,6 +645,12 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			fe, err := extractFileAs(ctx, f.rel, src, f.lang)
 			if err != nil {
 				return dirStart, rollbackDir(wctx, st, touched, err)
+			}
+			if fe.failErr != nil {
+				if err := skipFile(wctx, st, f.rel, fe.failErr, &res); err != nil {
+					return dirStart, rollbackDir(wctx, st, touched, err)
+				}
+				continue
 			}
 			if fe.fallbackErr != nil {
 				res.ParseFallbacks++
@@ -754,7 +769,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	//     deleted file or removed symbol left a vector behind (RS-05). A
 	//     per-file cascade would also discard the vectors of a changed file's
 	//     UNCHANGED symbols and force them to re-embed.
-	if resumed || res.DeletedFiles > 0 || res.Files > 0 {
+	if resumed || res.DeletedFiles > 0 || res.Files > 0 || res.Failed > 0 {
 		if _, err := st.DeleteOrphanRelationships(ctx, graphEdgeTypes...); err != nil {
 			return res, fmt.Errorf("index: reclaim orphan relationships: %w", err)
 		}
@@ -789,6 +804,15 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	return res, nil
 }
 
+// skipFile logs a file that could not be indexed, counts it, and removes its
+// rows and record: nothing stale stays, and the next run tries it again.
+func skipFile(ctx context.Context, st store.IndexWriter, rel string, reason error, res *Result) error {
+	log.Printf("index: warning: %s skipped: %v", rel, reason)
+	res.Failed++
+	_, err := DeleteFiles(ctx, st, []string{rel})
+	return err
+}
+
 // extractSiblings extracts the candidates of one directory that this run does
 // not change, so their elements take part in name resolution. Specialist-claimed
 // files are indexed by their own extractor and are left out.
@@ -803,11 +827,17 @@ func extractSiblings(ctx context.Context, cands []candidate, changed map[string]
 		}
 		src, err := c.content(rd)
 		if err != nil {
+			if c.oid == "" {
+				continue // unreadable: skipped, as when it changed
+			}
 			return nil, err
 		}
 		fe, err := extractFileAs(ctx, c.rel, src, c.lang)
 		if err != nil {
 			return nil, err
+		}
+		if fe.failErr != nil {
+			continue
 		}
 		out = append(out, fe)
 	}
