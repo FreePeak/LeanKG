@@ -67,6 +67,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 	base := fs.String("base", "", "action findings: git ref the diff starts from (required)")
 	head := fs.String("head", "", "action findings: git ref the diff ends at (default HEAD)")
 	limit := fs.Int("limit", 0, "result limit (args.limit for --action)")
+	fs.Usage = func() { queryUsage(fs) }
 	// clap semantics: flags may appear before or after the query text, and a
 	// second positional is rejected rather than silently dropped (previously
 	// `query --kind impact foo` looked up the literal "--kind").
@@ -247,6 +248,24 @@ func cmdQuery(ctx context.Context, args []string) error {
 		return cliexit.Code(2)
 	}
 	return nil
+}
+
+// queryUsage is `query -h`: the question table, then the flags.
+func queryUsage(fs *flag.FlagSet) {
+	out := fs.Output()
+	fmt.Fprint(out, "Usage: query <text> [flags]\n\nQuestion, then the command that answers it:\n")
+	for _, q := range core.Questions {
+		command := "X --action " + q.Action
+		switch q.Action {
+		case "":
+			command = `"words"`
+		case "path":
+			command = "A --action path --to B"
+		}
+		fmt.Fprintf(out, "  %-35s leankg query %s --compress\n", q.Ask, command)
+	}
+	fmt.Fprintf(out, "X is a name, Type.Method or a qualified name. %s\n\nFlags:\n", core.ReadRule)
+	fs.PrintDefaults()
 }
 
 // queryActionList renders the sorted --action vocabulary for usage strings.

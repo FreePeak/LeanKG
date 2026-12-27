@@ -269,7 +269,7 @@ const version = "0.43.0" // x-release-please-version
 // first call went out with no arguments because the sentence read as a
 // conditional that did not apply to it.
 const serverInstructionsTemplate = `LeanKG is a code knowledge graph (exactly 4 tools: import, query, status, authenticate).
-- Code discovery: query before bash/grep/read, action empty. For behaviour add 4-8 likely names and synonyms in English (retryPolicy maxAttempts backoff). Symbol uses: callers/callees/impact with a qualified name or Type.Method; context lists an element's edges; on a package dir, lists who imports it; history takes a file. Unknown names answer not found with suggestions (json: did_you_mean). scope=prod drops test callers; interface_spec:true is only a declaration.
+- Code discovery: query before bash/grep/read, action empty. For behaviour add 4-8 likely names and synonyms in English (retryPolicy maxAttempts backoff). Symbol uses: callers/callees/impact/implementers with a qualified name or Type.Method, path with args.to; a shown line needs no reopening, a complete answer no check; context lists an element's edges; on a package dir, lists who imports it; history takes a file. Unknown names answer not found with suggestions (json: did_you_mean). scope=prod drops test callers; interface_spec:true is only a declaration.
 - Literal text or a miss: rg is fine.
 - %s
 - Cold store: import action=repo path=<absolute path> once.%s
@@ -555,9 +555,9 @@ func (s *Server) registerTools() {
 
 	s.srv.AddTool(&mcp.Tool{
 		Name: core.ToolQuery,
-		Description: "Search code, walk the graph or read memory (agent_recall). Empty action: exact, then keyword, then semantic. " +
-			"One line per result; format=json: full. " +
-			"callers/callees/impact take a qualified name or Type.Method. " + toolGuidance,
+		Description: "Search code, walk the graph or read memory (agent_recall). " +
+			"Question: action. " + core.QuestionTable() + " X: name or Type.Method. " +
+			core.ReadRule + " format=json: full. " + toolGuidance,
 		InputSchema: s.schema(`{
 			"type": "object",
 			"x-contract": 1,

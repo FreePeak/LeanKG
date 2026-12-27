@@ -22,7 +22,18 @@ leankg doctor --deep                    # extended checks
 
 ## Relation queries
 
-`leankg query <symbol> --action callers|callees|impact --compress` (or
+| Question | Command (`query -h` prints it) |
+| --- | --- |
+| find by words | `leankg query "words" --compress` |
+| who calls X | `leankg query X --action callers --compress` |
+| who implements X | `leankg query X --action implementers --compress` |
+| what X calls | `leankg query X --action callees --compress` |
+| what breaks if X or a file changes | `leankg query X --action impact --compress` |
+| how A reaches B | `leankg query A --action path --to B --compress` |
+
+A shown line needs no reopening; `complete` needs no check.
+
+`leankg query <symbol> --action callers|callees|implementers|impact --compress` (or
 `leankg query "callers <symbol>"`) reads the store directly and prints one line
 per result, then one state line. Do not open a file for a line it shows. A
 callers line is a call site. A callees line is where the callee is declared,
@@ -40,13 +51,29 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   name. Two or three matches are all answered; more are listed.
 - `--depth N` (up to 5): transitive callers, level `dN`. `impact` is transitive
   (default 2) and also takes a file. `--scope prod` leaves tests out.
-- `path A --to B` follows calls from A to B and says if only B reaches A.
+- `implementers` (alias `implements`) lists what implements a Go interface or
+  one of its methods: the `implements` rows of `callers` on their own. `impact`
+  of an interface says how many it does not list. An interface that only embeds
+  others is `not verified`, as is any language but Go.
+- `path A --to B` follows calls from A to B, one line per call:
+  `file:line caller -> callee | source`, then
+  `-- path of A to B: N hops, ...`. It searches from both ends to depth 32
+  (`--depth` lowers it) and stops at 5,000 symbols. Without a path it says how
+  far each end got, and prints the reverse path if only B reaches A. A name of
+  several symbols is searched from, or to, all of them.
 - `impact` rows are short: a row that starts with `:12` is in the file of the
   row before it, no relation means `calls` and no `dN` means depth 1.
   `internal/x/a.go:12 Engine.run` then `:40 Engine.stop references d2`. Search,
   callers and callees rows are whole.
 - `?iface`, `?name`: the call may reach something else. `implements` rows are
   implementers (by method name); `calls-impl` calls one directly.
+- Possible sites are listed after the certain rows, in the lines of `--limit`
+  that those leave (at least 10), production files first, then the target's own
+  directory, then the directories that import it. A site of the file above is
+  `:line possible | source`. A cut list says which limit lists all of it.
+- A name that no symbol spells is answered for the one that differs in case:
+  the first line says `no symbol is spelled X: answered for ...`, and the answer
+  is `not verified`.
 - State line: `complete` (nothing cut, no open use), `cut ...`, `possible=N`
   (`possible>=N` is a lower bound; check each `path:line possible` line) or
   `not verified`, then `index fresh`, `behind` or `dirty`. It never says
@@ -60,7 +87,9 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   `also calls itself at line N` (Go, TypeScript, JavaScript; JSON
   `self_calls`).
 - An unknown name is an answer, not an error: `-- not found: X; did you mean
-  a, b, c?`, exit 0 (JSON `did_you_mean`).
+  a, b, c?`, exit 0 (JSON `did_you_mean`). A file with no symbol says
+  `is indexed and holds no symbol`; a member or a TypeScript type the index has
+  no element for says where the type is declared.
 - TypeScript and JavaScript: no Node or type checker. Uses resolve through
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
