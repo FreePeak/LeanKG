@@ -38,7 +38,8 @@ func (e *Engine) queryEntrypoints(ctx context.Context, req QueryRequest, a entry
 	for _, f := range records {
 		have[f.Path] = true
 		switch lang, _ := langs.ExtLanguage(path.Ext(f.Path)); lang {
-		case langs.Go, langs.Rust, langs.Python, langs.Java, langs.Kotlin, langs.CSharp, langs.PHP, langs.Ruby, langs.Scala, langs.Elixir, langs.Swift, langs.Dart:
+		case "", langs.TypeScript, langs.TSX, langs.JavaScript, langs.JSX, langs.Markdown, langs.SQL, langs.Cypher, langs.GLSL, langs.HLSL:
+		default: // code whose registrations are not read
 			otherLanguages = otherLanguages || !isTestPath(f.Path)
 		}
 	}
@@ -153,6 +154,9 @@ func entryLine(p index.EntryPoint) string {
 		handler = short(p.Handler)
 	}
 	line := fmt.Sprintf("%s %s %s:%d %s", p.Kind, p.Label, p.File, p.Line, handler)
+	if p.HandlerFile == p.File && p.HandlerLine != p.Line && !(p.Inline && p.HandlerFile != p.File) {
+		line += fmt.Sprintf(" at :%d", p.HandlerLine)
+	}
 	if p.Unresolved {
 		line += " (unresolved)"
 	}

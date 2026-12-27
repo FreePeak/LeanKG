@@ -98,8 +98,20 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 		v, ok := of[part.Key]
 		return v, ok
 	}
+	// A registrar that is called somewhere has its calls as its entries.
+	called := map[string]bool{}
+	for file, r := range records {
+		for _, f := range r.Entries {
+			if f.Via != "" && !isTest(file) {
+				called[f.Via] = true
+			}
+		}
+	}
 	for _, file := range keys {
 		for _, f := range records[file].Entries {
+			if f.Registrar != "" && called[f.Registrar] {
+				continue
+			}
 			p := EntryPoint{Kind: f.Kind, File: file, Line: f.Line, Handler: f.Handler, Inline: f.Inline, Open: f.Open}
 			var parts []string
 			for _, part := range f.Parts {
@@ -109,6 +121,9 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 				}
 			}
 			p.Label = label(f, parts)
+			if f.Action != 0 {
+				p.HandlerFile, p.HandlerLine = file, f.Action
+			}
 			if f.Endpoint != "" {
 				var match []handle
 				for _, h := range handles[f.Endpoint] {

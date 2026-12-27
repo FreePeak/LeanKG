@@ -106,7 +106,7 @@ type tsModule struct {
 	// name in order of their first line.
 	members map[tsMember]int
 	named   map[string][]int
-	wraps   map[int]string // see wrappers
+	wraps   map[int]registrar // see wrappers
 }
 
 // A member is told apart by its owner's definition, at: two objects of one
@@ -519,9 +519,15 @@ func (p *tsProject) link(fe *fileElements) {
 			set.add(store.Relationship{Source: fe.elements[e.parent].qn, Target: e.qn, RelType: "contains", Confidence: 1})
 		}
 	}
+	var made []madeCall
 	for _, r := range m.file.Refs {
 		v, conf := p.ref(m, r)
 		src, kind := m.source(r)
+		if r.Call && v.isDef() {
+			if reg, ok := p.wrappers(v.mod)[v.def]; ok {
+				made = append(made, madeCall{r.Line, r.Name, v.qn(), reg})
+			}
+		}
 		if !v.isDef() || src == "" {
 			continue
 		}
@@ -531,7 +537,7 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 		set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
 	}
-	p.records[m.rel] = p.entries(m, fe.unread)
+	p.records[m.rel] = p.entries(m, fe.unread, made)
 	// What other files still ask of m is its wrappers and its Made: the sites,
 	// which hold every argument, are dropped with the uses.
 	p.wrappers(m)

@@ -212,12 +212,11 @@ t.get('/test-only', () => {})
 		"queue mails work.ts:3 handlers.ts::list",
 		"queue {topic} work.ts:4 inline in make (unresolved)",
 		"command show cli.ts:5 handlers.ts::list",
-		"command contact cli.ts:6 unresolved: no action in the chain",
 		"command contact add cli.ts:7 handlers.ts::list",
 		"command ext.run cli.ts:8 handlers.ts::list",
 		"command serve args.js:2 inline",
 	})
-	if want := "-- complete for known forms, unresolved=3, 1 in tests left out; index fresh"; state != want {
+	if want := "-- complete for known forms, unresolved=2, 1 in tests left out; index fresh"; state != want {
 		t.Errorf("state %q, want %q", state, want)
 	}
 }
@@ -474,4 +473,63 @@ app.get(BACKTICK/u/${req.id + 1}BACKTICK, () => {})
 		"http GET /users/ident/a a.ts:7 inline",
 		"http GET /u/${req.id + 1} a.ts:8 inline (unresolved)",
 	})
+}
+
+// A function that registers by a name it is given is called once an entry; a
+// command group is no command, and an action on a later line is told.
+func TestEntryPointsRegistrars(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- reg.ts --
+import * as vscode from 'vscode'
+import { Worker } from 'bullmq'
+export function register(name: string, fn: any) { return vscode.commands.registerCommand(name, fn) }
+export class Queues {
+  createWorker(topic: string, processor: any) { return new Worker(topic, processor) }
+}
+export function unused(name: string) { return vscode.commands.registerCommand(name, () => {}) }
+-- ids.ts --
+export const CMD = { a: 'cmd.a', b: 'cmd.b' }
+-- use.ts --
+import { register, Queues } from './reg'
+import { CMD } from './ids'
+function first() {}
+function second() {}
+register(CMD.a, first)
+register(CMD.b, second)
+export class S {
+  constructor(private readonly q: Queues) {}
+  start() { this.q.createWorker('mails', first) }
+}
+export function createWorker(a: string) {}
+createWorker('look-alike')
+-- cli.ts --
+import { Command } from 'commander'
+function run() {}
+const program = new Command()
+function add(name: string) { return program.command(name) }
+add('go').action(run)
+const group = program.command('contact')
+group.command('add').action(run)
+const late = program.command('late')
+late.action(run)
+program
+  .command('two')
+  .action(run)
+-- native.c --
+int main(void) { return 0; }
+`).files)
+	rows, state := entryLines(t, e, "", nil)
+	wantRows(t, rows, []string{
+		"command cmd.a use.ts:5 first",
+		"command cmd.b use.ts:6 second",
+		"queue mails use.ts:9 first",
+		"command {name} reg.ts:7 inline in unused (unresolved)",
+		"command go cli.ts:5 run",
+		"command contact add cli.ts:7 run",
+		"command late cli.ts:8 run at :9",
+		"command two cli.ts:11 run at :12",
+	})
+	if !strings.Contains(state, "only TypeScript and JavaScript are read") {
+		t.Errorf("state %q", state)
+	}
 }

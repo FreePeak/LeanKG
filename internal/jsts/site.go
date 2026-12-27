@@ -79,14 +79,6 @@ type Prop struct {
 	Value Arg
 }
 
-// Literal is a call of an imported name whose first argument is a string: what a
-// project function that registers by name is called with.
-type Literal struct {
-	Ref  int // index into File.Refs
-	Text string
-	Line int
-}
-
 type siteAt struct{ at, def int }
 
 type initKey struct {
@@ -100,7 +92,6 @@ type siteState struct {
 	anywhere []string
 	decos    []siteAt // at is the token after "@"
 	calls    []int    // the member or constructor name of each recorded call
-	lits     []int    // the callee of each call with a string first argument
 	inits    map[initKey]int
 	finits   map[[2]string]int // class, field -> the first token of its value
 	params   map[initKey]int
@@ -134,9 +125,6 @@ func (p *parser) siteAt(i int) {
 	}
 	name := p.t[i].text
 	first, str := p.str(open + 1)
-	if str && oneWord(first) {
-		p.sites.lits = append(p.sites.lits, i)
-	}
 	switch {
 	case p.is(i-1, "new"):
 		if p.sites.wanted["new"] {
@@ -147,6 +135,21 @@ func (p *parser) siteAt(i int) {
 	case str && strings.HasPrefix(first, "/") && slices.Contains(p.sites.anywhere, name):
 		p.sites.calls = append(p.sites.calls, i)
 	}
+}
+
+// allCalls is what ParseSites asks a Want for in every file: nothing from one
+// that records by imports.
+const allCalls = "*"
+
+// ParseCalls reads the calls of the names given, wherever they are made, for a
+// caller that has proven them to register.
+func ParseCalls(src []byte, jsx, typed bool, names []string) *File {
+	return ParseSites(src, jsx, typed, func(spec string) []string {
+		if spec == allCalls {
+			return names
+		}
+		return nil
+	})
 }
 
 // str is the value of the string at token i; a template with a substitution
@@ -170,11 +173,6 @@ func (p *parser) scope(at int, name string) (from int, module bool) {
 		return -1, false
 	}
 	return s.from, s == p.module()
-}
-
-// oneWord reports that s can be the name of a command or of a queue.
-func oneWord(s string) bool {
-	return s != "" && len(s) <= 80 && !strings.ContainsAny(s, " \t\n")
 }
 
 // openOf is the "(" of the call of the name at i, or -1.
@@ -577,13 +575,13 @@ func (p *parser) refAt(at int) int {
 	return -1
 }
 
-// collectSites turns the recorded tokens into Sites, Literals and Made. They are
+// collectSites turns the recorded tokens into Sites and Made. They are
 // an extra: what stops here, a spent budget also, costs the sites and nothing
 // else of the file.
 func (p *parser) collectSites() {
 	defer func() {
 		if recover() != nil {
-			p.f.Sites, p.f.Literals, p.f.Made, p.f.SitesLost = nil, nil, nil, true
+			p.f.Sites, p.f.Made, p.f.SitesLost = nil, nil, true
 		}
 	}()
 	// Their own budget, so that the definitions and uses never share it.
@@ -628,19 +626,6 @@ func (p *parser) collect() {
 		}
 		if seg >= 0 {
 			p.f.Sites = append(p.f.Sites, Site{Def: p.enclosing(i), Chain: c, Seg: seg})
-		}
-	}
-	for _, i := range s.lits {
-		start := p.root(i)
-		if start < 0 {
-			continue
-		}
-		if b := p.lookup(start, p.t[start].text); b.Kind != Imported && b.Kind != Defined {
-			continue
-		}
-		if ref := p.refAt(i); ref >= 0 {
-			name, _ := p.str(p.openOf(i) + 1)
-			p.f.Literals = append(p.f.Literals, Literal{Ref: ref, Line: p.line(i), Text: strings.Clone(name)})
 		}
 	}
 }

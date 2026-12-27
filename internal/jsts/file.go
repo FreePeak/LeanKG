@@ -103,11 +103,10 @@ type File struct {
 	Extends   map[string]Binding // class -> its base class
 	// Implements is what a class names after "implements".
 	Implements map[string][]Binding
-	// Sites, Literals and Made are filled by ParseSites only (site.go). Made is
-	// what gave each exported variable its value.
-	Sites    []Site
-	Literals []Literal
-	Made     map[string]*Chain
+	// Sites and Made are filled by ParseSites only (site.go). Made is what gave
+	// each exported variable its value.
+	Sites []Site
+	Made  map[string]*Chain
 	// SitesLost: not every site was recorded.
 	SitesLost bool
 	// Incomplete: text was not read, so anything above may be missing.

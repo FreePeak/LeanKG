@@ -110,7 +110,7 @@ var moduleMembers = map[string][]string{
 
 // notRead is the frameworks that register handlers and are not read.
 func notRead(spec string) string {
-	for _, p := range []string{"koa", "@koa/router", "next/server", "@nestjs/graphql", "@trpc/server", "vscode-languageserver", "@modelcontextprotocol/sdk/server", "node-cron", "cron", "agenda", "bull", "kafkajs", "amqplib", "sqs-consumer", "socket.io", "effect/rpc", "@effect/rpc"} {
+	for _, p := range []string{"koa", "@koa/router", "next/server", "@nestjs/graphql", "@trpc/server", "vscode-languageserver", "@modelcontextprotocol/sdk/server", "@modelcontextprotocol/server", "node-cron", "cron", "agenda", "bull", "kafkajs", "amqplib", "sqs-consumer", "socket.io", "effect/rpc", "@effect/rpc"} {
 		if spec == p || strings.HasPrefix(spec, p+"/") {
 			return p
 		}
@@ -163,6 +163,12 @@ type entryFact struct {
 	Open     string      `json:"o,omitempty"` // why the handler is not known
 	Group    string      `json:"g,omitempty"` // of an endpoint and of its handler
 	Endpoint string      `json:"e,omitempty"`
+	// Registrar marks the registration of a function that takes the name from
+	// its callers, Via the call of one. Action is the line that gives the
+	// handler when it is not Line.
+	Registrar string `json:"r,omitempty"`
+	Via       string `json:"w,omitempty"`
+	Action    int    `json:"a,omitempty"`
 }
 
 type entryRecord struct {
@@ -447,6 +453,15 @@ func (e *entryReader) handled(f entryFact, a jsts.Arg, around int) entryFact {
 
 func (e *entryReader) add(f entryFact) { e.rec.Entries = append(e.rec.Entries, f) }
 
+// registration adds the row of a registration that takes name, marked when the
+// definition around it gets that name from its callers.
+func (e *entryReader) registration(f entryFact, name jsts.Arg, def int) {
+	if _, ok := e.p.wrappers(e.m)[def]; ok && name.Param > 0 {
+		f.Registrar = e.m.definition(def)
+	}
+	e.add(f)
+}
+
 // nest reads the decorators of the file.
 func (e *entryReader) nest(sites []jsts.Site) {
 	defs := e.m.file.Defs
@@ -622,6 +637,7 @@ func (e *entryReader) calls(sites []jsts.Site) {
 		receiver declared
 	}
 	var routes []routed
+	commands := map[int]int{} // line of a commander command -> its entry
 	mounts := map[declared]mounted{}
 	serves := slices.ContainsFunc(sites, func(s jsts.Site) bool {
 		return e.origin(e.m, s.Chain, s.Seg, 0).obj != ""
@@ -717,18 +733,17 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			}
 		case o.obj == objVSCode && len(args) > 1:
 			f.Kind, f.Parts = EntryCommand, []entryPart{e.part(e.m, at(0))}
-			e.add(e.handled(f, at(1), s.Def))
+			e.registration(e.handled(f, at(1), s.Def), at(0), s.Def)
 		case o.obj == objBullMQ && seg.Name == "" && len(args) > 0:
 			f.Kind, f.Parts = EntryQueue, []entryPart{e.part(e.m, at(0))}
-			switch handler := at(1); {
-			case len(args) < 2:
+			if len(args) < 2 {
 				f.Open = "no processor"
-				e.add(f)
-			default:
-				e.add(e.handled(f, handler, s.Def))
+			} else {
+				f = e.handled(f, at(1), s.Def)
 			}
+			e.registration(f, at(0), s.Def)
 		case o.obj == objCommand && seg.Name == "command" && len(args) > 0:
-			f.Kind, f.Open = EntryCommand, "no action in the chain"
+			f.Kind, f.Open = EntryCommand, noAction
 			f.Parts = append(slices.Clip(o.prefix), firstWord(e.part(e.m, at(0))))
 			for _, x := range c.Segs[s.Seg+1:] {
 				if x.Name == "command" {
@@ -737,10 +752,25 @@ func (e *entryReader) calls(sites []jsts.Site) {
 				if x.Name == "action" && len(x.Args) > 0 {
 					f.Open = ""
 					f = e.handled(f, x.Args[0], s.Def)
+					if x.Line != f.Line {
+						f.Action = x.Line
+					}
 					break
 				}
 			}
-			e.add(f)
+			commands[seg.Line] = len(e.rec.Entries)
+			e.registration(f, at(0), s.Def)
+		case o.obj == objCommand && seg.Name == "action" && s.Seg == 0 && c.Made != nil && len(args) > 0:
+			// An action given later to a command that a variable holds.
+			for _, x := range c.Made.Segs {
+				if i, ok := commands[x.Line]; ok && x.Name == "command" && e.rec.Entries[i].Open == noAction {
+					old := e.rec.Entries[i]
+					old.Open = ""
+					old = e.handled(old, at(0), s.Def)
+					old.Action = seg.Line
+					e.rec.Entries[i] = old
+				}
+			}
 		case o.obj == objYargs && seg.Name == "command" && len(args) > 0:
 			first, handler := at(0), jsts.Arg{Ref: -1, Text: "no handler in the call"}
 			if len(args) > 3 {
@@ -755,17 +785,14 @@ func (e *entryReader) calls(sites []jsts.Site) {
 				first, _ = property(first, "command")
 			}
 			f.Kind, f.Parts = EntryCommand, []entryPart{firstWord(e.part(e.m, first))}
-			e.add(e.handled(f, handler, s.Def))
+			e.registration(e.handled(f, handler, s.Def), first, s.Def)
 		case o.obj == objCLI && seg.Name == "make" && len(args) > 0:
-			if at(0).Param == 1 && e.m.isFunction(s.Def) {
-				continue // a function that registers by name: its calls are the entries
-			}
 			f.Kind, f.Parts, f.Open = EntryCommand, []entryPart{e.part(e.m, at(0))}, "no handler found"
 			if at(2).Kind == jsts.ArgFunc {
 				f.Open = ""
 				f = e.handled(f, at(2), s.Def)
 			}
-			e.add(f)
+			e.registration(f, at(0), s.Def)
 		case o.obj == objEndpoint:
 			method, call := verb, args
 			if seg.Name == "make" && len(args) == 1 && s.Seg+1 < len(c.Segs) {
@@ -806,6 +833,20 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			at = m.on
 		}
 	}
+	e.dropGroups()
+}
+
+const noAction = "no action in the chain"
+
+// dropGroups leaves out a command without an action that has subcommands: it
+// only groups them.
+func (e *entryReader) dropGroups() {
+	same := func(a, b entryPart) bool { return a.Text == b.Text && a.Name == b.Name }
+	e.rec.Entries = slices.DeleteFunc(slices.Clone(e.rec.Entries), func(g entryFact) bool {
+		return g.Open == noAction && slices.ContainsFunc(e.rec.Entries, func(o entryFact) bool {
+			return o.Kind == EntryCommand && len(o.Parts) > len(g.Parts) && slices.EqualFunc(o.Parts[:len(g.Parts)], g.Parts, same)
+		})
+	})
 }
 
 // declared is one declaration of a name: the name and the scope that has it.
@@ -891,17 +932,37 @@ func firstWord(p entryPart) entryPart {
 	return p
 }
 
-func (m *tsModule) isFunction(def int) bool {
-	return def >= 0 && def < len(m.file.Defs) && m.file.Defs[def].Kind == "function" && m.file.Defs[def].Owner == ""
+// A registrar is a function or a method that registers under a name that it is
+// given: its calls are the entries.
+type registrar struct {
+	Kind    string
+	Name    int // the place of the parameter that is the name
+	Handler int // of the one that is the handler; 0: given inside
+	Open    string
 }
 
-// wrappers are the functions of m that register by the name they are given:
-// their first parameter is the name of a command or of a queue.
-func (p *tsProject) wrappers(m *tsModule) map[int]string {
+// madeCall is a call of a registrar.
+type madeCall struct {
+	line int
+	name string // as the caller writes it
+	qn   string
+	registrar
+}
+
+func (m *tsModule) isFunction(def int) bool {
+	if def < 0 || def >= len(m.file.Defs) {
+		return false
+	}
+	k := m.file.Defs[def].Kind
+	return k == "function" || k == "method"
+}
+
+// wrappers are the registrars that m declares, by definition.
+func (p *tsProject) wrappers(m *tsModule) map[int]registrar {
 	if m.wraps != nil {
 		return m.wraps
 	}
-	m.wraps = map[int]string{}
+	m.wraps = map[int]registrar{}
 	// A file that fails here is reported where its entries are read.
 	_ = recoverExtract(func() { p.findWrappers(m) })
 	return m.wraps
@@ -914,24 +975,118 @@ func (p *tsProject) findWrappers(m *tsModule) {
 			continue
 		}
 		seg := s.Chain.Segs[s.Seg]
-		if len(seg.Args) == 0 || seg.Args[0].Param != 1 {
+		if len(seg.Args) == 0 || seg.Args[0].Param == 0 {
 			continue
 		}
-		switch o := e.origin(m, s.Chain, s.Seg, 0); {
-		case o.obj == objCLI && seg.Name == "make", o.obj == objVSCode:
-			m.wraps[s.Def] = EntryCommand
-		case o.obj == objBullMQ && seg.Name == "":
-			m.wraps[s.Def] = EntryQueue
+		var kind string
+		handler := jsts.Arg{}
+		at := func(i int) {
+			if i < len(seg.Args) {
+				handler = seg.Args[i]
+			}
 		}
+		switch o := e.origin(m, s.Chain, s.Seg, 0); {
+		case o.obj == objCLI && seg.Name == "make":
+			kind = EntryCommand
+			at(2)
+		case o.obj == objVSCode:
+			kind = EntryCommand
+			at(1)
+		case o.obj == objBullMQ && seg.Name == "":
+			kind = EntryQueue
+			at(1)
+		case o.obj == objCommand && seg.Name == "command":
+			kind, handler = EntryCommand, action(s.Chain, s.Seg)
+		case o.obj == objYargs && seg.Name == "command":
+			kind = EntryCommand
+			at(3)
+		default:
+			continue
+		}
+		r := registrar{Kind: kind, Name: seg.Args[0].Param, Handler: handler.Param}
+		switch {
+		case handler.Param > 0 || handler.Kind == jsts.ArgFunc:
+		case handler.Kind == jsts.ArgName:
+			r.Open = handler.Text
+		default:
+			r.Open = "no handler found"
+		}
+		m.wraps[s.Def] = r
+	}
+}
+
+// action is the argument of the "action" that follows the command at seg.
+func action(c *jsts.Chain, seg int) jsts.Arg {
+	for _, x := range c.Segs[seg+1:] {
+		if x.Name == "command" {
+			break
+		}
+		if x.Name == "action" && len(x.Args) > 0 {
+			return x.Args[0]
+		}
+	}
+	return jsts.Arg{Ref: -1}
+}
+
+// registered adds the entries that the calls of registrars make. Their
+// arguments are read again from the file: few files call one.
+func (e *entryReader) registered(made []madeCall) {
+	if len(made) == 0 {
+		return
+	}
+	src, ok := e.p.read(e.m.rel)
+	if !ok {
+		e.rec.Failed = true
+		return
+	}
+	type at struct {
+		line int
+		name string
+	}
+	calls, names := map[at]madeCall{}, []string{}
+	for _, c := range made {
+		calls[at{c.line, c.name}] = c
+		names = append(names, c.name)
+	}
+	jsx, typed := scriptFlags(e.p.files[e.m.rel])
+	for _, s := range jsts.ParseCalls(src, jsx, typed, names).Sites {
+		if s.Decorator {
+			continue
+		}
+		seg := s.Chain.Segs[s.Seg]
+		name := seg.Name
+		if name == "" {
+			name = s.Chain.Name
+		}
+		c, ok := calls[at{seg.Line, name}]
+		if !ok || len(seg.Args) < c.Name {
+			continue
+		}
+		part := e.part(e.m, seg.Args[c.Name-1])
+		if c.Kind == EntryCommand {
+			part = firstWord(part)
+		}
+		f := entryFact{Kind: c.Kind, Line: seg.Line, Parts: []entryPart{part}, Via: c.qn}
+		switch then := action(s.Chain, s.Seg); {
+		case c.Handler > 0 && c.Handler <= len(seg.Args):
+			f = e.handled(f, seg.Args[c.Handler-1], s.Def)
+		case then.Kind != jsts.ArgOther:
+			f = e.handled(f, then, s.Def)
+		case c.Open == "":
+			f.Handler, f.Inline = c.qn, true
+		default:
+			f.Open = c.Open
+		}
+		e.add(f)
 	}
 }
 
 // entries is the record of m, unread being the frameworks of its imports that
 // are not read. A fault in reading it costs the entries of this file, never the
 // index run.
-func (p *tsProject) entries(m *tsModule, unread []string) string {
+func (p *tsProject) entries(m *tsModule, unread []string, made []madeCall) string {
 	e := &entryReader{p: p, m: m, rec: entryRecord{Unread: unread, Failed: m.file.SitesLost}}
-	if err := recoverExtract(func() { readFileEntries(e) }); err != nil {
+	if err := recoverExtract(func() { readFileEntries(e); e.registered(made) }); err != nil {
 		log.Printf("index: %s: entry points not read: %v", m.rel, err)
 		return entryRecord{Unread: unread, Failed: true}.encode()
 	}
@@ -942,21 +1097,8 @@ func (p *tsProject) entries(m *tsModule, unread []string) string {
 var readFileEntries = (*entryReader).read
 
 func (e *entryReader) read() {
-	p, m := e.p, e.m
-	if len(m.file.Sites) > 0 {
-		e.nest(m.file.Sites)
-		e.calls(m.file.Sites)
-	}
-	for _, l := range m.file.Literals {
-		if l.Ref >= len(m.file.Refs) || !m.file.Refs[l.Ref].Call {
-			continue
-		}
-		v, _ := p.ref(m, m.file.Refs[l.Ref])
-		if !v.isDef() {
-			continue
-		}
-		if kind, ok := p.wrappers(v.mod)[v.def]; ok {
-			e.add(entryFact{Kind: kind, Line: l.Line, Parts: []entryPart{text(l.Text)}, Open: "no handler found"})
-		}
+	if len(e.m.file.Sites) > 0 {
+		e.nest(e.m.file.Sites)
+		e.calls(e.m.file.Sites)
 	}
 }

@@ -100,7 +100,7 @@ func (f *File) Release() {
 		refs := f.Refs[:0]
 		refBuffers.Put(&refs)
 	}
-	f.Refs, f.Stored, f.Handed, f.Decorated, f.Literals = nil, nil, nil, nil, nil
+	f.Refs, f.Stored, f.Handed, f.Decorated = nil, nil, nil, nil
 }
 
 // sized is buf as a slice of n entries of any content, or a new one.
@@ -153,6 +153,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
+		p.interest(allCalls)
 	}
 	for i := 0; i < n; i++ {
 		p.declare(i)
