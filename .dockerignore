@@ -7,7 +7,7 @@
 **/node_modules
 **/dist
 docs
-benchmarks
+benchmark
 examples/logs
 bin
 logs

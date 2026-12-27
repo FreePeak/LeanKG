@@ -1,5 +1,7 @@
 # LeanKG Multi-Repo Validation — Root Cause Deep Dive & Enhancement Plan
 
+> Historical. The label sets, scripts and benchmark folders this document names were removed; see [`benchmark/README.md`](../benchmark/README.md).
+
 **Source:** `leankg-validation-report.html` (generated 2026-10-18)  
 **Corpus:** 18 stores · 84,337 elements · 81,471 gemma-covered (96.6%) · 20 questions  
 **Companion docs:** `docs/retrieval-miss-analysis.md`, `docs/retrieval-label-set.md`  

@@ -59,7 +59,7 @@ func (s *Store) Hybrid(ctx context.Context, q HybridQuery) ([]HybridHit, Arm, er
 	//
 	// The shape gate this replaces required a query with no whitespace — a bare
 	// symbol name — and measured on all 84 labelled questions in
-	// docs/retrieval-label-set.md it fired on ZERO of them, because agents ask
+	// an earlier label set it fired on ZERO of them, because agents ask
 	// in prose ("take the single-flight lock for embedding") and the
 	// informative token is a plain lowercase word (`lock`, `stamp`, `runes`).
 	// Rarity asks the right question instead: does this token appear in so many

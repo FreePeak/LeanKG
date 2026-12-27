@@ -1,5 +1,7 @@
 # Plan v4.15 — session telemetry, efficiency metrics and the web dashboard
 
+> The `benchmarks/cross_tool` and `benchmark/ab` files this plan cites were removed; see [`benchmark/README.md`](../benchmark/README.md).
+
 **Status:** IMPLEMENTED and MERGED. The wave landed as [PR #458](https://github.com/FreePeak/LeanKG/pull/458) (merged 2026-10-10), with follow-ups [PR #462](https://github.com/FreePeak/LeanKG/pull/462) (dashboard failure reason shown verbatim) and [PR #475](https://github.com/FreePeak/LeanKG/pull/475) (telemetry consent reloads on SIGHUP). §8 holds the outcome and deviations; DS-26 and DS-27 remain deferred. · **Tracks:** `DS-01..DS-27` (rows in [`prd-task-tracker.md`](prd-task-tracker.md))
 **Source:** an owner request (2026-10-10) plus four parallel code and source surveys of `e34e1ce` (v0.34.0): the CLI, MCP, web and storage internals; the existing measurement code; the agent memory server; and the on-disk session formats of seven coding agents. Every "today" claim below cites the line it was read from.
 
@@ -311,7 +313,7 @@ These come from linked windows only and are labelled *proxy* in the UI.
 #### DS-18 Turns and time saved
 There is no in-session counterfactual, so two clearly separated panels:
 1. **Observational.** For the same client and repo, compare task segments (user prompt → next user prompt) that used LeanKG with segments that did not. The metrics are discovery tool calls before first edit, turns before first edit, wall time before first edit, and input tokens before first edit. Reported as medians with IQR and n, with a "confounded: not causal" note. Segments under 3 tool calls are excluded.
-2. **Controlled.** `leankg telemetry import-ab <dir>` loads `benchmarks/cross_tool` results (`run_one.sh` envelopes, `aggregate.py` medians/IQR, `score.py` judge scores) and `benchmark/ab` trials. They are shown only when they pass the harness pitfalls checklist (`harness.go:473`). This is the only panel allowed to say "measured".
+2. **Controlled.** `leankg telemetry import-ab <dir>` loads run rows, judge scores and pinned trials ([record formats](../benchmark/README.md)). They are shown only when every task has at least 3 valid runs per arm. This is the only panel allowed to say "measured".
 
 #### DS-19 Memory metrics
 - **Per session:**

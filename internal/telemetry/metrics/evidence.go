@@ -196,7 +196,7 @@ func controlledGate(runs []telemetry.ABRun) (bool, string) {
 	for _, t := range tasks {
 		w, wo := counts[t]["with"], counts[t]["without"]
 		if w < controlledMinTrials || wo < controlledMinTrials {
-			return false, fmt.Sprintf("task %q has %d valid with and %d valid without runs; at least %d per arm are required (benchmark/ab pitfalls checklist)", t, w, wo, controlledMinTrials)
+			return false, fmt.Sprintf("task %q has %d valid with and %d valid without runs; at least %d per arm are required (benchmark/README.md)", t, w, wo, controlledMinTrials)
 		}
 	}
 	return true, "measured: controlled A/B with at least 3 valid trials per arm for every task. Arm figures are the median of per-task medians, never pooled raw trials."
