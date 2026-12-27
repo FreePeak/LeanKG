@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"gopkg.in/yaml.v3"
 )
 
@@ -40,6 +41,8 @@ func DefaultStorePath(projectDir string) string {
 // directory: LEANKG_DB_PATH > the nearest leankg.yaml
 // `db.standalone_db_path` > "" (the caller then uses DefaultStorePath: the
 // shared store, or <project>/.leankg/leankg.db with LEANKG_STORE_LAYOUT=project).
+// A process that indexes content other people control takes the environment
+// only: a pushed leankg.yaml never chooses where a database is created.
 //
 // It lives in store, not projectcfg, because OpenBackend is the ONE place every
 // verb opens a store and store cannot import projectcfg (projectcfg → lsp →
@@ -67,7 +70,10 @@ func StandaloneDBPath(dir string) string {
 			if yaml.Unmarshal(data, &cfg) != nil {
 				return "" // malformed document: no override, never a guess
 			}
-			return cfg.DB.StandaloneDBPath
+			if p := cfg.DB.StandaloneDBPath; p != "" && !setupcfg.IgnoreRepoStoreSetting(abs, "db.standalone_db_path") {
+				return p
+			}
+			return ""
 		}
 		parent := filepath.Dir(d)
 		if parent == d {

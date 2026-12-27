@@ -62,6 +62,9 @@ func updateAndIndex(exe string, env func(dir string) []string) func(context.Cont
 		if err != nil {
 			return commit, err
 		}
+		// The child's output is kept only when it fails, so the serving
+		// process says itself that a pushed store path is not used.
+		_ = store.StandaloneDBPath(dir)
 		ictx, cancel := context.WithTimeout(ctx, webhookIndexTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(ictx, exe, "index", dir)

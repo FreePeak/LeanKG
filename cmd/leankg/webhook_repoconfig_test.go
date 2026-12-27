@@ -83,3 +83,32 @@ func TestHubServesNoProjectThePushedConfigPointsAt(t *testing.T) {
 		}
 	}
 }
+
+// Whoever can push names the store in leankg.yaml. A hub index uses the
+// operator's store and says once that it ignored the pushed one.
+func TestWebhookIndexKeepsTheOperatorStore(t *testing.T) {
+	exe, checkout, push := hubCheckout(t)
+	t.Setenv(store.StoreLayoutEnv, "") // the default: one store under LEANKG_HOME
+	planted := filepath.Join(t.TempDir(), "planted", "leankg.db")
+	push("leankg.yaml", "db:\n  standalone_db_path: '"+planted+"'\n")
+	push("new.go", pushedSource)
+	t.Setenv(webhook.SecretEnv, "s3cret") // the serving process
+	logs := captureLog(t)
+	deliverWebhook(t, exe, checkout)
+
+	if _, err := os.Stat(planted); err == nil {
+		t.Errorf("the webhook index created a database where the pushed leankg.yaml said")
+	}
+	st, err := store.OpenBackend(context.Background(), store.OpenOptions{ProjectDir: checkout, Engine: store.EngineSQLite, DBPath: store.DefaultDBPath(), Mode: store.RO})
+	if err != nil {
+		t.Fatalf("the operator's store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	found, err := st.FindExact(context.Background(), "FromWebhook")
+	if err != nil || len(found) != 1 {
+		t.Errorf("FromWebhook in the operator's store: %v, %v", found, err)
+	}
+	if out := logs.String(); strings.Count(out, "db.standalone_db_path in leankg.yaml ignored") != 1 || strings.Contains(out, "planted") {
+		t.Errorf("want one line that names the key and not the value, got:\n%s", out)
+	}
+}
