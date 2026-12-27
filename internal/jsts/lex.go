@@ -63,6 +63,7 @@ func (l *lexer) enter() {
 func (l *lexer) leave() { l.nest-- }
 
 func (l *lexer) emit(k kind, text string, line int) {
+	bound(len(l.out)+1, maxTokens)
 	l.out = append(l.out, token{kind: k, text: text, line: line, nl: l.nl})
 	l.nl = false
 }

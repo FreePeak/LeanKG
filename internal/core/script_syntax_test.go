@@ -3,9 +3,13 @@ package core_test
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/FreePeak/LeanKG/internal/jsts"
 )
 
 // syntaxCase is a small project and the sites that use symbol.
@@ -372,4 +376,39 @@ func TestScriptPlainScriptHasNoTypeArguments(t *testing.T) {
 			"lib.ts": lib, "a.tsx": "import { limit } from './lib'\nexport function f(i) {\n  check<limit, number>(i)\n}\n",
 		}},
 	})
+}
+
+// A file far past what real code holds is given up, and said so, instead of
+// costing seconds and hundreds of megabytes.
+func TestScriptHugeShapesAreBounded(t *testing.T) {
+	var object strings.Builder
+	object.WriteString("const o = {\n")
+	for i := range 30_000 {
+		fmt.Fprintf(&object, "m%d() { o.m%d(); brew() },\n", i, (i+1)%30_000)
+	}
+	cases := map[string]string{
+		"nested objects": strings.Repeat("const o={a(){", 30_000) + "brew()",
+		"one object":     object.String() + "}\nbrew()\n",
+		"nested classes": strings.Repeat("class A{m(){this.q();", 20_000) + "brew()",
+		"statements":     strings.Repeat("a;", 500_000) + "brew()",
+		"a long chain":   "a" + strings.Repeat(".b", 500_000) + ";brew()",
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			start := time.Now()
+			f := jsts.Parse([]byte(src), true, false)
+			d := time.Since(start)
+			runtime.ReadMemStats(&after)
+			if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; !f.Incomplete || mb > 300 || d > time.Second {
+				t.Errorf("incomplete %v, %d MB, %v", f.Incomplete, mb, d)
+			}
+			start = time.Now()
+			_, unverified, note := usesOf(t, map[string]string{"pot.ts": "export function brew() {}\n", "bad.js": "import { brew } from './pot'\n" + src}, "pot.ts::brew")
+			if d := time.Since(start); !unverified || !strings.Contains(note, "bad.js") || d > 5*time.Second {
+				t.Errorf("unverified %v note %q after %v", unverified, note, d)
+			}
+		})
+	}
 }

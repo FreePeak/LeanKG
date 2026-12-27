@@ -98,6 +98,7 @@ func (p *parser) brackets() {
 		switch t.text {
 		case "(", "[", "{":
 			open = append(open, i)
+			bound(len(open), maxDepth)
 		case ")", "]", "}":
 			want := map[string]string{")": "(", "]": "[", "}": "{"}[t.text]
 			for len(open) > 0 {
@@ -378,6 +379,7 @@ func nest(spans []span, tokens int) nesting {
 func (p *parser) module() span { return span{0, len(p.t)} }
 
 func (p *parser) define(kind, name, owner string, from, to int) int {
+	bound(len(p.f.Defs)+1, maxDefs)
 	p.f.Defs = append(p.f.Defs, Def{Kind: kind, Name: name, Owner: owner, Start: p.line(from), End: p.line(to)})
 	p.spans = append(p.spans, span{from, to})
 	return len(p.f.Defs) - 1
@@ -1433,6 +1435,7 @@ func (p *parser) syntax(i int) bool {
 // ref records a use; its receiver and name are bound once every declaration is
 // read.
 func (p *parser) ref(r Ref, at int, recvName string) {
+	bound(len(p.f.Refs)+1, maxRefs)
 	r.Def = p.enclosing(at)
 	if name, ok := p.under[at]; ok {
 		p.f.Stored = append(p.f.Stored, Stored{Name: name, Ref: len(p.f.Refs)})
