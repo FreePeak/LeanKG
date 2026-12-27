@@ -129,24 +129,28 @@ type symRef struct {
 // directory. Each lookup costs its own candidates, not every ref of the name.
 type nameHits struct {
 	methods []symRef
-	owners  map[[2]string]string // (directory, owner type) -> qualified name of its first method
-	funcs   map[string][]string  // directory -> qualified names of its non-method elements
-	capped  bool                 // a store lookup hit findExactLimit, so the refs may be incomplete
+	owners  map[[2]string][]symRef // (directory, owner type) -> its methods, one a platform
+	types   map[string]bool        // qualified names that are types
+	funcs   map[string][]string    // directory -> qualified names of its non-method elements
+	capped  bool                   // a store lookup hit findExactLimit, so the refs may be incomplete
 }
 
-// newNameHits indexes the refs of one name, keeping their order.
-func newNameHits(refs []symRef, capped bool) nameHits {
-	h := nameHits{owners: map[[2]string]string{}, funcs: map[string][]string{}, capped: capped}
+// newNameHits indexes the refs of one name, keeping their order. unit is the
+// package directory of a file.
+func newNameHits(refs []symRef, capped bool, unit func(string) string) nameHits {
+	h := nameHits{owners: map[[2]string][]symRef{}, funcs: map[string][]string{}, types: map[string]bool{}, capped: capped}
 	for _, r := range refs {
-		dir := dirOf(r.rel)
+		dir := unit(r.rel)
 		if r.etype != "method" {
 			h.funcs[dir] = append(h.funcs[dir], r.qn)
+			if r.etype == "type" {
+				h.types[r.qn] = true
+			}
 			continue
 		}
 		h.methods = append(h.methods, r)
-		if k := [2]string{dir, ownerOf(r.qn)}; h.owners[k] == "" {
-			h.owners[k] = r.qn
-		}
+		k := [2]string{dir, ownerOf(r.qn)}
+		h.owners[k] = append(h.owners[k], r)
 	}
 	return h
 }
@@ -236,6 +240,7 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 		}
 		found := newGoDecls()
 		var surface []string
+		var files []fileElements
 		for _, c := range dirCands[d] {
 			if c.lang != "go" || SpecialistClaim(c.rel) {
 				continue
@@ -251,11 +256,26 @@ func newCrossIndex(ctx context.Context, st Store, dirCands map[string][]candidat
 			if err != nil {
 				return err
 			}
-			for _, e := range fe.elements {
-				cx.byName[e.name] = append(cx.byName[e.name], symRef{rel: c.rel, qn: e.qn, etype: e.etype})
-				surface = append(surface, e.name+"\t"+e.qn+"\t"+e.etype)
+			files = append(files, fe)
+		}
+		solo := separatePrograms(files)
+		for _, fe := range files {
+			facts := ""
+			if fe.build != "" {
+				found.builds[fe.rel] = fe.build
+				facts = "\x01" + fe.build
 			}
-			found.merge(fe.decls)
+			if solo[fe.rel] {
+				// A program of its own is its own directory to the lookups.
+				found.solo[fe.rel], cx.decls[fe.rel] = true, fe.decls
+				facts += "\x01solo"
+			} else {
+				found.merge(fe.decls)
+			}
+			for _, e := range fe.elements {
+				cx.byName[e.name] = append(cx.byName[e.name], symRef{rel: fe.rel, qn: e.qn, etype: e.etype})
+				surface = append(surface, e.name+"\t"+e.qn+facts+"\t"+e.etype)
+			}
 		}
 		cx.decls[d] = found
 		slices.Sort(surface)
@@ -354,7 +374,7 @@ func (cx *crossIndex) prefetch(ctx context.Context, st Store, els []indexedElem)
 					return cmp.Or(strings.Compare(dirOf(a.rel), dirOf(b.rel)), strings.Compare(a.rel, b.rel))
 				})
 			}
-			cx.all[s.Name] = newNameHits(refs, capped)
+			cx.all[s.Name] = newNameHits(refs, capped, cx.unit)
 		}
 	}
 	return nil
@@ -435,6 +455,20 @@ func (cx *crossIndex) qualifiedTargets(dir, name string) []string {
 	return cx.all[name].funcs[dir]
 }
 
+// unit is what the lookups take for the package directory of rel: the directory,
+// or the file when it is a program of its own.
+func (cx *crossIndex) unit(rel string) string {
+	if d := dirOf(rel); !cx.decls[d].solo[rel] {
+		return d
+	}
+	return rel
+}
+
+// linkable reports whether a name of file from can mean a declaration of to.
+func (cx *crossIndex) linkable(from, to string) bool {
+	return linkable(from, to, cx.decls[dirOf(from)], cx.decls[dirOf(to)])
+}
+
 // methodTargets resolves one method seed of a file: the typed receiver's method
 // or dispatch targets; an unknown receiver has none. A nil
 // index (a caller without cross-package data) resolves nothing.
@@ -442,7 +476,7 @@ func (cx *crossIndex) methodTargets(file string, s goSeed) []methodTarget {
 	if cx == nil {
 		return nil
 	}
-	dir := dirOf(file)
+	dir := cx.unit(file)
 	if t, ok := cx.receiverType(dir, s.Recv); ok {
 		return cx.typedTargets(file, dir, t, s.Name)
 	}
@@ -556,20 +590,28 @@ func (cx *crossIndex) typedTargets(file, dir string, t typeRef, name string) []m
 	if slices.Contains(cx.ifaceMethods(tdir, t.Name, 0), name) {
 		return cx.ifaceTargets(file, dir, tdir, t.Name, name)
 	}
-	if qn, ok := cx.methodOf(tdir, t.Name, name); ok {
-		return []methodTarget{{qn: qn, conf: methodConf, resolution: "method-by-name"}}
+	if qns := cx.methodsOf(file, tdir, t.Name, name); len(qns) > 0 {
+		return byName(qns)
 	}
 	// Promotion is followed in the caller's package only: struct fields are
 	// read for that package alone, so another package's embedded types are
 	// not visible to an incremental run that did not re-extract it.
 	if tdir == dir {
 		for _, e := range cx.decls[tdir].structs[t.Name].embedded {
-			if qn, ok := cx.methodOf(cx.typeDir(e, tdir), e.Name, name); ok {
-				return []methodTarget{{qn: qn, conf: methodConf, resolution: "method-by-name"}}
+			if qns := cx.methodsOf(file, cx.typeDir(e, tdir), e.Name, name); len(qns) > 0 {
+				return byName(qns)
 			}
 		}
 	}
 	return nil
+}
+
+func byName(qns []string) []methodTarget {
+	out := make([]methodTarget, len(qns))
+	for i, qn := range qns {
+		out[i] = methodTarget{qn: qn, conf: methodConf, resolution: "method-by-name"}
+	}
+	return out
 }
 
 // ifaceTargets resolves name on a receiver of interface type iface of tdir, written
@@ -584,7 +626,7 @@ func (cx *crossIndex) ifaceTargets(file, dir, tdir, iface, name string) []method
 		return nil
 	}
 	var out []methodTarget
-	if qn, ok := cx.specOf(tdir, iface, name, 0); ok {
+	if qn, ok := cx.specOf(file, tdir, iface, name, 0); ok {
 		out = append(out, methodTarget{qn: qn, conf: dispatchConf, resolution: "interface-spec"})
 	}
 	for _, qn := range cx.implementers(name, file, tdir, iface) {
@@ -596,17 +638,20 @@ func (cx *crossIndex) ifaceTargets(file, dir, tdir, iface, name string) []method
 // specOf is the spec element of method name that interface iface of dir declares,
 // or that an interface it embeds declares (followed to maxEmbedDepth, as
 // ifaceMethods follows embeds).
-func (cx *crossIndex) specOf(dir, iface, name string, depth int) (string, bool) {
+func (cx *crossIndex) specOf(file, dir, iface, name string, depth int) (string, bool) {
 	cx.use(typeKey(dir, iface))
 	decl, ok := cx.decls[dir].ifaces[iface]
 	if !ok || depth > maxEmbedDepth {
 		return "", false
 	}
 	if slices.Contains(decl.methods, name) {
-		return cx.methodOf(dir, iface, name)
+		if qns := cx.methodsOf(file, dir, iface, name); len(qns) > 0 {
+			return qns[0], true
+		}
+		return "", false
 	}
 	for _, e := range decl.embeds {
-		if qn, ok := cx.specOf(cx.typeDir(e, dir), e.Name, name, depth+1); ok {
+		if qn, ok := cx.specOf(file, cx.typeDir(e, dir), e.Name, name, depth+1); ok {
 			return qn, true
 		}
 	}
@@ -640,11 +685,18 @@ func (cx *crossIndex) hasMethods(dir, owner string, need []string) bool {
 }
 
 // methodOf is the method owner.name declared in dir, if the module has one.
-func (cx *crossIndex) methodOf(dir, owner, name string) (string, bool) {
+// methodsOf is the declarations of method name on type owner of dir that file
+// can be built with.
+func (cx *crossIndex) methodsOf(file, dir, owner, name string) []string {
 	cx.refsScanned++
 	cx.use(typeKey(dir, owner))
-	qn, ok := cx.all[name].owners[[2]string{dir, owner}]
-	return qn, ok
+	var out []string
+	for _, r := range cx.all[name].owners[[2]string{dir, owner}] {
+		if cx.linkable(file, r.rel) {
+			out = append(out, r.qn)
+		}
+	}
+	return out
 }
 
 // implementers are the module's methods named name whose type has the whole
@@ -658,7 +710,7 @@ func (cx *crossIndex) implementers(name, file, dir, iface string) []string {
 	var out []string
 	for _, r := range hits.methods {
 		cx.refsScanned++
-		if (!callerTest && isTestFile(r.rel)) || !cx.hasMethods(dirOf(r.rel), ownerOf(r.qn), need) {
+		if (!callerTest && isTestFile(r.rel)) || !cx.linkable(file, r.rel) || !cx.hasMethods(cx.unit(r.rel), ownerOf(r.qn), need) {
 			continue
 		}
 		out = append(out, r.qn)
@@ -716,6 +768,12 @@ func (d goDecls) declLines() string {
 			}
 		}
 	}
+	for rel, build := range d.builds {
+		lines = append(lines, strings.Join([]string{rel, "b", build}, "\t"))
+	}
+	for rel := range d.solo {
+		lines = append(lines, rel+"\ts")
+	}
 	slices.Sort(lines)
 	return strings.Join(lines, "\n")
 }
@@ -728,6 +786,14 @@ func parseDeclLines(v string) goDecls {
 	}
 	for _, line := range strings.Split(v, "\n") {
 		f := strings.Split(line, "\t")
+		if len(f) > 1 && f[1] == "s" {
+			d.solo[f[0]] = true
+			continue
+		}
+		if len(f) == 3 && f[1] == "b" {
+			d.builds[f[0]] = f[2]
+			continue
+		}
 		switch {
 		case len(f) == 3 && f[1] == "m":
 			i := d.ifaces[f[0]]

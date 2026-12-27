@@ -726,6 +726,12 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		}
 		// Names are collected in candidate order, as a full index collects them,
 		// so the per-element edge ceilings pick the same targets.
+		markPrograms(len(pending)+len(siblings), func(i int) *fileElements {
+			if i < len(pending) {
+				return &pending[i].fe
+			}
+			return &siblings[i-len(pending)]
+		})
 		extracted := make(map[string][]indexedElem, len(pending)+len(siblings))
 		for _, p := range pending {
 			extracted[p.rel] = p.fe.elements

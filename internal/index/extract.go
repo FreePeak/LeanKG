@@ -135,6 +135,7 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 			fe.bareImports = bare
 			fe.decls = decls
 			fe.setPackage(pkg)
+			fe.build = buildLine(src)
 			return fe, err
 		}
 		fallbackErr = err
@@ -262,6 +263,8 @@ type fileElements struct {
 	// pkg is the Go package clause ("" for other languages and for a Go file the
 	// parser rejects). Same-directory name lookups are keyed by it (nameTableOf).
 	pkg string
+	// build is the file's //go:build expression.
+	build string
 }
 
 // setPackage records the Go package clause of fe and of each of its elements.
