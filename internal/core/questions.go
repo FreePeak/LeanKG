@@ -1,6 +1,9 @@
 package core
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 // Question is one question an agent asks and the query action that answers it,
 // "" for the search.
@@ -17,21 +20,15 @@ var Questions = []Question{
 	{"how A reaches B", "path"},
 }
 
-// QuestionTable is the table on one line, as the tool description carries it.
+// QuestionTable is the table on one line, as the tool description carries it:
+// action=question.
 func QuestionTable() string {
 	rows := make([]string, len(Questions))
 	for i, q := range Questions {
-		action := q.Action
-		switch action {
-		case "":
-			action = "empty action"
-		case "path":
-			action = "path (query=A, args.to=B)"
-		}
-		rows[i] = q.Ask + ": " + action
+		rows[i] = cmp.Or(q.Action, "empty") + "=" + q.Ask
 	}
-	return strings.Join(rows, "; ") + "."
+	return strings.Join(rows, ", ") + "."
 }
 
 // ReadRule is what an agent may take from an answer without looking again.
-const ReadRule = "A shown line needs no reopening; `complete` needs no check."
+const ReadRule = "A shown line needs no reopening, `complete` no check."

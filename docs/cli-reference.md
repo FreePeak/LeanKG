@@ -31,7 +31,7 @@ leankg doctor --deep                    # extended checks
 | what breaks if X or a file changes | `leankg query X --action impact --compress` |
 | how A reaches B | `leankg query A --action path --to B --compress` |
 
-A shown line needs no reopening; `complete` needs no check.
+A shown line needs no reopening, `complete` no check.
 
 `leankg query <symbol> --action callers|callees|implementers|impact --compress` (or
 `leankg query "callers <symbol>"`) reads the store directly and prints one line
