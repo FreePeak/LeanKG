@@ -11,9 +11,10 @@ const (
 	tNumber
 )
 
+// A token is one of hundreds of thousands held for a file, so its line is narrow.
 type token struct {
 	text string
-	line int
+	line int32
 	kind kind
 	nl   bool // a line break comes before it
 	tag  bool // the name of a JSX component element: a use that calls it
@@ -78,7 +79,7 @@ func (l *lexer) leave() { l.nest-- }
 
 func (l *lexer) emit(k kind, text string, line int) {
 	bound(len(l.out)+1, maxTokens)
-	l.out = append(l.out, token{kind: k, text: text, line: line, nl: l.nl})
+	l.out = append(l.out, token{kind: k, text: text, line: int32(line), nl: l.nl})
 	l.nl = false
 }
 

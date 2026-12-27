@@ -228,7 +228,7 @@ func (p *parser) mark(from, to int) {
 }
 
 func (p *parser) line(i int) int {
-	return p.t[max(0, min(i, len(p.t)-1))].line
+	return int(p.t[max(0, min(i, len(p.t)-1))].line)
 }
 
 // typeArgs returns the ">" that closes the type argument list opened at i, or -1
@@ -1076,6 +1076,48 @@ func (p *parser) source(i, end int) (spec, name string, ok bool) {
 	return "", "", false
 }
 
+// factory is the kind of the definition a call makes of the module name it is
+// bound to, "" for every other value: the few calls of libraries whose result is
+// what the rest of a project uses by that name. Every other call stays a value,
+// or the index would hold an element for every constant.
+func (p *parser) factory(start, end int) string {
+	at := start
+	for p.ident(at) && p.is(at+1, ".") {
+		at += 2
+	}
+	if !p.ident(at) {
+		return ""
+	}
+	open := at + 1
+	if p.is(open, "<") {
+		if close := p.typeArgs(open); close > 0 {
+			open = close + 1
+		}
+	}
+	if !p.is(open, "(") {
+		return ""
+	}
+	last := p.end(open)
+	if p.is(last+1, "(") { // "create<State>()(…)"
+		last = p.end(last + 1)
+	}
+	if last != end {
+		return ""
+	}
+	switch callee := p.t[at].text; {
+	case callee == "createTRPCRouter" || callee == "router" && p.is(open+1, "{"):
+		return "constant"
+	case at != start:
+	case callee == "defineStore" || callee == "createAsyncThunk":
+		return "function"
+	case callee == "create" || callee == "createStore":
+		if b := p.scopes[p.module()][callee]; b.Kind == Imported && strings.HasPrefix(b.Spec, "zustand") {
+			return "function"
+		}
+	}
+	return ""
+}
+
 func (p *parser) variables(i int) {
 	exported := p.is(i-1, "export") && i >= p.nsEnd
 	from := p.stmtStart(i)
@@ -1116,6 +1158,9 @@ func (p *parser) variables(i int) {
 			case name == "":
 			case p.fnValue(start, end):
 				d := p.define("function", name, "", from, end)
+				value = &Binding{Kind: Defined, Def: d}
+			case scope == p.module() && p.factory(start, end) != "":
+				d := p.define(p.factory(start, end), name, "", from, end)
 				value = &Binding{Kind: Defined, Def: d}
 			case p.is(start, "{") && p.hasMethods(start):
 				d := p.define("constant", name, "", from, end)
@@ -1666,7 +1711,7 @@ func (p *parser) use(i int) {
 	t := p.t[i]
 	if t.kind == tString && p.is(i-1, "[") && p.is(i+1, "]") && i >= 2 && (p.ident(i-2) || p.is(i-2, ")") || p.is(i-2, "]")) && !p.skip[i] {
 		call := p.is(i+2, "(") || p.is(i+2, "?.") && p.is(i+3, "(")
-		p.ref(Ref{Line: t.line, Name: t.text, Call: call, RecvKind: Unknown}, i, "")
+		p.ref(Ref{Line: int(t.line), Name: t.text, Call: call, RecvKind: Unknown}, i, "")
 		return
 	}
 	if t.kind != tIdent || p.skip[i] {
@@ -1693,7 +1738,7 @@ func (p *parser) use(i int) {
 	// "require('./job')()" calls what the module exports.
 	if t.text == "require" && p.is(i+1, "(") && i+2 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ")") && p.is(i+4, "(") {
 		b := Binding{Kind: Imported, Spec: p.t[i+2].text, Name: "*"}
-		p.f.Refs = append(p.f.Refs, Ref{Line: t.line, Def: p.enclosing(i), Name: t.text, Call: true, Bind: b})
+		p.f.Refs = append(p.f.Refs, Ref{Line: int(t.line), Def: p.enclosing(i), Name: t.text, Call: true, Bind: b})
 		return
 	}
 	if t.text == "return" && p.is(i+1, "[") {
@@ -1709,7 +1754,7 @@ func (p *parser) use(i int) {
 	if contextual[t.text] && (p.syntax(i) || !call && !p.declared[t.text]) {
 		return
 	}
-	p.ref(Ref{Line: t.line, Name: t.text, Call: call}, i, "")
+	p.ref(Ref{Line: int(t.line), Name: t.text, Call: call}, i, "")
 	p.arguments(i, call)
 }
 
@@ -1760,7 +1805,7 @@ func (p *parser) arguments(i int, call bool) {
 
 func (p *parser) member(i int) {
 	t := p.t[i]
-	r := Ref{Line: t.line, Name: t.text, Call: p.called(i), Write: p.is(i+1, "="), RecvKind: Unknown}
+	r := Ref{Line: int(t.line), Name: t.text, Call: p.called(i), Write: p.is(i+1, "="), RecvKind: Unknown}
 	recv := ""
 	o := i - 2
 	if p.is(o, "!") {
