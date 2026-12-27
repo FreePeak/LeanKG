@@ -20,3 +20,8 @@ types of these files.
 
 next_step.kind: searched_again, searched_elsewhere, used_result, moved_on, unknown.
 verdict: full, partial, none, unknown. verdict_basis: compared, next step, answer itself, none.
+
+overview.json metrics: `link` is `<page>[?filter]` or `overview#<section>`.
+`value` null means not measured; `n` is what a value was computed from.
+`capture_level` is 0 off, 1 metadata, 2 bodies. `benchmark` is null only when
+no runs are imported; `passed` says whether the controlled panel is valid.
