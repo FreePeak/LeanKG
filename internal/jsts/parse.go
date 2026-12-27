@@ -7,6 +7,8 @@
 package jsts
 
 import (
+	"cmp"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -72,18 +74,15 @@ type File struct {
 	Extends map[string]Binding // class -> its base class
 }
 
-type scoped struct {
-	span
-	Binding
-}
-
 type span struct{ from, to int }
 
 type parser struct {
 	t      []token
 	match  []int  // bracket partner, -1 when unmatched
 	skip   []bool // a token that is no use: a type, a declaration, a key
-	names  map[string][]scoped
+	scopes map[span]map[string]Binding
+	nest   nesting // of scopes
+	defs   nesting // of Defs
 	blocks []span  // the innermost brace body around each token
 	spans  []span  // tokens of Defs[i]
 	fields []field // class field types
@@ -107,10 +106,11 @@ func Parse(src []byte, jsx bool) *File {
 	n := len(p.t)
 	p.match, p.skip = make([]int, n), make([]bool, n)
 	p.brackets()
-	p.names = map[string][]scoped{}
+	p.scopes = map[span]map[string]Binding{}
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
+	p.defs = nest(p.spans, n)
 	for i := 0; i < n; i++ {
 		p.use(i)
 	}
@@ -302,6 +302,9 @@ func (p *parser) exprEnd(i int) int {
 }
 
 func (p *parser) canEnd(i int) bool {
+	if i < 0 {
+		return false
+	}
 	t := p.t[i]
 	if t.kind == tPunct {
 		return t.text == ")" || t.text == "]" || t.text == "}"
@@ -319,15 +322,56 @@ func (p *parser) block(i int) span {
 
 // add binds name over s.
 func (p *parser) add(s span, name string, b Binding) {
-	list := p.names[name]
-	for i := range list {
-		if list[i].span == s {
-			list[i].Binding = b
-			return
+	if p.scopes[s] == nil {
+		p.scopes[s] = map[string]Binding{}
+	}
+	p.scopes[s][name] = b
+}
+
+// nesting answers which of a set of properly nested spans is innermost at a
+// token, and which one holds it, so a lookup costs the depth and not the number
+// of spans.
+type nesting struct {
+	spans  []span
+	at     []int // innermost span of each token, -1 outside every span
+	parent []int
+}
+
+func nest(spans []span, tokens int) nesting {
+	n := nesting{spans: spans, at: make([]int, tokens+1), parent: make([]int, len(spans))}
+	order := make([]int, len(spans))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Or(cmp.Compare(spans[a].from, spans[b].from), cmp.Compare(spans[b].to, spans[a].to))
+	})
+	var open []int
+	next := 0
+	for t := range n.at {
+		for len(open) > 0 && spans[open[len(open)-1]].to < t {
+			open = open[:len(open)-1]
+		}
+		for ; next < len(order) && spans[order[next]].from <= t; next++ {
+			i := order[next]
+			n.parent[i] = -1
+			if len(open) > 0 {
+				n.parent[i] = open[len(open)-1]
+			}
+			if spans[i].to >= t {
+				open = append(open, i)
+			}
+		}
+		n.at[t] = -1
+		if len(open) > 0 {
+			n.at[t] = open[len(open)-1]
 		}
 	}
-	p.names[name] = append(list, scoped{s, b})
+	return n
 }
+
+// module is the scope of the whole file.
+func (p *parser) module() span { return span{0, len(p.t)} }
 
 func (p *parser) define(kind, name, owner string, from, to int) int {
 	p.f.Defs = append(p.f.Defs, Def{Kind: kind, Name: name, Owner: owner, Start: p.line(from), End: p.line(to)})
@@ -1115,31 +1159,30 @@ func (p *parser) ref(r Ref, at int, recvName string) {
 }
 
 func (p *parser) enclosing(at int) int {
-	best := -1
-	for i, s := range p.spans {
-		if s.from <= at && at <= s.to && (best < 0 || s.from >= p.spans[best].from) {
-			best = i
+	// Patterns are read while definitions are still being found.
+	if p.defs.at == nil {
+		best := -1
+		for i, s := range p.spans {
+			if s.from <= at && at <= s.to && (best < 0 || s.from >= p.spans[best].from) {
+				best = i
+			}
 		}
+		return best
 	}
-	return best
+	return p.defs.at[at]
 }
 
 // class of the definition that holds token i.
 func (p *parser) classAt(i int) string {
-	best := span{-1, -1}
-	name := ""
-	for k, s := range p.spans {
-		if s.from > i || i > s.to || s.from < best.from {
-			continue
-		}
-		d := p.f.Defs[k]
-		if d.Kind == "class" {
-			best, name = s, d.Name
-		} else if d.Owner != "" {
-			best, name = s, d.Owner
+	for k := p.enclosing(i); k >= 0; k = p.defs.parent[k] {
+		switch d := p.f.Defs[k]; {
+		case d.Kind == "class":
+			return d.Name
+		case d.Owner != "":
+			return d.Owner
 		}
 	}
-	return name
+	return ""
 }
 
 func (p *parser) called(i int) bool {
@@ -1218,18 +1261,12 @@ func (p *parser) member(i int) {
 
 // visible is the binding of name in the smallest scope around token at.
 func (p *parser) visible(at int, name string) (Binding, bool) {
-	var best *scoped
-	list := p.names[name]
-	for i := range list {
-		s := &list[i]
-		if s.from <= at && at <= s.to && (best == nil || s.to-s.from < best.to-best.from) {
-			best = s
+	for k := p.nest.at[at]; k >= 0; k = p.nest.parent[k] {
+		if b, ok := p.scopes[p.nest.spans[k]][name]; ok {
+			return b, true
 		}
 	}
-	if best == nil {
-		return Binding{}, false
-	}
-	return best.Binding, true
+	return Binding{}, false
 }
 
 func (p *parser) lookup(at int, name string) Binding {
@@ -1243,6 +1280,7 @@ func (p *parser) lookup(at int, name string) Binding {
 }
 
 func (p *parser) bind() {
+	p.nest = nest(slices.Collect(maps.Keys(p.scopes)), len(p.t))
 	slices.SortStableFunc(p.pend, func(a, b pending) int { return a.at - b.at })
 	for _, q := range p.pend {
 		switch {
@@ -1264,7 +1302,7 @@ func (p *parser) bind() {
 		case q.export != "":
 			b := p.lookup(min(q.at, len(p.t)-1), q.name)
 			if b.Kind == Local {
-				b, _ = p.visible(len(p.t), q.name)
+				b = p.scopes[p.module()][q.name]
 			}
 			p.f.Exports[q.export] = b
 		default: // base class
