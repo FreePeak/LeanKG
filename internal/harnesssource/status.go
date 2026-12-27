@@ -208,8 +208,11 @@ func (o Options) evaluate(it *item, res *Result, where places, l ledger) (string
 		return o.evaluateMCP(it, res, where, l)
 	}
 	dir, err := resolve(filepath.Dir(it.Target))
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return StateBrokenLink, "a folder of this path is a link that leads nowhere"
+	case err != nil:
+		return StateError, err.Error()
 	}
 	var source string
 	if it.Mode == ModeLink {

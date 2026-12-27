@@ -55,3 +55,21 @@ func TestHarnessStatusVerb(t *testing.T) {
 		t.Errorf("status of no repository: exit %d: %s", code, out)
 	}
 }
+
+func TestHarnessApplyVerbPlansThenApplies(t *testing.T) {
+	home, src := harnessSourceEnv(t, oneRule)
+	target := filepath.Join(home, ".claude", "rules", "db.md")
+	code, out := runHarness(t, "apply", "--source", src)
+	if code != 1 || !strings.Contains(out, "create") || !strings.Contains(out, "nothing written") {
+		t.Errorf("plan: exit %d: %s", code, out)
+	}
+	if _, err := os.Lstat(target); err == nil {
+		t.Fatal("apply without --yes wrote")
+	}
+	if code, out := runHarness(t, "apply", "--source", src, "--yes"); code != 0 {
+		t.Fatalf("apply --yes: exit %d: %s", code, out)
+	}
+	if code, out := runHarness(t, "status", "--source", src); code != 0 {
+		t.Errorf("status after apply: exit %d: %s", code, out)
+	}
+}

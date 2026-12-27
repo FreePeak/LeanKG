@@ -30,6 +30,7 @@ var harnessSynopsis = []string{
 	"leankg harness list [--harness H] [--kind K]",
 	"leankg harness search <query...> [--kind K] [--harness H] [--limit N] (keyword search)",
 	"leankg harness status [--source DIR]... [--harness H] [--json]",
+	"leankg harness apply [--source DIR]... [--harness H] [--yes] [--adopt PATH]...",
 }
 
 var harnessSubcommands = map[string]verbFunc{
@@ -37,6 +38,7 @@ var harnessSubcommands = map[string]verbFunc{
 	"list":   cmdHarnessList,
 	"search": cmdHarnessSearch,
 	"status": cmdHarnessStatus,
+	"apply":  cmdHarnessApply,
 }
 
 func cmdHarness(ctx context.Context, args []string) error {
@@ -227,6 +229,40 @@ func cmdHarnessStatus(_ context.Context, args []string) error {
 		printHarnessNotes(report.Notes)
 	}
 	return exitStatus(report.ExitCode())
+}
+
+func cmdHarnessApply(_ context.Context, args []string) error {
+	flags := flag.NewFlagSet("harness apply", flag.ContinueOnError)
+	yes := flags.Bool("yes", false, "make the changes; without it the plan is printed and nothing is written")
+	var adopt stringList
+	flags.Var(&adopt, "adopt", "replace this edited or foreign target after backing it up; repeatable")
+	opts, err := harnessOptions("harness apply", flags, args)
+	if err != nil {
+		return err
+	}
+	run := harnesssource.NewPlan
+	if *yes {
+		run = harnesssource.Apply
+	}
+	plan, err := run(opts, adopt)
+	if err != nil {
+		return harnessFailed(err)
+	}
+	for _, s := range plan.Steps {
+		line := harnessLine(s.Action, s.Result)
+		if s.Error != "" {
+			line += " FAILED: " + s.Error
+		}
+		fmt.Println(line)
+	}
+	printHarnessNotes(plan.Notes)
+	switch {
+	case len(plan.Steps) == 0:
+		fmt.Println("harness apply: everything is in sync")
+	case !*yes:
+		fmt.Println("harness apply: plan only, nothing written; run again with --yes")
+	}
+	return exitStatus(plan.ExitCode())
 }
 
 // harnessLine is one target on one line, led by its state or planned action.
