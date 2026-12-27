@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 )
 
@@ -308,7 +307,7 @@ CREATE INDEX idx_env_snapshots_qn ON env_snapshots (qualified_name);
 
 // applyTenantMigration runs the blocks for the tables present in the store,
 // skipping append-only tables that already carry project_id.
-func applyTenantMigration(ctx context.Context, tx *sql.Tx) error {
+func applyTenantMigration(ctx context.Context, tx migrationConn) error {
 	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table'`)
 	if err != nil {
 		return err
@@ -350,7 +349,7 @@ func applyTenantMigration(ctx context.Context, tx *sql.Tx) error {
 
 // migrationAppliers are migrations whose DDL runs through Go (migration 21
 // adapts to whichever tables a store actually has).
-var migrationAppliers = map[int]func(context.Context, *sql.Tx) error{
+var migrationAppliers = map[int]func(context.Context, migrationConn) error{
 	21: applyTenantMigration,
 }
 
