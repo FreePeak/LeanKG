@@ -152,15 +152,22 @@ func scanRelationships(rows scanRows) ([]Relationship, error) {
 type relationshipKey struct {
 	source, target, relType string
 	confidence              float64
+	metadata                string
 }
 
 // sameRelationshipSet reports whether a and b hold the same edges, in any
-// order, on (source, target, rel_type, confidence). Metadata is not compared.
+// order, on (source, target, rel_type, confidence, metadata): an edge can change
+// in what it says alone, as an import that only tests are left to name.
 func sameRelationshipSet(a, b []Relationship) bool {
 	keys := func(rels []Relationship) map[relationshipKey]bool {
 		out := make(map[relationshipKey]bool, len(rels))
 		for _, r := range rels {
-			out[relationshipKey{r.Source, r.Target, r.RelType, r.Confidence}] = true
+			meta := ""
+			if len(r.Metadata) > 0 {
+				b, _ := json.Marshal(r.Metadata) // sorted keys; a stored number reads as it was written
+				meta = string(b)
+			}
+			out[relationshipKey{r.Source, r.Target, r.RelType, r.Confidence, meta}] = true
 		}
 		return out
 	}
