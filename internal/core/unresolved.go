@@ -75,6 +75,9 @@ type useKey struct {
 // possibleCallers is the sites that may call one of targets.
 func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
 	var out unresolvedSites
+	if scriptTargets(targets) {
+		return e.scriptCallers(ctx, targets, keep)
+	}
 	reads := e.graphReads().lean()
 	wanted := map[string]*wantedName{}
 	var foreign []string // names of targets no open-use check covers
@@ -108,7 +111,10 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 		out.Unverified = true
 		var err error
 		if len(foreign) > 0 {
-			other := func(f string) bool { return !strings.HasSuffix(f, ".go") && keep(f) }
+			// Go has its own check, and a script source is no caller of these.
+			other := func(f string) bool {
+				return !strings.HasSuffix(f, ".go") && !index.IsScriptSource(f) && keep(f)
+			}
 			out.Unsearched, err = e.notSearched(ctx, foreign, other)
 		}
 		return out, err
@@ -160,7 +166,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 		return out, err
 	}
 	// Nothing open in the indexed files: "complete" also needs the others.
-	out.Unsearched, err = e.unsearched(names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
+	out.Unsearched, err = e.unsearched(ctx, names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
 }
@@ -235,6 +241,9 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	if err != nil {
 		return out, err
 	}
+	if ok && index.IsScriptPath(seed.FilePath) {
+		return e.scriptCallees(ctx, seed)
+	}
 	if !ok || path.Ext(seed.FilePath) != ".go" {
 		out.Unverified = true
 		if ok {
@@ -277,6 +286,20 @@ func eachSite(ctx context.Context, reads qnReads, qns []string, incoming bool, v
 		}
 	}
 	return nil
+}
+
+// sideBySide runs do for 0 to n-1 on all processors and stops when ctx ends.
+func sideBySide(ctx context.Context, n int, do func(int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(n, runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < n && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
+				do(i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // scanUses parses the files that spell one of names (all files when names is
@@ -333,16 +356,7 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 			}
 		}
 	}
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	for range min(len(files), runtime.GOMAXPROCS(0)) {
-		wg.Go(func() {
-			for i := int(next.Add(1)) - 1; i < len(files) && ctx.Err() == nil; i = int(next.Add(1)) - 1 {
-				scan(files[i])
-			}
-		})
-	}
-	wg.Wait()
+	sideBySide(ctx, len(files), func(i int) { scan(files[i]) })
 	err = ctx.Err()
 	if err != nil {
 		return out, err
@@ -357,6 +371,12 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 		}
 	}
 	out.Unverified = out.Unverified || read+stored.files == 0
+	return e.listSites(out, found), nil
+}
+
+// listSites orders found (site -> source line, "" to read it if the site is
+// listed), production files first, and caps what is listed.
+func (e *Engine) listSites(out unresolvedSites, found map[string]string) unresolvedSites {
 	type placed struct {
 		site, file string
 		line       int
@@ -379,6 +399,7 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 	out.Total = len(out.Sites)
 	out.Sites = out.Sites[:min(out.Total, possibleShown)]
 	text := e.sourceLines()
+	var err error
 	for _, site := range out.Sites {
 		if file, line := splitSite(site); found[site] == "" {
 			if found[site], err = text(file, line); err != nil {
@@ -387,7 +408,7 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 		}
 		out.Text = append(out.Text, found[site])
 	}
-	return out, nil
+	return out
 }
 
 func splitSite(site string) (file string, line int) {

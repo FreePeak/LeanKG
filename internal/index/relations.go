@@ -195,6 +195,9 @@ func addQualifiedEdges(set *edgeSet, quals []qualifiedSeed, names nameTable) {
 // names must come from forFile for a Go file. cut says an edge cap dropped a
 // link of the file.
 func fileRelationships(fe fileElements, names nameTable) (rels []store.Relationship, cut bool) {
+	if fe.script != nil {
+		return fe.rels, false // made by tsProject.link, which has no edge cap
+	}
 	set := newEdgeSet()
 	addRelationships(set, fe.elements, names)
 	addQualifiedEdges(set, fe.qualified, names)

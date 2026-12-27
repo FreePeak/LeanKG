@@ -491,7 +491,7 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 	if res.Failed > 0 {
 		failed = fmt.Sprintf(" failed=%d", res.Failed)
 	}
-	// Go files read only in part, with up to three of their names.
+	// Files read only in part, with up to three of their names.
 	if part, perr := index.PartialFiles(ctx, st); perr != nil {
 		fmt.Fprintf(os.Stderr, "index: warning: partly read files unavailable: %v\n", perr)
 	} else if len(part) > 0 {

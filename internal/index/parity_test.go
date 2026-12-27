@@ -57,10 +57,42 @@ func parityStore(t *testing.T) store.Backend {
 	return st
 }
 
+// freshParity keeps one store up to date with dir and returns the check that it
+// holds, after a run, what a first index of the same tree holds.
+func freshParity(t *testing.T, dir string) func(step string) {
+	t.Helper()
+	ctx := context.Background()
+	st := parityStore(t)
+	return func(step string) {
+		t.Helper()
+		if _, err := IndexDir(ctx, st, dir); err != nil {
+			t.Fatal(err)
+		}
+		fresh := parityStore(t)
+		if _, err := IndexDir(ctx, fresh, dir); err != nil {
+			t.Fatal(err)
+		}
+		got, want := graphOf(t, st), graphOf(t, fresh)
+		var diff []string
+		for _, l := range want {
+			if !slices.Contains(got, l) {
+				diff = append(diff, "missing "+l)
+			}
+		}
+		for _, l := range got {
+			if !slices.Contains(want, l) {
+				diff = append(diff, "extra   "+l)
+			}
+		}
+		if len(diff) > 0 {
+			t.Errorf("%s: incremental differs from fresh:\n%s", step, strings.Join(diff[:min(len(diff), 8)], "\n"))
+		}
+	}
+}
+
 // After any change an incremental run holds what a first index of the same tree
 // holds. Each step changes some files and leaves their users alone.
 func TestIncrementalRunMatchesAFreshIndex(t *testing.T) {
-	ctx := context.Background()
 	dir := t.TempDir()
 	write := func(rel, body string) {
 		t.Helper()
@@ -116,32 +148,7 @@ func Later() {
 	write("extra/extra.go", "package extra\n\nfunc Early() {}\n")
 	write("extra/gone.go", "package extra\n\nfunc Gone() { Early() }\n")
 
-	st := parityStore(t)
-	check := func(step string) {
-		t.Helper()
-		if _, err := IndexDir(ctx, st, dir); err != nil {
-			t.Fatal(err)
-		}
-		fresh := parityStore(t)
-		if _, err := IndexDir(ctx, fresh, dir); err != nil {
-			t.Fatal(err)
-		}
-		got, want := graphOf(t, st), graphOf(t, fresh)
-		var diff []string
-		for _, l := range want {
-			if !slices.Contains(got, l) {
-				diff = append(diff, "missing "+l)
-			}
-		}
-		for _, l := range got {
-			if !slices.Contains(want, l) {
-				diff = append(diff, "extra   "+l)
-			}
-		}
-		if len(diff) > 0 {
-			t.Errorf("%s: incremental differs from fresh:\n%s", step, strings.Join(diff[:min(len(diff), 8)], "\n"))
-		}
-	}
+	check := freshParity(t, dir)
 	check("first run")
 
 	steps := []struct {
@@ -177,6 +184,60 @@ func Later() {
 				t.Fatal(err)
 			}
 		}},
+	}
+	for _, s := range steps {
+		s.apply()
+		check(s.name)
+	}
+}
+
+// The same for TypeScript: an edge depends on the modules an import leads to
+// and on the files that configure where it leads.
+func TestIncrementalScriptRunMatchesAFreshIndex(t *testing.T) {
+	dir := t.TempDir()
+	put := func(files map[string]string) func() {
+		return func() { putFiles(t, dir, files) }
+	}
+	remove := func(rel string) func() {
+		return func() {
+			if err := os.Remove(filepath.Join(dir, rel)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	put(map[string]string{
+		"lib/a.ts":                  "export function brew() {}\nexport class Base { pour() {} }\n",
+		"lib/b.ts":                  "export function brew() {}\n",
+		"lib/a/index.ts":            "export function brew() {}\nexport class Base { pour() {} }\n",
+		"barrel/index.ts":           "export * from '../lib/a'\n",
+		"web/one.ts":                "import { brew } from '../barrel'\nexport function one() { brew() }\n",
+		"web/two.ts":                "import { brew } from '@/brew'\nexport function two() { brew() }\n",
+		"web/three.ts":              "import { later } from '../later/mod'\nexport function three() { later() }\n",
+		"web/four.ts":               "import { brew } from '@cafe/pot'\nexport function four() { brew() }\n",
+		"web/five.ts":               "import { Base } from '../lib/a'\nexport class Cup extends Base { fill() { this.pour(); this.steep() } }\n",
+		"web/tsconfig.json":         `{"extends": "../base.json"}`,
+		"base.json":                 `{"compilerOptions": {"paths": {"@/*": ["./lib/a/*"], "@/brew": ["./lib/a.ts"]}}}`,
+		"pkg/pot/package.json":      `{"name": "@cafe/pot", "main": "one.ts"}`,
+		"pkg/pot/one.ts":            "export function brew() {}\n",
+		"pkg/pot/two.ts":            "export function brew() {}\n",
+		"main/untouched/keep.ts":    "export const keep = 1\n",
+		"main/untouched/go/main.go": "package main\n\nfunc main() { helper() }\n\nfunc helper() {}\n",
+	})()
+	check := freshParity(t, dir)
+	check("first run")
+	steps := []struct {
+		name  string
+		apply func()
+	}{
+		{"barrel points elsewhere", put(map[string]string{"barrel/index.ts": "export * from '../lib/b'\n"})},
+		{"tsconfig paths", put(map[string]string{"base.json": `{"compilerOptions": {"paths": {"@/brew": ["./lib/b.ts"]}}}`})},
+		{"missing module added", put(map[string]string{"later/mod.ts": "export function later() {}\n"})},
+		{"package entry", put(map[string]string{"pkg/pot/package.json": `{"name": "@cafe/pot", "main": "two.ts"}`})},
+		{"base class grew", put(map[string]string{"lib/a.ts": "export function brew() {}\nexport class Base { pour() {} steep() {} }\n"})},
+		{"export renamed", put(map[string]string{"lib/b.ts": "export function boil() {}\n"})},
+		{"export back", put(map[string]string{"lib/b.ts": "export function brew() {}\n"})},
+		{"tsconfig added nearer", put(map[string]string{"web/jsconfig.json": `{"compilerOptions": {"paths": {"@/brew": ["../pkg/pot/two.ts"]}}}`, "web/tsconfig.json": `{}`})},
+		{"file deleted, index file takes over", remove("lib/a.ts")},
 	}
 	for _, s := range steps {
 		s.apply()

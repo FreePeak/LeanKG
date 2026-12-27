@@ -138,7 +138,7 @@ follow-up workflow (that is how v0.28.1–v0.30.0 shipped with no binaries).
 |`cmd/leankg-embed/`|embedding pipeline binary|
 |`internal/store/`|Backend interface, SQLite + PostgreSQL implementations|
 |`internal/core/`|3-tool envelope + L0–L3 ladder|
-|`internal/index/`, `docindex/`, `prdindex/`|code / markdown-doc / PRD-requirement extractors (regex tier; Go files use the go/parser AST tier in `goast.go`, `crosspkg.go`, `packages.go`; tree-sitter behind `-tags tstree`)|
+|`internal/index/`, `docindex/`, `prdindex/`|code / markdown-doc / PRD-requirement extractors (regex tier; Go files use the go/parser AST tier in `goast.go`, `crosspkg.go`, `packages.go`; tree-sitter behind `-tags tstree`; TypeScript and JavaScript use `internal/jsts` in both builds)|
 |`internal/memory/`|full-markdown memory + mnemopi banks|
 |`internal/ccmemory/`|central agent memory: Claude Code memory files and LeanKG notes to `cc-` banks (sync, migrate, recall, hook, remember/forget/supersede)|
 |`internal/harnessdocs/`|harness index: `sources.go` is the path allow-list; scan, sync (hash diff shared with `ccmemory`) and search|

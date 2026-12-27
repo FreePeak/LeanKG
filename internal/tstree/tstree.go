@@ -23,13 +23,10 @@ import (
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/golang"
 	"github.com/smacker/go-tree-sitter/java"
-	"github.com/smacker/go-tree-sitter/javascript"
 	"github.com/smacker/go-tree-sitter/kotlin"
 	"github.com/smacker/go-tree-sitter/python"
 	"github.com/smacker/go-tree-sitter/rust"
 	tsswift "github.com/smacker/go-tree-sitter/swift"
-	tsx "github.com/smacker/go-tree-sitter/typescript/tsx"
-	typescript "github.com/smacker/go-tree-sitter/typescript/typescript"
 )
 
 // Grammar returns the tree-sitter language for a registry language id, or nil
@@ -40,12 +37,6 @@ func Grammar(lang string) *sitter.Language {
 		return golang.GetLanguage()
 	case "rust":
 		return rust.GetLanguage()
-	case "ts":
-		return typescript.GetLanguage()
-	case "tsx":
-		return tsx.GetLanguage()
-	case "js", "jsx":
-		return javascript.GetLanguage()
 	case "py":
 		return python.GetLanguage()
 	case "java":
@@ -61,7 +52,7 @@ func Grammar(lang string) *sitter.Language {
 	case "perl":
 		return tsperl.GetLanguage()
 	}
-	return nil // md
+	return nil // md; TypeScript and JavaScript use internal/jsts in every build
 }
 
 // Def is one top-level definition found by the tree-sitter pass.

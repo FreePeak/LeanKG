@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -230,9 +232,18 @@ func signatureOf(src string) string {
 	return "(" + list(fn.Type.Params) + ")" + list(fn.Type.Results)
 }
 
+// markupCode is what makes an HTML page or template run a name: a script, a
+// binding, a handler or a block of a framework. A page of prose has none.
+var markupCode = regexp.MustCompile(`(?i)<script|\{\{|[(\[*#][\w.-]+[)\]]*="|\son\w+=|@(if|for|switch|let|defer)\b`)
+
+func runsCode(rel string, src []byte) bool {
+	ext := filepath.Ext(rel)
+	return ext != ".html" && ext != ".htm" || markupCode.Match(src)
+}
+
 // unsearched says which files left out of the index hold one of names, "" for
 // none.
-func (e *Engine) unsearched(names []string, keep func(string) bool) (string, error) {
+func (e *Engine) unsearched(ctx context.Context, names []string, keep func(string) bool) (string, error) {
 	if e.projectDir == "" {
 		return "", nil
 	}
@@ -240,7 +251,7 @@ func (e *Engine) unsearched(names []string, keep func(string) bool) (string, err
 	if err != nil {
 		return "", err
 	}
-	return e.holding("not searched, too large to index: ", large, names, keep)
+	return e.holding(ctx, "not searched, too large to index: ", large, names, keep)
 }
 
 // unreliable are the stored lists of indexed files whose links an answer cannot
@@ -256,7 +267,7 @@ var unreliable = []struct {
 // notSearched is unsearched and the listed unreliable files that hold one of
 // names, one line each.
 func (e *Engine) notSearched(ctx context.Context, names []string, keep func(string) bool) (string, error) {
-	large, err := e.unsearched(names, keep)
+	large, err := e.unsearched(ctx, names, keep)
 	if err != nil || e.projectDir == "" {
 		return large, err
 	}
@@ -266,7 +277,7 @@ func (e *Engine) notSearched(ctx context.Context, names []string, keep func(stri
 		if err != nil {
 			return "", err
 		}
-		line, err := e.holding(u.label, files, names, keep)
+		line, err := e.holding(ctx, u.label, files, names, keep)
 		if err != nil {
 			return "", err
 		}
@@ -293,7 +304,7 @@ func joinLines(lines []string) string {
 }
 
 // holding names, after label, the files keep accepts that hold one of names.
-func (e *Engine) holding(label string, files, names []string, keep func(string) bool) (string, error) {
+func (e *Engine) holding(ctx context.Context, label string, files, names []string, keep func(string) bool) (string, error) {
 	if len(files) == 0 {
 		return "", nil
 	}
@@ -302,19 +313,28 @@ func (e *Engine) holding(label string, files, names []string, keep func(string) 
 		quoted[i] = regexp.QuoteMeta(name)
 	}
 	word := regexp.MustCompile(`\b(?:` + strings.Join(quoted, "|") + `)\b`)
-	var hit []string
-	for _, rel := range files {
-		if !keep(rel) {
-			continue
+	// A project may have thousands of pages, so they are read side by side and
+	// only one that spells a name is matched.
+	spelt := make([]bool, len(files))
+	failed := make([]error, len(files))
+	sideBySide(ctx, len(files), func(i int) {
+		if !keep(files[i]) {
+			return
 		}
-		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(rel)))
+		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(files[i])))
 		if errors.Is(err, fs.ErrNotExist) {
-			continue
+			return // gone since it was listed
 		}
-		if err != nil {
-			return "", err
-		}
-		if word.Match(src) {
+		failed[i] = err
+		has := func(name string) bool { return bytes.Contains(src, []byte(name)) }
+		spelt[i] = slices.ContainsFunc(names, has) && word.Match(src) && runsCode(files[i], src)
+	})
+	if err := cmp.Or(ctx.Err(), cmp.Or(failed...)); err != nil {
+		return "", err
+	}
+	var hit []string
+	for i, rel := range files {
+		if spelt[i] {
 			hit = append(hit, rel)
 		}
 	}
