@@ -62,7 +62,11 @@ func sidecarSpec(c SidecarConfig) string {
 	var b strings.Builder
 	for _, arg := range append([]string{c.Command}, c.Args...) {
 		fmt.Fprintf(&b, "%q", arg)
-		if info, err := os.Stat(arg); err == nil && info.Mode().IsRegular() {
+		info, err := os.Stat(arg)
+		if _, value, ok := strings.Cut(arg, "="); err != nil && ok {
+			info, err = os.Stat(value) // --model=/path
+		}
+		if err == nil && info.Mode().IsRegular() {
 			fmt.Fprintf(&b, "(%d@%d)", info.Size(), info.ModTime().UnixNano())
 		}
 		b.WriteByte(' ')

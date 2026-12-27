@@ -11,7 +11,7 @@ import (
 // (Hermes append sugar). Core-file bounds still apply: a push past
 // CoreFileBytes fails with ErrOverflow, leaving the file untouched.
 func (m *Memory) Add(ctx context.Context, file, text string) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	full, key, err := m.resolve(file)
@@ -49,7 +49,7 @@ func (m *Memory) Replace(ctx context.Context, file, old, new string) error {
 // rest of the containing line. Zero or multiple occurrences fail with
 // ErrAmbiguousMatch.
 func (m *Memory) Remove(ctx context.Context, file, substr string) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	full, key, err := m.resolve(file)

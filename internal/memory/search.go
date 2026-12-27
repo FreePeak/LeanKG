@@ -17,6 +17,19 @@ import (
 // its schema. It mirrors the store's DSN style: busy_timeout plus WAL, one
 // connection so writes serialize.
 func openFTS(ctx context.Context, path string) (*sql.DB, error) {
+	db, err := openDB(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := initSchema(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// openDB is openFTS without the schema: it does not touch the file yet.
+func openDB(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("memory: create root: %w", err)
 	}
@@ -26,6 +39,10 @@ func openFTS(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("memory: open FTS index %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(1)
+	return db, nil
+}
+
+func initSchema(ctx context.Context, db *sql.DB) error {
 	// modernc.org/sqlite builds FTS5 in; these statements fail as one
 	// ErrNoRows-shaped nothing if not, which the round-trip test catches.
 	for _, stmt := range []string{
@@ -53,11 +70,10 @@ func openFTS(ctx context.Context, path string) (*sql.DB, error) {
 			kind TEXT NOT NULL, key TEXT NOT NULL, value INTEGER NOT NULL, PRIMARY KEY (kind, key))`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("memory: init FTS schema: %w", err)
+			return fmt.Errorf("memory: init FTS schema: %w", err)
 		}
 	}
-	return db, nil
+	return nil
 }
 
 // reindex replaces a file's rows in the FTS index. One row per non-empty
@@ -130,8 +146,11 @@ func (m *Memory) Search(ctx context.Context, query string, limit int) ([]Hit, er
 	if limit <= 0 {
 		limit = 10
 	}
+	if err := m.ready(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := m.fts.QueryContext(ctx, `
-		SELECT path, doc, bm25(memory_fts) AS score
+		SELECT path, CASE WHEN doc = '' THEN body ELSE doc END, bm25(memory_fts) AS score
 		FROM memory_fts
 		WHERE memory_fts MATCH ? AND kind = 'file'
 		ORDER BY score
@@ -177,6 +196,10 @@ func matchQuery(query string) string {
 	for _, w := range words {
 		// Stopwords are matched before the fold: "đo" is not "do".
 		term := `"` + searchFold(w) + `"`
+		// An older release still running writes unfolded rows.
+		if raw := `"` + w + `"`; raw != term {
+			term += " OR " + raw
+		}
 		all = append(all, term)
 		if !stopwords[w] {
 			kept = append(kept, term)
@@ -221,7 +244,7 @@ type SpaceReport struct {
 // with no prefixes this returns nil and touches nothing. The index work is
 // the same either way.
 func (m *Memory) CompactPrefix(ctx context.Context, prefixes ...string) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	if len(prefixes) == 0 {
@@ -306,6 +329,9 @@ func disjointPrefixes(prefixes []string) []string {
 // shrinks once that sidecar is checkpointed back — which is what Compact does.
 func (m *Memory) Space(ctx context.Context) (SpaceReport, error) {
 	rep := SpaceReport{Path: m.ftsPath}
+	if err := m.ready(ctx); err != nil {
+		return rep, err
+	}
 	if fi, err := os.Stat(m.ftsPath); err == nil {
 		rep.SizeBytes = fi.Size()
 	}

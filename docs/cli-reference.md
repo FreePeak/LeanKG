@@ -35,10 +35,15 @@ then the home file, then on. `leankg-embed run|full` always embeds. The key is
 about writing vectors: a `serve` started with `LEANKG_EMBED_PROVIDER` still
 uses the provider for query-time semantic search.
 
+`index` reads and writes the setup config of the directory whose store it writes
+(`--project`, else the path argument, else the current directory), never another one.
+
 Earlier releases wrote `"embed": false` next to `"setup"` without being asked,
 so that pair is ignored unless the file also has `"config_version": 2`, which
 LeanKG adds to every file it writes (the next `index` removes the unasked key
 from the project file and says so).
+Every process that would embed because of this (`index`, `refresh`, `serve`, `setup`)
+says so once on stderr.
 
 With embedding on, an `index` or `refresh` with nothing to embed does not spawn
 the sidecar. It still does when the configured model, dimensions, sidecar
@@ -100,6 +105,9 @@ At most one process indexes a project's store at a time, held by
 the shared store. The lock covers the graph only: the embed stage of `index`,
 `refresh` and `setup` runs after it is released and takes `embed.lock` instead,
 so a long embed does not hold off another index.
+
+The opt-in post-index summarize pass (`LEANKG_SUMMARIZE_AFTER_INDEX`) calls the LLM
+after the lock is released, and takes it again only to write its nodes.
 
 | Writer | When the lock is held |
 | --- | --- |
@@ -264,6 +272,12 @@ leankg install --target claude-code --unregister-memory
 
 The `memory` verb with no subcommand prints the usage and exits 1. An unknown
 subcommand does the same.
+
+`serve --memory` never waits for `index.db`. After an upgrade, or while another
+process rebuilds it, the server answers `initialize` at once and prepares the index
+in the background; a memory call that needs it then returns "the memory index is being
+prepared; try again shortly". Every bank write and rebuild takes `<root>/banks.lock`,
+so several servers may share one root, and a finished rebuild is not repeated.
 
 ### memory sync
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
@@ -91,10 +92,13 @@ func (c cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool
 	if err != nil {
 		return 0, err
 	}
+	unlock = sync.OnceFunc(unlock)
 	defer unlock()
 	if err := runIndex(ctx, c.out, "", dir, "", "", ""); err != nil {
 		return 0, err
 	}
+	unlock()
+	summarizeAfterIndex(ctx, c.out, indexStoreDir("", dir))
 	st, err := openStore(ctx, dir, "", store.RO)
 	if err != nil {
 		return 0, nil // indexed, but the count is unavailable

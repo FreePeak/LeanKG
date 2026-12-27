@@ -47,6 +47,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/portfolioreg"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/projects"
+	"github.com/FreePeak/LeanKG/internal/refresh"
 	"github.com/FreePeak/LeanKG/internal/rest"
 	restauto "github.com/FreePeak/LeanKG/internal/rest/auto"
 	"github.com/FreePeak/LeanKG/internal/rpc"
@@ -583,9 +584,9 @@ afterSidecars:
 		// repository into ~/.leankg/memory, so several projects can share
 		// one memory service. Opt-in — the default stays per-project, so an
 		// existing deployment's banks never move underneath it. The root is
-		// logged because it is also the single-writer anchor: two servers on
-		// one root append to the same JSONL with no cross-process lock.
-		if mem, err = memory.Open(ctx, dir, *memoryGlobal); err != nil {
+		// logged; several servers may share it, since every bank write and
+		// index rebuild takes <root>/banks.lock.
+		if mem, err = memory.OpenServing(ctx, dir, *memoryGlobal); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return nil
 			}
@@ -1187,7 +1188,11 @@ func cmdIndex(ctx context.Context, args []string) error {
 	// persisted. Precedence: flags > LEANKG_SETUP_MODE > the stored choice >
 	// the interactive prompt (TTY only) > manual. Registration is `index` —
 	// the Rust `add` verb this travelled with does not exist here.
-	root := projectcfg.FindProjectRoot(*project)
+	// The setup config belongs to the project whose store this run writes.
+	root := storeDir
+	if abs, err := filepath.Abs(storeDir); err == nil {
+		root = abs
+	}
 	var flagMode *setupcfg.SetupMode
 	if *auto {
 		m := setupcfg.ModeAuto
@@ -1205,7 +1210,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 	if stored.InventedEmbed {
 		log.Printf(`setup: removed "embed": false from %s: an earlier release wrote it unasked; add it again to turn embedding off`, setupcfg.PathFor(root))
 	} else if home, _ := setupcfg.LoadHome(); home.InventedEmbed && !*hook {
-		log.Printf(`setup: ignoring "embed": false in %s: an earlier release wrote it unasked; add "config_version": 2 to that file to turn embedding off`, setupcfg.HomePath())
+		refresh.WarnIgnoredEmbed(setupcfg.HomePath())
 	}
 	decision := setupcfg.ResolveMode(flagMode, envPtr, stored.Setup, setupcfg.Interactive(), promptSetupMode)
 	if decision.Source == setupcfg.SourcePrompt {
@@ -1233,6 +1238,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 		return fmt.Errorf("index: %w", err)
 	}
 	unlock()
+	summarizeAfterIndex(indexCtx, os.Stdout, storeDir)
 	if !*noEmbed {
 		indexEmbed(hardCtx, storeDir, *hook)
 	}

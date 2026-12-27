@@ -611,6 +611,12 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 | FR-HUB-MERGE-01 | The embed stage runs outside the index lock; a received push and its commit run inside it | **DONE** (unmerged) | `cmd/leankg/main.go`, `internal/federation/server.go`. Tests `TestIndexReleasesIndexLockBeforeEmbed`, `TestFederationWritesTakeTheIndexLock`, `TestWebhookUpdateWaitsForTheIndexLock` |
 | FR-HUB-MERGE-02 | A held bank lock cannot hang a session start; harness rows are masked by the central deny-list under `LEANKG_HOME`; memory commands leave harness banks alone | **DONE** (unmerged) | `internal/memory/banklock.go`, `internal/harnessdocs/sync.go`. Tests `TestBankWritersGiveUpOnAHeldLock`, `TestHarnessSyncMasksWithTheCentralDenyListUnderLeanKGHome`, `TestHarnessBanksSurviveMemoryMaintenanceAndWrites` |
 
+## release-regressions - found against v0.43.0 before release (2026-12-27, branch loop/locks)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-REG-01 | A project that cannot be written is still locked and indexed; a server does not exit while the memory index is busy; rows of an older writer stay searchable; the summarize pass runs outside the index lock; `--model=path` changes are seen; an ignored `"embed": false` is reported where it embeds | **DONE** (unmerged) | `internal/index/lock.go`, `internal/memory/prepare.go`, `internal/memory/search.go`, `cmd/leankg/helpers.go`, `internal/embed/idle.go`, `internal/refresh/refresh.go`. Tests `TestLockReadOnlyProject`, `TestOpenServingDoesNotWaitForTheIndex`, `TestSearchReadsRowsOfAnOlderWriter`, `TestIndexSummarizesWithoutTheIndexLock` |
+
 ## Repo hygiene (non-PRD)
 
 | Item | Detail |

@@ -72,6 +72,12 @@ type Memory struct {
 	// vec is the optional dense recall arm (dense.go); vecMu guards it.
 	vecMu sync.Mutex
 	vec   *denseArm
+	// prepared is closed when a serving handle's index is ready (prepare.go);
+	// nil for a handle that Open prepared before returning it.
+	prepared      chan struct{}
+	prepareErr    error
+	stopPreparing context.CancelFunc
+
 	// keepModelIDs names the vector collections that survive the stale
 	// sweep (dense.go). Empty means "keep every collection".
 	keepModelIDs []string
@@ -89,25 +95,45 @@ func Open(ctx context.Context, projectDir string, global bool) (*Memory, error) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	var root string
+	root, err := treeRoot(projectDir, global)
+	if err != nil {
+		return nil, err
+	}
+	return OpenRoot(ctx, root)
+}
+
+// treeRoot is the memory root Open and OpenServing open.
+func treeRoot(projectDir string, global bool) (string, error) {
 	if global {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("memory: resolve home: %w", err)
+			return "", fmt.Errorf("memory: resolve home: %w", err)
 		}
-		root = GlobalRoot(home)
-	} else {
-		if projectDir == "" {
-			return nil, fmt.Errorf("memory: empty project dir")
-		}
-		root = filepath.Join(projectDir, ".leankg", "memory")
+		return GlobalRoot(home), nil
 	}
-	return OpenRoot(ctx, root)
+	if projectDir == "" {
+		return "", fmt.Errorf("memory: empty project dir")
+	}
+	return filepath.Join(projectDir, ".leankg", "memory"), nil
 }
 
 // OpenRoot is Open over the memory tree at root itself, for a caller that
 // resolves the root elsewhere (the harness index honours LEANKG_HOME).
 func OpenRoot(ctx context.Context, root string) (*Memory, error) {
+	m, err := openTree(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.prepare(ctx); err != nil {
+		m.fts.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// openTree creates the files of the tree and a handle that has not yet read or
+// written index.db; prepare does that.
+func openTree(ctx context.Context, root string) (*Memory, error) {
 	if err := os.MkdirAll(filepath.Join(root, "topics"), 0o755); err != nil {
 		return nil, fmt.Errorf("memory: create root: %w", err)
 	}
@@ -124,14 +150,18 @@ func OpenRoot(ctx context.Context, root string) (*Memory, error) {
 		return nil, fmt.Errorf("memory: resolve root: %w", err)
 	}
 	m := &Memory{root: root, real: real, ftsPath: filepath.Join(root, "index.db")}
-	if m.fts, err = openFTS(ctx, m.ftsPath); err != nil {
-		return nil, err
-	}
-	if err := m.ensureIndex(ctx); err != nil {
-		m.fts.Close()
+	if m.fts, err = openDB(m.ftsPath); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// prepare applies the index schema and rebuilds a stale index.
+func (m *Memory) prepare(ctx context.Context) error {
+	if err := initSchema(ctx, m.fts); err != nil {
+		return err
+	}
+	return m.ensureIndex(ctx)
 }
 
 // Root returns the memory root directory.
@@ -139,7 +169,13 @@ func (m *Memory) Root() string { return m.root }
 
 // Close closes the FTS side index. The Markdown files are plain files and
 // need no closing.
-func (m *Memory) Close() error { return m.fts.Close() }
+func (m *Memory) Close() error {
+	if m.prepared != nil {
+		m.stopPreparing()
+		<-m.prepared
+	}
+	return m.fts.Close()
+}
 
 // resolve validates rel against the path rules and returns the absolute file
 // path to operate on (symlink-resolved when the file itself is a symlink)
@@ -266,7 +302,7 @@ func (m *Memory) Exists(path string) bool {
 }
 
 func (m *Memory) Create(ctx context.Context, path, content string) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	full, key, err := m.resolve(path)
@@ -287,7 +323,7 @@ func (m *Memory) Create(ctx context.Context, path, content string) error {
 // append would skip the index, which is how a written-but-unfindable file
 // happens (found with the reflect mirroring, session/reflect.go MirrorToMemory).
 func (m *Memory) Append(ctx context.Context, path, content string) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	full, key, err := m.resolve(path)
@@ -325,7 +361,7 @@ func (m *Memory) Append(ctx context.Context, path, content string) error {
 // StrReplace replaces the single occurrence of old with new. Zero or
 // multiple occurrences fail with ErrAmbiguousMatch.
 func (m *Memory) StrReplace(ctx context.Context, path, old, new string) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	full, key, err := m.resolve(path)
@@ -352,7 +388,7 @@ func (m *Memory) StrReplace(ctx context.Context, path, old, new string) error {
 // Insert inserts content so that it starts at line insertLine (1-based);
 // insertLine 0 (or less) prepends.
 func (m *Memory) Insert(ctx context.Context, path, content string, insertLine int) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	full, key, err := m.resolve(path)
@@ -388,7 +424,7 @@ func (m *Memory) Insert(ctx context.Context, path, content string, insertLine in
 
 // Delete removes the file and its index rows.
 func (m *Memory) Delete(ctx context.Context, path string) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	_, key, err := m.resolve(path)
@@ -404,7 +440,7 @@ func (m *Memory) Delete(ctx context.Context, path string) error {
 
 // Rename moves a memory file, updating the index rows to the new path.
 func (m *Memory) Rename(ctx context.Context, oldPath, newPath string) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	_, oldKey, err := m.resolve(oldPath)

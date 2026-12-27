@@ -2,12 +2,18 @@ package index
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/flock"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
 
 // The index lock of one project store: at most one process writes a project's
@@ -31,26 +37,68 @@ func LockPath(projectDir string) string {
 // TryLock takes the lock without waiting. It returns flock.ErrHeld when another
 // writer has it. The returned func releases the lock.
 func TryLock(projectDir string) (func(), error) {
-	path, err := lockFile(projectDir)
-	if err != nil {
-		return nil, err
-	}
-	return flock.TryLock(path)
+	return acquire(projectDir, flock.TryLock)
 }
 
 // Lock waits for the lock until ctx is done.
 func Lock(ctx context.Context, projectDir string) (func(), error) {
-	path, err := lockFile(projectDir)
-	if err != nil {
-		return nil, err
-	}
-	return flock.LockContext(ctx, path)
+	return acquire(projectDir, func(path string) (func(), error) { return flock.LockContext(ctx, path) })
 }
 
-func lockFile(projectDir string) (string, error) {
+// acquire takes the two files of the lock, always in this order:
+//
+//  1. <LeanKG home>/locks/<hash of the resolved project path>.lock, which every
+//     process can create, whether or not it can write the project;
+//  2. LockPath, when this process can open it for writing.
+//
+// So processes with one LeanKG home, and therefore one shared store, always
+// exclude each other, also when only some of them can write the project (a
+// sandbox, a read-only mount). Processes with different homes (another user)
+// exclude each other only when both can write LockPath; one that cannot writes
+// its own home's store, so only a PostgreSQL store is then unguarded.
+func acquire(projectDir string, take func(string) (func(), error)) (func(), error) {
+	releaseHome := func() {}
+	path, homeErr := homeLockPath(projectDir)
+	if homeErr == nil {
+		var release func()
+		if release, homeErr = take(path); homeErr == nil {
+			releaseHome = release
+		} else if errors.Is(homeErr, flock.ErrHeld) {
+			return nil, homeErr
+		}
+	}
+	releaseProject, err := takeProject(projectDir, take)
+	switch {
+	case err == nil:
+		return func() { releaseProject(); releaseHome() }, nil
+	case homeErr == nil && (errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)):
+		return releaseHome, nil
+	}
+	releaseHome()
+	return nil, err
+}
+
+func takeProject(projectDir string, take func(string) (func(), error)) (func(), error) {
 	path := LockPath(projectDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", fmt.Errorf("create .leankg: %w", err)
+		return nil, fmt.Errorf("create .leankg: %w", err)
 	}
-	return path, nil
+	return take(path)
+}
+
+// homeLockPath is the project's lock file under the LeanKG home.
+func homeLockPath(projectDir string) (string, error) {
+	abs, err := filepath.Abs(projectDir)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	sum := sha256.Sum256([]byte(abs))
+	dir := filepath.Join(leankghome.Dir(), "locks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create lock directory: %w", err)
+	}
+	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".lock"), nil
 }

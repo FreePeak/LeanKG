@@ -83,6 +83,9 @@ func modelIDOf(key string) string {
 // old collection was never collected — dense.go keys vectors by model, so
 // nothing ever looked at it again.
 func (m *Memory) PruneStaleVectors(ctx context.Context) (models int, vectors int, err error) {
+	if err := m.ready(ctx); err != nil {
+		return 0, 0, err
+	}
 	m.vecMu.Lock()
 	defer m.vecMu.Unlock()
 	keep := m.keepModelIDs
