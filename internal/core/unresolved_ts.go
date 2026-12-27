@@ -223,6 +223,7 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 	for round := 0; len(search) > 0 && round < storeRounds; round++ {
 		// Reading and parsing are most of the time, so those run side by side.
 		parsed := make([]*index.ParsedScript, len(files)) // the files to read
+		templates := make([][]index.TSUse, len(files))
 		sideBySide(ctx, len(files), func(i int) {
 			if read[files[i]] || !keep(files[i]) {
 				return
@@ -230,15 +231,17 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 			// A file that cannot be read is kept: the scan reports it.
 			if src, ok := e.readProjectFile(files[i]); !ok || bound[files[i]] && round == 0 || spells(src, search) {
 				p := scan.Parse(files[i], []byte(src))
-				parsed[i] = &p
+				parsed[i], templates[i] = &p, templateUses(src, search)
 			}
 		})
 		var added []string
+		inTemplate := map[string][]index.TSUse{}
 		for i, file := range files {
 			if parsed[i] != nil {
 				added = append(added, file)
 				read[file] = true
 				scan.Add(*parsed[i])
+				inTemplate[file] = templates[i]
 			}
 		}
 		holds = append(holds, added...)
@@ -247,7 +250,7 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 				return nil, nil, nil, err
 			}
 			if found, ok := scan.Uses(file); ok {
-				uses[file] = append(make([]index.TSUse, 0, len(found)), found...)
+				uses[file] = append(append(make([]index.TSUse, 0, len(found)), found...), inTemplate[file]...)
 			}
 		}
 		next := map[string]bool{}
@@ -278,6 +281,35 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 	}
 	slices.Sort(holds)
 	return holds, uses, stored, nil
+}
+
+// templateUses is the lines of an Angular component's inline template that spell
+// one of names. The template is a string to the parser, so each may be a call.
+func templateUses(src string, names map[string]bool) (out []index.TSUse) {
+	if !strings.Contains(src, "@Component") {
+		return nil
+	}
+	const key = "template:"
+	for at := 0; ; {
+		i := strings.Index(src[at:], key)
+		if i < 0 {
+			return out
+		}
+		at += i + len(key)
+		text := strings.TrimLeft(src[at:], " \t\r\n")
+		if text == "" || !strings.ContainsRune("'\"`", rune(text[0])) {
+			continue
+		}
+		body, _, _ := strings.Cut(text[1:], text[:1])
+		line := 1 + strings.Count(src[:len(src)-len(text)], "\n")
+		for n, row := range strings.Split(body, "\n") {
+			for name := range names {
+				if hasWord(row, name) {
+					out = append(out, index.TSUse{Line: line + n, Name: name, Open: true, Call: true, Member: true})
+				}
+			}
+		}
+	}
 }
 
 // unreadNote names the files that were not parsed to their end.

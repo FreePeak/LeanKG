@@ -222,7 +222,7 @@ export class HeroComponent {
   }
   rename(e: any) {}
 }
-`, ask: []string{"hero.component.ts::HeroComponent.title", "hero.component.ts::HeroComponent.rename"}, open: []string{"hero.component.ts::HeroComponent.title", "hero.component.ts::HeroComponent.rename"}},
+`, ask: []string{"hero.component.ts::HeroComponent.title", "hero.component.ts::HeroComponent.rename"}},
 
 	{name: "react/class-component", src: `
 -- Button.tsx --
@@ -1163,7 +1163,7 @@ export class TodoComponent {
     this.todos.add(value) //@add
   }
 }
-`, ask: []string{"todo.service.ts::TodoService.add", "todo.service.ts::TodoService.clear", "todo.component.ts::TodoComponent.save"}, open: []string{"todo.service.ts::TodoService.clear", "todo.component.ts::TodoComponent.save"}},
+`, ask: []string{"todo.service.ts::TodoService.add", "todo.service.ts::TodoService.clear", "todo.component.ts::TodoComponent.save"}},
 
 	{name: "angular/template-url", src: `
 -- cart.component.ts --
