@@ -16,6 +16,6 @@ export function compareView(c: Compare, filter: RowFilter) {
   else if (c.leankg.tokens < c.plain.tokens) heading = 'LeanKG found everything, with less to read';
   else if (c.leankg.tokens > c.plain.tokens) heading = 'LeanKG found everything, but sent more to read';
   else heading = 'LeanKG and a plain search found the same places';
-  const files = total > 0 && c.rows.every((r) => !r.line);
-  return { rows: filter === 'missed' ? missedRows : c.rows, missed, total, heading, unit: files ? 'Files found' : 'Places found' };
+  const files = c.basis === 'files';
+  return { rows: filter === 'missed' ? missedRows : c.rows, missed, total, heading, unit: files ? 'Files found' : c.basis === 'call sites' ? 'Real callers found' : 'Places found' };
 }

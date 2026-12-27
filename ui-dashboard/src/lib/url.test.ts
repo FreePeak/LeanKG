@@ -25,9 +25,9 @@ describe('url state', () => {
     expect(patch(from, { page: 'failures' })).toEqual({ page: 'failures', project: 'a', days: 7, client: 'agy', depth: 2 });
   });
 
-  it('forgets session, symbol and day of the old project when the project changes', () => {
+  it('forgets session, symbol and day of the old project and opens Overview when the project changes', () => {
     const from = parseHash('#/map?project=a&symbol=X&depth=3');
-    expect(patch(from, { project: 'b' })).toEqual({ page: 'map', project: 'b', days: 30, depth: 3 });
+    expect(patch(from, { project: 'b' })).toEqual({ page: 'overview', project: 'b', days: 30, depth: 3 });
   });
 
   it('forgets the look-up when another session is chosen', () => {

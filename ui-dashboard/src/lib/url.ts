@@ -18,9 +18,12 @@ export interface UrlState {
   file?: string;
   cause?: string;
   tests?: string;
+  verdict?: string;
+  again?: string;
+  section?: string;
 }
 
-const TEXT_KEYS = ['project', 'client', 'day', 'session', 'lookup', 'symbol', 'file', 'cause', 'tests'] as const;
+const TEXT_KEYS = ['project', 'client', 'day', 'session', 'lookup', 'symbol', 'file', 'cause', 'tests', 'verdict', 'again', 'section'] as const;
 /** Kept when the page changes; everything else belongs to one page. */
 const SHARED = ['project', 'client'] as const;
 
@@ -58,6 +61,8 @@ export function patch(s: UrlState, change: Partial<UrlState>): UrlState {
   let base: UrlState = s;
   const newPage = change.page !== undefined && change.page !== s.page;
   const newProject = 'project' in change && change.project !== s.project;
+  // A project switch always opens its Overview.
+  if (newProject) change = { ...change, page: 'overview' };
   if (newPage || newProject) {
     base = { page: s.page, days: s.days, depth: s.depth };
     for (const k of SHARED) if (s[k]) base[k] = s[k];
