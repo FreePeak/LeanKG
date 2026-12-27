@@ -59,11 +59,19 @@ func compareServer(t *testing.T) *Server {
 		c.ClientName = "claude-code"
 		return c
 	}
+	alone := func(c telemetry.CallEvent) telemetry.CallEvent {
+		c.SessionID = "claude-code:" + c.ID
+		return c
+	}
 	if err := st.InsertCalls(ctx, []telemetry.CallEvent{
 		call("recorded", "callers", "ParseOrder", `{"resolved":true,"callers":["orders/handler.go::Create"],"sites":["orders/handler.go:4 orders/handler.go::Create 0.9"],"total_sites":1}`),
 		call("unrecorded", "callers", "ParseOrder", ""),
 		call("noquery", "callers", "", ""),
 		call("callees", "callees", "Create", ""),
+		// Recorded answers in sessions of their own: one names a place no
+		// plain search finds, one names both real call sites.
+		alone(call("ghost", "callers", "NoSuchSymbol", `{"resolved":true,"sites":["orders/handler.go:4 x 0.9"],"total_sites":1}`)),
+		alone(call("agreed", "callers", "ParseOrder", `{"resolved":true,"sites":["orders/handler.go:4 x 0.9","orders/handler_test.go:5 y 0.9"],"total_sites":2}`)),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -113,5 +121,22 @@ func TestCompareWithPlainSearch(t *testing.T) {
 	}
 	if !strings.Contains(got["plain"].(map[string]any)["pattern"].(string), "ParseOrder") {
 		t.Errorf("pattern %v", got["plain"])
+	}
+}
+
+// A comparison confirms a full answer only when the plain search found
+// something and LeanKG missed none of it. Nothing to check stays not checked.
+func TestCompareConfirmsOnlyWhatItChecked(t *testing.T) {
+	srv := compareServer(t)
+	verdictOf := func(id string) (any, any) {
+		page := getJSON(t, srv, "/api/dashboard/v1/sessions/claude-code:"+id).(map[string]any)
+		m := page["lookups"].([]any)[0].(map[string]any)
+		return m["verdict"], m["verdict_basis"]
+	}
+	for id, want := range map[string]string{"ghost": "unknown", "agreed": "full"} {
+		got := getJSON(t, srv, "/api/dashboard/v1/calls/"+id+"/compare").(map[string]any)
+		if v, basis := verdictOf(id); v != want {
+			t.Errorf("%s: verdict %v (%v), want %s; plain %v", id, v, basis, want, got["plain"])
+		}
 	}
 }

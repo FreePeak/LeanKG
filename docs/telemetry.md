@@ -125,6 +125,8 @@ Records older than `retention_days` (default 30) are swept daily.
 - tokens saved: whole-file tokens of the files a hit named, minus what LeanKG returned (`file_read`), or a lines-of-code rule when a file is unreadable (`sloc`)
 - the observational with/without comparison of task segments, which is confounded and not causal
 
+Opening a look-up's comparison with a plain text search can change its verdict: it becomes partial when the search found a call site LeanKG did not name, and full only when the search found something, LeanKG's recorded answer missed none of it and neither side was cut; otherwise the comparison changes nothing.
+
 **Proxy** means inferred from the transcript:
 - used-hit precision
 - fallback to grep or read after a LeanKG answer

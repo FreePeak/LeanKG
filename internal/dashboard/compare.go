@@ -106,10 +106,13 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 
 // remember keeps what a comparison showed, so every page reads the same
 // verdict. A file that only mentions a name is not a missed place, so a file
-// comparison can only confirm.
+// comparison can only confirm. It confirms a full answer only when the plain
+// search found something, the recorded answer named places and none was
+// missed; a new run says nothing about what was answered then.
 func (s *Server) remember(id string, c comparison) {
 	missed := slices.ContainsFunc(c.Rows, func(r compareRow) bool { return r.Plain && !r.Leankg })
-	if missed && c.Basis != basisSites || !missed && (c.Truncated || c.Leankg.Found == 0) {
+	confirmed := !c.Truncated && c.Plain.Found > 0 && c.Leankg.Found > 0 && c.Leankg.Source == sourceSaved
+	if missed && c.Basis != basisSites || !missed && !confirmed {
 		return
 	}
 	s.mu.Lock()
