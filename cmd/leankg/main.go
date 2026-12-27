@@ -128,6 +128,7 @@ var verbs = map[string]verbFunc{
 	"register-project":   cmdRegisterProject,
 	"projects":           cmdProjects,
 	"memory":             cmdMemory,
+	"hook":               cmdHook,
 	"harness":            cmdHarness,
 	"help":               showUsage,
 	"-h":                 showUsage,
