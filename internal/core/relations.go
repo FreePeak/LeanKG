@@ -166,6 +166,9 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	if verb == "callees" && depth > 1 {
 		return out, errCalleeDepth
 	}
+	if err := e.rebuilding(ctx); err != nil {
+		return out, err
+	}
 	out.ProdOnly = scopeName != ScopeAll
 	// git status takes about as long as the rest of the answer: run it beside.
 	dirty := make(chan []string, 1)

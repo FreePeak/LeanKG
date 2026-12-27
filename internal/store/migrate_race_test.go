@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -146,11 +147,21 @@ func TestConcurrentStartsAdoptLegacyRowsForOneProject(t *testing.T) {
 		if err := openAndMigrate(ctx, path, "seed"); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
+		legacy, err := openSQLiteProject(ctx, path, RW, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.UpsertElements(ctx, []Element{{QualifiedName: "a.go::f", ElementType: "function", Name: "f", FilePath: "a.go", Language: "go"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.UpsertRelationships(ctx, []Relationship{{Source: "a.go::f", Target: "a.go::g", RelType: "calls"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := legacy.Close(); err != nil {
+			t.Fatal(err)
+		}
 		db := openRaw(t, path)
 		if _, err := db.Exec(`DELETE FROM write_watermark; DELETE FROM kv;
-			INSERT INTO code_elements (project_id, qualified_name, element_type, name, file_path, line_start, line_end, language)
-				VALUES ('', 'a.go::f', 'function', 'f', 'a.go', 1, 2, 'go');
-			INSERT INTO relationships (project_id, source_qualified, target_qualified, rel_type) VALUES ('', 'a.go::f', 'a.go::g', 'calls');
 			INSERT INTO code_files (project_id, path, size, mtime_ns, content_hash, indexed_at) VALUES ('', 'a.go', 1, 1, 'h', '')`); err != nil {
 			t.Fatalf("seed legacy rows: %v", err)
 		}
@@ -158,8 +169,8 @@ func TestConcurrentStartsAdoptLegacyRowsForOneProject(t *testing.T) {
 		handles := openHandles(t, path, "a", "b", "c", "d", "e", "f")
 		atOnce(t, len(handles), func(i int) error { return handles[i].adoptLegacyRows(ctx) })
 
-		const owners = `(SELECT project_id FROM code_elements UNION ALL
-			SELECT project_id FROM relationships UNION ALL SELECT project_id FROM code_files)`
+		const owners = `(SELECT project_id FROM graph_project UNION ALL
+			SELECT project_id FROM code_files)`
 		if n := queryInt(t, db, `SELECT COUNT(DISTINCT project_id) FROM `+owners); n != 1 {
 			t.Fatalf("round %d: legacy rows split between %d projects", round, n)
 		}
@@ -177,12 +188,23 @@ func TestConcurrentStartsBackfillFTSTermsOnce(t *testing.T) {
 	if err := openAndMigrate(ctx, path, "p"); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	db := openRaw(t, path)
-	if _, err := db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
-		INSERT INTO code_elements (project_id, qualified_name, element_type, name, file_path, line_start, line_end, language)
-		SELECT 'p', 'a.go::f' || i, 'function', 'f', 'a.go', 1, 2, 'go' FROM n;
-		DELETE FROM kv`); err != nil {
+	seed, err := openSQLiteProject(ctx, path, RW, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	els := make([]Element, 2000)
+	for i := range els {
+		els[i] = Element{QualifiedName: fmt.Sprintf("a.go::f%d", i), ElementType: "function", Name: "f", FilePath: "a.go", Language: "go"}
+	}
+	if err := seed.UpsertElements(ctx, els); err != nil {
 		t.Fatalf("seed rows: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := openRaw(t, path)
+	if _, err := db.Exec(`DELETE FROM kv`); err != nil {
+		t.Fatal(err)
 	}
 	// A rebuild is what bumps the watermark here.
 	before := queryInt(t, db, `SELECT seq FROM write_watermark WHERE project_id = 'p'`)
