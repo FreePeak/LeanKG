@@ -7,8 +7,9 @@ import (
 )
 
 // Oversize lists the Go, TypeScript and JavaScript files under dir that an index
-// run leaves out, for their size or (.mjs, .cjs, .mts, .cts) their type, as
-// sorted repo-relative paths.
+// run leaves out, for their size or their type (.mjs, .cjs, .mts, .cts, and the
+// .vue, .svelte and .astro files that import scripts), as sorted repo-relative
+// paths.
 func Oversize(dir string) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -20,7 +21,7 @@ func Oversize(dir string) ([]string, error) {
 				return filepath.SkipDir
 			}
 			return nil
-		case !d.Type().IsRegular() || !strings.HasSuffix(path, ".go") && !IsScriptPath(path) || dotFile(d.Name()):
+		case !d.Type().IsRegular() || !strings.HasSuffix(path, ".go") && !IsScriptPath(path) && !unindexedScript(path) || dotFile(d.Name()):
 			return nil
 		}
 		rel, err := filepath.Rel(dir, path)
@@ -40,10 +41,10 @@ func Oversize(dir string) ([]string, error) {
 	return out, err
 }
 
-// unindexedScript reports a script file type no index run takes.
+// unindexedScript reports a file type that holds scripts and no index run takes.
 func unindexedScript(rel string) bool {
 	switch filepath.Ext(rel) {
-	case ".mjs", ".cjs", ".mts", ".cts":
+	case ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".astro":
 		return true
 	}
 	return false

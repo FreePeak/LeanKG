@@ -109,8 +109,9 @@ type tsProject struct {
 	read  func(rel string) ([]byte, bool)
 	files map[string]string // script file -> language
 	mods  map[string]*tsModule
-	confs map[string][]tsConfig // directory -> its tsconfig and jsconfig files
-	pkgs  map[string]tsPackage  // package.json name -> package
+	confs map[string][]tsConfig      // directory -> its tsconfig and jsconfig files
+	pkgs  map[string]tsPackage       // package.json name -> package
+	deps  map[string]map[string]bool // directory -> what its package.json depends on
 	// found holds finished export lookups, asked the ones of the lookup now
 	// running: re-export cycles are walked once, not once per path.
 	found, asked map[tsKey]tsValue
@@ -619,7 +620,9 @@ func (p *tsProject) resolve(from, spec string) (m *tsModule, internal bool) {
 	if f == "" {
 		var named bool
 		f, named = p.packageFile(spec)
-		internal = aliased || named || strings.HasPrefix(spec, "@/") || strings.HasPrefix(spec, "~/") || strings.HasPrefix(spec, "#")
+		// A name that nothing declares may be an alias this resolver does not
+		// know: of a bundler, or of a configuration that comes from a package.
+		internal = aliased || named || !p.declared(from, spec)
 	}
 	if f == "" {
 		return nil, internal
@@ -751,7 +754,7 @@ func (p *tsProject) packages() map[string]tsPackage {
 	if p.pkgs != nil {
 		return p.pkgs
 	}
-	p.pkgs = map[string]tsPackage{}
+	p.pkgs, p.deps = map[string]tsPackage{}, map[string]map[string]bool{}
 	dirs := map[string]bool{}
 	for f := range p.files {
 		for d := path.Dir(f); !dirs[d]; d = path.Dir(d) {
@@ -762,23 +765,63 @@ func (p *tsProject) packages() map[string]tsPackage {
 		var j struct {
 			Name, Source, Module, Main, Types string
 			Exports                           any
+
+			Dependencies, DevDependencies, PeerDependencies, OptionalDependencies map[string]any
 		}
-		if p.readJSON(path.Join(d, "package.json"), &j) && j.Name != "" {
+		if !p.readJSON(path.Join(d, "package.json"), &j) {
+			continue
+		}
+		for _, deps := range []map[string]any{j.Dependencies, j.DevDependencies, j.PeerDependencies, j.OptionalDependencies} {
+			if p.deps[d] == nil {
+				p.deps[d] = map[string]bool{}
+			}
+			for name := range deps {
+				p.deps[d][name] = true
+			}
+		}
+		if j.Name != "" {
 			p.pkgs[j.Name] = tsPackage{dir: d, exports: j.Exports, entries: []string{j.Source, j.Types, j.Module, j.Main}}
 		}
 	}
 	return p.pkgs
 }
 
+// packageName is the package part of a bare spec.
+func packageName(spec string) string {
+	parts := strings.SplitN(spec, "/", 3)
+	n := 1
+	if strings.HasPrefix(spec, "@") {
+		n = 2
+	}
+	return strings.Join(parts[:min(n, len(parts))], "/")
+}
+
+// nodeModules are the modules of the runtime that are imported by bare name.
+var nodeModules = map[string]bool{"assert": true, "async_hooks": true, "buffer": true, "bun": true, "child_process": true, "cluster": true, "console": true, "constants": true, "crypto": true, "dgram": true, "diagnostics_channel": true, "dns": true, "domain": true, "events": true, "fs": true, "http": true, "http2": true, "https": true, "inspector": true, "module": true, "net": true, "os": true, "path": true, "perf_hooks": true, "process": true, "punycode": true, "querystring": true, "readline": true, "repl": true, "stream": true, "string_decoder": true, "timers": true, "tls": true, "tty": true, "url": true, "util": true, "v8": true, "vm": true, "wasi": true, "worker_threads": true, "zlib": true}
+
+// declared reports a spec that is certainly outside the project: a module of
+// the runtime ("node:fs", "virtual:x"), or a dependency that a package.json at
+// or above from names.
+func (p *tsProject) declared(from, spec string) bool {
+	name := packageName(spec)
+	if strings.Contains(spec, ":") || nodeModules[name] {
+		return true
+	}
+	p.packages()
+	for dir := path.Dir(from); ; dir = path.Dir(dir) {
+		if p.deps[dir][name] {
+			return true
+		}
+		if dir == "." || dir == "/" {
+			return false
+		}
+	}
+}
+
 // packageFile resolves a spec that names a package of the project. named reports
 // that the package is one.
 func (p *tsProject) packageFile(spec string) (file string, named bool) {
-	parts := strings.SplitN(spec, "/", 3)
-	n := 1
-	if strings.HasPrefix(spec, "@") && len(parts) > 1 {
-		n = 2
-	}
-	name := strings.Join(parts[:min(n, len(parts))], "/")
+	name := packageName(spec)
 	pkg, ok := p.packages()[name]
 	if !ok {
 		return "", false

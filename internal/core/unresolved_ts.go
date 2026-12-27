@@ -135,7 +135,7 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 		list = append(list, n)
 	}
 	slices.Sort(list)
-	left, err := e.unsearched(list, func(f string) bool { return index.IsScriptPath(f) && keep(f) })
+	left, err := e.unsearched(list, func(f string) bool { return !strings.HasSuffix(f, ".go") && keep(f) })
 	left = strings.Replace(left, "too large to index", "not indexed", 1)
 	out.Unsearched = strings.TrimPrefix(out.Unsearched+"\n"+left, "\n")
 	out.Unsearched = strings.TrimSuffix(out.Unsearched, "\n")

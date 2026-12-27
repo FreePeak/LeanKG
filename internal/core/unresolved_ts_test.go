@@ -18,15 +18,17 @@ import (
 func scriptEngine(t *testing.T) *core.Engine {
 	t.Helper()
 	return engineOver(t, map[string]string{
-		"pot.ts":   "export function brew() {}\nexport function steep() {}\nexport default function grind() {}\n",
-		"bar.ts":   "export class Bar { pour() {} }\n",
-		"one.ts":   "import mill from './pot'\nexport function one() { mill() }\n",
-		"two.ts":   "import { brew } from './pot'\nexport function two() { brew() }\n",
-		"open.ts":  "import { Bar } from './bar'\nexport function typed(b: Bar) { b.pour() }\nexport function loose(x: any) {\n  x.pour()\n  return x.brew\n}\n",
-		"pad.ts":   "import { pad } from 'left-pad'\nexport function wide() { pad('x') }\n",
-		"skip.mjs": "steeped()\n",
-		"far.ts":   "export function steeped() {}\n",
-		"nest.ts":  "import { steep } from './pot'\nexport function outer(el: any) {\n  const later = () => {\n    steep()\n  }\n  el.on(later)\n}\n",
+		"pot.ts":  "export function brew() {}\nexport function steep() {}\nexport default function grind() {}\n",
+		"bar.ts":  "export class Bar { pour() {} }\n",
+		"one.ts":  "import mill from './pot'\nexport function one() { mill() }\n",
+		"two.ts":  "import { brew } from './pot'\nexport function two() { brew() }\n",
+		"open.ts": "import { Bar } from './bar'\nexport function typed(b: Bar) { b.pour() }\nexport function loose(x: any) {\n  x.pour()\n  return x.brew\n}\n",
+		"pad.ts":  "import { pad } from 'left-pad'\nexport function wide() { pad('x') }\n",
+		// A declared dependency is not the project's.
+		"package.json": `{"dependencies": {"left-pad": "1"}}`,
+		"skip.mjs":     "steeped()\n",
+		"far.ts":       "export function steeped() {}\n",
+		"nest.ts":      "import { steep } from './pot'\nexport function outer(el: any) {\n  const later = () => {\n    steep()\n  }\n  el.on(later)\n}\n",
 	})
 }
 
@@ -35,6 +37,9 @@ func engineOver(t *testing.T, files map[string]string) *core.Engine {
 	t.Helper()
 	dir := t.TempDir()
 	for name, src := range files {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -242,6 +247,27 @@ func TestScriptRenamedExportsAreSearched(t *testing.T) {
 		}},
 		{"default member", "a.ts::target", []string{"use.ts:2"}, map[string]string{
 			"a.ts": "export default function target() {}\n", "use.ts": "export function f(m: any) {\n  m.default()\n}\n",
+		}},
+	})
+}
+
+// An import that only looks like a package stays open unless a package.json
+// declares it, and files of a type that is not indexed are named.
+func TestScriptImportsThatOnlyLookExternal(t *testing.T) {
+	lib := "export function target() {}\n"
+	call := "import { target } from '@app/a'\nexport function run() { target() }\n"
+	checkListed(t, []openCase{
+		{"paths from a package's tsconfig", "lib/a.ts::target", []string{"web/use.ts:2"}, map[string]string{
+			"lib/a.ts": lib, "web/use.ts": call,
+			"web/package.json":  `{"devDependencies": {"@repo/tsconfig": "1"}}`,
+			"web/tsconfig.json": `{"extends": "@repo/tsconfig/base.json"}`,
+		}},
+		{"bundler alias", "lib/a.ts::target", []string{"web/use.ts:2"}, map[string]string{
+			"lib/a.ts": lib, "web/use.ts": strings.Replace(call, "@app/a", "shared/a", 1),
+			"package.json": `{"dependencies": {"left-pad": "1"}}`,
+		}},
+		{"vue importer", "a.ts::target", []string{"App.vue:3"}, map[string]string{
+			"a.ts": lib, "App.vue": "<script setup lang=\"ts\">\nimport { target } from './a'\ntarget()\n</script>\n",
 		}},
 	})
 }
