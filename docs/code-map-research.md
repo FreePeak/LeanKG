@@ -1,0 +1,47 @@
+# How others map a code base, and what LeanKG takes from it
+
+Researched on 2026-12-27 for LeanKG without embeddings. "Self-reported" means measured by the maker of the tool. Papers were read as abstracts and selected passages, not in full.
+
+## Who does what
+
+| Tool | Map of the code | Evidence |
+|---|---|---|
+| Claude Code | No index. The agent searches with grep and reads files; a language server is an optional plugin | [Docs: large codebases](https://code.claude.com/docs/en/large-codebases) |
+| Cursor | Embeddings, plus a local n-gram index that makes regular expressions fast | [Semantic search](https://cursor.com/blog/semsearch): 12.5% higher accuracy on average with it, self-reported. [Fast regex search](https://cursor.com/blog/fast-regex-search) |
+| Windsurf, Devin | A small trained search agent (up to 8 parallel searches per turn). Codemaps are snapshots written by a model for one question, for people first | [SWE-grep](https://cognition.com/blog/swe-grep), [Codemaps](https://cognition.com/blog/codemaps) |
+| Aider | tree-sitter names, a graph of files, PageRank, cut to a token budget and sent with each request | [Repository map](https://aider.chat/docs/repomap.html) |
+| CodeGraph | Symbols and calls in SQLite; one call returns source and call paths | [README](https://github.com/colbymchenry/codegraph): 62% fewer tokens, 44% lower cost, self-reported; it also says that more stays in the context window afterwards |
+| codebase-memory-mcp | tree-sitter plus type resolution; hooks add graph facts to the agent's own searches | [Paper](https://arxiv.org/abs/2603.27277): 10 times fewer tokens, but answer quality 83% against 92% for an agent that reads files |
+| GitHub | n-gram index at large scale; stack graphs resolve names per file without a build | [Code search](https://github.blog/engineering/the-technology-behind-githubs-new-code-search/), [Stack graphs](https://arxiv.org/abs/2211.01224) |
+
+## What the evidence says
+
+1. **Agents do not use a tool only because it is there.** With a graph available, 58% of the trials never called it ([CodeCompass](https://arxiv.org/abs/2602.20048)); with a free language server, use on simple look-ups was 0 to 6% ([LSP study](https://arxiv.org/abs/2608.13568)). In our round 2, 2 of 8 relation runs never called LeanKG.
+2. **A graph helps where the text gives no hint.** On hidden dependencies CodeCompass reached 99.4% against 76.2% without it and 78.2% with BM25 (one repository, one author).
+3. **A graph hurts as a ranking signal for plain-language questions.** Keyword search found the function in the top 5 in 48.7% of the tasks, graph ranking in 31.6 to 36.8% ([audit](https://arxiv.org/abs/2612.04270)).
+4. **Locations alone cost turns.** A language server that returned only `path:line` was dearer than grep, because the agent opened every file; and it missed call sites in renames. Returning the source line closed most of the gap, not all: names in comments and strings are not references (LSP study, small pilot).
+5. **Identifiers written by the model close most of the gap to embeddings; prose does not** ([Embeddings vs. Grep](https://arxiv.org/abs/2611.20455), mainly Python, file level). For plain language without that step, embeddings stay ahead ([audit](https://arxiv.org/abs/2612.04270), [Code RAG at scale](https://arxiv.org/abs/2510.20609)). This is the price of leaving them off.
+6. **Too much context is worse than a little missing**, because the agent can search again (SWE-grep). Removing what was already shown cut the estimated cost to 40.3% of plain grep ([Agentic-Grep](https://arxiv.org/abs/2612.13150)).
+7. **Answers must come from one state of the code.** During a rename, two graph tools mixed old and new facts in 30 of 30 trials ([Revision-consistent context](https://arxiv.org/abs/2611.21616)).
+8. **Files that are always loaded do not raise success measurably and cost more** ([Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988)).
+9. **Independent comparisons are mixed.** In one benchmark by a competing author, two of four code tools scored below plain grep ([Sense](https://luuuc.github.io/sense/benchmark.html)).
+
+## Decision
+
+LeanKG does not try to replace grep. It makes the agent's own search better and answers what text search cannot: who calls this, what breaks, is this list complete.
+
+| Step | Change | Kept only if |
+|---|---|---|
+| 1 | Relation answers show the source line of each place, and list text mentions that the graph could not resolve | recall not below rg, no "complete" while a mention is open |
+| 2 | Likely identifiers in one query; LeanKG says which words exist | held-out questions improve |
+| 3 | Search hook, opt-in: when the agent greps for a known symbol, add at most about 80 tokens of graph facts (definition, number of call sites, what grep cannot see). Never blocks, never delays by more than 100 ms, silent when it knows nothing | fewer turns at equal score, and no extra tokens on questions where it does not help |
+| 4 | Do not repeat what the session was already shown | fewer tokens at equal score |
+| 5 | Every part of one answer comes from the same index state; otherwise it says so | test with a rename during an update |
+
+Not doing: graph ranking for plain-language questions, a repository map loaded into every session, a trained search model, embeddings by default.
+
+## Open
+
+- Whether step 3 helps Claude, opencode and agy equally; their hooks differ.
+- Calls between repositories: none of these sources measured it.
+- Nearly all large savings are self-reported. Our own round 3 decides.
