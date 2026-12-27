@@ -320,6 +320,12 @@ func Routes(st Store) http.Handler {
 		if !ok {
 			return
 		}
+		// A claim decides which org is served a project, so no account may
+		// claim for itself.
+		if !ctx.ServerAdmin() {
+			httpx.WriteMessage(w, http.StatusForbidden, "claiming a resource needs a server admin token")
+			return
+		}
 		if err := ClaimResource(r.Context(), st, req.ResourceType, req.ResourceID, ctx.AccountID, req.OrgID); err != nil {
 			httpx.WriteErrorAs(w, http.StatusBadRequest, err)
 			return

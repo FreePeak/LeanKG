@@ -107,3 +107,22 @@ func TestOrgScopedTokenCannotWidenItsOrg(t *testing.T) {
 		t.Fatalf("org-scoped mint for another org = %d; want 403", code)
 	}
 }
+
+// A claim decides which org sees a project, so it is a server admin's call.
+func TestOnlyAServerAdminClaimsResources(t *testing.T) {
+	f := newHubFixture(t)
+	claim := map[string]any{"resource_type": ResourceProject, "resource_id": "/srv/other-repo", "org_id": f.lowOrg}
+	for name, req := range map[string]MintRequest{
+		"viewer":           {Name: "v", Role: "viewer", AccountID: f.low.ID},
+		"contributor":      {Name: "c", Role: "contributor", AccountID: f.low.ID},
+		"org-scoped admin": {Name: "o", Role: "admin", AccountID: f.low.ID, OrgID: f.lowOrg},
+	} {
+		if code, resp := doJSON(t, f.h, "POST", "/api/v1/auth/resource/claim", f.mint(t, req), claim); code != http.StatusForbidden {
+			t.Fatalf("%s claim = %d %v; want 403", name, code, resp)
+		}
+	}
+	admin := f.mint(t, MintRequest{Name: "a", Role: "admin", AccountID: f.other.ID})
+	if code, resp := doJSON(t, f.h, "POST", "/api/v1/auth/resource/claim", admin, claim); code != http.StatusOK {
+		t.Fatalf("admin claim = %d %v; want 200", code, resp)
+	}
+}

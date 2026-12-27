@@ -58,6 +58,18 @@ func Require(role Role, h http.Handler) http.Handler {
 	})
 }
 
+// RequireServerAdmin is Require(Admin) for an action on the whole server: an
+// org-scoped or project-scoped admin token is refused too.
+func RequireServerAdmin(h http.Handler) http.Handler {
+	return Require(Admin, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ac, ok := AuthFrom(r.Context()); !ok || !ac.ServerAdmin() {
+			httpx.WriteError(w, errs.NewError(errs.PermissionDenied, errs.PermissionDenied.Cause, ""))
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+}
+
 // Public declares a route with no role floor: any caller the listener admits.
 // The listener gate, when it has one, has already authenticated the caller. It
 // also marks a route whose handler decides access itself (the auth bootstrap)

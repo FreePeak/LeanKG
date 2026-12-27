@@ -84,6 +84,13 @@ func (c AuthContext) CanWrite() bool { return c.Role >= Contributor }
 // (Rust Role::can_admin).
 func (c AuthContext) CanAdmin() bool { return c.Role >= Admin }
 
+// ServerAdmin reports whether the caller may act on the whole server: the admin
+// role with no project: grant and no org scope. Creating accounts and claiming
+// projects ask for it.
+func (c AuthContext) ServerAdmin() bool {
+	return c.CanAdmin() && !c.ProjectRestricted() && c.OrgID == ""
+}
+
 // ScopeAllowed reports whether the token allows scope. A token without scopes
 // is unrestricted: Rust declared an access_tokens.scopes column but always
 // wrote an empty list and never read it, so scopes are opt-in restriction

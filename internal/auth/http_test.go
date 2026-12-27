@@ -187,7 +187,12 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 		t.Fatalf("members = %v; want owner + peer", resp["data"])
 	}
 
-	code, resp = doJSON(t, h, "POST", "/api/v1/auth/resource/claim", accessToken, map[string]any{
+	// Claiming is a server admin's call.
+	adminSecret, _, err := Mint(context.Background(), st, MintRequest{Name: "claimer", Role: "admin", AccountID: accountID})
+	if err != nil {
+		t.Fatalf("mint admin: %v", err)
+	}
+	code, resp = doJSON(t, h, "POST", "/api/v1/auth/resource/claim", adminSecret, map[string]any{
 		"resource_type": "knowledge", "resource_id": "entry-1", "org_id": orgID,
 	})
 	if code != http.StatusOK || resp["data"] != true {
