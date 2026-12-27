@@ -5,9 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -244,17 +242,29 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 		bound[k.file] = true
 	}
 	read := map[string]bool{}
+	sets := e.words()
+	defer sets.Save()
 	search := names
 	for round := 0; len(search) > 0 && round < storeRounds; round++ {
 		// Reading and parsing are most of the time, so those run side by side.
 		parsed := make([]*index.ParsedScript, len(files)) // the files to read
 		templates := make([][]index.TSUse, len(files))
+		sought := slices.Collect(maps.Keys(search))
 		sideBySide(ctx, len(files), func(i int) {
 			if read[files[i]] || !keep(files[i]) {
 				return
 			}
+			all := bound[files[i]] && round == 0 // parsed whatever it spells
+			want := sought
+			if all {
+				want = nil // read whatever it spells
+			}
+			data, skip, err := sets.Read(files[i], want)
+			if skip {
+				return
+			}
 			// A file that cannot be read is kept: the scan reports it.
-			if src, ok := e.readProjectFile(files[i]); !ok || bound[files[i]] && round == 0 || spells(src, search) {
+			if src := string(data); err != nil || all || spells(src, search) {
 				p := scan.Parse(files[i], []byte(src))
 				parsed[i], templates[i] = &p, templateUses(src, search)
 			}
@@ -387,15 +397,6 @@ func hasWord(src, word string) bool {
 			return true
 		}
 	}
-}
-
-// readProjectFile reads an indexed file of the project.
-func (e *Engine) readProjectFile(file string) (string, bool) {
-	if !filepath.IsLocal(filepath.FromSlash(file)) {
-		return "", false
-	}
-	src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file)))
-	return string(src), err == nil
 }
 
 // scriptCallees is the calls inside seed that may reach a function of the

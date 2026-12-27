@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/wordset"
 )
 
 // TypeScript and JavaScript go through internal/jsts in every build, so this
@@ -60,7 +62,7 @@ func TestOversizeListsEveryLanguageAnAnswerSearches(t *testing.T) {
 		"a.go": strings.Repeat("x\n", 4*maxIndexFileBytes+1), "a.rs": big, "b.mjs": "x\n", "b.vue": "x\n",
 		"small.go": big, "small.java": "x\n",
 	})
-	got, err := Oversize(dir)
+	got, err := Oversize(dir, wordset.Open(dir).Dir)
 	if err != nil {
 		t.Fatal(err)
 	}

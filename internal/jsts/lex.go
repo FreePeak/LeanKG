@@ -11,9 +11,10 @@ const (
 	tNumber
 )
 
+// A token is one of hundreds of thousands held for a file, so its line is narrow.
 type token struct {
 	text string
-	line int
+	line int32
 	kind kind
 	nl   bool // a line break comes before it
 	tag  bool // the name of a JSX component element: a use that calls it
@@ -48,9 +49,15 @@ type attr struct {
 
 // lex returns the tokens of src and the JSX attributes of its components; lost
 // reports text it could not account for.
-func lex(src string, jsx bool) (out []token, attrs []attr, lost bool) {
+// The tokens are written into buf when it is large enough.
+func lex(src string, jsx bool, buf []token) (out []token, attrs []attr, lost bool) {
 	l := &lexer{src: src, line: 1, jsx: jsx, budget: budget{baseSteps + lexStepsPerByte*len(src)}}
-	l.out = make([]token, 0, len(src)/6) // about a token each six bytes: grow once
+	// About a token each six bytes, two in minified text: grow once.
+	size := len(src) / 6
+	if len(src) > 1<<16 && strings.Count(src, "\n") < len(src)/200 {
+		size = len(src) * 3 / 5
+	}
+	l.out = sized(buf, min(size, maxTokens))[:0]
 	for l.pos < len(l.src) {
 		l.code(false)
 		if l.pos < len(l.src) {
@@ -72,7 +79,7 @@ func (l *lexer) leave() { l.nest-- }
 
 func (l *lexer) emit(k kind, text string, line int) {
 	bound(len(l.out)+1, maxTokens)
-	l.out = append(l.out, token{kind: k, text: text, line: line, nl: l.nl})
+	l.out = append(l.out, token{kind: k, text: text, line: int32(line), nl: l.nl})
 	l.nl = false
 }
 

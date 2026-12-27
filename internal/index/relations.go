@@ -1,15 +1,32 @@
 package index
 
 import (
-	"regexp"
+	"iter"
 	"slices"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// wordRe tokenizes element content into whole identifiers.
-var wordRe = regexp.MustCompile(`\w+`)
+// words is the whole identifiers of s in order, what `\w+` matches. A regexp
+// that returns them as a list was a quarter of a run's discarded memory.
+func words(s string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		start := -1
+		for i := 0; i <= len(s); i++ {
+			if i < len(s) && (s[i] == '_' || s[i] >= '0' && s[i] <= '9' || s[i]|0x20 >= 'a' && s[i]|0x20 <= 'z') {
+				if start < 0 {
+					start = i
+				}
+			} else if start >= 0 {
+				if !yield(s[start:i]) {
+					return
+				}
+				start = -1
+			}
+		}
+	}
+}
 
 // callEdgeTypes are the edge types relationships() derives from element names.
 // An incremental run replaces exactly these on an unchanged sibling; contains
@@ -142,8 +159,28 @@ func newEdgeSet() *edgeSet { return &edgeSet{at: map[[3]string]int{}} }
 // resolution are those of the strongest use; the use lines of every duplicate
 // are kept.
 func (s *edgeSet) add(r store.Relationship) bool {
-	if r.Source == r.Target {
+	n := len(s.out)
+	i := s.edge(r)
+	if i < 0 {
 		return false
+	}
+	if line, ok := r.Metadata["line"].(int); ok {
+		s.sites[i] = append(s.sites[i], line)
+	}
+	return len(s.out) > n
+}
+
+// addAt is add for a use at line, without the metadata that rels writes anyway.
+func (s *edgeSet) addAt(r store.Relationship, line int) {
+	if i := s.edge(r); i >= 0 {
+		s.sites[i] = append(s.sites[i], line)
+	}
+}
+
+// edge is the index of r's edge in out, added when new; -1 for one to itself.
+func (s *edgeSet) edge(r store.Relationship) int {
+	if r.Source == r.Target {
+		return -1
 	}
 	key := [3]string{r.Source, r.Target, r.RelType}
 	i, seen := s.at[key]
@@ -155,10 +192,7 @@ func (s *edgeSet) add(r store.Relationship) bool {
 	} else if r.Confidence > s.out[i].Confidence {
 		s.out[i] = r
 	}
-	if line, ok := r.Metadata["line"].(int); ok {
-		s.sites[i] = append(s.sites[i], line)
-	}
-	return !seen
+	return i
 }
 
 // has reports an edge already in the batch.
@@ -289,6 +323,7 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 		return added
 	}
 
+	inBody := map[string]bool{} // the words of one element's body
 	for i := range els {
 		e := els[i]
 		if e.parent >= 0 {
@@ -386,30 +421,32 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 			// does not call `Engine`. Names in the body (Python `Greeter()`, Go
 			// `Widget{}`) stay calls. impact follows both edge types.
 			sig, body := splitSignature(code)
-			inBody := map[string]bool{}
-			for _, w := range wordRe.FindAllString(body, -1) {
+			clear(inBody)
+			for w := range words(body) {
 				inBody[w] = true
 			}
 		words:
-			for _, w := range wordRe.FindAllString(sig+"\n"+body, -1) {
-				if len(w) < minCallNameLen {
-					continue // short identifiers are noise, not call sites
-				}
-				rel := callRel
-				// The parse tree has said what a parsed element calls.
-				if !inBody[w] || e.parsed {
-					rel = "references"
-				}
-				for _, target := range names.all[w] {
-					if linked[target] || target == e.qn || set.has(e.qn, target, rel) || e.parsed && names.runs[target] {
-						continue // linked already, exactly or by an earlier word
+			for _, part := range [2]string{sig, body} {
+				for w := range words(part) {
+					if len(w) < minCallNameLen {
+						continue // short identifiers are noise, not call sites
 					}
-					if outgoing >= maxEdgesPerElement {
-						set.cut = true
-						break words
+					rel := callRel
+					// The parse tree has said what a parsed element calls.
+					if !inBody[w] || e.parsed {
+						rel = "references"
 					}
-					if add(e.qn, target, rel, 0.5, nil) {
-						outgoing++
+					for _, target := range names.all[w] {
+						if linked[target] || target == e.qn || set.has(e.qn, target, rel) || e.parsed && names.runs[target] {
+							continue // linked already, exactly or by an earlier word
+						}
+						if outgoing >= maxEdgesPerElement {
+							set.cut = true
+							break words
+						}
+						if add(e.qn, target, rel, 0.5, nil) {
+							outgoing++
+						}
 					}
 				}
 			}
