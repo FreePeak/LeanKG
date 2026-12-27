@@ -9,17 +9,20 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const view: View = { url: { page: 'sessions', days: 7 } as View['url'], go: () => {}, href: () => '#/overview', reloadCaps: () => {} };
 
 describe('the comparison of a look-up', () => {
-  it('is not asked for when the question was not recorded', () => {
+  it.each([
+    ['the question was not recorded; capture level bodies records it', /No question was recorded for this look-up/],
+    ['a plain search by name cannot answer what a function calls, so there is nothing to compare', /Nothing to compare: a plain search by name/],
+  ])('is not asked for when the look-up says it cannot be: %s', (why, shown) => {
     const fetch = vi.fn(() => new Promise<Response>(() => {}));
     vi.stubGlobal('fetch', fetch);
-    render(<Comparison view={view} lookup={{ id: 'c1', query: '' }} />);
-    expect(screen.getByText(/No question was recorded for this look-up/)).toBeTruthy();
+    render(<Comparison view={view} lookup={{ id: 'c1', no_compare: why }} />);
+    expect(screen.getByText(shown)).toBeTruthy();
     expect(fetch).not.toHaveBeenCalled();
   });
-  it('is asked for when it was', () => {
+  it('is asked for otherwise', () => {
     const fetch = vi.fn(() => new Promise<Response>(() => {}));
     vi.stubGlobal('fetch', fetch);
-    render(<Comparison view={view} lookup={{ id: 'c2', query: 'ParseOrder' }} />);
+    render(<Comparison view={view} lookup={{ id: 'c2' }} />);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

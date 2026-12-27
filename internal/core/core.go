@@ -851,7 +851,13 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	// Only an index-backed answer carries freshness, and so the tree signal.
 	if _, ok := out["freshness"]; ok && err == nil {
-		if files := changed(); stampWorktree(out, files) && namesAny(out, files) {
+		// A callers or impact answer says itself what the changed files hold of
+		// the asked name, and nothing when they hold nothing.
+		if req.Action == "callers" || req.Action == "impact" && out["file"] == nil {
+			if out["uncommitted"] != nil || out["stale_dropped"] != nil {
+				demoteFreshness(out)
+			}
+		} else if files := changed(); stampWorktree(out, files) && namesAny(out, files) {
 			demoteFreshness(out)
 		}
 	}

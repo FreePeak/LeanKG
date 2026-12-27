@@ -64,8 +64,7 @@ type Server struct {
 	csrf string
 	h    http.Handler
 
-	mu       sync.Mutex
-	compared map[string]bool // call id -> the comparison found missed places
+	mu sync.Mutex
 	// comparing holds the one comparison that may run.
 	comparing chan struct{}
 }
@@ -128,11 +127,12 @@ func (s *Server) reconcileLinker(ctx context.Context) {
 		s.led.stopLinker()
 		return
 	}
-	if s.led.linking() {
-		return
-	}
+	// Asked before linking(): it stops a linker whose ledger was purged.
 	st, err := s.led.store(ctx)
 	if err != nil {
+		return
+	}
+	if s.led.linking() {
 		return
 	}
 	if _, empty := st.(emptyStore); empty {

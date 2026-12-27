@@ -59,8 +59,6 @@ type ElementReader interface {
 	// GoTypes is the Go type declarations, ordered by qualified_name, with only
 	// the identity, the file and the content set.
 	GoTypes(ctx context.Context) ([]Element, error)
-	// HasMethod reports whether a method is named exactly name.
-	HasMethod(ctx context.Context, name string) (bool, error)
 	// ElementNames is every element with only Name and QualifiedName set.
 	ElementNames(ctx context.Context) ([]Element, error)
 	// ElementsInFile returns the elements whose file_path is path, ordered by

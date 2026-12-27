@@ -26,9 +26,10 @@ type liveRecorder struct {
 	raw []byte
 	cfg Config
 
-	mu            sync.Mutex // guards everything below
-	ceiling       Level      // SetLevel can only lower what consent grants
-	rec           Recorder   // nil until the level first rises above Off
+	mu            sync.Mutex  // guards everything below
+	ceiling       Level       // SetLevel can only lower what consent grants
+	rec           Recorder    // nil until the level first rises above Off
+	file          os.FileInfo // the ledger rec writes to
 	stopRetention func()
 	swept         <-chan struct{} // closed when the first sweep has finished
 	closed        bool
@@ -101,18 +102,34 @@ func (l *liveRecorder) writer() Recorder {
 	if l.Level() == Off {
 		return nil
 	}
+	rec, purged := l.current()
+	if purged != nil {
+		_ = purged.Close() // the flush asks Level, which takes mu
+	}
+	return rec
+}
+
+// current returns the writer of the ledger that is there now, building it when
+// there is none. A purge, here or in another process, deletes the ledger's
+// files; the writer that still holds them is returned as purged, to be closed.
+func (l *liveRecorder) current() (rec, purged Recorder) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		return nil
+		return nil, nil
+	}
+	if l.rec != nil && Replaced(l.home, l.file) {
+		purged, l.rec = l.rec, nil
+		l.stopRetention()
+		l.stopRetention = nil
 	}
 	if l.rec == nil {
 		if err := l.build(); err != nil {
 			log.Printf("telemetry: capture disabled: %v", err)
-			return nil
+			return nil, purged
 		}
 	}
-	return l.rec
+	return l.rec, purged
 }
 
 // build opens the ledger and starts its writer and sweeper. l.mu is held, or l
@@ -125,6 +142,10 @@ func (l *liveRecorder) build() error {
 	}
 	st, err := OpenSQLite(l.ctx, DBPath(l.home), false)
 	if err != nil {
+		return err
+	}
+	if l.file, err = os.Stat(DBPath(l.home)); err != nil {
+		_ = st.Close()
 		return err
 	}
 	if l.stopRetention != nil {
@@ -161,6 +182,13 @@ func (l *liveRecorder) sweptSignal() <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.swept
+}
+
+// Replaced reports whether the ledger of home is no longer the file was
+// describes. Holding that file open keeps its identity from being reused.
+func Replaced(home string, was os.FileInfo) bool {
+	now, err := os.Stat(DBPath(home))
+	return err != nil || was == nil || !os.SameFile(now, was)
 }
 
 // Open returns the process Recorder for home. It records nothing, and creates

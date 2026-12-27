@@ -29,6 +29,7 @@ func TestIndexStatementsDoNotReadTheWholeProject(t *testing.T) {
 		args []any
 	}{
 		"edges of a file":       {deleteFileEdgesSQL, []any{"p", "f", "p", "f"}},
+		"elements of a name":    {goElementsNamedSQL, []any{"n", "n", "p"}},
 		"orphans of some names": {"DELETE FROM relationships WHERE " + among, amongArgs},
 	} {
 		t.Run(name, func(t *testing.T) {

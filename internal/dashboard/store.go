@@ -17,8 +17,9 @@ type ledger struct {
 	home string
 	open func(ctx context.Context, home string, readOnly bool) (telemetry.Store, error)
 
-	mu sync.Mutex
-	st telemetry.Store
+	mu   sync.Mutex
+	st   telemetry.Store
+	file os.FileInfo // the ledger st reads
 
 	lmu  sync.Mutex
 	link *linker
@@ -33,7 +34,13 @@ func (l *ledger) store(ctx context.Context) (telemetry.Store, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.st != nil {
-		return l.st, nil
+		if !telemetry.Replaced(l.home, l.file) {
+			return l.st, nil
+		}
+		// Another process purged the ledger.
+		l.stopLinker()
+		_ = l.st.Close()
+		l.st = nil
 	}
 	path := telemetry.DBPath(l.home)
 	if _, err := os.Stat(path); err != nil {
@@ -47,6 +54,7 @@ func (l *ledger) store(ctx context.Context) (telemetry.Store, error) {
 		return nil, err
 	}
 	l.st = st
+	l.file, _ = os.Stat(path) // nil: reopened on the next read
 	return st, nil
 }
 

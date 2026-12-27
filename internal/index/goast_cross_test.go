@@ -736,11 +736,10 @@ func TestGoFixtureRootUnderTestdataStillResolves(t *testing.T) {
 	}
 }
 
-// TestGoIfaceMethodSetChangeLeavesStaleDispatchUntilImporterChanges pins a
-// documented ceiling. Talker gains Name() while Impl does not have it, so Impl
-// stops implementing Talker. The incremental run re-extracts only iface, so the
-// unchanged caller keeps its dispatch edge, and a fresh index drops it.
-func TestGoIfaceMethodSetChangeLeavesStaleDispatchUntilImporterChanges(t *testing.T) {
+// Talker gains Name() while Impl does not have it, so Impl stops implementing
+// Talker. The incremental run links the unchanged caller again and drops the
+// dispatch edge.
+func TestGoIfaceMethodSetChangeRelinksUnchangedCallers(t *testing.T) {
 	const caller, target = "use/use.go::Talk", "impl/impl.go::Impl.Speak"
 	files := map[string]string{
 		"impl/impl.go": "package impl\n\ntype Impl struct{}\n\nfunc (Impl) Speak() {}\n",
@@ -756,15 +755,7 @@ func TestGoIfaceMethodSetChangeLeavesStaleDispatchUntilImporterChanges(t *testin
 
 	putFiles(t, dir, map[string]string{"iface/iface.go": "package iface\n\ntype Talker interface {\n\tSpeak()\n\tName() string\n}\n"})
 	indexTree(t, st, dir)
-	if _, ok := edgeTo(t, st, caller, target, "calls"); !ok {
-		t.Fatalf("incremental run dropped the edge; the ceiling documents it as kept until the caller changes")
-	}
-
-	fresh, freshDir := newCrossTree(t)
-	putFiles(t, freshDir, files)
-	putFiles(t, freshDir, map[string]string{"iface/iface.go": "package iface\n\ntype Talker interface {\n\tSpeak()\n\tName() string\n}\n"})
-	indexTree(t, fresh, freshDir)
-	noEdgeTo(t, fresh, caller, target)
+	noEdgeTo(t, st, caller, target)
 }
 
 // TestGoSuffixTieLinksTheLongerDirectory: "a/internal/store" and

@@ -6,6 +6,7 @@ package metrics
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,9 @@ type answer struct {
 	known      bool // a body was recorded and readable
 	unresolved bool // the symbol is unknown
 	incomplete bool // truncated or has unresolved call sites
+	open       bool // lists possible call sites nobody resolved
+	stale      bool // the index was behind the code
+	relation   bool // lists what calls, is called or is impacted
 	count      int
 	unit       string
 	files      []string // files the answer named
@@ -81,8 +85,19 @@ func readAnswer(c telemetry.CallEvent) answer {
 	if v, ok := m["resolved"].(bool); ok && !v {
 		a.unresolved = true
 	}
+	a.stale = m["head_sync"] == "stale" || m["freshness"] == "possibly_stale"
+	a.relation = m["sites"] != nil || m["impact"] != nil
+	// Files that hold the name and were not searched may hold more.
+	a.open = m["not_searched"] != nil && m["not_searched"] != ""
 	for k, v := range m {
 		switch {
+		case strings.HasPrefix(k, "possible"):
+			switch x := v.(type) {
+			case float64:
+				a.open = a.open || x > 0
+			case []any:
+				a.open = a.open || len(x) > 0
+			}
 		case k == "truncated" || strings.HasSuffix(k, "_truncated"):
 			if b, ok := v.(bool); ok && b {
 				a.incomplete = true
@@ -114,7 +129,7 @@ func readAnswer(c telemetry.CallEvent) answer {
 	if !found {
 		// A body without a list says nothing about emptiness.
 		a.count = max(c.Hits, -1)
-		a.known = a.unresolved || a.incomplete
+		a.known = a.unresolved || a.incomplete || a.open
 	}
 	// A call site reads "<file>:<line> <name> <confidence>".
 	if sites, ok := m["sites"].([]any); ok {
@@ -228,24 +243,32 @@ func cause(c telemetry.CallEvent, a answer) string {
 	return ""
 }
 
-// verdict applies the rules in order; compared holds missed-places results of
-// comparisons already run, by call id.
-func verdict(c telemetry.CallEvent, a answer, next report.NextStep, compared map[string]bool) (string, string) {
-	if cause(c, a) != "" {
-		return report.VerdictNone, report.BasisAnswer
+// complete reports that the answer itself records it left nothing out: it
+// lists a relation, in Go files, which are the ones the server checks for
+// unresolved call sites, and nothing marks it cut or open. A text search makes
+// no such claim.
+func (a answer) complete(action string) bool {
+	switch action {
+	case "callers", "callees", "impact":
+	default:
+		return false
 	}
-	missed, ran := compared[c.ID]
+	return a.relation && len(a.files) > 0 && !slices.ContainsFunc(a.files, func(f string) bool { return path.Ext(f) != ".go" })
+}
+
+// verdict rests on what the look-up recorded when it ran and on a repeated
+// search after it, on nothing else.
+func verdict(c telemetry.CallEvent, a answer, next report.NextStep) (string, string) {
 	switch {
-	case ran && missed:
-		return report.VerdictPartial, report.BasisCompared
-	case a.incomplete || c.Outcome == telemetry.OutcomeDegraded:
+	case cause(c, a) != "":
+		return report.VerdictNone, report.BasisAnswer
+	case a.incomplete || a.open || a.stale || c.BudgetTrimmedTokens > 0 ||
+		c.Outcome == telemetry.OutcomeDegraded || c.Outcome == telemetry.OutcomeStale:
 		return report.VerdictPartial, report.BasisAnswer
 	case next.Kind == report.NextSearchedAgain:
 		return report.VerdictPartial, report.BasisNextStep
-	case ran:
-		return report.VerdictFull, report.BasisCompared
-	case next.Kind == report.NextUsedResult:
-		return report.VerdictFull, report.BasisNextStep
+	case c.Outcome == telemetry.OutcomeOK && a.complete(c.Action):
+		return report.VerdictFull, report.BasisAnswer
 	}
 	return report.VerdictUnknown, report.BasisNone
 }

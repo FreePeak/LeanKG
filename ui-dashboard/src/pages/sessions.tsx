@@ -4,7 +4,7 @@ import type { Compare, Lookup, Overview, SessionDetail, SessionRow, Transcript }
 import { useLoad } from '@/api/use-load';
 import { BenchPairs } from '@/components/charts';
 import { Icon, Loading, Pair, Seg, verdictIcon } from '@/components/ui';
-import { compareView, noCompare, NOT_RECORDED, type RowFilter } from '@/lib/compare';
+import { compareView, noCompare, nothingToCompare, type RowFilter } from '@/lib/compare';
 import { clientName, fmtDay, fmtInt, fmtWhen, plural } from '@/lib/format';
 import { insightSentence } from '@/lib/insight';
 import { basisText, sessionHeadline, sessionSummary, verdictKind, verdictLabel } from '@/lib/verdict';
@@ -13,9 +13,9 @@ import { scopeOf, windowKey, windowParams, type View } from '@/view';
 const PAGE = 50;
 const NEXT: Record<string, string> = { searched_again: 'Searched again', searched_elsewhere: 'Searched elsewhere', used_result: 'Used the result', moved_on: 'Moved on' };
 
-/** The comparison of one look-up. Without a recorded question there is nothing to ask the server for. */
-export function Comparison({ view, lookup }: { view: View; lookup: Pick<Lookup, 'id' | 'query'> }) {
-  return lookup.query ? <CompareBlock view={view} id={lookup.id} /> : <NothingToCompare view={view} why={NOT_RECORDED} />;
+/** The comparison of one look-up. The server is not asked for one it has said it cannot make. */
+export function Comparison({ view, lookup }: { view: View; lookup: Pick<Lookup, 'id' | 'no_compare'> }) {
+  return lookup.no_compare ? <NothingToCompare view={view} why={nothingToCompare(lookup.no_compare)} /> : <CompareBlock view={view} id={lookup.id} />;
 }
 
 function NothingToCompare({ view, why }: { view: View; why: string }) {

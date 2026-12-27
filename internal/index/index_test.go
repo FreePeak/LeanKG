@@ -38,29 +38,6 @@ func setupProject(t *testing.T) (string, store.Backend) {
 	return dir, st
 }
 
-func index(t *testing.T, st store.Backend, dir string) Result {
-	t.Helper()
-	res, err := IndexDir(context.Background(), st, dir)
-	if err != nil {
-		t.Fatalf("IndexDir: %v", err)
-	}
-	return res
-}
-
-// mustFind asserts exactly one element with the given qualified name and
-// returns it.
-func mustFind(t *testing.T, st store.Backend, qn string) store.Element {
-	t.Helper()
-	els, err := st.FindExact(context.Background(), qn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(els) != 1 {
-		t.Fatalf("FindExact(%q): got %d elements, want 1", qn, len(els))
-	}
-	return els[0]
-}
-
 func assertNoElement(t *testing.T, st store.Backend, name string) {
 	t.Helper()
 	els, err := st.FindExact(context.Background(), name)

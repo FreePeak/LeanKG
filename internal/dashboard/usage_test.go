@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func seedUsage(t *testing.T, granted bool) *Server {
 		call(1, "Parse", "ok", `{"resolved":true,"callers":["a"]}`),
 		call(2, "Parse", "ok", `{"resolved":true,"callers":["a","b"]}`),
 		call(3, "Nope", "ok", `{"resolved":false,"callers":[]}`),
-		call(4, "Boom", "error:LEANKG_ERROR_INTERNAL", ""),
+		call(4, "Boom", "error:LEANKG_ERROR_INDEX_UNAVAILABLE", ""),
 		call(5, "Cut", "ok", `{"resolved":true,"callers":["a"],"truncated":true}`),
 	}
 	if err := st.InsertCalls(context.Background(), calls); err != nil {
@@ -295,5 +296,54 @@ func TestOverviewMetrics(t *testing.T) {
 		if none[k]["value"] != nil {
 			t.Errorf("%s = %v with recording off, want null", k, none[k]["value"])
 		}
+	}
+}
+
+// Another process may purge the ledger: what this server reads next is the
+// ledger that is there now, not the deleted one.
+func TestLedgerReadsFollowAPurgeElsewhere(t *testing.T) {
+	home := t.TempDir()
+	seed := func(id string) {
+		st, err := telemetry.OpenStore(t.Context(), home, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if err := st.InsertCalls(t.Context(), []telemetry.CallEvent{{ID: id, TS: time.Now(), Method: telemetry.MethodToolsCall, Tool: "query", Action: "search"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := testServer(t, home, func(o *Options) { o.Now = time.Now })
+	t.Cleanup(srv.led.close)
+	ids := func() (out []string) {
+		st, err := srv.led.store(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls, err := st.Calls(t.Context(), telemetry.CallFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range calls {
+			out = append(out, c.ID)
+		}
+		return out
+	}
+	purge := func() {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			_ = os.Remove(telemetry.DBPath(home) + suffix)
+		}
+	}
+	seed("old")
+	if got := ids(); !slices.Equal(got, []string{"old"}) {
+		t.Fatalf("before the purge: %v", got)
+	}
+	purge()
+	if got := ids(); len(got) != 0 {
+		t.Errorf("after the purge: %v, want nothing", got)
+	}
+	seed("new")
+	if got := ids(); !slices.Equal(got, []string{"new"}) {
+		t.Errorf("after new recording: %v", got)
 	}
 }

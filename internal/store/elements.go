@@ -579,6 +579,31 @@ func (s *Store) FindByNameToken(ctx context.Context, query string, limit int, f 
 	return scanFuzzyMatches(rows)
 }
 
+// GoElementsNamed returns every Go element named exactly name, without content,
+// by file and line. Cross-package resolution needs all of them: a row cap made
+// an incremental index link less than a first one.
+func (s *Store) GoElementsNamed(ctx context.Context, name string) ([]Element, error) {
+	rows, err := s.db.QueryContext(ctx, goElementsNamedSQL, name, name, s.project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Element
+	for rows.Next() {
+		e := Element{Name: name, Language: "go"}
+		if err := rows.Scan(&e.QualifiedName, &e.ElementType, &e.FilePath); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// The unary plus keeps the planner off the project index.
+const goElementsNamedSQL = `SELECT qualified_name, element_type, file_path FROM code_elements
+	WHERE name = ? COLLATE NOCASE AND name = ? AND language = 'go' AND +project_id = ?
+	ORDER BY file_path, line_start, qualified_name`
+
 // FindExact implements the L1 rung: exact (case-insensitive) match on element
 // name or qualified name. An exact-case match ranks first, then the shorter
 // qualified name, then path and qualified name ascending, so the order never
