@@ -130,13 +130,18 @@ starts with no deny-list, so writes are not masked until the file is fixed and
 ## Push and pull
 
 ```bash
-leankg push --remote URL --token TOKEN [--env local] [--project DIR]
+leankg push --remote URL --token TOKEN [--env local] [--project DIR] [--allow-empty]
 leankg pull --remote URL --token TOKEN [--env production] [--project DIR]
 ```
 
 Both exit 0 on success, 1 when the remote cannot be reached or refuses the
 request (the reason goes to stderr), and 2 when `--remote` or `--token` is
 missing.
+
+`push` refuses (exit 1) a store with no indexed elements, or one whose last
+index did not finish: the remote would read the gap as deletions. Run
+`leankg index` again, or pass `--allow-empty` to remove every row of this source
+on purpose.
 
 `push` sends only the files the remote does not already hold, in requests under
 1 MiB, and then removes on the remote what you deleted locally. A query on the

@@ -170,14 +170,29 @@ func (f *fileRows) digest(env func(map[string]any) string) (string, error) {
 // Only a local read, request-build, transport or response-read failure is
 // returned as an error; a rejected request comes back as a PushResult with
 // Failed() set.
-func Push(ctx context.Context, st graphStore, opts Options) (PushResult, error) {
+func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 	els, err := st.Elements(ctx)
 	if err != nil {
 		return PushResult{}, fmt.Errorf("federation: read local elements: %w", err)
 	}
+	if len(els) == 0 && !opts.AllowEmpty {
+		return PushResult{}, errors.New("federation: not pushing: the local store has no indexed elements, " +
+			"so the server would delete every row it holds from this source; run `leankg index` first, " +
+			"or pass --allow-empty to remove them on purpose")
+	}
 	rels, err := readRelationships(ctx, st)
 	if err != nil {
 		return PushResult{}, err
+	}
+	// The commit removes what a push did not send, so a graph that is not whole
+	// deletes rows on the receiver.
+	incomplete, err := store.IndexIncomplete(ctx, st)
+	if err != nil {
+		return PushResult{}, fmt.Errorf("federation: read local index state: %w", err)
+	}
+	if incomplete {
+		return PushResult{}, errors.New("federation: not pushing: the last index of this store did not finish, " +
+			"so the server would lose the rows that are missing here; run `leankg index` again")
 	}
 	res := PushResult{Service: serviceName(opts.ProjectDir), remote: opts.Remote, env: opts.Env}
 	local := groupByFile(wireElements(els), wireRelationships(rels))

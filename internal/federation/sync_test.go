@@ -201,7 +201,10 @@ func TestPushRemovesADeletedFileOfItsOwnSourceOnly(t *testing.T) {
 	for _, file := range []string{"a.go", "hub.go", "note.md", "b.go"} {
 		reindex(t, client, file, nil, nil)
 	}
-	res := h.mustPush(t, client, "svc-a")
+	res, err := Push(context.Background(), client, Options{Remote: h.url, Token: "t", Env: "local", ProjectDir: "/x/svc-a", AllowEmpty: true})
+	if err != nil {
+		t.Fatalf("push: %v", err)
+	}
 
 	want := "b.Other hub.Own note.Own | map[b.Other>hub.Own:true hub.Own>note.Own:true]"
 	if got := rows(t, h.st); got != want {
@@ -379,5 +382,33 @@ func TestPushToAReadOnlyProjectIsRefusedWithTheWayOut(t *testing.T) {
 	}
 	if res.StatusCode != http.StatusForbidden || !strings.Contains(res.Message(), "/api/v1/webhook/git") {
 		t.Fatalf("result = %q, want a 403 pointing at the webhook", res.Message())
+	}
+}
+
+// An empty or half-indexed store would read to the hub as "everything was
+// deleted", so it is not pushed unless the removal is asked for.
+func TestPushRefusesAnEmptyOrInterruptedStore(t *testing.T) {
+	h := newHub(t)
+	full := openStore(t)
+	put(t, full, []store.Element{function("a.go::A", "a.go")}, nil)
+	h.mustPush(t, full, "app")
+
+	interrupted := openStore(t)
+	put(t, interrupted, []store.Element{function("b.go::B", "b.go")}, nil)
+	if err := interrupted.KVSet(context.Background(), store.IndexKVNamespace, store.IncompleteKVKey, "1"); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Remote: h.url, Token: "t", ProjectDir: "/x/app"}
+	for name, st := range map[string]store.Backend{"empty": openStore(t), "interrupted": interrupted} {
+		if _, err := Push(context.Background(), st, opts); err == nil || !strings.Contains(err.Error(), "leankg index") {
+			t.Errorf("push of an %s store: %v, want a refusal that names leankg index", name, err)
+		}
+	}
+	if !strings.Contains(rows(t, h.st), "a.go::A") {
+		t.Fatalf("the hub lost the rows: %s", rows(t, h.st))
+	}
+	opts.AllowEmpty = true
+	if res, err := Push(context.Background(), openStore(t), opts); err != nil || res.Failed() || res.Removed != 1 {
+		t.Fatalf("--allow-empty push: %+v, %v", res, err)
 	}
 }

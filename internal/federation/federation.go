@@ -127,6 +127,9 @@ type Options struct {
 	// basename (Rust project_path.file_name()); empty, "." or ".." — paths
 	// whose Rust file_name() is None — send "unknown".
 	ProjectDir string
+	// AllowEmpty pushes a store with no elements, which removes every row the
+	// receiver holds from this source.
+	AllowEmpty bool
 	// Client is the HTTP client; nil uses http.DefaultClient, which like
 	// reqwest::blocking::Client::new() applies no timeout (a large graph
 	// transfer must not be cut off mid-flight).
@@ -256,6 +259,13 @@ type graphStore interface {
 	RelationshipCount(ctx context.Context) (int, error)
 	UpsertElements(ctx context.Context, els []store.Element) error
 	UpsertRelationships(ctx context.Context, rels []store.Relationship) error
+}
+
+// pushStore is what a push reads: the graph, and the marker of an unfinished
+// index.
+type pushStore interface {
+	graphStore
+	store.KV
 }
 
 // Pull fetches the shared server's graph via GET {remote}/api/v2/graph and

@@ -20,14 +20,15 @@ import (
 // Rust resolved the project root by walking up from cwd for .leankg or
 // leankg.yaml; no Go verb walks up, so this uses the shared
 // --project/$LEANKG_PROJECT/cwd convention. The store is opened read-write the
-// way Rust's init_db was: a missing one is created and migrated, and an empty
-// graph is pushed as 0/0.
+// way Rust's init_db was: a missing one is created and migrated. An empty or
+// half-indexed graph is refused (federation.Push), except with --allow-empty.
 func cmdPush(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("push", flag.ContinueOnError)
 	remote := fs.String("remote", "", "shared server base URL (required)")
 	token := fs.String("token", "", "team token, sent as X-LeanKG-Token and Authorization: Bearer (required)")
 	env := fs.String("env", "local", "environment label")
 	project := fs.String("project", "", "project directory (default cwd, or LEANKG_PROJECT)")
+	allowEmpty := fs.Bool("allow-empty", false, "push a store with no elements, removing every row the server holds from this source")
 	if _, err := parseInterspersed("push", fs, args, 0); err != nil {
 		return err
 	}
@@ -55,6 +56,7 @@ func cmdPush(ctx context.Context, args []string) error {
 		Token:      *token,
 		Env:        *env,
 		ProjectDir: abs,
+		AllowEmpty: *allowEmpty,
 	})
 	if err != nil {
 		return verbFatal(err) // Rust's `?`: a transport failure exits 1

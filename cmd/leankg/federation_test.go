@@ -23,7 +23,11 @@ func TestPushAndPullExitNonZeroWhenTheRemoteRefuses(t *testing.T) {
 
 	for name, run := range map[string]func(context.Context, []string) error{"push": cmdPush, "pull": cmdPull} {
 		t.Run(name, func(t *testing.T) {
-			err := run(context.Background(), []string{"--remote", remote.URL, "--token", "t", "--project", t.TempDir()})
+			args := []string{"--remote", remote.URL, "--token", "t", "--project", t.TempDir()}
+			if name == "push" {
+				args = append(args, "--allow-empty")
+			}
+			err := run(context.Background(), args)
 			var stderr strings.Builder
 			if code := cliexit.Finish(err, io.Writer(&stderr)); code != 1 {
 				t.Fatalf("%s against a refusing remote exits %d, want 1", name, code)
