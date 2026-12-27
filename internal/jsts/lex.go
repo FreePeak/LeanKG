@@ -30,18 +30,32 @@ type lexer struct {
 	nl   bool
 	jsx  bool
 	out  []token
+	lost bool // part of the source was not read as what it is
+	nest int
+	budget
 }
 
-func lex(src string, jsx bool) []token {
-	l := &lexer{src: src, line: 1, jsx: jsx}
+// lex returns the tokens of src; lost reports text it could not account for.
+func lex(src string, jsx bool) (out []token, lost bool) {
+	l := &lexer{src: src, line: 1, jsx: jsx, budget: budget{baseSteps + lexStepsPerByte*len(src)}}
 	for l.pos < len(l.src) {
 		l.code(false)
 		if l.pos < len(l.src) {
 			l.pos++ // a stray closing brace
+			l.lost = true
 		}
 	}
-	return l.out
+	return l.out, l.lost
 }
+
+// enter counts one level of nesting; the caller defers leave.
+func (l *lexer) enter() {
+	if l.nest++; l.nest > maxNesting {
+		panic("jsts: nested too deep")
+	}
+}
+
+func (l *lexer) leave() { l.nest-- }
 
 func (l *lexer) emit(k kind, text string, line int) {
 	l.out = append(l.out, token{kind: k, text: text, line: line, nl: l.nl})
@@ -55,6 +69,7 @@ func (l *lexer) at(s string) bool { return strings.HasPrefix(l.src[l.pos:], s) }
 // advance moves to end, counting the line breaks passed.
 func (l *lexer) advance(end int) {
 	end = min(end, len(l.src))
+	l.spend(end - l.pos)
 	if n := strings.Count(l.src[l.pos:end], "\n"); n > 0 {
 		l.line += n
 		l.nl = true
@@ -69,16 +84,19 @@ func (l *lexer) space() {
 		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
 			l.advance(l.pos + 1)
 		case l.at("//"):
+			start := l.pos
 			if i := strings.IndexByte(l.src[l.pos:], '\n'); i >= 0 {
 				l.pos += i
 			} else {
 				l.pos = len(l.src)
 			}
+			l.spend(l.pos - start)
 		case l.at("/*"):
 			if i := strings.Index(l.src[l.pos+2:], "*/"); i >= 0 {
 				l.advance(l.pos + i + 4)
 			} else {
 				l.advance(len(l.src))
+				l.lost = true
 			}
 		default:
 			return
@@ -107,6 +125,7 @@ func (l *lexer) code(inBrace bool) {
 	depth := 0
 	for {
 		l.space()
+		l.spend(1)
 		if l.pos >= len(l.src) {
 			return
 		}
@@ -183,6 +202,7 @@ func (l *lexer) quoted(q byte) {
 		}
 		i++
 	}
+	l.lost = l.lost || i >= len(l.src) || l.src[i] != q
 	text := l.src[l.pos+1 : min(i, len(l.src))]
 	l.advance(i + 1)
 	l.emit(tString, text, line)
@@ -205,14 +225,19 @@ func (l *lexer) template() {
 			l.advance(l.pos + 1)
 		}
 	}
+	l.lost = true // no closing backtick
 }
 
 // group lexes the expression up to the closing brace as "( … )".
 func (l *lexer) group() {
+	l.enter()
+	defer l.leave()
 	l.punct("(")
 	l.code(true)
 	if l.pos < len(l.src) {
 		l.pos++
+	} else {
+		l.lost = true
 	}
 	l.punct(")")
 }
@@ -220,6 +245,7 @@ func (l *lexer) group() {
 func (l *lexer) regex() {
 	class := false
 	for i := l.pos + 1; i < len(l.src) && l.src[i] != '\n'; i++ {
+		l.spend(1)
 		switch l.src[i] {
 		case '\\':
 			i++
@@ -243,11 +269,11 @@ func (l *lexer) regex() {
 // element lexes the JSX element that starts at "<". When the text is not one (a
 // generic arrow function, a comparison) nothing is consumed and it returns false.
 func (l *lexer) element() bool {
-	pos, line, nl, n := l.pos, l.line, l.nl, len(l.out)
+	pos, line, nl, n, lost := l.pos, l.line, l.nl, len(l.out), l.lost
 	if l.tryElement() {
 		return true
 	}
-	l.pos, l.line, l.nl, l.out = pos, line, nl, l.out[:n]
+	l.pos, l.line, l.nl, l.out, l.lost = pos, line, nl, l.out[:n], lost
 	return false
 }
 
@@ -256,10 +282,13 @@ func (l *lexer) jsxName() string {
 	for l.pos < len(l.src) && (isIdentByte(l.src[l.pos]) || strings.IndexByte(".-:", l.src[l.pos]) >= 0) {
 		l.pos++
 	}
+	l.spend(l.pos - start)
 	return l.src[start:l.pos]
 }
 
 func (l *lexer) tryElement() bool {
+	l.enter()
+	defer l.leave()
 	l.pos++
 	l.punct("(")
 	if l.pos < len(l.src) && l.src[l.pos] == '>' { // fragment

@@ -2,6 +2,7 @@ package index
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"path"
 	"path/filepath"
@@ -80,6 +81,9 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 		}
 	}
 	fe.script = file
+	if file.Incomplete {
+		fe.fallbackErr = errors.New("not parsed to its end, so no answer about a name in it is complete")
+	}
 	return fe
 }
 
@@ -89,6 +93,16 @@ type tsModule struct {
 	file *jsts.File
 	qns  []string // qualified name of file.Defs[i]
 	top  string   // qualified name of the module element, "" without one
+	// members is the definitions that have an owner, the first of each name.
+	members map[tsMember]int
+}
+
+type tsMember struct{ owner, name string }
+
+// own is the definition that declares owner.name in m.
+func (m *tsModule) own(owner, name string) (int, bool) {
+	i, ok := m.members[tsMember{owner, name}]
+	return i, ok
 }
 
 type tsProject struct {
@@ -145,6 +159,12 @@ func (p *tsProject) add(rel string, fe fileElements) *tsModule {
 			continue
 		}
 		m.qns = append(m.qns, fe.elements[i].qn)
+	}
+	m.members = map[tsMember]int{}
+	for i, d := range m.file.Defs {
+		if _, ok := m.own(d.Owner, d.Name); !ok && d.Owner != "" && i < len(m.qns) {
+			m.members[tsMember{d.Owner, d.Name}] = i
+		}
 	}
 	p.mods[rel] = m
 	return m
@@ -259,8 +279,9 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 		}
 		return p.member(v, name, depth+1)
 	}
+	// A module that was not read to its end may export anything.
+	out := tsValue{def: -1, open: m.file.Incomplete}
 	if name != "default" {
-		out := tsNothing
 		for _, spec := range m.file.Stars {
 			target, internal := p.resolve(m.rel, spec)
 			if target == nil {
@@ -273,9 +294,8 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 			}
 			out.open = out.open || v.open
 		}
-		return out
 	}
-	return tsNothing
+	return out
 }
 
 // member is v.name.
@@ -289,10 +309,8 @@ func (p *tsProject) member(v tsValue, name string, depth int) tsValue {
 		return tsNothing
 	}
 	d := v.mod.file.Defs[v.def]
-	for i, m := range v.mod.file.Defs {
-		if m.Owner == d.Name && m.Name == name && i < len(v.mod.qns) {
-			return tsValue{mod: v.mod, def: i}
-		}
+	if i, ok := v.mod.own(d.Name, name); ok {
+		return tsValue{mod: v.mod, def: i}
 	}
 	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
 		return p.member(p.value(v.mod, base, depth+1), name, depth+1)
@@ -309,10 +327,8 @@ func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	case jsts.Bare:
 		return p.value(m, r.Bind, 0), tsConf
 	case jsts.This:
-		for i, d := range m.file.Defs {
-			if !r.Super && d.Owner == r.Class && d.Name == r.Name && i < len(m.qns) {
-				return tsValue{mod: m, def: i}, tsConf
-			}
+		if i, ok := m.own(r.Class, r.Name); ok && !r.Super {
+			return tsValue{mod: m, def: i}, tsConf
 		}
 		if base, ok := m.file.Extends[r.Class]; ok {
 			return p.member(p.value(m, base, 0), r.Name, 0), tsConf
@@ -415,6 +431,12 @@ func NewTSScan(root string, files []string) *TSScan {
 	p := newTSProject(repoReader(root, nil, nil), scripts)
 	p.keepUses = true
 	return &TSScan{p}
+}
+
+// Partial reports that rel was not parsed to its end: Uses may lack some.
+func (s *TSScan) Partial(rel string) bool {
+	m := s.p.module(rel)
+	return m != nil && m.file.Incomplete
 }
 
 // Uses is the uses of rel; ok is false when the file cannot be read.

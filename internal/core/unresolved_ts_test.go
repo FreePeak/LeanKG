@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/index"
@@ -14,8 +16,7 @@ import (
 
 func scriptEngine(t *testing.T) *core.Engine {
 	t.Helper()
-	dir := t.TempDir()
-	for name, src := range map[string]string{
+	return engineOver(t, map[string]string{
 		"pot.ts":   "export function brew() {}\nexport function steep() {}\nexport default function grind() {}\n",
 		"bar.ts":   "export class Bar { pour() {} }\n",
 		"one.ts":   "import mill from './pot'\nexport function one() { mill() }\n",
@@ -25,7 +26,14 @@ func scriptEngine(t *testing.T) *core.Engine {
 		"skip.mjs": "steeped()\n",
 		"far.ts":   "export function steeped() {}\n",
 		"nest.ts":  "import { steep } from './pot'\nexport function outer(el: any) {\n  const later = () => {\n    steep()\n  }\n  el.on(later)\n}\n",
-	} {
+	})
+}
+
+// engineOver indexes files and answers over them.
+func engineOver(t *testing.T, files map[string]string) *core.Engine {
+	t.Helper()
+	dir := t.TempDir()
+	for name, src := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -80,5 +88,43 @@ func TestScriptRelationsSayWhatIsOpen(t *testing.T) {
 			t.Errorf("%s %s: rows %v possible %v unverified %v, want rows %v possible %v verified",
 				c.verb, c.symbol, rows, got.Possible, got.Unverified, c.rows, c.possible)
 		}
+	}
+}
+
+// A file the parser gives up on, for any reason, breaks "complete" wherever it
+// holds the asked name, and no input keeps it busy for long.
+func TestScriptUnreadCodeIsNotComplete(t *testing.T) {
+	const head = "import { brew } from './pot'\n"
+	cases := map[string]string{
+		"unterminated template": head + "const s = `abc\nbrew()\n",
+		"unterminated comment":  head + "/* abc\nbrew()\n",
+		"unterminated string":   head + "if (x) /'/.test(s), brew()\n",
+		"unbalanced brackets":   head + "function f() { g(( }\nbrew()\n",
+		"parser panic":          head + "export { brew as",
+		"JSX backtracking":      "x = " + strings.Repeat("<a>{", 40) + "brew()",
+		"JSX depth":             strings.Repeat("<a>", 40000) + "brew()",
+		"type arguments":        strings.Repeat("a<", 100_000) + "brew()",
+		"classes":               strings.Repeat("class a ", 40_000) + "brew()",
+		"arrows":                strings.Repeat("a=>", 40_000) + "brew()",
+		"methods":               "class C {" + strings.Repeat("m() { this.zz() }\n", 20_000) + "} brew(",
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			e := engineOver(t, map[string]string{"pot.ts": "export function brew() {}\n", "bad.js": src})
+			got, err := e.Relations(context.Background(), "callers", "pot.ts::brew", 0, 0, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Unverified && got.PossibleTotal == 0 && len(got.Rows) == 0 {
+				t.Errorf("answered complete and empty: note %q", got.Note)
+			}
+			if !got.Unverified || !strings.Contains(got.Note, "bad.js") {
+				t.Errorf("unverified %v note %q, want bad.js named", got.Unverified, got.Note)
+			}
+			if d := time.Since(start); d > 10*time.Second {
+				t.Errorf("took %v", d)
+			}
+		})
 	}
 }

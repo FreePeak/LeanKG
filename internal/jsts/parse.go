@@ -3,7 +3,8 @@
 //
 // It is a token walker, not a type checker. What it cannot bind it reports as
 // unbound, loose or an unknown receiver, so a reader can list those uses instead
-// of guessing. A parse never fails: unknown syntax only loses precision.
+// of guessing. A parse never fails: unknown syntax only loses precision, and a
+// file it cannot get through is marked Incomplete.
 package jsts
 
 import (
@@ -72,6 +73,8 @@ type File struct {
 	Exports map[string]Binding // exported name -> what it is
 	Stars   []string           // "export * from" specifiers
 	Extends map[string]Binding // class -> its base class
+	// Incomplete: text was not read, so anything above may be missing.
+	Incomplete bool
 }
 
 type span struct{ from, to int }
@@ -88,6 +91,7 @@ type parser struct {
 	fields []field // class field types
 	f      *File
 	pend   []pending // names read before every declaration is known
+	budget
 }
 
 type field struct{ class, name, typ string }
@@ -101,9 +105,19 @@ type pending struct {
 }
 
 // Parse reads one file. jsx is set for tsx, jsx and js sources.
-func Parse(src []byte, jsx bool) *File {
-	p := &parser{t: lex(string(src), jsx), f: &File{Exports: map[string]Binding{}, Extends: map[string]Binding{}}}
-	n := len(p.t)
+func Parse(src []byte, jsx bool) (f *File) {
+	empty := func() *File { return &File{Exports: map[string]Binding{}, Extends: map[string]Binding{}} }
+	// A spent budget, and any fault of the parser on odd input, gives the file up.
+	defer func() {
+		if recover() != nil {
+			f = empty()
+			f.Incomplete = true
+		}
+	}()
+	toks, lost := lex(string(src), jsx)
+	n := len(toks)
+	p := &parser{t: toks, f: empty(), budget: budget{baseSteps + parseStepsPerWord*n}}
+	p.f.Incomplete = lost
 	p.match, p.skip = make([]int, n), make([]bool, n)
 	p.brackets()
 	p.scopes = map[span]map[string]Binding{}
@@ -140,6 +154,11 @@ func (p *parser) brackets() {
 			}
 		}
 	}
+	for i, t := range p.t {
+		if t.kind == tPunct && len(t.text) == 1 && strings.Contains("()[]{}", t.text) && p.match[i] < 0 {
+			p.f.Incomplete = true
+		}
+	}
 	p.blocks = make([]span, len(p.t))
 	stack := []span{{0, len(p.t)}}
 	for i, t := range p.t {
@@ -155,6 +174,7 @@ func (p *parser) brackets() {
 
 // is reports whether token i is the punctuation or word s.
 func (p *parser) is(i int, s string) bool {
+	p.spend(1)
 	return i >= 0 && i < len(p.t) && p.t[i].text == s && p.t[i].kind != tString
 }
 
@@ -183,6 +203,7 @@ func (p *parser) line(i int) int {
 func (p *parser) typeArgs(i int) int {
 	depth := 0
 	for j := i; j < len(p.t); j++ {
+		p.spend(1)
 		t := p.t[j]
 		if t.kind != tPunct {
 			continue
@@ -279,6 +300,7 @@ func (p *parser) typeEnd(i int) int {
 // exprEnd is the last token of the expression that starts at i.
 func (p *parser) exprEnd(i int) int {
 	for j := i; j < len(p.t); j++ {
+		p.spend(1)
 		t := p.t[j]
 		if j > i && t.nl && t.kind == tIdent && p.canEnd(j-1) &&
 			t.text != "in" && t.text != "instanceof" && t.text != "as" && t.text != "satisfies" {
@@ -1169,6 +1191,7 @@ func (p *parser) enclosing(at int) int {
 	// Patterns are read while definitions are still being found.
 	if p.defs.at == nil {
 		best := -1
+		p.spend(len(p.spans))
 		for i, s := range p.spans {
 			if s.from <= at && at <= s.to && (best < 0 || s.from >= p.spans[best].from) {
 				best = i
@@ -1182,6 +1205,7 @@ func (p *parser) enclosing(at int) int {
 // class of the definition that holds token i.
 func (p *parser) classAt(i int) string {
 	for k := p.enclosing(i); k >= 0; k = p.defs.parent[k] {
+		p.spend(1)
 		switch d := p.f.Defs[k]; {
 		case d.Kind == "class":
 			return d.Name
@@ -1253,6 +1277,7 @@ func (p *parser) member(i int) {
 		r.RecvKind, r.Via, recv = Named, p.t[o].text, p.t[o-2].text
 	case p.ident(o) && p.is(o-2, "this"):
 		class := p.classAt(i)
+		p.spend(len(p.fields))
 		for _, f := range p.fields {
 			if f.class == class && f.name == p.t[o].text && f.typ != "" {
 				r.RecvKind, recv = Field, f.typ
@@ -1269,6 +1294,7 @@ func (p *parser) member(i int) {
 // visible is the binding of name in the smallest scope around token at.
 func (p *parser) visible(at int, name string) (Binding, bool) {
 	for k := p.nest.at[at]; k >= 0; k = p.nest.parent[k] {
+		p.spend(1)
 		if b, ok := p.scopes[p.nest.spans[k]][name]; ok {
 			return b, true
 		}

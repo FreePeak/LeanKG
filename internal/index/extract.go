@@ -133,7 +133,7 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 			fe.setPackage(pkg)
 			return fe, err
 		}
-		fallbackErr = err
+		fallbackErr = fmt.Errorf("Go parser rejected the file, regex tier used: %w", err)
 	} else {
 		// Tree-sitter tier (tstree build only): richer symbol extraction for
 		// the bundled grammars, with real end lines. No grammar for the
@@ -559,10 +559,11 @@ func mdIsDescendantTitle(i int, ms []match, ends []int, line int) bool {
 // unchanged file names every element the same way.
 func uniqueQNs(used map[string]bool, qns []string) []string {
 	out := make([]string, len(qns))
+	next := map[string]int{} // the lowest n of a name not tried yet: used only grows
 	for i, q := range qns {
 		cand := q
-		for n := 2; used[cand]; n++ {
-			cand = q + " (" + strconv.Itoa(n) + ")"
+		for n := max(2, next[q]); used[cand]; n++ {
+			cand, next[q] = q+" ("+strconv.Itoa(n)+")", n+1
 		}
 		used[cand] = true
 		out[i] = cand

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -80,6 +81,7 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 		return out, err
 	}
 	found := map[string]string{}
+	unread := map[string]bool{} // files that hold a name and were not parsed
 	for pass := 0; pass < 2; pass++ {
 		for _, file := range files {
 			if err := ctx.Err(); err != nil {
@@ -89,9 +91,8 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 				continue
 			}
 			uses, ok := scan.Uses(file)
-			if !ok {
-				out.Unverified = true
-				continue
+			if (!ok || scan.Partial(file)) && e.spells(file, names) {
+				unread[file], out.Unverified = true, true
 			}
 			var sites []int
 			for _, u := range uses {
@@ -112,6 +113,7 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 		}
 	}
 	out = listSites(out, found)
+	out.Unsearched = unreadNote(unread)
 	if out.Total > 0 {
 		return out, nil
 	}
@@ -121,10 +123,25 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 		list = append(list, n)
 	}
 	slices.Sort(list)
-	out.Unsearched, err = e.unsearched(list, func(f string) bool { return index.IsScriptPath(f) && keep(f) })
-	out.Unsearched = strings.Replace(out.Unsearched, "too large to index", "not indexed", 1)
+	left, err := e.unsearched(list, func(f string) bool { return index.IsScriptPath(f) && keep(f) })
+	left = strings.Replace(left, "too large to index", "not indexed", 1)
+	out.Unsearched = strings.TrimPrefix(out.Unsearched+"\n"+left, "\n")
+	out.Unsearched = strings.TrimSuffix(out.Unsearched, "\n")
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
+}
+
+// unreadNote names the files that were not parsed to their end.
+func unreadNote(files map[string]bool) string {
+	if len(files) == 0 {
+		return ""
+	}
+	list := slices.Sorted(maps.Keys(files))
+	s := "not fully parsed: " + strings.Join(list[:min(len(list), externalShown)], ", ")
+	if len(list) > externalShown {
+		s += fmt.Sprintf(" +%d more", len(list)-externalShown)
+	}
+	return s
 }
 
 func fileName(qn string) string {
@@ -187,8 +204,10 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 		return out, err
 	}
 	uses, ok := scan.Uses(seed.FilePath)
+	if !ok || scan.Partial(seed.FilePath) {
+		out.Unverified, out.Unsearched = true, unreadNote(map[string]bool{seed.FilePath: true})
+	}
 	if !ok {
-		out.Unverified = true
 		return out, nil
 	}
 	callable := nameCheck(func(name string) (bool, error) {

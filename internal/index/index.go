@@ -53,7 +53,8 @@ type Result struct {
 	Elements      int
 	Relationships int
 	Skipped       int
-	// ParseFallbacks counts changed Go files the parser rejected; the regex tier
+	// ParseFallbacks counts changed script files not parsed to their end, and
+	// changed Go files the parser rejected; the regex tier
 	// indexed them, and each was logged. Zero is omitted from JSON.
 	ParseFallbacks int `json:"parse_fallbacks,omitempty"`
 	// Failed counts changed files that could not be read or extracted. Each was
@@ -699,7 +700,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			}
 			if fe.fallbackErr != nil {
 				res.ParseFallbacks++
-				log.Printf("index: %s: Go parser rejected the file, regex tier used: %v", f.rel, fe.fallbackErr)
+				log.Printf("index: %s: %v", f.rel, fe.fallbackErr)
 			}
 			pending = append(pending, pendingFile{changedFile: f, fe: fe, src: src})
 		}
