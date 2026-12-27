@@ -35,7 +35,8 @@ type unresolvedSites struct {
 	Sites      []string // "<file>:<line>", production files first, capped
 	Text       []string // the source line of each site
 	Total      int
-	InTests    int // sites of Total in test files
+	AtLeast    bool // not every target was checked: Total is a lower bound
+	InTests    int  // sites of Total in test files
 	Unverified bool
 	Note       string // the calls that leave the repository, on one line
 	Unsearched string // files that hold an asked name and are not indexed
@@ -74,7 +75,7 @@ type useKey struct {
 // possibleCallers is the sites that may call one of targets.
 func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
 	var out unresolvedSites
-	reads := e.graphReads()
+	reads := e.graphReads().lean()
 	wanted := map[string]*wantedName{}
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
@@ -119,7 +120,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	for name := range wanted {
 		names = append(names, name)
 	}
-	if err := e.followEdits(ctx, reads, attributed); err != nil {
+	if err := e.followEdits(ctx, e.graphReads(), attributed); err != nil {
 		return out, err
 	}
 	// A function that shadows a predeclared name is called by an unqualified
@@ -248,7 +249,12 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 
 // eachSite visits the call and reference sites of qns.
 func eachSite(ctx context.Context, reads qnReads, qns []string, incoming bool, visit func(graph.Site)) error {
-	for _, rel := range []string{"calls", "references"} {
+	// No filter reads a caller's calls and references in one pass.
+	rels := []string{""}
+	if !incoming {
+		rels = []string{"calls", "references"}
+	}
+	for _, rel := range rels {
 		bySeed, err := graph.SitesBySeed(ctx, reads, qns, incoming, rel)
 		if err != nil {
 			return err
@@ -330,28 +336,36 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 	if err != nil {
 		return out, err
 	}
-	for file, uses := range stored.uses {
-		for _, u := range uses {
-			if site := fmt.Sprintf("%s:%d", file, u.Line); match(file, u) {
-				found[site] = "" // its text is read only if the site is listed
+	if stored.each != nil {
+		if err := stored.each(func(file string, u index.GoUse) {
+			if match(file, u) {
+				found[fmt.Sprintf("%s:%d", file, u.Line)] = "" // its text is read only if the site is listed
 			}
+		}); err != nil {
+			return out, err
 		}
 	}
 	out.Unverified = out.Unverified || read+stored.files == 0
-	for site := range found {
-		out.Sites = append(out.Sites, site)
+	type placed struct {
+		site, file string
+		line       int
+		test       bool
 	}
-	slices.SortFunc(out.Sites, func(a, b string) int {
-		fa, la := splitSite(a)
-		fb, lb := splitSite(b)
-		return cmp.Or(boolCompare(isTestPath(fa), isTestPath(fb)), cmp.Compare(fa, fb), cmp.Compare(la, lb))
+	sorted := make([]placed, 0, len(found))
+	for site := range found {
+		file, line := splitSite(site)
+		sorted = append(sorted, placed{site, file, line, isTestPath(file)})
+	}
+	slices.SortFunc(sorted, func(a, b placed) int {
+		return cmp.Or(boolCompare(a.test, b.test), cmp.Compare(a.file, b.file), cmp.Compare(a.line, b.line))
 	})
-	out.Total = len(out.Sites)
-	for _, site := range out.Sites {
-		if file, _ := splitSite(site); isTestPath(file) {
+	for _, p := range sorted {
+		out.Sites = append(out.Sites, p.site)
+		if p.test {
 			out.InTests++
 		}
 	}
+	out.Total = len(out.Sites)
 	out.Sites = out.Sites[:min(out.Total, possibleShown)]
 	text := e.sourceLines()
 	for _, site := range out.Sites {

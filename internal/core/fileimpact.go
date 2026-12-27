@@ -1,13 +1,11 @@
 package core
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/graph"
@@ -59,41 +57,30 @@ func (e *Engine) looksLikeFile(q string) bool {
 	return known
 }
 
-// walkImpact is graph.Impact over every seed: each node once, at its smallest
-// depth, ordered by (depth, qualified name).
-func (e *Engine) walkImpact(ctx context.Context, reads qnReads, seeds []string, depth int) ([]graph.Hit, graph.Bounds, error) {
-	var bounds graph.Bounds
-	at := map[string]int{}
-	for _, seed := range seeds {
-		hits, b, err := graph.Impact(ctx, reads, seed, depth)
-		if err != nil {
-			return nil, bounds, err
-		}
-		bounds = graph.Bounds{Depth: b.Depth, Truncated: bounds.Truncated || b.Truncated}
-		for _, h := range hits {
-			if d, ok := at[h.QN]; !ok || h.Depth < d {
-				at[h.QN] = h.Depth
-			}
-		}
-	}
-	out := make([]graph.Hit, 0, len(at))
-	for qn, d := range at {
-		out = append(out, graph.Hit{QN: qn, Depth: d})
-	}
-	slices.SortFunc(out, func(a, b graph.Hit) int { return cmp.Or(cmp.Compare(a.Depth, b.Depth), cmp.Compare(a.QN, b.QN)) })
-	return out, bounds, nil
-}
+// possibleTargets is how many dependents, or a file's every element when it has
+// more, are checked for unresolved callers. Each costs a read of its callers.
+const possibleTargets = 200
 
 // impactPossible is the unresolved sites that could add a dependent: callers of
-// the seeds, and of every hit the walk would still have expanded.
-func (e *Engine) impactPossible(ctx context.Context, hits []graph.Hit, depth int, keep func(string) bool) (unresolvedSites, error) {
+// the seeds, and of every hit the walk would still have expanded. Past
+// possibleTargets of them the count is a lower bound.
+func (e *Engine) impactPossible(ctx context.Context, hits []graph.Hit, bounds graph.Bounds, keep func(string) bool) (unresolvedSites, error) {
 	var targets []string
+	seeds := 0
 	for _, h := range hits {
-		if h.Depth < depth {
+		if h.Depth < bounds.Depth {
 			targets = append(targets, h.QN)
 		}
+		if h.Depth == 0 {
+			seeds++
+		}
 	}
-	return e.possibleCallers(ctx, targets, keep)
+	checked := min(len(targets), max(possibleTargets, seeds))
+	out, err := e.possibleCallers(ctx, targets[:checked], keep)
+	out.AtLeast = bounds.Truncated || checked < len(targets)
+	// None found among the checked ones says nothing about the rest.
+	out.Unverified = out.Unverified || out.AtLeast && out.Total == 0
+	return out, err
 }
 
 // ImpactHits is the blast radius of a symbol, or of every element defined in a
@@ -109,7 +96,7 @@ func (e *Engine) ImpactHits(ctx context.Context, query string, depth int) (hits 
 		}
 		seeds = seeds[:1]
 	}
-	hits, bounds, err := e.walkImpact(ctx, e.graphReads(), seeds, depth)
+	hits, bounds, err := graph.ImpactFrom(ctx, e.graphReads(), seeds, depth, nil)
 	switch {
 	case errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(query):
 		return nil, false, fmt.Errorf("%w: %s", errFileNotIndexed, query)
