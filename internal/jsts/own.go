@@ -31,6 +31,9 @@ func (f *File) own() {
 		str(&r.Class)
 		r.Recv, r.Bind = binding(r.Recv), binding(r.Bind)
 	}
+	for i := range f.Stored {
+		str(&f.Stored[i].Name)
+	}
 	for i := range f.Stars {
 		str(&f.Stars[i])
 	}

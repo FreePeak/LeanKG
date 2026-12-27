@@ -56,12 +56,20 @@ const (
 	Unknown                 // any other expression
 )
 
+// Stored is a function, or what may be one, put under a property name: a key of
+// an object, or an export of an object. The name is another name of it.
+type Stored struct {
+	Name string
+	Ref  int // index into File.Refs; -1: Exports[Name], which is no use
+}
+
 // Ref is one use of a name.
 type Ref struct {
 	Line     int
 	Def      int // innermost definition holding the use, -1 at module level
 	Name     string
 	Call     bool // a call, a "new" or a JSX element
+	Write    bool // a property that is assigned to, not read
 	RecvKind RecvKind
 	Recv     Binding // Named, Field, Typed: what the receiver is
 	Via      string  // Named: the middle name of x.Via.Name
@@ -74,6 +82,7 @@ type Ref struct {
 type File struct {
 	Defs    []Def
 	Refs    []Ref
+	Stored  []Stored
 	Exports map[string]Binding // exported name -> what it is
 	Stars   []string           // "export * from" specifiers
 	Extends map[string]Binding // class -> its base class

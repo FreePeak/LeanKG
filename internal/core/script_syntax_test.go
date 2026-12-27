@@ -260,3 +260,43 @@ func TestScriptCodeAfterAConstruct(t *testing.T) {
 		}},
 	})
 }
+
+// A property name under which a function is stored is another name of it.
+func TestScriptFunctionStoredUnderAProperty(t *testing.T) {
+	users := "export function getUser() {}\n"
+	save := "export function save() {}\n"
+	routes := func(imp, use string) string {
+		return imp + "\nexport function routes(app: any) {\n  app.get('/', " + use + ")\n}\n"
+	}
+	checkListed(t, []openCase{
+		{"default object", "users.ts::getUser", []string{"app.ts:3"}, map[string]string{
+			"users.ts": users + "export default { getUser }\n", "app.ts": routes("import users from './users'", "users.getUser"),
+		}},
+		{"module.exports", "users.js::getUser", []string{"app.js:3"}, map[string]string{
+			"users.js": "function getUser() {}\nmodule.exports = { getUser }\n",
+			"app.js":   "const users = require('./users')\nexports.routes = (app) => {\n  app.get('/', users.getUser)\n}\n",
+		}},
+		{"shorthand in a named object", "a.ts::save", []string{"b.tsx:3"}, map[string]string{
+			"a.ts":  save + "export const actions = { save }\n",
+			"b.tsx": "import { actions } from './a'\nexport function B() {\n  return <button onClick={actions.save} />\n}\n",
+		}},
+		{"under another name", "a.ts::getUser", []string{"b.tsx:3", "b.tsx:4"}, map[string]string{
+			"a.ts":  "export function getUser() {}\nexport const actions = { user: getUser }\n",
+			"b.tsx": "import { actions } from './a'\nexport function B(x: any) {\n  x.on(actions.user)\n  actions.user()\n  return null\n}\n",
+		}},
+		{"returned by a hook", "h.ts::save", []string{"b.tsx:4"}, map[string]string{
+			"h.ts":  "export function useSave() {\n  function save() {}\n  return { save }\n}\n",
+			"b.tsx": "import { useSave } from './h'\nexport function B() {\n  const s = useSave()\n  return <button onClick={s.save} />\n}\n",
+		}},
+		{"required member", "a.js::save", []string{"c.js:3"}, map[string]string{
+			"a.js": "function save() {}\nexports.save = save\n",
+			"b.js": "module.exports = { save: require('./a').save }\n",
+			"c.js": "const api = require('./b')\nfunction f(x) {\n  x.on(api.save)\n}\n",
+		}},
+		{"stored twice over", "a.ts::getUser", []string{"c.ts:3"}, map[string]string{
+			"a.ts": "export function getUser() {}\n",
+			"b.ts": "import { getUser } from './a'\nexport const api = { user: getUser }\n",
+			"c.ts": "import { api } from './b'\nconst o = { current: api.user }\nexport function f(x: any) { x.on(o.current) }\n",
+		}},
+	})
+}

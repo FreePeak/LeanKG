@@ -31,6 +31,8 @@ type parser struct {
 	// nsEnd is where the namespaces opened so far end: what is exported before
 	// it is a namespace's member and no export of the file.
 	nsEnd int
+	// under holds, by the token of a use, the property name it is stored under.
+	under map[int]string
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	budget
@@ -67,6 +69,7 @@ func Parse(src []byte, jsx bool) (f *File) {
 	p.match, p.skip = make([]int, n), make([]bool, n)
 	p.brackets()
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
+	p.under = map[int]string{}
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
@@ -964,6 +967,19 @@ func (p *parser) loop(i int) (span, bool) {
 	return span{i - 1, p.exprEnd(body)}, true
 }
 
+// store records that the value from i to end is put under the property name,
+// when it ends in a name: "getUser", "a.save", "memo(View)", "this.go.bind(this)".
+func (p *parser) store(i, end int, name string) {
+	if p.is(end, ")") && end < len(p.t) && p.match[end] >= 2 && p.is(p.match[end]-1, "bind") && p.is(p.match[end]-2, ".") {
+		end = p.match[end] - 3
+	}
+	if b, at := p.alias(i, end); b != nil {
+		p.under[at] = name
+	} else if p.ident(end) {
+		p.under[end] = name
+	}
+}
+
 // alias is the binding of "const a = memo(b)", the same value under a new name,
 // and the token that names b.
 func (p *parser) alias(i, end int) (*Binding, int) {
@@ -1102,6 +1118,12 @@ func (p *parser) object(open int, owner string) {
 	p.properties(open, func(from, name, after, end int) {
 		if name >= len(p.t) || p.t[name].kind == tPunct {
 			return
+		}
+		switch {
+		case after > end: // { name }
+			p.store(name, name, p.t[name].text)
+		case p.is(after, ":"):
+			p.store(after+1, end, p.t[name].text)
 		}
 		switch {
 		case p.is(after, "(") || p.is(after, "<"):
@@ -1255,6 +1277,16 @@ func (p *parser) exportValue(k int, as string) {
 			if after > end || p.is(after, ":") && after+1 == end {
 				p.mark(name, end)
 			}
+			key := func() { p.f.Stored = append(p.f.Stored, Stored{Name: p.t[name].text, Ref: -1}) }
+			if p.ident(name) && (after > end || p.is(after, ":") && after+1 == end && p.ident(end)) {
+				key()
+			} else if p.ident(name) && p.is(after, ":") {
+				if spec, member, ok := p.source(after+1, end); ok {
+					p.f.Exports[p.t[name].text] = Binding{Kind: Imported, Spec: spec, Name: member}
+					p.mark(name, end)
+					key()
+				}
+			}
 			switch {
 			case !p.ident(name):
 			case after > end:
@@ -1335,6 +1367,9 @@ func (p *parser) syntax(i int) bool {
 // read.
 func (p *parser) ref(r Ref, at int, recvName string) {
 	r.Def = p.enclosing(at)
+	if name, ok := p.under[at]; ok {
+		p.f.Stored = append(p.f.Stored, Stored{Name: name, Ref: len(p.f.Refs)})
+	}
 	p.pend = append(p.pend, pending{at: at, ref: len(p.f.Refs), name: r.Name, recvName: recvName})
 	p.f.Refs = append(p.f.Refs, r)
 }
@@ -1441,11 +1476,13 @@ func (p *parser) use(i int) {
 		if p.is(i+3, "=") {
 			p.exportValue(i+4, "=")
 		} else if p.is(i+3, ".") && p.is(i+5, "=") && p.ident(i+4) {
+			p.f.Stored = append(p.f.Stored, Stored{Name: p.t[i+4].text, Ref: -1})
 			p.exportValue(i+6, p.t[i+4].text)
 		}
 		return
 	}
 	if t.text == "exports" && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
+		p.f.Stored = append(p.f.Stored, Stored{Name: p.t[i+2].text, Ref: -1})
 		p.exportValue(i+4, p.t[i+2].text)
 		return
 	}
@@ -1464,7 +1501,7 @@ func (p *parser) use(i int) {
 
 func (p *parser) member(i int) {
 	t := p.t[i]
-	r := Ref{Line: t.line, Name: t.text, Call: p.called(i), RecvKind: Unknown}
+	r := Ref{Line: t.line, Name: t.text, Call: p.called(i), Write: p.is(i+1, "="), RecvKind: Unknown}
 	recv := ""
 	o := i - 2
 	if p.is(o, "!") {
@@ -1485,6 +1522,8 @@ func (p *parser) member(i int) {
 				r.RecvKind, recv = Field, f.typ
 			}
 		}
+	case p.is(o, ")") && p.is(o-3, "require") && p.is(o-2, "(") && p.t[o-1].kind == tString:
+		r.RecvKind, r.Recv = Named, Binding{Kind: Imported, Spec: p.t[o-1].text, Name: "*"}
 	case p.is(o, ")"):
 		if k := p.match[o]; k >= 2 && p.is(k-2, "new") && p.ident(k-1) {
 			r.RecvKind, recv = Typed, p.t[k-1].text

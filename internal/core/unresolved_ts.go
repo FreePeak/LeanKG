@@ -98,40 +98,23 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	for _, alias := range aliases {
 		names[alias] = true
 	}
+	holds, uses, stored, err := e.scriptUses(ctx, scan, files, keep, names, wanted, attributed)
+	if err != nil {
+		return out, err
+	}
 	found := map[string]string{}
 	unread := map[string]bool{} // files that hold a name and were not parsed
-	// Reading and parsing are most of the time, so those run side by side.
-	parsed := make([]*index.ParsedScript, len(files)) // the files that spell a name
-	sideBySide(ctx, len(files), func(i int) {
-		if !keep(files[i]) {
-			return
-		}
-		// A file that cannot be read is kept: the scan reports it.
-		if src, ok := e.readProjectFile(files[i]); !ok || spells(src, names) {
-			p := scan.Parse(files[i], []byte(src))
-			parsed[i] = &p
-		}
-	})
-	var holds []string
-	for i, file := range files {
-		if parsed[i] != nil {
-			holds = append(holds, file)
-			scan.Add(*parsed[i])
-		}
-	}
 	for _, file := range holds {
-		if err := ctx.Err(); err != nil {
-			return out, err
-		}
-		uses, ok := scan.Uses(file)
+		ok := uses[file] != nil
 		if !ok || scan.Partial(file) {
 			unread[file], out.Unverified = true, true
 		}
 		var sites []int
-		for _, u := range uses {
-			// An unknown "x.name" that is only read can hand on a method, not a
-			// plain function: whoever put that one on x named it there.
-			open := u.Open && names[u.Name] && (!u.Member || u.Call || methods[u.Name])
+		for _, u := range uses[file] {
+			// An unknown "x.name" that is only read can hand on a method, or a
+			// function that was stored under that name somewhere. A plain function
+			// nobody stored is not on x.
+			open := u.Open && names[u.Name] && (!u.Member || u.Call || methods[u.Name] || stored[u.Name] && !u.Write || u.Under != "")
 			virtual := u.Member && u.On != "" && (bases[u.Name][u.On] || anyBase[u.Name])
 			hit := wanted[u.Target] && u.Source != u.Target || open || virtual
 			if hit && !attributed[useKey{file: file, line: u.Line}] {
@@ -157,6 +140,83 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	out.Unsearched = strings.TrimSuffix(out.Unsearched, "\n")
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
+}
+
+// storeRounds bounds how often a function is followed from one property name to
+// the next.
+const storeRounds = 3
+
+// scriptUses reads the uses of the files that spell one of names or hold an edge
+// to a target. A wanted function that one of them stores under a property name
+// is searched under that name too, which is added to names and stored. holds is
+// the files read; one that could not be read has no entry in uses.
+func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []string, keep func(string) bool,
+	names, wanted map[string]bool, attributed map[useKey]bool,
+) (holds []string, uses map[string][]index.TSUse, stored map[string]bool, err error) {
+	uses, stored = map[string][]index.TSUse{}, map[string]bool{}
+	// A use bound by an import may spell no name: "import f from './a'".
+	bound := map[string]bool{}
+	for k := range attributed {
+		bound[k.file] = true
+	}
+	read := map[string]bool{}
+	search := names
+	for round := 0; len(search) > 0 && round < storeRounds; round++ {
+		// Reading and parsing are most of the time, so those run side by side.
+		parsed := make([]*index.ParsedScript, len(files)) // the files to read
+		sideBySide(ctx, len(files), func(i int) {
+			if read[files[i]] || !keep(files[i]) {
+				return
+			}
+			// A file that cannot be read is kept: the scan reports it.
+			if src, ok := e.readProjectFile(files[i]); !ok || bound[files[i]] && round == 0 || spells(src, search) {
+				p := scan.Parse(files[i], []byte(src))
+				parsed[i] = &p
+			}
+		})
+		var added []string
+		for i, file := range files {
+			if parsed[i] != nil {
+				added = append(added, file)
+				read[file] = true
+				scan.Add(*parsed[i])
+			}
+		}
+		holds = append(holds, added...)
+		for _, file := range added {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, nil, err
+			}
+			if found, ok := scan.Uses(file); ok {
+				uses[file] = append(make([]index.TSUse, 0, len(found)), found...)
+			}
+		}
+		next := map[string]bool{}
+		add := func(name string) {
+			if name == "default" { // an import binds a default export
+				return
+			}
+			stored[name] = true
+			if !names[name] {
+				names[name], next[name] = true, true
+			}
+		}
+		for _, file := range holds {
+			for _, u := range uses[file] {
+				if u.Under != "" && (wanted[u.Target] || u.Open && names[u.Name]) {
+					add(u.Under)
+				}
+			}
+			for name, target := range scan.Exported(file) {
+				if wanted[target] {
+					add(name)
+				}
+			}
+		}
+		search = next
+	}
+	slices.Sort(holds)
+	return holds, uses, stored, nil
 }
 
 // unreadNote names the files that were not parsed to their end.

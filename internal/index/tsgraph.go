@@ -249,7 +249,7 @@ func (p *tsProject) keep(s ParsedScript) *tsModule {
 		return nil
 	}
 	if !p.keepUses {
-		s.fe.script.Refs = nil
+		s.fe.script.Refs, s.fe.script.Stored = nil, nil
 	}
 	return p.add(s.rel, s.fe)
 }
@@ -520,7 +520,7 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 		set.add(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf, Metadata: map[string]any{"line": r.Line}})
 	}
-	m.file.Refs = nil
+	m.file.Refs, m.file.Stored = nil, nil
 	fe.rels = set.rels()
 }
 
@@ -533,11 +533,13 @@ type TSUse struct {
 	Open   bool   // the resolver cannot tell what it is
 	Call   bool
 	Member bool // a property access
+	Write  bool // the property is assigned to, not read
 	// Calls that cannot reach the project: External is the npm or runtime
 	// module called into, Builtin a global's member, Value a local value.
 	External       string
 	Builtin, Value bool
 	On             string // the class a member use is made on, "" when not known
+	Under          string // the property name the used value is stored under
 }
 
 // TSScan resolves the uses of a project's script files from disk.
@@ -593,11 +595,17 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 	if m == nil {
 		return nil, false
 	}
-	for _, r := range m.file.Refs {
+	under := map[int]string{}
+	for _, st := range m.file.Stored {
+		if st.Ref >= 0 {
+			under[st.Ref] = st.Name
+		}
+	}
+	for i, r := range m.file.Refs {
 		v, _ := s.p.ref(m, r)
-		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Open: v.open}
+		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open}
 		u.Source, _ = m.source(r)
-		u.On = s.p.receiver(m, r)
+		u.On, u.Under = s.p.receiver(m, r), under[i]
 		if r.RecvKind == jsts.Bare {
 			switch r.Bind.Kind {
 			case jsts.Loose:
@@ -630,6 +638,25 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 		}
 	}
 	return uses, true
+}
+
+// Exported is what the objects that rel exports hold: property name and the
+// definition it is.
+func (s *TSScan) Exported(rel string) map[string]string {
+	out := map[string]string{}
+	m := s.p.module(rel)
+	if m == nil {
+		return out
+	}
+	for _, st := range m.file.Stored {
+		if st.Ref >= 0 {
+			continue
+		}
+		if v := s.p.value(m, m.file.Exports[st.Name], 0); v.isDef() {
+			out[st.Name] = v.qn()
+		}
+	}
+	return out
 }
 
 // external is spec when it names no module of the project, else "".
