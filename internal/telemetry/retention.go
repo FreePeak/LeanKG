@@ -85,21 +85,6 @@ var sweepers = struct {
 	m  map[string]*sweeper
 }{m: map[string]*sweeper{}}
 
-// StartRetention sweeps the ledger once now and then daily until the
-// returned stop function is called. Errors are reported, not dropped:
-// retention must never affect a call.
-//
-// StartRetention is the exported form of startRetention: a caller that
-// builds a recorder lazily (cmd/leankg's consent reload, when capture was
-// off at startup) needs the same retention sweep the normal open path
-// installs, or a first-after-reload ledger would never be swept.
-func StartRetention(ctx context.Context, st Store, days int) (func(), error) {
-	if st == nil {
-		return func() {}, nil
-	}
-	return startRetention(ctx, st, days).stop, nil
-}
-
 // startRetention sweeps st now and then daily until the returned handle's
 // stop function is called. A store that knows its own path joins the
 // sweeper for that path, so the two open paths (Open and a consent reload)
