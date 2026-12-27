@@ -131,7 +131,8 @@ func TestGraphMap(t *testing.T) {
 // The file view asks what depends on a file: the callers of its functions.
 func TestGraphFile(t *testing.T) {
 	_, h, _ := shopProject(t)
-	_, data := envelopeData(t, h, "/api/graph/file?path=orders/parse.go", http.StatusOK)
+	env, data := envelopeData(t, h, "/api/graph/file?path=orders/parse.go", http.StatusOK)
+	sameShape(t, "graph_file", contract(t, "graph_file"), any(env))
 	got := map[string]int{}
 	for _, it := range data.(map[string]any)["impact"].([]any) {
 		m := it.(map[string]any)

@@ -12,6 +12,7 @@ types of these files.
 | compare.json | GET /api/dashboard/v1/calls/{id}/compare | |
 | failures.json | GET /api/dashboard/v1/failures | |
 | knowledge.json | GET /api/dashboard/v1/knowledge | used is null when unknown; hint says why sources is empty |
+| graph_file.json | GET /api/graph/file?path= | what depends on a file: callers of its functions |
 | transcript.json | GET /api/dashboard/v1/sessions/{id}/transcript | the full conversation |
 | memory.json | GET /api/dashboard/v1/memory | |
 | consent.json | GET and POST /api/dashboard/v1/consent | POST body {capture, sessions[], purge}, header X-CSRF-Token |
