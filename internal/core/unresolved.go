@@ -124,6 +124,9 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	for name := range wanted {
 		names = append(names, name)
 	}
+	if err := e.followEdits(ctx, reads, attributed); err != nil {
+		return out, err
+	}
 	out, err = e.scanUses(ctx, files, names, func(file string, u index.GoUse) bool {
 		w := wanted[u.Name]
 		if w == nil || attributed[useKey{file, u.Line, u.Name}] {
