@@ -21,7 +21,8 @@ import (
 // storedFiles are the files a scan takes from the index.
 type storedFiles struct {
 	files int // how many the index stands for
-	uses  map[string][]index.GoUse
+	// each calls visit with every stored use of the asked names in them.
+	each func(visit func(file string, u index.GoUse)) error
 }
 
 // embedders answers, for a type ("dir name"), which types have a struct that
@@ -54,15 +55,14 @@ func (e *Engine) storedUses(ctx context.Context, records []store.FileRecord, nam
 	if len(covered) == 0 {
 		return stored, read, nil
 	}
-	if stored.uses, err = st.GoUsesNamed(ctx, names); err != nil {
-		return stored, nil, err
-	}
-	for file := range stored.uses {
-		if !covered[file] {
-			delete(stored.uses, file)
-		}
-	}
 	stored.files = len(covered)
+	stored.each = func(visit func(string, index.GoUse)) error {
+		return st.EachGoUse(ctx, names, func(file string, u index.GoUse) {
+			if covered[file] {
+				visit(file, u)
+			}
+		})
+	}
 	return stored, read, nil
 }
 
