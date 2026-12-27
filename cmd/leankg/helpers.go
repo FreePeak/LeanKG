@@ -30,6 +30,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/refresh"
 	"github.com/FreePeak/LeanKG/internal/rest"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/sources"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/summarize"
@@ -226,7 +227,7 @@ func openEngine(ctx context.Context, dir string, mode store.Mode) (*core.Engine,
 	// `leankg query --action semantic` could never reach L3 even with a
 	// provider running — found dogfooding the real repo.
 	var embedder embed.Provider
-	if cfg, cerr := embedConfigFromEnv(); cfg.Provider != "" || cfg.BaseURL != "" {
+	if cfg, cerr := embedConfigFromEnv(); (cfg.Provider != "" || cfg.BaseURL != "") && !queryEmbedOff(dir) {
 		if cerr == nil {
 			p, _, perr := embed.Attach(cfg)
 			if cerr = perr; perr == nil {
@@ -311,6 +312,43 @@ func embedStart(cfg embed.Config, cfgErr error) func(context.Context) (embed.Pro
 		}
 		return embed.Start(ctx, cfg)
 	}
+}
+
+// startQueryEmbedder starts the query-time provider of a serve over dir, or
+// returns nil when none is configured, "embed": false turns it off, or it will
+// not start. release is never nil.
+//
+// A query-time embedder is an OPTION on the serve path, not a precondition: the
+// engine serves exact (L1), fuzzy (L2), graph, memory, REST and UI without it,
+// and the L3 rung already degrades with a reason when no embedder is wired
+// (core.rungSemantic). So a provider that will not start — no llama.cpp
+// installed, a port held by something else, a model that will not load — costs
+// L3 and nothing else. It used to be log.Fatalf, which meant one failed sidecar
+// took the whole MCP server down with it: an operator's server answered no
+// health probe at all, and the client reported "unreachable" with no clue why
+// (found 2026-10-03 driving xdev's autostart, where LEANKG_EMBED_SIDECAR_PORT
+// pointed at a port a previous sidecar still held).
+func startQueryEmbedder(ctx context.Context, dir string, cfg embed.Config, cfgErr error) (embed.Provider, func()) {
+	noop := func() {}
+	if cfg.Provider == "" || queryEmbedOff(dir) {
+		return nil, noop
+	}
+	p, release, err := embedStart(cfg, cfgErr)(ctx)
+	if err != nil {
+		log.Printf("embed provider unavailable — serving without L3 semantic: %v", err)
+		return nil, noop
+	}
+	return p, release
+}
+
+// queryEmbedOff reports whether "embed": false covers dir, and says so: no
+// query, memory recall included, may then contact or wait for a provider.
+func queryEmbedOff(dir string) bool {
+	off := setupcfg.EmbedOffBy(dir)
+	if off != "" {
+		log.Printf("embed provider not used: turned off by %s", off)
+	}
+	return off != ""
 }
 
 // embedFromEnv is embedStart and its policy over the environment, for verbs

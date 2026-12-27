@@ -849,7 +849,11 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	if _, aerr := reg.Activate(ctx, dir); aerr != nil {
 		cfg.Logf("language detection failed for %s: %v", dir, aerr)
 	}
-	eng := core.New(st, core.Options{Memory: mem, Embedder: cfg.Embedder, ProjectDir: dir, Langs: reg, Hosted: cfg.Hosted})
+	embedder := cfg.Embedder
+	if setupcfg.EmbedOffBy(dir) != "" {
+		embedder = nil // "embed": false: no query of this project reaches a provider
+	}
+	eng := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: reg, Hosted: cfg.Hosted})
 	return &Project{Dir: dir, Name: filepath.Base(dir), Store: st, Engine: eng, Memory: mem}, nil
 }
 

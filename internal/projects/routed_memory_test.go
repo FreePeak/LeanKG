@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -49,5 +50,41 @@ func TestRoutedMemoryOpenFailureRefusesTheProject(t *testing.T) {
 	}
 	if n := len(r.entries); n != 0 {
 		t.Fatalf("a project whose memory failed was cached (%d entries)", n)
+	}
+}
+
+// TestRoutedProjectWithEmbedOffGetsNoProvider pins that a routed project whose
+// own config says "embed": false is served without the query-time provider.
+func TestRoutedProjectWithEmbedOffGetsNoProvider(t *testing.T) {
+	t.Setenv("LEANKG_DB_PATH", "")
+	t.Setenv("LEANKG_HOME", t.TempDir())
+	embedder, _, err := embed.Attach(embed.Config{Provider: embed.ProviderDeterministic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, off := indexedProject(t), indexedProject(t)
+	if err := os.WriteFile(filepath.Join(off, ".leankg", "config.json"), []byte(`{"embed": false, "config_version": 2}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRouter(canonical(t.TempDir()), Config{
+		ExtraDirs:  []string{on, off},
+		Mode:       store.RW,
+		EngineName: store.EngineSQLite,
+		Embedder:   embedder,
+	})
+	defer r.Close()
+	for dir, want := range map[string]bool{on: true, off: false} {
+		eng, release, err := r.EngineFor(context.Background(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := eng.Status(context.Background())
+		release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, got := status["query_embedder"]; got != want {
+			t.Errorf("%s: query embedder attached = %v, want %v", dir, got, want)
+		}
 	}
 }
