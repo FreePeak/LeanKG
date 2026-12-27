@@ -642,3 +642,12 @@ leankg harness search <query...> [--kind K] [--harness H] [--limit N]
 The commented list with examples is in [`.env.example`](../.env.example).
 PostgreSQL is used only when explicitly requested; unsetting both variables
 returns to the SQLite default.
+
+## The dashboard server
+
+`leankg dashboard` and `leankg serve --ui` serve the same app, the code API
+(`/api/...`) and the usage API (`/api/dashboard/v1/...`). `leankg dashboard`
+opens the index of the working directory (or of `--project` when it names a
+directory) read only. When the auth gate is on, the code API needs a token and
+the usage API needs a server admin token (no org or `project:` scope). With
+`--allow-remote --token` and the gate on, the token must be such a LeanKG token.

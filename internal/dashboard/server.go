@@ -168,7 +168,19 @@ func (s *Server) adapter(client string) sessionlink.Adapter {
 }
 
 func (s *Server) routes() http.Handler {
-	const p = "/api/dashboard/v1/"
+	mux := http.NewServeMux()
+	mux.Handle(apiPrefix, s.usageRoutes())
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteMessage(w, http.StatusNotFound, "not found")
+	})
+	mux.Handle("/", spaHandler())
+	return s.secure(httpx.Guard(mux))
+}
+
+const apiPrefix = "/api/dashboard/v1/"
+
+func (s *Server) usageRoutes() http.Handler {
+	const p = apiPrefix
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+p+"capabilities", s.capabilities)
 	mux.HandleFunc("GET "+p+"overview", s.overview)
@@ -179,12 +191,20 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET "+p+"memory", s.memory)
 	mux.HandleFunc("GET "+p+"consent", s.consentGet)
 	mux.HandleFunc("POST "+p+"consent", s.consentPost)
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(p, func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteMessage(w, http.StatusNotFound, "not found")
 	})
-	mux.Handle("/", spaHandler())
-	return s.secure(httpx.Guard(mux))
+	return mux
 }
+
+// API is the usage API alone, for a listener that brings its own gate.
+func (s *Server) API() http.Handler { return s.secure(httpx.Guard(s.usageRoutes())) }
+
+// Wrap adds the security headers and, in remote mode, the bearer check to h.
+func (s *Server) Wrap(h http.Handler) http.Handler { return s.secure(h) }
+
+// Shell is the embedded app, which holds no data of its own.
+func Shell() http.Handler { return (&Server{}).secure(spaHandler()) }
 
 // secure sets the response headers and, in remote mode, requires the bearer
 // token on every request (constant-time compare).

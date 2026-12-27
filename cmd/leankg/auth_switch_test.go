@@ -15,7 +15,7 @@ import (
 // an answer to its caller only: the listener keeps serving what it served.
 func TestDashboardSwitchKeepsTheOrgScope(t *testing.T) {
 	f := newOrgFixture(t)
-	dash := dashboardHandler(f.home, "127.0.0.1:8081", f.router, f.defaultEng, nil)
+	dash := dashboardHandler(f.home, "127.0.0.1:8081", f.router, f.defaultEng, nil, nil)
 	call := func(bearer, method, target, body string) (int, string) {
 		req := httptest.NewRequest(method, target, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+bearer)
