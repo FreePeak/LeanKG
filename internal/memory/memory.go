@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
@@ -552,10 +554,24 @@ func redactEntry(e Entry) Entry {
 // row written before write-side redaction existed is masked on read too.
 // Redaction is idempotent, so a row already redacted is returned unchanged.
 func redactEntries(rows []Entry) []Entry {
-	for i := range rows {
-		rows[i] = redactEntry(rows[i])
-	}
+	eachParallel(len(rows), func(i int) { rows[i] = redactEntry(rows[i]) })
 	return rows
+}
+
+// eachParallel calls fn for every index below n on up to GOMAXPROCS
+// goroutines and returns when all are done. Redaction is most of what a bank
+// read or rewrite costs, and rows are independent.
+func eachParallel(n int, fn func(i int)) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(n, runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+				fn(i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // redactMetadata copies m with every string value redacted. Tags arrive as a
