@@ -4,6 +4,8 @@
 
 No A/B figure is published yet. The benchmark, its repositories and its arms are
 described in [`benchmark/README.md`](../benchmark/README.md).
+Store size, index and update cost beside other code graphs are in
+[`benchmark/code-graphs.md`](../benchmark/code-graphs.md).
 
 | Metric | Result | Source |
 | --- | --- | --- |
