@@ -155,7 +155,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 		return out, err
 	}
 	// Nothing open in the indexed files: "complete" also needs the others.
-	out.Unsearched, err = e.unsearched(names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
+	out.Unsearched, err = e.unsearched(ctx, names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
 }
