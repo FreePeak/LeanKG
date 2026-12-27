@@ -27,6 +27,19 @@ func TestParseRefusesInputThatHangsTheParser(t *testing.T) {
 	}
 }
 
+// Brackets quoted on a line are text; a quote that does not close there is not.
+func TestParseCountsNoQuotedBrackets(t *testing.T) {
+	quoted := "class A { String[] s = {" + strings.Repeat(`"Pick<(\"(", '{', `, 2000) + "}; }\n"
+	if _, err := Extract(context.Background(), []byte(quoted), "java"); err != nil {
+		t.Errorf("quoted brackets: %v", err)
+	}
+	for _, open := range []string{`"`, `'`, `\"`} {
+		if _, err := Extract(context.Background(), []byte("x = "+open+strings.Repeat("[", 100_000)), "kotlin"); err == nil {
+			t.Errorf("after %s: parsed, want an error", open)
+		}
+	}
+}
+
 // Comparisons and many sibling brackets are not nesting.
 func TestParseAcceptsOrdinaryInput(t *testing.T) {
 	src := "class A {\n" + strings.Repeat("  boolean f(int a) { return a<1 && g(List.<String>of()); }\n", 3000) + "}\n"

@@ -139,15 +139,19 @@ var kindSpec = map[string]string{
 // maxNesting bounds the open brackets, and the open angle brackets of one
 // statement, of a file handed to the C parser. On deeper unbalanced input its
 // error recovery takes quadratic time or worse and does not stop for a
-// cancelled context. The count ignores strings and comments: real code stays far
-// below the bound. The walker bounds the file size.
+// cancelled context. Brackets quoted on one line are not counted; real code
+// stays far below the bound. The walker bounds the file size.
 const maxNesting = 1000
 
 // refuse says why src must not reach the C parser, nil when it may.
 func refuse(src []byte) error {
 	brackets, angles := 0, 0
-	for _, c := range src {
-		switch c {
+	for i := 0; i < len(src); i++ {
+		switch src[i] {
+		case '\\':
+			i++
+		case '"', '\'':
+			i = closingQuote(src, i)
 		case 0:
 			return errors.New("tstree: binary content")
 		case '(', '[':
@@ -170,6 +174,21 @@ func refuse(src []byte) error {
 		}
 	}
 	return nil
+}
+
+// closingQuote is where the quote opened at i closes on its line, i when it
+// does not. It is linear over a file: a quote left open has no later one of its
+// kind on the line.
+func closingQuote(src []byte, i int) int {
+	for j := i + 1; j < len(src) && src[j] != '\n'; j++ {
+		switch src[j] {
+		case '\\':
+			j++
+		case src[i]:
+			return j
+		}
+	}
+	return i
 }
 
 // parse parses src as lang with a parser of its own and returns the tree. A
