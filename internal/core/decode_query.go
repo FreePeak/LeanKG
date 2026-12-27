@@ -20,7 +20,7 @@ import (
 func DecodeQuery(fields map[string]any) (QueryRequest, error) {
 	var q QueryRequest
 	var err error
-	if err = refuseUnknownKeys(fields); err != nil {
+	if err = refuseUnknownKeys(fields, queryKeys, "args"); err != nil {
 		return QueryRequest{}, err
 	}
 	if q.Action, err = stringField(fields, "action"); err != nil {
@@ -93,23 +93,47 @@ func isQueryKey(key string) bool {
 	return slices.ContainsFunc(queryKeys, func(k string) bool { return strings.EqualFold(k, key) })
 }
 
-// refuseUnknownKeys refuses a key no query request has, naming where the value
-// belongs: a dropped key would answer another question than the one asked.
-func refuseUnknownKeys(fields map[string]any) error {
+// webKeys are the top-level keys of the web API's flat form.
+var webKeys = []string{"query", "params", "project"}
+
+// refuseUnknownKeys refuses a key that is not in keys, naming where the value
+// belongs (bag holds an action's parameters): a dropped key would answer
+// another question than the one asked.
+func refuseUnknownKeys(fields map[string]any, keys []string, bag string) error {
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		if isQueryKey(key) || fields[key] == nil {
+		name := strings.ToLower(key)
+		if slices.Contains(keys, name) || fields[key] == nil {
 			continue
 		}
-		name := strings.ToLower(key)
-		fix := "query takes " + strings.Join(queryKeys, ", ") + "; an action's parameters go in args"
-		if _, ok := queryArgNames.Load(name); ok {
-			fix = "send it as args." + name
-		} else if i := slices.IndexFunc(queryKeys, func(k string) bool { return editDistance(name, k) <= 2 }); i >= 0 {
-			fix = "did you mean " + queryKeys[i] + "?"
+		_, isArg := queryArgNames.Load(name)
+		fix := "query takes " + strings.Join(keys, ", ") + "; an action's parameters go in " + bag
+		if name == "args" {
+			fix = "send it as " + bag
+		} else if isArg || slices.Contains(queryKeys, name) {
+			fix = "send it as " + bag + "." + name
+		} else if i := slices.IndexFunc(keys, func(k string) bool { return editDistance(name, k) <= 2 }); i >= 0 {
+			fix = "did you mean " + keys[i] + "?"
 		}
 		return errs.NewError(errs.InvalidParam, fmt.Sprintf("unknown key %q", key), fix)
 	}
 	return nil
+}
+
+// DecodeWebQuery reads a web API request body, {query, params}, and refuses
+// any other top-level key.
+func DecodeWebQuery(body map[string]any) (QueryRequest, error) {
+	if err := refuseUnknownKeys(body, webKeys, "params"); err != nil {
+		return QueryRequest{}, err
+	}
+	query, err := stringField(body, "query")
+	if err != nil {
+		return QueryRequest{}, err
+	}
+	params, err := argsField(body, "params")
+	if err != nil {
+		return QueryRequest{}, err
+	}
+	return DecodeQueryParams(query, params)
 }
 
 // DecodeQueryParams reads the web API's flat form, {query, params}: params
