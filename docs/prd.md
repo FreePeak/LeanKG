@@ -10,6 +10,12 @@
 
 ## Changelog
 
+### store-file-modes: the store is its owner's alone (FR-STORE-MODE-01) (2026-12-27)
+
+**Trigger:** `leankg.db` was created `0644` in a `0755` home, so other local users could read the indexed source.
+
+**Acceptance:** (1) A new SQLite store is `0600`, its `-wal` and `-shm` too, and every directory made for it `0700`, under any umask. (2) A writer tightens an existing store only when it sits directly in LeanKG's home (`~/.leankg`, or `LEANKG_HOME`), and the directory itself only for `~/.leankg`. (3) A store in a project directory or a path the user chose keeps its mode, as does a folder that already existed. (4) A read-only open changes no mode. Tests: `internal/store/filemode_test.go`. Limits: SQLite store only; `telemetry.db` and memory indexes keep SQLite's default mode, and `index` still creates a new home `0755` before the store tightens `~/.leankg`, which it does not do for a `LEANKG_HOME`.
+
 ### concurrent-first-start: servers that start together on a new store all start (FR-START-01..02) (2026-12-27)
 
 **Trigger (v0.43.0):** six servers started together on an empty home, and five exited while migrating, most on `UNIQUE constraint failed: schema_migrations.version`.
