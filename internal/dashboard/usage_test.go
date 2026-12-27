@@ -40,7 +40,7 @@ func seedUsage(t *testing.T, granted bool) *Server {
 		call(1, "Parse", "ok", `{"resolved":true,"callers":["a"]}`),
 		call(2, "Parse", "ok", `{"resolved":true,"callers":["a","b"]}`),
 		call(3, "Nope", "ok", `{"resolved":false,"callers":[]}`),
-		call(4, "Boom", "error:LEANKG_ERROR_INTERNAL", ""),
+		call(4, "Boom", "error:LEANKG_ERROR_INDEX_UNAVAILABLE", ""),
 		call(5, "Cut", "ok", `{"resolved":true,"callers":["a"],"truncated":true}`),
 	}
 	if err := st.InsertCalls(context.Background(), calls); err != nil {
