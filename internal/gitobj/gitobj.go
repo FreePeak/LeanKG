@@ -32,10 +32,8 @@ type Blob struct {
 // IsRepoRoot reports whether dir is the top-level directory of a git work tree.
 // A subdirectory of a repository, or a non-git directory, is false.
 func IsRepoRoot(ctx context.Context, dir string) bool {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	out, _, err := runGit(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
+	top, ok := TopLevel(ctx, dir)
+	if !ok {
 		return false
 	}
 	// Resolve symlinks on both sides, so /var and /private/var compare equal.
@@ -46,8 +44,20 @@ func IsRepoRoot(ctx context.Context, dir string) bool {
 		return false
 	}
 	want, errDir := filepath.EvalSymlinks(abs)
-	got, errTop := filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
+	got, errTop := filepath.EvalSymlinks(top)
 	return errDir == nil && errTop == nil && want == got
+}
+
+// TopLevel is the top directory of the git work tree holding dir, false when
+// there is none.
+func TopLevel(ctx context.Context, dir string) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	out, _, err := runGit(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSuffix(string(out), "\n"), true
 }
 
 // ListHEAD lists the regular-file blobs (modes 100644 and 100755) of HEAD's full

@@ -136,6 +136,12 @@ func distrustAtStart(dir string) string {
 	return ""
 }
 
+// OperatorTrusts reports whether TrustRepoEnv gives the repository at dir its
+// say back: it does unless something that overrides it distrusts the repository.
+func OperatorTrusts(dir string) bool {
+	return os.Getenv(TrustRepoEnv) == "1" && distrustAtStart(dir) == ""
+}
+
 // ConfineRepoFile refuses a path of the project at dir that resolves outside it
 // when the project's files are not trusted: a pushed symlink would carry a read
 // or a write out of the checkout. A local run follows its user's own links.

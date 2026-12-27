@@ -52,6 +52,23 @@ func StandaloneDBPath(dir string) string {
 	if v := os.Getenv(StandalonePathEnv); v != "" {
 		return v
 	}
+	p, _ := RepoStandaloneDBPath(dir)
+	if p == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		abs = dir
+	}
+	if setupcfg.IgnoreRepoStoreSetting(abs, "db.standalone_db_path") {
+		return ""
+	}
+	return p
+}
+
+// RepoStandaloneDBPath is db.standalone_db_path as written and the leankg.yaml
+// that says it, or "". StandaloneDBPath decides whether it is used.
+func RepoStandaloneDBPath(dir string) (path, file string) {
 	// The FIRST leankg.yaml walking up is authoritative: a missing or
 	// unreadable file stops the walk rather than continuing to a parent that
 	// is a different project.
@@ -60,7 +77,8 @@ func StandaloneDBPath(dir string) string {
 		abs = dir
 	}
 	for d := abs; ; {
-		data, err := setupcfg.ReadRepoFile(d, filepath.Join(d, "leankg.yaml"))
+		file = filepath.Join(d, "leankg.yaml")
+		data, err := setupcfg.ReadRepoFile(d, file)
 		if err == nil {
 			var cfg struct {
 				DB struct {
@@ -68,16 +86,13 @@ func StandaloneDBPath(dir string) string {
 				} `yaml:"db"`
 			}
 			if yaml.Unmarshal(data, &cfg) != nil {
-				return "" // malformed document: no override, never a guess
+				return "", "" // malformed document: no override, never a guess
 			}
-			if p := cfg.DB.StandaloneDBPath; p != "" && !setupcfg.IgnoreRepoStoreSetting(abs, "db.standalone_db_path") {
-				return p
-			}
-			return ""
+			return cfg.DB.StandaloneDBPath, file
 		}
 		parent := filepath.Dir(d)
 		if parent == d {
-			return ""
+			return "", ""
 		}
 		d = parent
 	}
