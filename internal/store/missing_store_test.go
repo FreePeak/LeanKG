@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,6 +19,10 @@ func TestMissingStoreSaysWhatToRun(t *testing.T) {
 	var coded *errs.Error
 	if !errors.As(err, &coded) || coded.Code() != errs.ProjectNotInitialized.Code {
 		t.Fatalf("err = %v, want %s", err, errs.ProjectNotInitialized.Code)
+	}
+	// The sweep of vanished projects and `serve` tell "no store" by this.
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want it to wrap os.ErrNotExist", err)
 	}
 	if !strings.Contains(coded.Cause, path) || !strings.Contains(coded.Fix, "leankg index <dir>") {
 		t.Fatalf("cause %q fix %q: want the store path and `leankg index <dir>`", coded.Cause, coded.Fix)
