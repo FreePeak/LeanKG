@@ -17,7 +17,6 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/budget"
 	"github.com/FreePeak/LeanKG/internal/errs"
-	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -186,9 +185,6 @@ func hitLines(els []store.Element, hits []map[string]any) []string {
 	lines := make([]string, 0, len(els))
 	for i, el := range els {
 		line := fmt.Sprintf("%s:%d %s", el.FilePath, el.LineStart, el.Name)
-		if graph.IsInterfaceSpec(el) {
-			line += " (interface spec)"
-		}
 		if i < len(hits) && hits[i]["file_changed"] == true {
 			line += " (file changed)"
 		}
@@ -404,7 +400,10 @@ func notFound(what string, suggestions []string, index string, style CompactStyl
 	if len(suggestions) > 0 {
 		line += "; did you mean " + strings.Join(suggestions, ", ") + "?"
 	}
-	if index == indexBehind {
+	switch index {
+	case indexFresh: // unsaid, as for a whole search answer
+		return line + "\n"
+	case indexBehind:
 		index += ", " + style.reindex()
 	}
 	return line + "; index " + index + "\n"
