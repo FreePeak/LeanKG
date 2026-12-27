@@ -236,7 +236,7 @@ type RetainResult struct {
 // The caller's ctx carries the transport identity (telemetry.WithIdentity) and
 // cancels the call before any row is written.
 func (m *Memory) SessionRetain(ctx context.Context, scope Scope, cwd, bank, sessionID string, turns []string, throughUserTurn int, tags []string) (RetainResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return RetainResult{}, err
 	}
 	start := time.Now()
@@ -368,7 +368,7 @@ func (m *Memory) sessionCursor(ctx context.Context, sessionID string) (int, bool
 // stored cursor, never a write (RS-07: the REST handler answered
 // `retained: N` for batches this gate had dropped).
 func (m *Memory) Retain(ctx context.Context, bank string, entries []Entry, throughUserTurn int) (RetainResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return RetainResult{}, err
 	}
 	start := time.Now()
@@ -403,7 +403,7 @@ func (m *Memory) Retain(ctx context.Context, bank string, entries []Entry, throu
 // cursor would silently drop every write after the first (a missing cursor
 // is 0, and 0 <= 0 short-circuits).
 func (m *Memory) RetainRaw(ctx context.Context, bank string, entries []Entry) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	start := time.Now()
@@ -447,7 +447,7 @@ func applyEntryDefaults(entries []Entry) {
 // count). The count goes to telemetry; the Hindsight retain response does not
 // carry it.
 func (m *Memory) RetainReplacing(ctx context.Context, bank string, entries []Entry, replaceDocs []string) (int, error) {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return 0, err
 	}
 	start := time.Now()

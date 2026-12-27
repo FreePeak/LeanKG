@@ -20,14 +20,28 @@ const bankLockFile = "banks.lock"
 // hook's budget, so a stuck holder cannot hang a session start.
 var bankLockWait = 2 * time.Second
 
+// rebuildLockWait bounds the wait of an index rebuild, whose holder may be
+// rebuilding a large index. ctx ends it earlier.
+var rebuildLockWait = 10 * time.Minute
+
 // lockBanks takes the bank mutex and the cross-process lock, so an append from
 // one process never lands between another's read and rename. The returned func
 // releases both. It is not re-entrant. It gives up when ctx is done or after
 // bankLockWait, so a writer that must not be cancelled mid-write (a ctx without
 // cancel) still does not wait for ever to start.
 func (m *Memory) lockBanks(ctx context.Context) (func(), error) {
+	// A writer that must not be cancelled passes a ctx without cancel, which
+	// ready still ends after prepareWait.
+	if err := m.ready(ctx); err != nil {
+		return nil, err
+	}
+	return m.lockBanksWithin(ctx, bankLockWait)
+}
+
+// lockBanksWithin is lockBanks without the wait for the index, for the rebuild.
+func (m *Memory) lockBanksWithin(ctx context.Context, wait time.Duration) (func(), error) {
 	m.bankMu.Lock()
-	release, err := lockFile(ctx, filepath.Join(m.root, bankLockFile))
+	release, err := lockFile(ctx, filepath.Join(m.root, bankLockFile), wait)
 	if err != nil {
 		m.bankMu.Unlock()
 		return nil, err
@@ -38,11 +52,11 @@ func (m *Memory) lockBanks(ctx context.Context) (func(), error) {
 	}, nil
 }
 
-func lockFile(ctx context.Context, path string) (func(), error) {
+func lockFile(ctx context.Context, path string, wait time.Duration) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("memory: create root: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, bankLockWait)
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	release, err := flock.LockContext(ctx, path)
 	// Its text names the lock file's full path, which an error must not show.

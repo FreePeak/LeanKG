@@ -583,9 +583,9 @@ afterSidecars:
 		// repository into ~/.leankg/memory, so several projects can share
 		// one memory service. Opt-in — the default stays per-project, so an
 		// existing deployment's banks never move underneath it. The root is
-		// logged because it is also the single-writer anchor: two servers on
-		// one root append to the same JSONL with no cross-process lock.
-		if mem, err = memory.Open(ctx, dir, *memoryGlobal); err != nil {
+		// logged; several servers may share it, since every bank write and
+		// index rebuild takes <root>/banks.lock.
+		if mem, err = memory.OpenServing(ctx, dir, *memoryGlobal); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return nil
 			}

@@ -24,24 +24,33 @@ const indexVersion = "4"
 
 // ensureIndex rebuilds index.db when it was built by another version.
 func (m *Memory) ensureIndex(ctx context.Context) error {
-	var v string
-	err := m.fts.QueryRowContext(ctx, `SELECT value FROM memory_meta WHERE key = 'index_version'`).Scan(&v)
-	if err == nil && v == indexVersion {
-		return nil
-	}
-	if err != nil && err != sql.ErrNoRows {
-		return fmt.Errorf("memory: read index version: %w", err)
+	if current, err := m.indexCurrent(ctx); current || err != nil {
+		return err
 	}
 	return m.rebuildIndex(ctx)
 }
 
+func (m *Memory) indexCurrent(ctx context.Context) (bool, error) {
+	var v string
+	err := m.fts.QueryRowContext(ctx, `SELECT value FROM memory_meta WHERE key = 'index_version'`).Scan(&v)
+	if err != nil && err != sql.ErrNoRows {
+		return false, fmt.Errorf("memory: read index version: %w", err)
+	}
+	return err == nil && v == indexVersion, nil
+}
+
 // rebuildIndex re-derives every index row and cursor from the source files.
+// The holder of the lock may be rebuilding too, so it waits longer than a write
+// does, and does nothing when that holder has finished the job.
 func (m *Memory) rebuildIndex(ctx context.Context) error {
-	unlock, err := m.lockBanks(ctx)
+	unlock, err := m.lockBanksWithin(ctx, rebuildLockWait)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if current, err := m.indexCurrent(ctx); current || err != nil {
+		return err
+	}
 	tx, err := m.fts.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -217,6 +226,9 @@ func (m *Memory) cursor(ctx context.Context, kind, key string) (int, bool) {
 // relative Score (Entry.Score). denseIDs names the rows the dense arm ranked
 // (nil when it did not contribute).
 func (m *Memory) recallIndexed(ctx context.Context, banks []string, query string, limit int, keep func(Entry) bool) (out []Entry, denseIDs map[string]bool, err error) {
+	if err := m.ready(ctx); err != nil {
+		return nil, nil, err
+	}
 	match := matchQuery(query)
 	if match == "" || len(banks) == 0 {
 		return nil, nil, nil

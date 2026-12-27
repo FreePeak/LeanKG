@@ -265,6 +265,12 @@ leankg install --target claude-code --unregister-memory
 The `memory` verb with no subcommand prints the usage and exits 1. An unknown
 subcommand does the same.
 
+`serve --memory` never waits for `index.db`. After an upgrade, or while another
+process rebuilds it, the server answers `initialize` at once and prepares the index
+in the background; a memory call that needs it then returns "the memory index is being
+prepared; try again shortly". Every bank write and rebuild takes `<root>/banks.lock`,
+so several servers may share one root, and a finished rebuild is not repeated.
+
 ### memory sync
 
 Makes every `cc-` bank under the central root equal the Claude Code memory
