@@ -169,3 +169,37 @@ func TestScriptLoopVariableScope(t *testing.T) {
 			"a.ts": head + "export async function f(xs) {\n  for await (const [item] of xs) { item() }\n  item()\n}\n"}},
 	})
 }
+
+// The default export of a call that wraps a name is that name; of any other
+// call it is not the function called.
+func TestScriptDefaultExportOfACall(t *testing.T) {
+	panel := func(export string) string {
+		return "import { observer } from 'mobx'\nexport function Panel() { return null }\nexport default " + export + "\n"
+	}
+	app := "import View from './panel'\nexport function App() {\n  return <View />\n}\n"
+	pkg := `{"dependencies": {"mobx": "1"}}`
+	var cases []syntaxCase
+	for _, export := range []string{"observer(Panel)", "React.memo(Panel)", "debounce(Panel, 10)", "Panel as any", "Panel;"} {
+		cases = append(cases, syntaxCase{export, "panel.tsx::Panel", []string{"app.tsx:3"}, map[string]string{"panel.tsx": panel(export), "app.tsx": app, "package.json": pkg}})
+	}
+	store := "export function make(r) { return r }\nexport function reducer() {}\nexport default make(1)\n"
+	cases = append(cases,
+		syntaxCase{"a factory is not its product", "store.ts::make", []string{"store.ts:3"}, map[string]string{
+			"store.ts": store, "app.ts": "import s from './store'\nexport function f() { s() }\n",
+		}},
+		syntaxCase{"wrapped by a declaration", "panel.tsx::Panel", []string{"app.tsx:3", "panel.tsx:4"}, map[string]string{
+			"panel.tsx": panel("View") + "const View = observer(Panel)\n", "app.tsx": app, "package.json": pkg,
+		}},
+	)
+	checkUses(t, cases)
+
+	// What an unknown wrapper returns may run the name: the answer says so.
+	for _, export := range []string{"connect(1)(Panel)", "withRouter(Panel)"} {
+		t.Run(export, func(t *testing.T) {
+			_, unverified, note := usesOf(t, map[string]string{"panel.tsx": panel(export), "app.tsx": app}, "panel.tsx::Panel")
+			if !unverified || !strings.Contains(note, "panel.tsx") {
+				t.Errorf("unverified %v note %q, want panel.tsx named", unverified, note)
+			}
+		})
+	}
+}

@@ -46,6 +46,7 @@ type pending struct {
 	name     string
 	recvName string
 	member   string // a base class "name.member"
+	wraps    bool   // name is given to a call whose result is exported
 }
 
 // Parse reads one file. jsx is set for tsx, jsx and js sources.
@@ -916,7 +917,7 @@ func (p *parser) variables(i int) {
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
 			default:
-				value = p.alias(start, end)
+				value, _ = p.alias(start, end)
 			}
 		}
 		switch {
@@ -951,15 +952,40 @@ func (p *parser) loop(i int) (span, bool) {
 	return span{i - 1, p.exprEnd(body)}, true
 }
 
-// alias is the binding of "const a = memo(b)": the same value under a new name.
-func (p *parser) alias(i, end int) *Binding {
+// alias is the binding of "const a = memo(b)", the same value under a new name,
+// and the token that names b.
+func (p *parser) alias(i, end int) (*Binding, int) {
 	if p.is(i, "React") && p.is(i+1, ".") {
 		i += 2
 	}
-	if (p.is(i, "memo") || p.is(i, "forwardRef")) && p.is(i+1, "(") && p.ident(i+2) && (p.is(i+3, ")") || p.is(i+3, ",")) {
-		return &Binding{Kind: Unbound, Name: p.t[i+2].text}
+	// Effect.fn takes a name or a schema first, not the function it returns.
+	if p.ident(i) && wrappers[p.t[i].text] && !strings.HasPrefix(p.t[i].text, "fn") &&
+		p.is(i+1, "(") && p.ident(i+2) && (p.is(i+3, ")") || p.is(i+3, ",")) {
+		return &Binding{Kind: Unbound, Name: p.t[i+2].text}, i + 2
 	}
-	return nil
+	return nil, -1
+}
+
+// wrappedName is the token of the name that the call ending at end is given,
+// "f(Name)", "f(a)(Name, b)" or "f(g(Name))", or -1.
+func (p *parser) wrappedName(end int) int {
+	for n := 0; n < 4 && p.is(end, ")") && p.match[end] >= 0; n++ {
+		j := p.match[end] + 1
+		if p.ident(j) && (p.is(j+1, ")") || p.is(j+1, ",")) {
+			return j
+		}
+		for p.is(j+1, ".") {
+			j += 2
+		}
+		if !p.is(j+1, "(") {
+			break
+		}
+		end = p.end(j + 1)
+		for p.is(end+1, "(") {
+			end = p.end(end + 1)
+		}
+	}
+	return -1
 }
 
 // objectStart reports whether the "{" at i opens an object literal.
@@ -1190,22 +1216,25 @@ func (p *parser) exportValue(k int, as string) {
 			}
 		})
 	case p.ident(k):
-		spec, name, ok := p.source(k, p.exprEnd(k))
 		end := p.exprEnd(k)
-		if ok {
+		if spec, name, ok := p.source(k, end); ok {
 			p.f.Exports[as] = Binding{Kind: Imported, Spec: spec, Name: name}
 			p.mark(k, end)
 			return
 		}
-		if a := p.alias(k, end); a != nil {
-			p.mark(k, end)
-			p.pend = append(p.pend, pending{at: k, ref: -1, export: as, name: a.Name})
+		at, name := k, p.t[k].text
+		if a, wrapped := p.alias(k, end); a != nil {
+			at, name = wrapped, a.Name
+		} else if end != k && !p.is(k+1, "as") && !p.is(k+1, "satisfies") && !p.is(k+1, "!") {
+			// The result of a call or of a member, not the name it starts with.
+			p.f.Exports[as] = Binding{Kind: Loose}
+			if w := p.wrappedName(end); w >= 0 {
+				p.pend = append(p.pend, pending{at: w, ref: -1, name: p.t[w].text, wraps: true})
+			}
 			return
 		}
-		if k == end {
-			p.mark(k, k)
-		}
-		p.pend = append(p.pend, pending{at: k, ref: -1, export: as, name: p.t[k].text})
+		p.mark(at, at)
+		p.pend = append(p.pend, pending{at: at, ref: -1, export: as, name: name})
 	}
 }
 
@@ -1419,6 +1448,12 @@ func (p *parser) bind() {
 				b = p.scopes[p.module()][q.name]
 			}
 			p.f.Exports[q.export] = b
+		case q.wraps:
+			// An unknown wrapper may run it for whoever imports the result, under
+			// any name: no answer over this file is complete.
+			if b := p.lookup(q.at, q.name); b.Kind == Defined || b.Kind == Imported {
+				p.f.Incomplete = true
+			}
 		case q.impl:
 			if p.f.Implements == nil {
 				p.f.Implements = map[string][]Binding{}
