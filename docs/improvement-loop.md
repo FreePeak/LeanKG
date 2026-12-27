@@ -61,13 +61,16 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 
 ## Queue
 
-State on 2026-12-27: all fix branches are merged into `feat/lightweight-agent-hub`; gofmt and vet are clean; 76 packages pass on SQLite, and the parity test that failed there passes now. Nothing is on origin.
+State on 2026-12-27: work is merged into `feat/lightweight-agent-hub`; nothing is on origin.
 
-1. Race tests of the packages touched by the security fixes (stopped before a result), and a second independent security review of hub and webhook. Blocks every release.
-2. `freshness` still says `fresh` beside `worktree.dirty: true`.
-3. A/B round 3, after the missing callers and file impact are fixed: new frozen questions, at least 3 runs per arm, on 2 or 3 large legacy repositories that the owner names, with questions across repositories. Same pass rule as round 2, which failed on 2026-12-27 at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%).
-4. `harness status`, `apply` and `undo` are built. Show the owner the plan of a first `apply` before running it on a real machine.
-5. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
-6. Shadow router for bounded contexts, only if 3 to 5 leave goal 1 or 2 open.
-7. PostgreSQL migrations have the same first-start race by reading (`internal/store/pgmigrate.go`): waits for the owner's permission to work on PostgreSQL.
-8. A short commit id made only of letters is not recognised as a commit (`internal/core/core.go`, `commitRef`: 7 to 12 characters must hold a digit, so that a word such as "defaced" is not read as one). `TestShortAndFullSHAFindTheCommit` fails when HEAD gets such an id, about 1 run in 1000.
+1. A server with accounts on loopback still takes its store from the repository settings: a pusher can swap the store, skip the login and get a command run (found by the third review, 2026-12-27). Blocks every release.
+2. Callers through a differently named receiver or interface are missed while the answer says "complete", and impact does not accept a file path (`fix/relation-gaps`). Measure precision and recall against the Go type checker.
+3. `freshness` still says `fresh` beside `worktree.dirty: true`.
+4. A short commit id made only of letters is not recognised as a commit (`internal/core/core.go`, `commitRef`: 7 to 12 characters must hold a digit, so that a word such as "defaced" is not read as one). `TestShortAndFullSHAFindTheCommit` fails when HEAD gets such an id, about 1 run in 1000.
+5. `TestSuiteIsGreenUnderAnExportedEmbedEnv` (`no_sidecar_binary`) failed once in a full run and passed twice after it; cause unknown.
+6. Race tests and the full suite again after the last merge; then one more short security review.
+7. One dashboard instead of two: every measured metric on the first page, session insight, side-by-side with a plain search (`feat/dashboard-one`).
+8. A/B round 3, after the missing callers and file impact are fixed: new frozen questions, at least 3 runs per arm, on this repository and on golang/go (owner decision 2026-12-27). It does not test calls between repositories. Same pass rule as round 2, which failed on 2026-12-27 at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%).
+9. The shared rules are applied to agy on one real machine since 2026-12-27. Next: memory and harness hooks there, then measure real use for 7 days.
+10. Shadow router for bounded contexts, only if 3 to 5 leave goal 1 or 2 open.
+11. PostgreSQL migrations have the same first-start race by reading (`internal/store/pgmigrate.go`): waits for the owner's permission to work on PostgreSQL.
