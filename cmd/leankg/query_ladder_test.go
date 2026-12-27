@@ -29,9 +29,10 @@ func TestPlainQueryUsesTheLadder(t *testing.T) {
 		t.Errorf("json limit: exit %d stderr %q\n%s", code, stderr, stdout)
 	}
 
-	// A miss of the exact name falls to the next rung, then to not found.
-	if out := queryOK(t, dir, "useOthe", "--compress"); !strings.Contains(out, "not found") && !strings.Contains(out, "useOther") {
-		t.Errorf("ladder: %q", out)
+	// A name the index does not hold is not found, with the near name suggested.
+	const miss = "-- not found: useOthe; did you mean b/b.go::useOther?\n"
+	if out := queryOK(t, dir, "useOthe", "--compress"); out != miss {
+		t.Errorf("ladder: %q, want %q", out, miss)
 	}
 	stdout, stderr, code = runCLI(t, "query", "IndexDri", "--project", dir)
 	if code != 0 || strings.TrimSpace(stdout) != "[]" || !strings.Contains(stderr, "not found: IndexDri; did you mean ") {

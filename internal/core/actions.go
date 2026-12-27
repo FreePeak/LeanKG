@@ -1121,6 +1121,25 @@ func (e *Engine) querySessionMemory(ctx context.Context, req QueryRequest, a que
 	return e.SessionMemoryRead(ctx, a.Command, req.Query, req.Limit, a.Scope, a.Cwd, a.Bank)
 }
 
+// memoryOff is a memory request to a server started without the memory layer.
+func memoryOff() error {
+	return badValue("memory not initialized", "start the server with `leankg serve --memory`")
+}
+
+// noProjectDir is a session request to a server that has no project directory.
+func noProjectDir(what string) error {
+	return badValue(what+" requires a project directory", "start the server with --project <dir>")
+}
+
+// parseScope is memory.ParseScope as a caller's mistake.
+func parseScope(name string) (memory.Scope, error) {
+	scope, err := memory.ParseScope(name)
+	if err != nil {
+		return scope, badValue(err.Error(), "send args.scope as per-project, global or per-project-tagged, or drop it")
+	}
+	return scope, nil
+}
+
 // checkMemoryBank refuses a reserved (isolated) bank named in args.bank. The
 // bank-taking verbs (session_recall, memories, session_retain, delete_document)
 // call it before any memory root is opened, so a raw name cannot reach isolated
@@ -1146,7 +1165,8 @@ func (e *Engine) queryAgentRecall(ctx context.Context, req QueryRequest, a query
 		return nil, err
 	}
 	if e.agentMem == nil {
-		return nil, errors.New("agent_recall: central memory is not configured on this server")
+		return nil, badValue("agent_recall: central memory is not configured on this server",
+			"ask the operator to run `leankg serve` without --hosted, on a loopback address or with an auth token")
 	}
 	mem, err := e.agentMem.Get(ctx)
 	if err != nil {
@@ -1422,7 +1442,7 @@ func (e *Engine) queryServiceContext(ctx context.Context, _ QueryRequest, a serv
 
 func (e *Engine) importDocs(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import docs requires path")
+		return nil, missing("import docs requires path", "send path: the docs directory inside the project")
 	}
 	dir, _, err := e.projectPath(req.Path)
 	if err != nil {
@@ -1447,7 +1467,7 @@ type prdArgs struct {
 
 func (e *Engine) importPRD(ctx context.Context, req ImportRequest, a prdArgs) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import prd requires path (a PRD markdown document)")
+		return nil, missing("import prd requires path", "send path: a PRD markdown document inside the project")
 	}
 	env := a.Environment
 	if env == "" {
@@ -1475,7 +1495,7 @@ var importLockWait = index.LockWait
 // importIndex serves import{action:"repo"} and import{action:"dir"}.
 func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import %s requires path", req.Action)
+		return nil, missing(fmt.Sprintf("import %s requires path", req.Action), `send path: "." for the project root`)
 	}
 	target, terr := e.resolveIndexTarget(req.Path)
 	if terr != nil {
@@ -1537,7 +1557,7 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 
 func (e *Engine) importOntology(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import ontology requires path (ontology dir or concept catalog JSON)")
+		return nil, missing("import ontology requires path", "send path: an ontology directory or a concept catalog JSON file")
 	}
 	opath, _, err := e.projectPath(req.Path)
 	if err != nil {
@@ -1558,14 +1578,14 @@ func (e *Engine) importOntology(ctx context.Context, req ImportRequest) (map[str
 
 // importMissingAction is the refusal for an import with no action.
 func importMissingAction(_ *Engine, _ context.Context, _ ImportRequest) (map[string]any, error) {
-	return nil, fmt.Errorf("import requires action (repo, dir, docs, prd, git, memory, session, ontology, read)")
+	return nil, missing("import requires action", "send action: repo, dir, docs, prd, git, memory, session, ontology or read")
 }
 
 // importCompressRead serves import{action:"read"}: the path is required here,
 // and the reader's args are the typed compressReadArgs.
 func importCompressRead(e *Engine, _ context.Context, req ImportRequest, a compressReadArgs) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import read requires path")
+		return nil, missing("import read requires path", "send path: the file to read")
 	}
 	return e.compressRead(req.Path, a)
 }
@@ -1604,11 +1624,12 @@ type memoryArgs struct {
 func (e *Engine) memoryWrite(ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
 	// The central memory writes do not use the markdown memory layer.
 	if e.mem == nil && !ccmemory.IsWriteCommand(req.Command) {
-		return nil, fmt.Errorf("memory not initialized")
+		return nil, memoryOff()
 	}
 	h, ok := memoryWriteCommands[req.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory command %q (valid: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain, remember, forget, supersede)", req.Command)
+		return nil, badValue(fmt.Sprintf("unknown memory command %q", req.Command),
+			"send command: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain, remember, forget or supersede")
 	}
 	return h(e, ctx, req, a)
 }
@@ -1630,7 +1651,7 @@ func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memo
 	if err := checkMemoryBank(a.Bank); err != nil {
 		return nil, err
 	}
-	scope, serr := memory.ParseScope(a.Scope)
+	scope, serr := parseScope(a.Scope)
 	if serr != nil {
 		return nil, serr
 	}
@@ -1678,9 +1699,9 @@ func (e *Engine) memDeleteDocument(ctx context.Context, _ ImportRequest, a memor
 	}
 	docID := strings.TrimSpace(a.DocumentID)
 	if docID == "" {
-		return nil, fmt.Errorf("memory: delete_document requires a document_id")
+		return nil, missing("memory: delete_document requires a document_id", "send args.document_id: the id of the memory row to delete")
 	}
-	scope, serr := memory.ParseScope(a.Scope)
+	scope, serr := parseScope(a.Scope)
 	if serr != nil {
 		return nil, serr
 	}
@@ -1752,11 +1773,11 @@ var sessionWriteCommands = map[string]sessionWriteHandler{
 // bit-for-bit by session_recall (Rust session/mod.rs parity).
 func (e *Engine) sessionWrite(ctx context.Context, req ImportRequest, a sessionWriteArgs) (map[string]any, error) {
 	if e.projectDir == "" {
-		return nil, fmt.Errorf("session offload requires a project directory")
+		return nil, noProjectDir("session")
 	}
 	h, ok := sessionWriteCommands[req.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown session command %q (valid: offload, lesson)", req.Command)
+		return nil, badValue(fmt.Sprintf("unknown session command %q", req.Command), "send command: offload or lesson")
 	}
 	return h(e, ctx, session.New(e.projectDir), a)
 }
@@ -1779,7 +1800,7 @@ func (e *Engine) sessionLesson(ctx context.Context, s *session.Store, a sessionW
 		text = a.Summary
 	}
 	if strings.TrimSpace(text) == "" {
-		return nil, fmt.Errorf("session lesson requires text (or summary) — an empty lesson is unrecallable")
+		return nil, missing("session lesson requires text: an empty lesson is unrecallable", "send args.text (or args.summary): the lesson")
 	}
 	deduped, err := s.AddLessonCtx(ctx, a.SessionID, text)
 	if err != nil {

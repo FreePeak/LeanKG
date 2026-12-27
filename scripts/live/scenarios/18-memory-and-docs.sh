@@ -121,7 +121,7 @@ steps
   local contract
   contract=$(printf '%s' "$MCP_JSON" | jq -r '.result.tools[] | select(.name == "import") | .inputSchema.properties.action.description' 2>/dev/null)
   assert_contains "[fixed] import tool contract names the docindex split for action=docs" \
-    "docs = markdown under path via docindex" "$contract"
+    "docs: markdown the index does not list" "$contract"
   mcp_tool owner1-docs "$SERVER_URL" import '{"action":"docs","path":"docs"}'
   assert_eq "import docs over the new file succeeds" "" "$MCP_ERROR"
   mcp_tool owner1-repo "$SERVER_URL" import "$(jq -cn --arg p "$root" '{action: "repo", path: $p}')"

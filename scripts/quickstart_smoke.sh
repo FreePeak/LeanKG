@@ -241,14 +241,14 @@ mcp_query() {
             -H 'Content-Type: application/json' \
             -H 'Accept: application/json, text/event-stream' \
             --max-time 60 \
-            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query","arguments":{"query":"FnStore"}}}')"
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query","arguments":{"query":"FnStore","format":"json"}}}')"
     else
         resp="$(curl -s -X POST "$BASE_URL/mcp" \
             -H 'Content-Type: application/json' \
             -H 'Accept: application/json, text/event-stream' \
             -H "Mcp-Session-Id: $sid" \
             --max-time 60 \
-            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query","arguments":{"query":"FnStore"}}}')"
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"query","arguments":{"query":"FnStore","format":"json"}}}')"
     fi
     printf '%s' "$resp" | python3 -c '
 import sys, json

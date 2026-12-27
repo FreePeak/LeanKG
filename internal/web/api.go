@@ -303,15 +303,12 @@ func indexStatusError(err error) error {
 }
 
 func (h *apiH) query(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Query  string         `json:"query"`
-		Params map[string]any `json:"params"`
-	}
-	if err := httpx.DecodeJSON(w, r, &req); err != nil {
+	var body map[string]any
+	if err := httpx.DecodeJSON(w, r, &body); err != nil {
 		respondErr(w, err)
 		return
 	}
-	qr, err := core.DecodeQueryParams(req.Query, req.Params)
+	qr, err := core.DecodeWebQuery(body)
 	if err != nil {
 		respondErr(w, err)
 		return

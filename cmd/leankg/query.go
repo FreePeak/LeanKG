@@ -263,8 +263,9 @@ func printJSON(v any) {
 }
 
 func fatalJSON(err error) error {
-	b, _ := json.Marshal(map[string]string{"error": err.Error()})
-	fmt.Fprintln(os.Stderr, string(b))
+	enc := json.NewEncoder(os.Stderr)
+	enc.SetEscapeHTML(false) // a fix names <dir>; print it as written
+	_ = enc.Encode(map[string]string{"error": err.Error()})
 	return cliexit.Code(1)
 }
 

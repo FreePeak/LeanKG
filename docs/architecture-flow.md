@@ -148,7 +148,8 @@
       │         name: "query",              │
       │         arguments: {                │
       │           query: "how auth works",  │
-      │           project: "agent-platform" │ ← Routes to project engine
+      │           project: "agent-platform",│ ← Routes to project engine
+      │           format: "json"            │ ← Default is compact text
       │         }                           │
       │       }                             │
       │     }                               │
