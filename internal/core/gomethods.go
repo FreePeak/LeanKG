@@ -1,0 +1,1035 @@
+package core
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"maps"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// The method sets of the Go code of an index, as one query reads them:
+// declarations are parsed from element content, and the names of a signature
+// are resolved by the imports of the file that writes it. A package is its
+// directory ("unit"): a test file has a unit of its own, so that its methods
+// add nothing to a type the build sees, and so has a program of its own.
+type goSet struct {
+	e        *Engine
+	ctx      context.Context
+	programs *index.Programs
+	dirOf    func(imp string) (string, bool)
+	named    map[string][]store.Element
+	texts    map[string][]store.Element
+	imports  map[string]map[string]string
+	aliases  map[string]string // "unit name" to what the name stands for
+
+	stored    store.GoUseStore           // nil unless it holds the uses of every Go file
+	aliasedAs map[string][]store.Element // alias declarations, by the name they stand for
+	fields    map[string]map[string]bool // the field names of an embedding struct, by "unit name"
+	reads     qnReads                    // the elements of a file, read once
+	// Read once per query: many types share a name, and each method walks them.
+	specs      map[string]*ast.TypeSpec
+	embeds     map[string][]goType // by embedded name
+	bareBy     map[string][]string
+	embeddedBy map[goEmbedder][]goEmbedder
+
+	byQN  map[string]store.Element
+	users map[string][]goType // the types whose declaration names a type
+	// unread says what of the embedding could not be followed.
+	unread string
+	err    error
+}
+
+func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
+	records, err := e.st.Files(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dirs := map[string]bool{}
+	for _, f := range records {
+		if path.Ext(f.Path) == ".go" {
+			dirs[path.Dir(f.Path)] = true
+		}
+	}
+	dirOf, err := index.ImportDirs(e.projectDir, dirs)
+	if err != nil {
+		return nil, err
+	}
+	g := &goSet{e: e, ctx: ctx, programs: index.ProgramsOf(ctx, e.st), dirOf: dirOf,
+		named: map[string][]store.Element{}, texts: map[string][]store.Element{},
+		imports: map[string]map[string]string{}, aliases: map[string]string{},
+		byQN: map[string]store.Element{}, users: map[string][]goType{},
+		specs: map[string]*ast.TypeSpec{}, embeds: map[string][]goType{}, bareBy: map[string][]string{},
+		embeddedBy: map[goEmbedder][]goEmbedder{}, reads: e.graphReads(), fields: map[string]map[string]bool{},
+		aliasedAs: map[string][]store.Element{}}
+	if st, ok := e.st.(store.GoUseStore); ok {
+		all, err := e.allRecorded(ctx, st)
+		if err != nil {
+			return nil, err
+		}
+		if all {
+			g.stored = st
+		}
+	}
+	return g, nil
+}
+
+func (g *goSet) unit(file string) string {
+	u := g.programs.Unit(file)
+	if u != file && strings.HasSuffix(file, "_test.go") {
+		return u + testUnit
+	}
+	return u
+}
+
+const testUnit = "#t"
+
+// find is every element named name. A failed read is kept in g.err.
+func (g *goSet) find(name string) []store.Element {
+	els, ok := g.named[name]
+	if !ok && g.err == nil {
+		els, g.err = g.e.st.FindNamed(g.ctx, name)
+		g.named[name] = els
+	}
+	return els
+}
+
+// content is the source text the index holds for el.
+func (g *goSet) content(el store.Element) string {
+	els, ok := g.texts[el.FilePath]
+	if !ok && g.err == nil {
+		els, g.err = g.e.st.ElementsInFile(g.ctx, el.FilePath)
+		g.texts[el.FilePath] = els
+	}
+	for _, c := range els {
+		if c.QualifiedName == el.QualifiedName {
+			return c.Content
+		}
+	}
+	return ""
+}
+
+// lookup is the type called name of unit; a test unit also sees the types of
+// its package.
+func (g *goSet) lookup(unit, name string) (store.Element, bool) {
+	for {
+		for _, el := range g.find(name) {
+			if el.Name == name && el.Language == "go" && el.ElementType == "type" && g.unit(el.FilePath) == unit {
+				return el, true
+			}
+		}
+		base, test := strings.CutSuffix(unit, testUnit)
+		if !test {
+			return store.Element{}, false
+		}
+		unit = base
+	}
+}
+
+// built is the declaration of el, of those one package declares under its name,
+// that the build of this machine reads.
+func (g *goSet) built(el store.Element) store.Element {
+	if g.e.projectDir == "" {
+		return el
+	}
+	var all []store.Element
+	for _, c := range g.find(el.Name) {
+		if c.Name == el.Name && c.ElementType == el.ElementType && g.unit(c.FilePath) == g.unit(el.FilePath) &&
+			c.ParentQualified == el.ParentQualified && symbolOf(c.QualifiedName) == symbolOf(el.QualifiedName) {
+			all = append(all, c)
+		}
+	}
+	if len(all) < 2 {
+		return el
+	}
+	for _, c := range all {
+		dir, name := filepath.Split(filepath.Join(g.e.projectDir, filepath.FromSlash(c.FilePath)))
+		if ok, err := build.Default.MatchFile(dir, name); err == nil && ok {
+			return c
+		}
+	}
+	return el
+}
+
+func symbolOf(qn string) string {
+	_, sym, _ := strings.Cut(qn, "::")
+	return sym
+}
+
+// declaredIn is the type called name that file declares, or else the package
+// of file does.
+func (g *goSet) declaredIn(file, name string) (store.Element, bool) {
+	for _, el := range g.find(name) {
+		if el.Name == name && el.ElementType == "type" && el.FilePath == file {
+			return el, true
+		}
+	}
+	return g.lookup(g.unit(file), name)
+}
+
+// spec is the declaration of the type el.
+func (g *goSet) spec(el store.Element) (*ast.TypeSpec, bool) {
+	ts, ok := g.specs[el.QualifiedName]
+	if !ok {
+		ts = g.parseSpec(el)
+		g.specs[el.QualifiedName] = ts
+	}
+	return ts, ts != nil
+}
+
+func (g *goSet) parseSpec(el store.Element) *ast.TypeSpec {
+	src := g.content(el)
+	for _, form := range []string{"package p\n%s", "package p\ntype (\n%s\n)"} {
+		f, err := parser.ParseFile(token.NewFileSet(), "", fmt.Sprintf(form, src), parser.SkipObjectResolution)
+		if err == nil {
+			if ts := typeSpecNamed(f, el.Name); ts != nil {
+				return ts
+			}
+		}
+	}
+	// Content past the index's size cap is clipped: read the file itself.
+	if g.e.projectDir == "" {
+		return nil
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(g.e.projectDir, filepath.FromSlash(el.FilePath)), nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil
+	}
+	return typeSpecNamed(f, el.Name)
+}
+
+func typeSpecNamed(f *ast.File, name string) *ast.TypeSpec {
+	for _, d := range f.Decls {
+		if gd, ok := d.(*ast.GenDecl); ok {
+			for _, s := range gd.Specs {
+				if ts, ok := s.(*ast.TypeSpec); ok && ts.Name.Name == name {
+					return ts
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// importDir is the directory of the repository that holds what file imports as
+// p.
+func (g *goSet) importDir(file, p string) (string, bool) {
+	if strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../") {
+		return path.Join(path.Dir(file), p), true
+	}
+	return g.dirOf(p)
+}
+
+// importPath is the path file imports under the name pkg.
+func (g *goSet) importPath(file, pkg string) (string, bool) {
+	names, ok := g.imports[file]
+	if !ok {
+		names = map[string]string{}
+		if g.e.projectDir != "" {
+			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(g.e.projectDir, filepath.FromSlash(file)), nil, parser.ImportsOnly)
+			if err == nil {
+				for _, spec := range f.Imports {
+					p, _ := strconv.Unquote(spec.Path.Value)
+					name := path.Base(p)
+					if versionElement.MatchString(name) && strings.Contains(p, "/") {
+						name = path.Base(path.Dir(p))
+					}
+					name, _, _ = strings.Cut(name, ".")
+					if spec.Name != nil {
+						name = spec.Name.Name
+					}
+					names[name] = p
+				}
+			}
+		}
+		g.imports[file] = names
+	}
+	p, ok := names[pkg]
+	return p, ok
+}
+
+var versionElement = regexp.MustCompile(`^v\d+$`)
+
+// goSig is a signature as it reads wherever it is written: a declared type by
+// its package, aliases followed.
+type goSig struct {
+	text string
+	// opaque holds a type parameter or a name that could not be resolved.
+	opaque bool
+	// local names a type of the indexed code, which no outside type can do.
+	local bool
+}
+
+var outsideQualifier = regexp.MustCompile(`\{[^}]*\}`)
+
+// compare is 1 when the two are one signature, -1 when they are not and 0 when
+// the index cannot tell.
+func (a goSig) compare(b goSig) int {
+	switch {
+	case a.text == b.text && !a.opaque && !b.opaque:
+		return 1
+	// Two packages outside the index may declare one type, by an alias.
+	case a.opaque || b.opaque || outsideQualifier.ReplaceAllString(a.text, "") == outsideQualifier.ReplaceAllString(b.text, ""):
+		return 0
+	}
+	return -1
+}
+
+// typeWriter writes type expressions of one file in their one form.
+type typeWriter struct {
+	g             *goSet
+	file          string
+	tparams       map[string]bool
+	b             strings.Builder
+	opaque, local bool
+	depth         int // aliases followed
+}
+
+func (g *goSet) signature(ft *ast.FuncType, file string, tparams map[string]bool) goSig {
+	w := &typeWriter{g: g, file: file, tparams: tparams}
+	w.signature(ft)
+	return goSig{text: w.b.String(), opaque: w.opaque, local: w.local}
+}
+
+func (w *typeWriter) signature(ft *ast.FuncType) {
+	for _, list := range []*ast.FieldList{ft.Params, ft.Results} {
+		w.b.WriteByte('(')
+		if list != nil {
+			for _, f := range list.List {
+				for range max(len(f.Names), 1) {
+					w.write(f.Type)
+					w.b.WriteByte(',')
+				}
+			}
+		}
+		w.b.WriteByte(')')
+	}
+}
+
+// declared writes the type called name of unit.
+func (w *typeWriter) declared(unit, name string) {
+	el, ok := w.g.lookup(unit, name)
+	if !ok {
+		// A dot import, or a file the index does not hold.
+		w.opaque = true
+		w.b.WriteString(unit + "." + name)
+		w.local = true
+		return
+	}
+	key := w.g.unit(el.FilePath) + " " + name
+	text, seen := w.g.aliases[key]
+	if !seen {
+		text = w.g.unit(el.FilePath) + "." + name
+		if ts, ok := w.g.spec(el); ok && ts.Assign.IsValid() && w.depth < maxAliases {
+			inner := &typeWriter{g: w.g, file: el.FilePath, depth: w.depth + 1}
+			inner.write(ts.Type)
+			text, w.opaque = inner.b.String(), w.opaque || inner.opaque
+		}
+		w.g.aliases[key] = text
+	}
+	w.local = w.local || !strings.HasPrefix(text, "{")
+	w.b.WriteString(text)
+}
+
+const maxAliases = 16
+
+var predeclaredAliases = map[string]string{"byte": "uint8", "rune": "int32", "any": "interface{}"}
+
+func (w *typeWriter) write(x ast.Expr) {
+	switch t := x.(type) {
+	case *ast.Ident:
+		switch {
+		case w.tparams[t.Name]:
+			w.opaque = true
+			w.b.WriteString(t.Name)
+		case types.Universe.Lookup(t.Name) != nil:
+			if a, ok := predeclaredAliases[t.Name]; ok {
+				w.b.WriteString(a)
+			} else {
+				w.b.WriteString(t.Name)
+			}
+		default:
+			w.declared(w.g.unit(w.file), t.Name)
+		}
+	case *ast.SelectorExpr:
+		pkg, _ := t.X.(*ast.Ident)
+		if pkg != nil {
+			if p, ok := w.g.importPath(w.file, pkg.Name); ok {
+				if dir, ok := w.g.importDir(w.file, p); ok {
+					w.declared(dir, t.Sel.Name)
+				} else {
+					w.b.WriteString("{" + p + "}." + t.Sel.Name)
+				}
+				return
+			}
+		}
+		w.opaque = true
+		w.b.WriteString(types.ExprString(t))
+	case *ast.StarExpr:
+		w.b.WriteByte('*')
+		w.write(t.X)
+	case *ast.ParenExpr:
+		w.write(t.X)
+	case *ast.ArrayType:
+		w.b.WriteByte('[')
+		if t.Len != nil {
+			// A named length may be written two ways.
+			if _, ok := t.Len.(*ast.BasicLit); !ok {
+				w.opaque = true
+			}
+			w.b.WriteString(types.ExprString(t.Len))
+		}
+		w.b.WriteByte(']')
+		w.write(t.Elt)
+	case *ast.Ellipsis:
+		w.b.WriteString("...")
+		w.write(t.Elt)
+	case *ast.MapType:
+		w.b.WriteString("map[")
+		w.write(t.Key)
+		w.b.WriteByte(']')
+		w.write(t.Value)
+	case *ast.ChanType:
+		w.b.WriteString("chan" + strconv.Itoa(int(t.Dir)) + " ")
+		w.write(t.Value)
+	case *ast.FuncType:
+		w.b.WriteString("func")
+		w.signature(t)
+	case *ast.IndexExpr:
+		w.write(t.X)
+		w.b.WriteByte('[')
+		w.write(t.Index)
+		w.b.WriteByte(']')
+	case *ast.IndexListExpr:
+		w.write(t.X)
+		w.b.WriteByte('[')
+		for _, i := range t.Indices {
+			w.write(i)
+			w.b.WriteByte(',')
+		}
+		w.b.WriteByte(']')
+	case *ast.StructType:
+		w.b.WriteString("struct{")
+		for _, f := range t.Fields.List {
+			for _, n := range f.Names {
+				w.b.WriteString(n.Name + " ")
+				w.write(f.Type)
+				w.b.WriteByte(';')
+			}
+			if len(f.Names) == 0 {
+				w.write(f.Type)
+				w.b.WriteByte(';')
+			}
+		}
+		w.b.WriteByte('}')
+	case *ast.InterfaceType:
+		// Its members in one order, so that two spellings are one type.
+		var members []string
+		for _, f := range t.Methods.List {
+			inner := &typeWriter{g: w.g, file: w.file, tparams: w.tparams, depth: w.depth}
+			if ft, ok := f.Type.(*ast.FuncType); ok && len(f.Names) > 0 {
+				inner.b.WriteString(f.Names[0].Name)
+				inner.signature(ft)
+			} else {
+				inner.write(f.Type)
+			}
+			w.opaque, w.local = w.opaque || inner.opaque, w.local || inner.local
+			members = append(members, inner.b.String())
+		}
+		slices.Sort(members)
+		w.b.WriteString("interface{" + strings.Join(members, ";") + "}")
+	default:
+		w.opaque = true
+		w.b.WriteString(types.ExprString(x))
+	}
+}
+
+// goMethodSet is what a type must hold to implement an interface.
+type goMethodSet struct {
+	methods map[string]goSig // by methodKey
+	// open says what of the interface could not be read.
+	open []string
+	// constraint is an interface of a type set, which nothing implements by
+	// methods alone.
+	constraint bool
+}
+
+// methodKey tells methods apart: an unexported name belongs to its package.
+func methodKey(unit, name string) string {
+	if token.IsExported(name) {
+		return name
+	}
+	return strings.TrimSuffix(unit, testUnit) + " " + name
+}
+
+func methodName(key string) string { return key[strings.LastIndexByte(key, ' ')+1:] }
+
+// typeSet adds the method set of the type el to set, following aliases,
+// definitions and embedded interfaces. It reports whether el is an interface.
+func (g *goSet) typeSet(el store.Element, set *goMethodSet, seen map[string]bool) bool {
+	if seen[el.QualifiedName] {
+		return true
+	}
+	seen[el.QualifiedName] = true
+	ts, ok := g.spec(el)
+	if !ok {
+		set.open = append(set.open, "the declaration of "+el.Name+" could not be read")
+		return true
+	}
+	return g.exprSet(ts.Type, el.FilePath, tparamNames(ts.TypeParams), set, seen)
+}
+
+func (g *goSet) exprSet(x ast.Expr, file string, tparams map[string]bool, set *goMethodSet, seen map[string]bool) bool {
+	notIndexed := func(name string) bool {
+		set.open = append(set.open, name+" is not indexed")
+		return true
+	}
+	switch t := x.(type) {
+	case *ast.InterfaceType:
+		for _, f := range t.Methods.List {
+			ft, ok := f.Type.(*ast.FuncType)
+			if len(f.Names) == 0 || !ok {
+				if !g.exprSet(f.Type, file, tparams, set, seen) {
+					set.constraint = true
+				}
+				continue
+			}
+			for _, n := range f.Names {
+				set.methods[methodKey(g.unit(file), n.Name)] = g.signature(ft, file, tparams)
+			}
+		}
+		return true
+	case *ast.ParenExpr:
+		return g.exprSet(t.X, file, tparams, set, seen)
+	case *ast.UnaryExpr, *ast.BinaryExpr:
+		set.constraint = true
+		return true
+	case *ast.Ident:
+		switch {
+		case tparams[t.Name]:
+			return false
+		case t.Name == "error" && types.Universe.Lookup(t.Name) != nil:
+			set.methods["Error"] = goSig{text: "()(string,)"}
+			return true
+		case t.Name == "comparable":
+			set.constraint = true
+			return true
+		case t.Name == "any":
+			return true
+		case types.Universe.Lookup(t.Name) != nil:
+			return false
+		}
+		if el, ok := g.lookup(g.unit(file), t.Name); ok {
+			return g.typeSet(el, set, seen)
+		}
+		return notIndexed(t.Name)
+	case *ast.SelectorExpr:
+		pkg, _ := t.X.(*ast.Ident)
+		if pkg == nil {
+			return false
+		}
+		p, ok := g.importPath(file, pkg.Name)
+		if ok {
+			if dir, in := g.importDir(file, p); in {
+				if el, found := g.lookup(dir, t.Sel.Name); found {
+					return g.typeSet(el, set, seen)
+				}
+			}
+		}
+		return notIndexed(types.ExprString(t))
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		set.open = append(set.open, "the type arguments of "+types.ExprString(t)+" are not applied")
+		return true
+	}
+	return false
+}
+
+func tparamNames(list *ast.FieldList) map[string]bool {
+	if list == nil {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, f := range list.List {
+		for _, n := range f.Names {
+			out[n.Name] = true
+		}
+	}
+	return out
+}
+
+// methodSig is the signature of the method element m, a declared method or the
+// spec of an interface.
+func (g *goSet) methodSig(m store.Element, key string) (goSig, bool) {
+	if graph.IsInterfaceSpec(m) {
+		_, owner, _ := receiverOf(m.QualifiedName)
+		el, ok := g.declaredIn(m.FilePath, owner)
+		if !ok {
+			return goSig{}, false
+		}
+		set := goMethodSet{methods: map[string]goSig{}}
+		g.typeSet(el, &set, map[string]bool{})
+		sig, ok := set.methods[key]
+		return sig, ok
+	}
+	f, _ := parser.ParseFile(token.NewFileSet(), "", "package p\n"+g.content(m), parser.SkipObjectResolution)
+	if f == nil {
+		return goSig{}, false
+	}
+	// A body clipped at the size cap still parses its header.
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv != nil && len(fd.Recv.List) == 1 {
+			return g.signature(fd.Type, m.FilePath, receiverTypeParams(fd.Recv.List[0].Type)), true
+		}
+	}
+	return goSig{}, false
+}
+
+func receiverTypeParams(x ast.Expr) map[string]bool {
+	if s, ok := x.(*ast.StarExpr); ok {
+		x = s.X
+	}
+	var args []ast.Expr
+	switch t := x.(type) {
+	case *ast.IndexExpr:
+		args = []ast.Expr{t.Index}
+	case *ast.IndexListExpr:
+		args = t.Indices
+	}
+	out := map[string]bool{}
+	for _, a := range args {
+		if id, ok := a.(*ast.Ident); ok {
+			out[id.Name] = true
+		}
+	}
+	return out
+}
+
+// isTestdata reports a file the go tool builds no package from.
+func isTestdata(file string) bool { return strings.Contains("/"+file, "/testdata/") }
+
+func fieldNames(t *ast.StructType) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range t.Fields.List {
+		for _, n := range f.Names {
+			out[n.Name] = true
+		}
+	}
+	return out
+}
+
+// embeddedFields is the types a struct embeds, without pointer or arguments.
+func embeddedFields(t *ast.StructType) []ast.Expr {
+	var out []ast.Expr
+	for _, f := range t.Fields.List {
+		if len(f.Names) == 0 {
+			out = append(out, bareEmbed(f.Type))
+		}
+	}
+	return out
+}
+
+func bareEmbed(x ast.Expr) ast.Expr {
+	for {
+		switch t := x.(type) {
+		case *ast.StarExpr:
+			x = t.X
+		case *ast.ParenExpr:
+			x = t.X
+		case *ast.IndexExpr:
+			x = t.X
+		case *ast.IndexListExpr:
+			x = t.X
+		default:
+			return x
+		}
+	}
+}
+
+func embeddedName(x ast.Expr) string {
+	switch t := bareEmbed(x).(type) {
+	case *ast.Ident:
+		return t.Name
+	case *ast.SelectorExpr:
+		return t.Sel.Name
+	}
+	return ""
+}
+
+// target is the "unit name" the embedded type x of file stands for.
+func (g *goSet) target(x ast.Expr, file string) string { return g.aliasTarget(x, file, 0) }
+
+// aliasTarget is target after depth aliases: two builds, or broken source, can
+// make aliases name each other.
+func (g *goSet) aliasTarget(x ast.Expr, file string, depth int) string {
+	unit, name := "", ""
+	switch t := bareEmbed(x).(type) {
+	case *ast.Ident:
+		if t.Name == "error" {
+			return builtinError
+		}
+		unit, name = g.unit(file), t.Name
+	case *ast.SelectorExpr:
+		pkg, _ := t.X.(*ast.Ident)
+		if pkg == nil {
+			return ""
+		}
+		p, ok := g.importPath(file, pkg.Name)
+		if !ok {
+			return ""
+		}
+		if unit, ok = g.importDir(file, p); !ok {
+			return ""
+		}
+		name = t.Sel.Name
+	}
+	el, ok := g.lookup(unit, name)
+	if !ok {
+		return ""
+	}
+	if ts, ok := g.spec(el); ok && ts.Assign.IsValid() && depth < maxAliases {
+		if t := g.aliasTarget(ts.Type, el.FilePath, depth+1); t != "" {
+			return t
+		}
+	}
+	return g.unit(el.FilePath) + " " + name
+}
+
+// unknownPackage reports a qualified type whose qualifier no import of file
+// names: a package called otherwise than its directory.
+func (g *goSet) unknownPackage(x ast.Expr, file string) bool {
+	sel, ok := bareEmbed(x).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if ok {
+		_, ok = g.importPath(file, pkg.Name)
+	}
+	return !ok
+}
+
+// goType is a declared type as another one names it.
+type goType struct {
+	el   store.Element
+	spec *ast.TypeSpec
+}
+
+// namedBy is the types whose declaration names the type of key, a "unit name",
+// read from the references the index holds.
+func (g *goSet) namedBy(key string) []goType {
+	if out, ok := g.users[key]; ok || g.err != nil {
+		return out
+	}
+	unit, name, _ := strings.Cut(key, " ")
+	var out []goType
+	if el, ok := g.lookup(unit, name); ok {
+		var rels []store.Relationship
+		rels, g.err = g.e.st.Incoming(g.ctx, el.QualifiedName)
+		for _, r := range rels {
+			// A method is no type: its name holds a dot.
+			if strings.Contains(symbolOf(r.Source), ".") {
+				continue
+			}
+			if from, ok := g.typeByQN(r.Source); ok {
+				if ts, ok := g.spec(from); ok {
+					out = append(out, goType{el: from, spec: ts})
+				}
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b goType) int { return strings.Compare(a.el.QualifiedName, b.el.QualifiedName) })
+	out = slices.CompactFunc(out, func(a, b goType) bool { return a.el.QualifiedName == b.el.QualifiedName })
+	g.users[key] = out
+	return out
+}
+
+// typeByQN is the Go type element called qn.
+func (g *goSet) typeByQN(qn string) (store.Element, bool) {
+	el, ok := g.byQN[qn]
+	if !ok && g.err == nil {
+		el, _, g.err = elementByQN(g.ctx, g.reads, qn)
+		g.byQN[qn] = el
+	}
+	return el, el.ElementType == "type" && el.Language == "go"
+}
+
+// goEmbedder is a type that embeds another: a struct, or an interface.
+type goEmbedder struct {
+	key   string // "unit name"
+	iface bool
+}
+
+const builtinError = "builtin error"
+
+// storedEmbeds is the structs that the stored Go uses say embed a type called
+// name, false when they are not all stored.
+func (g *goSet) storedEmbeds(name string) ([]goType, []string, bool) {
+	if g.stored == nil || g.err != nil {
+		return nil, nil, false
+	}
+	if out, ok := g.embeds[name]; ok {
+		return out, g.bareBy[name], true
+	}
+	var found []store.GoEmbedding
+	found, g.err = g.stored.GoEmbeddings(g.ctx, name)
+	var out []goType
+	var bare []string // those that embed the name without a package
+	for _, f := range found {
+		for _, el := range g.find(f.Struct) {
+			if el.Name != f.Struct || el.ElementType != "type" || el.FilePath != f.File {
+				continue
+			}
+			if f.Qualifier == "" {
+				bare = append(bare, g.unit(el.FilePath)+" "+el.Name)
+			}
+			if ts, ok := g.spec(el); ok {
+				out = append(out, goType{el: el, spec: ts})
+			}
+		}
+	}
+	g.embeds[name], g.bareBy[name] = out, bare
+	return out, bare, true
+}
+
+// embedders is the types that embed the type of key, a "unit name": the structs
+// and, of an interface, the interfaces and the definitions from it too.
+func (g *goSet) embedders(key string, iface bool) []goEmbedder {
+	asked := goEmbedder{key: key, iface: iface}
+	if out, ok := g.embeddedBy[asked]; ok {
+		return out
+	}
+	_, name, _ := strings.Cut(key, " ")
+	structs, bare, stored := g.storedEmbeds(name)
+	// The predeclared error has no element to be referred to.
+	if key == builtinError {
+		if !stored {
+			g.unread = "the structs that embed error are not all known"
+		}
+		var out []goEmbedder
+		for _, k := range slices.Compact(slices.Sorted(slices.Values(bare))) {
+			out = append(out, goEmbedder{key: k})
+		}
+		return out
+	}
+	types := slices.Clone(structs)
+	if iface || !stored {
+		types = append(types, g.namedBy(key)...)
+	}
+	// A struct may embed the type under the name of an alias of it.
+	for _, a := range g.aliasedAs[name] {
+		if ts, ok := g.spec(a); ok && g.target(ts.Type, a.FilePath) == key {
+			aliased, _, _ := g.storedEmbeds(a.Name)
+			types = append(types, aliased...)
+		}
+	}
+	seen := map[string]bool{}
+	var out []goEmbedder
+	for _, t := range types {
+		var embedded []ast.Expr
+		from := goEmbedder{key: g.unit(t.el.FilePath) + " " + t.el.Name}
+		switch x := t.spec.Type.(type) {
+		case *ast.StructType:
+			embedded = embeddedFields(x)
+			g.fields[from.key] = fieldNames(x)
+		case *ast.InterfaceType:
+			from.iface = true
+			for _, m := range x.Methods.List {
+				if len(m.Names) == 0 {
+					embedded = append(embedded, m.Type)
+				}
+			}
+		case *ast.Ident, *ast.SelectorExpr:
+			if from.iface = true; iface && !t.spec.Assign.IsValid() {
+				embedded = []ast.Expr{t.spec.Type}
+			}
+		}
+		if !seen[from.key] && slices.ContainsFunc(embedded, func(x ast.Expr) bool {
+			to := g.target(x, t.el.FilePath)
+			if to == "" && embeddedName(x) == name && g.unknownPackage(x, t.el.FilePath) {
+				g.unread = "an embedded " + name + " could not be resolved"
+			}
+			return to == key
+		}) {
+			seen[from.key] = true
+			out = append(out, from)
+		}
+	}
+	slices.SortFunc(out, func(a, b goEmbedder) int { return strings.Compare(a.key, b.key) })
+	g.embeddedBy[asked] = out
+	return out
+}
+
+// definedFrom is the types defined from the type of key. They have what its
+// underlying type gives, so what it embeds, and none of its declared methods.
+func (g *goSet) definedFrom(key string) []string {
+	var out []string
+	for _, t := range g.namedBy(key) {
+		switch t.spec.Type.(type) {
+		case *ast.Ident, *ast.SelectorExpr:
+			if !t.spec.Assign.IsValid() && g.target(t.spec.Type, t.el.FilePath) == key {
+				out = append(out, g.unit(t.el.FilePath)+" "+t.el.Name)
+			}
+		}
+	}
+	return out
+}
+
+// qualifiedEmbed is a line that may embed a type of another package.
+var qualifiedEmbed = regexp.MustCompile(`(?m)(^|[{;])\s*\*?[\pL_][\pL\pN_]*\.[\pL_][\pL\pN_]*(\[[^\]]*\])?[ \t]*($|[;}]|//|\x60|")`)
+
+// aliasDecl is a line that may declare an alias, and names what it stands for.
+var aliasDecl = regexp.MustCompile(`(?m)^(?:type[ \t]+)?[\pL_][\pL\pN_]*[ \t]*=[ \t]*\*?(?:[\pL_][\pL\pN_]*\.)?([\pL_][\pL\pN_]*)`)
+
+// readTypes reads every Go type once: an alias is embedded under its own name,
+// and no reference names a struct that embeds a type from outside the index.
+func (g *goSet) readTypes() []store.Element {
+	read := g.e.st.GoTypes
+	if st, ok := g.e.st.(interface {
+		GoTypeSources(context.Context) ([]store.Element, error)
+	}); ok {
+		read = st.GoTypeSources
+	}
+	types, err := read(g.ctx)
+	if err != nil {
+		g.err = err
+		return nil
+	}
+	for _, el := range types {
+		if !strings.Contains(el.Content, "=") {
+			continue
+		}
+		for _, m := range aliasDecl.FindAllStringSubmatch(el.Content, -1) {
+			g.aliasedAs[m[1]] = append(g.aliasedAs[m[1]], el)
+		}
+	}
+	return types
+}
+
+// outsideEmbedders is the structs of types that embed a type the index does not
+// hold, by "unit name". No reference names one, so every type is read.
+func (g *goSet) outsideEmbedders(types []store.Element) []string {
+	var out []string
+	for _, el := range types {
+		if isTestdata(el.FilePath) || !strings.Contains(el.Content, "struct") || !qualifiedEmbed.MatchString(el.Content) {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+el.Content, parser.SkipObjectResolution)
+		if err != nil {
+			f, err = parser.ParseFile(token.NewFileSet(), "", "package p\ntype (\n"+el.Content+"\n)", parser.SkipObjectResolution)
+		}
+		if err != nil {
+			continue
+		}
+		ts := typeSpecNamed(f, el.Name)
+		if ts == nil {
+			continue
+		}
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok {
+			continue
+		}
+		for _, x := range embeddedFields(st) {
+			if sel, ok := x.(*ast.SelectorExpr); ok {
+				if pkg, ok := sel.X.(*ast.Ident); ok {
+					if p, ok := g.importPath(el.FilePath, pkg.Name); ok {
+						if _, in := g.importDir(el.FilePath, p); !in {
+							out = append(out, g.unit(el.FilePath)+" "+el.Name)
+						}
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// promoted is how a type gets a method: declared, or from what it embeds at
+// depth.
+type promoted struct {
+	depth     int
+	decls     []store.Element
+	iface     bool // an interface, which is no implementer
+	ambiguous bool // two embedded types give it at one depth
+}
+
+// holders is the types whose method set holds the method of key, by "unit name".
+func (g *goSet) holders(key string) map[string]*promoted {
+	name, pkg := methodName(key), ""
+	if i := strings.LastIndexByte(key, ' '); i >= 0 {
+		pkg = key[:i]
+	}
+	out := map[string]*promoted{}
+	for _, m := range g.find(name) {
+		if m.Name != name || m.Language != "go" || m.ElementType != "method" {
+			continue
+		}
+		_, owner, ok := receiverOf(m.QualifiedName)
+		unit := g.unit(m.FilePath)
+		if !ok || pkg != "" && strings.TrimSuffix(unit, testUnit) != pkg {
+			continue
+		}
+		k := unit + " " + owner
+		// A method declared on an alias is one of the type it names.
+		if el, ok := g.lookup(unit, owner); ok {
+			if ts, ok := g.spec(el); ok && ts.Assign.IsValid() {
+				k = cmp.Or(g.target(ts.Type, el.FilePath), k)
+			}
+		}
+		if out[k] == nil {
+			out[k] = &promoted{iface: graph.IsInterfaceSpec(m)}
+		}
+		out[k].decls = append(out[k].decls, m)
+	}
+	frontier := slices.Sorted(maps.Keys(out))
+	if key == "Error" {
+		out[builtinError] = &promoted{}
+		frontier = append(frontier, builtinError)
+	}
+	for depth := 1; len(frontier) > 0 && g.err == nil; depth++ {
+		var next []string
+		for _, k := range frontier {
+			from := out[k]
+			if from.ambiguous {
+				continue
+			}
+			for _, t := range g.embedders(k, from.iface) {
+				have := out[t.key]
+				switch {
+				case g.fields[t.key][name]: // a field of that name hides it
+				case have == nil:
+					out[t.key] = &promoted{depth: depth, decls: from.decls, iface: t.iface}
+					next = append(next, t.key)
+				case have.depth == depth && !t.iface:
+					have.ambiguous = true
+				}
+			}
+			// What a struct promotes, a type defined from it promotes too.
+			if from.depth > 0 {
+				for _, d := range g.definedFrom(k) {
+					if out[d] == nil {
+						out[d] = &promoted{depth: from.depth, decls: from.decls, iface: from.iface}
+						next = append(next, d)
+					}
+				}
+			}
+		}
+		frontier = next
+	}
+	delete(out, builtinError)
+	return out
+}

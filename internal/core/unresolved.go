@@ -300,7 +300,7 @@ func (e *Engine) accounted(ctx context.Context, reads qnReads, targets []string,
 	out, concrete, spec := map[useKey]bool{}, map[useKey]bool{}, map[useKey]bool{}
 	embedded := map[string]bool{}
 	for name := range wanted {
-		els, err := reads.FindExact(ctx, name)
+		els, err := reads.FindNamed(ctx, name)
 		if err != nil {
 			return nil, err
 		}
@@ -521,35 +521,63 @@ func nearOnly(sites []string, far map[string]bool, most int) []string {
 	return out
 }
 
-// farFiles is how many files hold the far sites.
-func (u unresolvedSites) farFiles() int {
-	files := map[string]bool{}
-	for site := range u.far {
-		file, _ := splitSite(site)
-		files[file] = true
+// farLeft is how many far sites listed does not name, and in how many files.
+func farLeft(far map[string]bool, listed []string) (sites, files int) {
+	named, in := map[string]bool{}, map[string]bool{}
+	for _, site := range listed {
+		at, _, _ := strings.Cut(site, " | ")
+		named[at] = true
 	}
-	return len(files)
+	for site := range far {
+		if !named[site] {
+			sites++
+			file, _ := splitSite(site)
+			in[file] = true
+		}
+	}
+	return sites, len(in)
 }
 
+// everyLimit is the limit that lists all lines of the rows of an answer and all
+// its possible sites.
+func everyLimit(lines, possible int) int { return lines + possible }
+
 // sitesLeft says on one line what a list left out, and the call that lists all.
-// far of the left ones are near no target, in files files.
-func sitesLeft(left, far, files int, call string) string {
-	switch {
-	case far == 0:
-		return fmt.Sprintf("(%d more possible sites not listed; %s lists all)", left, call)
-	case far == left:
-		return fmt.Sprintf("(%d far sites, in %d files, share only the name; %s lists all)", far, files, call)
+// far of the left ones are near no target, in files files. Only Go imports are
+// indexed, so of other code it is not known that they share no more than the
+// name.
+func sitesLeft(left int, far map[string]bool, listed []string, call string) string {
+	n, files := farLeft(far, listed)
+	other := false
+	for site := range far {
+		file, _ := splitSite(site)
+		other = other || !strings.HasSuffix(file, ".go")
 	}
-	return fmt.Sprintf("(%d more possible sites not listed, %d of them far, in %d files, sharing only the name; %s lists all)", left, far, files, call)
+	switch {
+	case n == 0:
+		return fmt.Sprintf("(%d more possible sites not listed; %s lists all)", left, call)
+	case other && n == left:
+		return fmt.Sprintf("(%d more in other files; %s lists all)", left, call)
+	case other:
+		return fmt.Sprintf("(%d more possible sites not listed, %d of them in other files; %s lists all)", left, n, call)
+	case n == left:
+		return fmt.Sprintf("(%d far sites, in %d files, share only the name; %s lists all)", n, files, call)
+	}
+	return fmt.Sprintf("(%d more possible sites not listed, %d of them far, in %d files, sharing only the name; %s lists all)", left, n, files, call)
 }
 
 // listed is the sites an answer of limit lines names beside rows lines of rows,
-// each with its source line: all of them when they fit, else the near ones. A
-// site whose file cannot be read leaves u unverified.
-func (e *Engine) listed(u *unresolvedSites, limit, rows int) []string {
+// each with its source line. When they do not all fit, a compact answer names
+// the near ones only (nearest) and a structured one the first that fit, near
+// ones first. A site whose file cannot be read leaves u unverified.
+func (e *Engine) listed(u *unresolvedSites, limit, rows int, nearest bool) []string {
 	sites := u.Sites
 	if room := max(limit-rows, possibleFloor); u.Total > room {
-		sites = nearOnly(sites, u.far, room)
+		if nearest {
+			sites = nearOnly(sites, u.far, room)
+		} else {
+			sites = sites[:min(len(sites), room)]
+		}
 	}
 	out := make([]string, 0, len(sites))
 	text := e.sourceLines()

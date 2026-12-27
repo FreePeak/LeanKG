@@ -1018,11 +1018,14 @@ func (e *Engine) rungExact(ctx context.Context, q string, limit int, resp map[st
 	if pin {
 		resp["retrieval"] = map[string]any{"rung": "L1", "reason": "exact identifier match"}
 	}
-	els, err := e.st.FindExact(ctx, q)
+	found, err := e.st.FindCapped(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	els = admit(els, identityElement, keep, limit)
+	if found.Cut {
+		resp["truncated"] = true
+	}
+	els := admit(found.Elements, identityElement, keep, limit)
 	resp["hits"] = shapeElements(els, limit)
 	if pin {
 		return e.withEmptyHint(resp, nil)
@@ -1386,22 +1389,31 @@ func looksLikeIdentifier(s string) bool {
 // resolved the seed. The result is never empty; index 0 is the seed the
 // single-seed verbs use.
 //
-// truncated reports that a name lookup hit the store's row cap
-// (graph.StoreFindExactLimit), so the seed set may be a partial one.
+// truncated reports that more elements match than graph.StoreFindExactLimit,
+// so the seed set is a partial one.
 func (e *Engine) resolveGraphSeeds(ctx context.Context, seed string) (seeds []string, aliased, truncated bool, err error) {
+	seeds, aliased, err = e.allGraphSeeds(ctx, seed)
+	if len(seeds) > graph.StoreFindExactLimit {
+		seeds, truncated = seeds[:graph.StoreFindExactLimit], true
+	}
+	return seeds, aliased, truncated, err
+}
+
+// allGraphSeeds is resolveGraphSeeds with no cap, for an answer that says it
+// searched every one.
+func (e *Engine) allGraphSeeds(ctx context.Context, seed string) (seeds []string, aliased bool, err error) {
 	seed = strings.TrimSpace(seed)
 	if seed == "" {
-		return []string{seed}, false, false, nil
+		return []string{seed}, false, nil
 	}
-	els, err := e.st.FindExact(ctx, seed)
+	els, err := e.st.FindNamed(ctx, seed)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, err
 	}
-	truncated = len(els) >= graph.StoreFindExactLimit
 	// Go identifiers are case-sensitive: callables whose name is exactly the seed
 	// answer alone; the case-folded ones (parse for Parse) are the fallback.
 	if _, ok := graph.ExactQN(els, seed); ok {
-		return []string{seed}, false, truncated, nil
+		return []string{seed}, false, nil
 	}
 	var exact, folded []string
 	for _, el := range els {
@@ -1427,18 +1439,18 @@ func (e *Engine) resolveGraphSeeds(ctx context.Context, seed string) (seeds []st
 			}
 			return callables[i] < callables[j]
 		})
-		return callables, false, truncated, nil
+		return callables, false, nil
 	case len(els) > 0:
-		return []string{els[0].QualifiedName}, false, truncated, nil
+		return []string{els[0].QualifiedName}, false, nil
 	}
 	alias, err := e.seedAliases(ctx, seed)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, err
 	}
 	if len(alias) > 0 {
-		return alias, true, truncated, nil
+		return alias, true, nil
 	}
-	return []string{seed}, false, truncated, nil
+	return []string{seed}, false, nil
 }
 
 // aliasElementTypes are the element kinds a package or path seed may name: the

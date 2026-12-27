@@ -38,10 +38,16 @@ type lexer struct {
 	// starts there.
 	heads []bool
 	attrs []attr
+	// plain is, by token, the text of each template without a substitution.
+	plain map[int]string
 	budget
 }
 
 // attr is a JSX attribute of a component element whose value is an expression.
+// substituted marks, in lexer.plain, the text of a template with substitutions:
+// no other text of a template starts with it.
+const substituted = "`"
+
 type attr struct {
 	group, tag int // tokens: the "(" around the value, the component's name
 	name       string
@@ -50,7 +56,7 @@ type attr struct {
 // lex returns the tokens of src and the JSX attributes of its components; lost
 // reports text it could not account for.
 // The tokens are written into buf when it is large enough.
-func lex(src string, jsx bool, buf []token) (out []token, attrs []attr, lost bool) {
+func lex(src string, jsx bool, buf []token) (out []token, attrs []attr, plain map[int]string, lost bool) {
 	l := &lexer{src: src, line: 1, jsx: jsx, budget: budget{baseSteps + lexStepsPerByte*len(src)}}
 	// About a token each six bytes, two in minified text: grow once.
 	size := len(src) / 6
@@ -65,7 +71,7 @@ func lex(src string, jsx bool, buf []token) (out []token, attrs []attr, lost boo
 			l.lost = true
 		}
 	}
-	return l.out, l.attrs, l.lost
+	return l.out, l.attrs, l.plain, l.lost
 }
 
 // enter counts one level of nesting; the caller defers leave.
@@ -280,15 +286,29 @@ func (l *lexer) quoted(q byte) {
 
 func (l *lexer) template() {
 	l.emit(tString, "`", l.line)
+	at, start, whole := len(l.out)-1, l.pos+1, true
 	l.pos++
 	for l.pos < len(l.src) {
 		switch {
 		case l.src[l.pos] == '\\':
 			l.advance(l.pos + 2)
 		case l.src[l.pos] == '`':
+			if whole && at >= 0 {
+				if l.plain == nil {
+					l.plain = map[int]string{}
+				}
+				l.plain[at] = l.src[start:l.pos]
+			}
+			if !whole && at >= 0 {
+				if l.plain == nil {
+					l.plain = map[int]string{}
+				}
+				l.plain[at] = l.src[start-1 : l.pos] // with its "`": no copy
+			}
 			l.pos++
 			return
 		case l.at("${"):
+			whole = false
 			l.pos += 2
 			l.group()
 		default:

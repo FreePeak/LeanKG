@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -149,6 +150,7 @@ func init() {
 		"cochange":        queryAction((*Engine).gitHistoryQuery),
 		"churn":           queryAction((*Engine).gitHistoryQuery),
 		"findings":        queryAction((*Engine).queryFindings),
+		"entrypoints":     queryAction((*Engine).queryEntrypoints),
 		"portfolio":       queryAction((*Engine).portfolioQuery),
 	}
 }
@@ -444,7 +446,8 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 }
 
 // addPossible reports the unresolved sites of an answer, when there are any.
-func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedSites, limit, rows int) {
+// lines is the lines its rows hold, listed or not.
+func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedSites, limit, lines int) {
 	if missed.Note != "" {
 		resp["external"] = missed.Note
 	}
@@ -454,17 +457,11 @@ func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedS
 	if missed.Total == 0 {
 		return
 	}
-	sites := e.listed(&missed, limit, rows)
+	sites := e.listed(&missed, limit, min(limit, lines), false)
 	resp[key], resp["possible_total"] = sites, missed.Total
 	note := missed.note()
 	if left := missed.Total - len(sites); left > 0 {
-		far := len(missed.far)
-		for _, site := range sites {
-			if at, _, _ := strings.Cut(site, " | "); missed.far[at] {
-				far--
-			}
-		}
-		note += " " + sitesLeft(left, far, missed.farFiles(), fmt.Sprintf("limit=%d", rows+missed.Total))
+		note += " " + sitesLeft(left, missed.far, sites, fmt.Sprintf("limit=%d", everyLimit(lines, missed.Total)))
 	}
 	if missed.AtLeast {
 		resp["truncated"] = true // possible_total is a lower bound
@@ -573,7 +570,6 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if rows <= 0 {
 		rows = graphCallerLimit
 	}
-	e.addPossible(resp, "possible_callers", missed, rows, min(rows, len(hits)))
 	if file != "" {
 		// The count stands for the seeds: listing them would spend the budget
 		// on the file the caller already named.
@@ -590,6 +586,14 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	resp["scope_applied"] = true
 	resp["filtered_out"] = len(hits) - len(kept)
 	hits = kept
+	// The rows are the dependents: a seed is none.
+	lines := 0
+	for _, h := range hits {
+		if h.Depth > 0 {
+			lines++
+		}
+	}
+	e.addPossible(resp, "possible_callers", missed, rows, lines)
 	// The result carries the VERB's name, like every other graph verb:
 	// impact under `hits` was the same key the search ladder uses, and
 	// these are different shapes (qualified_name + depth, not elements),
@@ -704,11 +708,11 @@ func (e *Engine) graphImplementers(ctx context.Context, req QueryRequest, a grap
 		if err != nil {
 			return nil, err
 		}
-		rows, truncated, err := e.implementerRows(ctx, reads, seed, qn)
+		rows, impls, truncated, err := e.implementerRows(ctx, reads, seed, qn)
 		if err != nil {
 			return nil, err
 		}
-		note, _, err := e.implementersNote(ctx, reads, seed, len(rows))
+		note, _, err := e.implementersNote(ctx, reads, seed, impls)
 		if err != nil {
 			return nil, err
 		}
@@ -816,16 +820,22 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 			specSites = bySeed[seeds[0]]
 		}
 		if ok && incoming {
-			impls, _, err := e.implementers(ctx, el)
+			impls, err := e.implementers(ctx, el)
 			if err != nil {
 				return nil, err
 			}
-			if len(impls) > 0 {
-				names := make([]string, len(impls))
-				for i, m := range impls {
+			if len(impls.list) > 0 {
+				names := make([]string, len(impls.list))
+				for i, m := range impls.list {
 					names[i] = m.QualifiedName
 				}
 				resp["implementers"] = names
+			}
+			if len(impls.unsure) > 0 {
+				resp["implementers_uncertain"] = slices.Sorted(maps.Keys(impls.unsure))
+			}
+			if impls.note != "" {
+				resp["implementers_note"] = impls.note
 			}
 		}
 	}
@@ -967,7 +977,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		}
 		uncommittedAnswer(resp, p, have, keep, stale)
 	}
-	e.addPossible(resp, "possible_"+key, missed, limit, len(shown))
+	e.addPossible(resp, "possible_"+key, missed, limit, len(lined))
 	return graphDone(resp, req)
 }
 

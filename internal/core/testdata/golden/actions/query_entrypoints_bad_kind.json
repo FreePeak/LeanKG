@@ -1,0 +1,3 @@
+{
+  "error": "LEANKG_ERROR_INVALID_PARAM: unknown kind \"rest\". Fix: use one of command, event, http, message, queue, schedule, websocket (docs: docs/mcp-tool-contract.md)"
+}

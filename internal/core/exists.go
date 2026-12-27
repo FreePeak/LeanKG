@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // declaredShown caps the declarations a miss names.
@@ -61,15 +62,28 @@ func (e *Engine) whatExists(ctx context.Context, name string) (string, error) {
 	if slices.ContainsFunc(parts, func(p string) bool { return !identifier.MatchString(p) }) {
 		return "", nil
 	}
+	// A name that starts with a Go package is a Go name.
+	only := ""
+	if file == "" && len(parts) > 1 {
+		records, err := e.st.Files(ctx)
+		if err != nil {
+			return "", err
+		}
+		if slices.ContainsFunc(records, func(r store.FileRecord) bool {
+			return path.Ext(r.Path) == ".go" && path.Base(path.Dir(r.Path)) == parts[0]
+		}) {
+			only = "go"
+		}
+	}
 	// The last part is a member of the one before it, or the type itself.
 	n := len(parts)
 	if n > 1 {
-		at, err := e.declarations(ctx, parts[n-2], file, true)
+		at, err := e.declarations(ctx, parts[n-2], file, only, true)
 		if err != nil || at != "" {
 			return fmt.Sprintf("%s is declared at %s; %s is not an indexed member of it", parts[n-2], at, parts[n-1]), err
 		}
 	}
-	at, err := e.declarations(ctx, parts[n-1], file, false)
+	at, err := e.declarations(ctx, parts[n-1], file, only, false)
 	if err != nil || at == "" {
 		return "", err
 	}
@@ -110,15 +124,26 @@ func (e *Engine) emptyFile(ctx context.Context, name string) (string, error) {
 	return found[0] + " is indexed and holds no symbol", nil
 }
 
+// languageOf is the language family of a source file: what one name can mean.
+func languageOf(file string) string {
+	if index.IsScriptSource(file) {
+		return "script"
+	}
+	return strings.TrimPrefix(path.Ext(file), ".")
+}
+
 // declarations is where the type called name is declared, in file when one is
-// given: the type elements (indexed only), else the top-level declarations of
-// the TypeScript and JavaScript sources, which hold the kinds the index has no
-// element for.
-func (e *Engine) declarations(ctx context.Context, name, file string, indexed bool) (string, error) {
-	in := func(f string) bool { return file == "" || f == file || strings.HasSuffix(f, "/"+file) }
+// given, in the language only when one is. Declarations of several languages
+// say nothing of which was meant, and none is named. It reads the type elements
+// (indexed only), else the top-level declarations of the TypeScript and
+// JavaScript sources, which hold the kinds the index has no element for.
+func (e *Engine) declarations(ctx context.Context, name, file, only string, indexed bool) (string, error) {
+	in := func(f string) bool {
+		return (file == "" || f == file || strings.HasSuffix(f, "/"+file)) && (only == "" || languageOf(f) == only)
+	}
 	var found []string
 	if indexed {
-		els, err := e.st.FindExact(ctx, name)
+		els, err := e.st.FindNamed(ctx, name)
 		if err != nil {
 			return "", err
 		}
@@ -128,7 +153,13 @@ func (e *Engine) declarations(ctx context.Context, name, file string, indexed bo
 			}
 		}
 	}
-	if len(found) == 0 && e.projectDir != "" {
+	// Without a language, the sources may declare the name in another one.
+	held := map[string]bool{}
+	for _, at := range found {
+		f, _ := splitSite(at)
+		held[languageOf(f)] = true
+	}
+	if (len(found) == 0 || file == "" && only == "") && e.projectDir != "" {
 		records, err := e.st.Files(ctx)
 		if err != nil {
 			return "", err
@@ -138,7 +169,7 @@ func (e *Engine) declarations(ctx context.Context, name, file string, indexed bo
 		var mu sync.Mutex
 		sideBySide(ctx, len(records), func(i int) {
 			f := records[i].Path
-			if !index.IsScriptSource(f) || !in(f) || !filepath.IsLocal(filepath.FromSlash(f)) {
+			if !index.IsScriptSource(f) || held["script"] || !in(f) || !filepath.IsLocal(filepath.FromSlash(f)) {
 				return
 			}
 			src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(f)))
@@ -154,6 +185,13 @@ func (e *Engine) declarations(ctx context.Context, name, file string, indexed bo
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+	}
+	if slices.ContainsFunc(found, func(at string) bool {
+		a, _ := splitSite(at)
+		b, _ := splitSite(found[0])
+		return languageOf(a) != languageOf(b)
+	}) {
+		return "", nil
 	}
 	slices.SortFunc(found, func(a, b string) int {
 		x, _ := splitSite(a)

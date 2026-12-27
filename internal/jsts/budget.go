@@ -18,6 +18,9 @@ const (
 	maxTokens = 3 << 18
 	maxRefs   = 1 << 18 // uses
 	maxDefs   = 5000    // definitions
+	// maxSegs is the steps of one chain whose calls may register: reading what
+	// each is made on walks the chain, so it bounds the square of that.
+	maxSegs = 4096
 )
 
 // bound gives the file up when n of something passes limit.

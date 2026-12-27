@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -388,14 +389,29 @@ func (s *PGStore) DeleteOrphanRelationships(ctx context.Context, relTypes ...str
 
 const pgElementCols = `ce.qualified_name, ce.element_type, ce.name, ce.file_path, ce.line_start, ce.line_end, ce.language, COALESCE(ce.parent_qualified,''), ce.content, COALESCE(ce.metadata::text,'{}')`
 
-// FindExact implements the L1 rung: exact (case-insensitive) match on element
-// name or qualified name. sqlite relies on COLLATE NOCASE; PostgreSQL uses
-// lower() comparisons (backed by expression indexes when available).
-func (s *PGStore) FindExact(ctx context.Context, name string) ([]Element, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+` FROM code_elements ce
+const pgFindNamed = ` FROM code_elements ce
 		WHERE lower(ce.name) = lower($1) OR lower(ce.qualified_name) = lower($1)
 		ORDER BY (ce.name = $1 OR ce.qualified_name = $1) DESC, length(ce.qualified_name) ASC,
-			ce.file_path COLLATE "C" ASC, ce.qualified_name COLLATE "C" ASC LIMIT 200`, name)
+			ce.file_path COLLATE "C" ASC, ce.qualified_name COLLATE "C" ASC`
+
+// FindExact implements ElementReader.
+func (s *PGStore) FindExact(ctx context.Context, name string) ([]Element, error) {
+	return s.findNamed(ctx, name, " LIMIT "+strconv.Itoa(FindExactCap))
+}
+
+// FindNamed implements ElementReader.
+func (s *PGStore) FindNamed(ctx context.Context, name string) ([]Element, error) {
+	return s.findNamed(ctx, name, "")
+}
+
+// FindCapped implements ElementReader.
+func (s *PGStore) FindCapped(ctx context.Context, name string) (Matches, error) {
+	els, err := s.findNamed(ctx, name, " LIMIT "+strconv.Itoa(FindExactCap+1))
+	return capped(els), err
+}
+
+func (s *PGStore) findNamed(ctx context.Context, name, limit string) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+pgFindNamed+limit, name)
 	if err != nil {
 		return nil, err
 	}

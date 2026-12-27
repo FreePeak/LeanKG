@@ -52,7 +52,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	var named [2]string
 	var several, spelling []string
 	for i, name := range []string{req.Query, a.To} {
-		seeds, cut, err := e.relationSeeds(ctx, name)
+		seeds, err := e.relationSeeds(ctx, name)
 		if err != nil {
 			return "", nil, err
 		}
@@ -79,7 +79,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 			named[i] = ends[i][0]
 		default:
 			named[i] = name
-			several = append(several, fmt.Sprintf("%s is %s%d symbols, all searched", name, atLeast(cut, "at least "), len(ends[i])))
+			several = append(several, fmt.Sprintf("%s is %d symbols", name, len(ends[i])))
 		}
 	}
 	depth := 0
@@ -93,7 +93,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	var forward, back pathAnswer
 	var b answerText
 	var words []string
-	var note, result string
+	var note, reverseNote, result string
 	if route.Path != nil {
 		if forward, err = e.hops(ctx, reads, route.Path); err != nil {
 			return "", nil, err
@@ -112,12 +112,17 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 				if back, err = e.hops(ctx, reads, reverse.Path); err != nil {
 					return "", nil, err
 				}
-				note += fmt.Sprintf("\nonly the reverse exists, %s leads to %s:", named[1], named[0])
+				// After a depth cut a longer path may still lead forward.
+				only := "the reverse exists"
+				if route.Ended {
+					only = "only the reverse exists"
+				}
+				reverseNote = fmt.Sprintf("%s, %s leads to %s:", only, named[1], named[0])
 			}
 		}
 	}
 
-	// A changed file may hold another path, or move the lines of this one.
+	// A changed file, on the path or not, may hold a shorter one.
 	index := indexFresh
 	head, err := e.headState(ctx)
 	if err != nil {
@@ -128,7 +133,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	switch {
 	case head == store.HeadSyncStale || head == store.FreshnessPossiblyStale:
 		index = indexBehind
-	case slices.ContainsFunc(changed, func(f string) bool { return route.Path == nil || slices.Contains(used, f) }):
+	case len(changed) > 0:
 		index = indexDirty
 	}
 	if index != indexFresh {
@@ -158,8 +163,10 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 			b.line("%s", line)
 		}
 		forward.write(&b, sources)
-		if note != "" {
-			b.line("%s", note)
+		for _, line := range []string{note, reverseNote} {
+			if line != "" {
+				b.line("%s", line)
+			}
 		}
 		back.write(&b, sources)
 		b.line("-- path of %s to %s: %s, %s", named[0], named[1], result, state(words, detail, index, req.Style))

@@ -81,14 +81,15 @@ func TestPossibleSitesThatDoNotFitAreTheNearOnes(t *testing.T) {
 		t.Errorf("limit and budget:\n%s", text)
 	}
 
-	for limit, want := range map[int]int{0: 16, 12: 4} {
+	// The structured answer lists what fits, far sites too: its fields only grow.
+	for limit, want := range map[int]int{0: 16, 12: 11} {
 		out, err := e.Query(context.Background(), core.QueryRequest{Action: "callers", Query: req.Query, Limit: limit})
 		if err != nil {
 			t.Fatal(err)
 		}
 		g, _ := out["guidance"].(string)
 		if got := out["possible_callers"].([]string); len(got) != want || out["possible_total"] != 16 ||
-			strings.Contains(g, "12 far sites, in 6 files") != (want == 4) {
+			strings.Contains(g, "(5 far sites, in 3 files, share only the name; limit=17 lists all)") != (want == 11) {
 			t.Errorf("json limit=%d: %d of %v, %q", limit, len(got), out["possible_total"], g)
 		}
 	}
@@ -120,7 +121,7 @@ func TestNearSitesAreCappedAndScriptNearIsTheDirectory(t *testing.T) {
 		t.Errorf("cap:\n%s", text)
 	}
 	text = compactText(t, e, core.QueryRequest{Action: "callers", Query: "web/a/x.ts::Bar.pour", Limit: 1})
-	if possibleAt(text) != "web/a/y.ts:1" || !strings.Contains(text, "(13 far sites, in 2 files, share only the name; limit=14 lists all)") {
+	if possibleAt(text) != "web/a/y.ts:1" || !strings.Contains(text, "(13 more in other files; limit=14 lists all)") {
 		t.Errorf("script:\n%s", text)
 	}
 }

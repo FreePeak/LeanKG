@@ -30,11 +30,11 @@ func TestImplementersAction(t *testing.T) {
 		t.Errorf("method implementers:\n%s", text)
 	}
 
-	// Nothing implements a function; an interface of embedded ones and another
-	// language are not checked.
+	// Nothing implements a function; an interface of embedded ones has their
+	// methods; another language is not checked.
 	for symbol, has := range map[string][]string{
 		"a/a.go::use":   {"is a function, not an interface", ": 0, "},
-		"a/a.go::Both":  {": 0, not verified"},
+		"a/a.go::Both":  {": 2, complete"},
 		"c/c.ts::Shape": {"not verified"},
 		"b/b.go::Disk":  {"is a type, not an interface", ": 0, "},
 	} {
