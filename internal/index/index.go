@@ -387,8 +387,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 32: Java, Kotlin, Swift, Objective-C and Dart calls come from the parse tree,
 // each with its line; a name that is only written makes no call of a function.
 // 33: a lookup through an interface records the methods it needs.
+// 34: a TypeScript receiver that is another name of this is this, a decorated
+// parameter keeps its type, and a decorator ends the value written before it.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "33" + extractorTier
+const extractorVersion = "34" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

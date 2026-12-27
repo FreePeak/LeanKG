@@ -98,7 +98,7 @@ func (f *File) Release() {
 		refs := f.Refs[:0]
 		refBuffers.Put(&refs)
 	}
-	f.Refs, f.Stored, f.Handed = nil, nil, nil
+	f.Refs, f.Stored, f.Handed, f.Decorated = nil, nil, nil, nil
 }
 
 // sized is buf as a slice of n entries of any content, or a new one.
@@ -156,6 +156,8 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 		}
 		p.hand(from, p.end(a.group)-1, handed{a.tag, a.name})
 	}
+	// Every name is declared by now: a use asks what its receiver is bound to.
+	p.nest = nest(slices.Collect(maps.Keys(p.scopes)), make([]int, len(p.t)+1))
 	for i := 0; i < n; i++ {
 		p.use(i)
 	}
@@ -358,7 +360,7 @@ func (p *parser) exprEnd(i int) int {
 	for j := i; j < len(p.t); j++ {
 		p.spend(1)
 		t := p.t[j]
-		if j > i && t.nl && t.kind == tIdent && p.canEnd(j-1) &&
+		if j > i && t.nl && (t.kind == tIdent || t.text == "@") && p.canEnd(j-1) &&
 			t.text != "in" && t.text != "instanceof" && t.text != "as" && t.text != "satisfies" {
 			return j - 1
 		}
@@ -663,10 +665,9 @@ func (p *parser) arrow(i int) {
 // s. Fields of class are recorded for constructor parameter properties.
 func (p *parser) params(open, close int, s span, class string) {
 	for i := open + 1; i < close; i++ {
-		property := false
-		for p.is(i, "public") || p.is(i, "private") || p.is(i, "protected") || p.is(i, "readonly") || p.is(i, "override") || p.is(i, "@") {
+		property, decorated := false, p.is(i, "@")
+		for i = p.decorators(i); p.is(i, "public") || p.is(i, "private") || p.is(i, "protected") || p.is(i, "readonly") || p.is(i, "override"); i = p.decorators(i + 1) {
 			p.skip[i], property = true, true
-			i++
 		}
 		if p.is(i, "...") {
 			i++
@@ -687,7 +688,13 @@ func (p *parser) params(open, close int, s span, class string) {
 		typ := ""
 		if p.is(i, ":") {
 			typ = p.typeName(i + 1)
-			i = p.skipType(i + 1)
+			// The compiler hands the type of a decorated parameter to the
+			// framework, so its name stays a use.
+			if decorated {
+				i = p.typeEnd(i + 1)
+			} else {
+				i = p.skipType(i + 1)
+			}
 		}
 		for _, n := range names {
 			switch from := p.loaded[open]; {
@@ -881,18 +888,40 @@ func (p *parser) class(i int) {
 	p.members(j, name)
 }
 
+// decorators is the token after the decorators that start at i. Their names and
+// arguments stay uses like any other.
+func (p *parser) decorators(i int) int {
+	for p.is(i, "@") {
+		i += 2
+		for p.is(i, ".") {
+			i += 2
+		}
+		if p.is(i, "(") {
+			i = p.end(i) + 1
+		}
+	}
+	return i
+}
+
 var modifiers = map[string]bool{"public": true, "private": true, "protected": true, "static": true, "readonly": true, "abstract": true, "override": true, "async": true, "get": true, "set": true, "declare": true, "accessor": true}
 
 func (p *parser) members(open int, class string) {
 	close := p.end(open)
 	for i := open + 1; i < close; i++ {
-		for p.is(i, "@") { // decorator
-			i += 2
-			for p.is(i, ".") {
-				i += 2
+		at := i
+		i = p.decorators(i)
+		var names []string
+		for ; at < i; at++ {
+			if p.is(at, "@") {
+				names = append(names, p.t[min(at+1, len(p.t)-1)].text)
+			} else if p.is(at, "(") {
+				at = p.end(at)
 			}
-			if p.is(i, "(") {
-				i = p.end(i) + 1
+		}
+		method := func(name string, from, end int) {
+			d := p.define("method", name, class, from, end)
+			for _, n := range names {
+				p.f.Decorated = append(p.f.Decorated, Decorated{d, n})
 			}
 		}
 		from := i
@@ -922,7 +951,7 @@ func (p *parser) members(open int, class string) {
 		if p.is(j, "(") || p.is(j, "<") {
 			end, body := p.head(j, j, class)
 			if body {
-				p.define("method", name, class, from, end)
+				method(name, from, end)
 			}
 			i = max(end, i)
 			continue
@@ -935,7 +964,7 @@ func (p *parser) members(open int, class string) {
 		if p.is(j, "=") {
 			end := p.exprEnd(j + 1)
 			if p.fnValue(j+1, end) {
-				p.define("method", name, class, from, end)
+				method(name, from, end)
 			} else if p.is(j+1, "new") && typ == "" {
 				typ = p.typeName(j + 2)
 			}
@@ -1168,6 +1197,11 @@ func (p *parser) variables(i int) {
 				p.object(start, name)
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
+			case p.is(start, "this") && (end == start || p.is(start+1, "as") || p.is(start+1, "satisfies") || p.is(start+1, "!")):
+				// Another name of this; one that is given a second value is not.
+				if p.t[i].text == "const" || !p.reassigned(scope, name, j-1) {
+					typ = "this"
+				}
 			default:
 				value, _ = p.alias(start, end)
 			}
@@ -1189,6 +1223,28 @@ func (p *parser) variables(i int) {
 		}
 		j = end + 2
 	}
+}
+
+// reassigned reports that name is given a value in s by another token than decl.
+func (p *parser) reassigned(s span, name string, decl int) bool {
+	for k := s.from; k <= s.to && k < len(p.t); k++ {
+		if k != decl && p.is(k, name) && p.is(k+1, "=") && !p.is(k-1, ".") && !p.is(k-1, "?.") {
+			return true
+		}
+	}
+	return false
+}
+
+// self reports that the token at i is this, or a name that is bound to it.
+func (p *parser) self(i int) bool {
+	if p.is(i, "this") {
+		return true
+	}
+	if !p.ident(i) || p.is(i-1, ".") || p.is(i-1, "?.") {
+		return false
+	}
+	b, ok := p.visible(i, p.t[i].text)
+	return ok && b.Kind == Local && b.Type == "this"
 }
 
 // loop is the span of the "for" whose head declares at i: its variables end with
@@ -1812,13 +1868,13 @@ func (p *parser) member(i int) {
 		o--
 	}
 	switch {
-	case p.is(o, "this") || p.is(o, "super"):
+	case p.self(o) || p.is(o, "super"):
 		r.RecvKind, r.Via, r.Super = This, p.classAt(i), p.is(o, "super")
 	case p.ident(o) && !p.is(o-1, ".") && !p.is(o-1, "?."):
 		r.RecvKind, recv = Named, p.t[o].text
-	case p.ident(o) && p.ident(o-2) && !p.is(o-2, "this") && !p.is(o-3, ".") && !p.is(o-3, "?."):
+	case p.ident(o) && p.ident(o-2) && !p.self(o-2) && !p.is(o-3, ".") && !p.is(o-3, "?."):
 		r.RecvKind, r.Via, recv = Named, p.t[o].text, p.t[o-2].text
-	case p.ident(o) && p.is(o-2, "this"):
+	case p.ident(o) && p.self(o-2):
 		class := p.classAt(i)
 		p.spend(len(p.fields))
 		for _, f := range p.fields {
@@ -1866,7 +1922,6 @@ func (p *parser) lookup(at int, name string) Binding {
 }
 
 func (p *parser) bind() {
-	p.nest = nest(slices.Collect(maps.Keys(p.scopes)), make([]int, len(p.t)+1))
 	slices.SortStableFunc(p.pend, func(a, b pending) int { return a.at - b.at })
 	for _, q := range p.pend {
 		switch {

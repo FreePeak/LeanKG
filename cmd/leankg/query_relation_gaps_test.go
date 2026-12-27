@@ -51,3 +51,11 @@ func TestCompactFooterKeepsNotVerifiedBesidePossibleSites(t *testing.T) {
 		t.Fatalf("output = %q", out)
 	}
 }
+
+// No caller of a method that a framework calls is not a complete "none".
+func TestRenderRelationsOfAFrameworkMethod(t *testing.T) {
+	res := core.Relations{Seed: "a.ts::A.tick", Note: "the framework calls it through @Cron of @nestjs/schedule", ByFramework: true}
+	if out := renderRelations("callers", "a.ts::A.tick", "", res); strings.Contains(out, ": 0, complete") || !strings.Contains(out, "not complete: the framework calls it") {
+		t.Errorf("rendered %q", out)
+	}
+}

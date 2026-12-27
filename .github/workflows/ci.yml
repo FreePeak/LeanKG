@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26.12"
           cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: go.sum
         env:
@@ -157,7 +157,7 @@ jobs:
       # runners (fork PRs) only.
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26.12"
           cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: go.sum
         env:
@@ -239,7 +239,7 @@ jobs:
       # download time against a 12m job cap.
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26.12"
           cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: go.sum
         env:
@@ -310,7 +310,7 @@ jobs:
       # e2e/real.spec.ts builds and starts the real binary.
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26.12"
           cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: go.sum
       # The six dashboard tasks, the accessibility check and the every-metric
