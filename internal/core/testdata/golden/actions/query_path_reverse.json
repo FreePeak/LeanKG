@@ -8,19 +8,21 @@
   "action": "path",
   "depth": 2,
   "freshness": "possibly_stale",
+  "guidance": "No call path from src/beta.go::Beta to src/alpha.go::Alpha; only the reverse exists: src/alpha.go::Alpha reaches src/beta.go::Beta (reverse_path).",
   "indexed_at": "<AT>",
   "limit": 10,
-  "path": [
-    "src/beta.go::Beta",
-    "src/alpha.go::Alpha"
-  ],
+  "path": [],
   "query": "src/beta.go::Beta",
-  "reachable": true,
+  "reachable": false,
   "retrieval": {
     "reason": "path from seed src/beta.go::Beta",
     "rung": "graph",
     "scope": "all"
   },
+  "reverse_path": [
+    "src/alpha.go::Alpha",
+    "src/beta.go::Beta"
+  ],
   "scope": "all",
   "scope_applied": false
 }

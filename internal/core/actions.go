@@ -567,7 +567,15 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 	default:
 		resp["path"] = []string{}
 		resp["reachable"] = false
-		resp["guidance"] = "No path found. Confirm both ends with query (action empty) and retry path with exact qualified_names (args.to required)."
+		resp["guidance"] = fmt.Sprintf("No call path from %s to %s within depth %d; raise args.depth, or confirm both ends with query (action empty).", seed, to, bounds.Depth)
+		reverse, _, err := graph.ShortestPath(ctx, e.st, to, seed, maxDepth)
+		if err != nil {
+			return nil, err
+		}
+		if reverse != nil {
+			resp["reverse_path"] = reverse
+			resp["guidance"] = fmt.Sprintf("No call path from %s to %s; only the reverse exists: %s reaches %s (reverse_path).", seed, to, to, seed)
+		}
 	}
 	return graphDone(resp, req)
 }

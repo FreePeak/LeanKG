@@ -102,22 +102,13 @@ func TestShortestPath(t *testing.T) {
 		t.Fatalf("ShortestPath(a,d) = %v, want %v", got, want)
 	}
 
-	// undirected view: reverse direction walks the same edges backwards
-	path, _, err = ShortestPath(context.Background(), st, "d", "a", 5)
-	if err != nil {
-		t.Fatalf("ShortestPath(d,a): %v", err)
-	}
-	if got, want := path, []string{"d", "c", "b", "a"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("ShortestPath(d,a) = %v, want %v", got, want)
-	}
-
-	// undirected: a-b-c-e IS connected (e calls c)
-	path, _, err = ShortestPath(context.Background(), st, "a", "e", 5)
-	if err != nil {
-		t.Fatalf("ShortestPath(a,e): %v", err)
-	}
-	if got, want := path, []string{"a", "b", "c", "e"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("ShortestPath(a,e) = %v, want %v", got, want)
+	// Edges are followed in their direction: d calls nothing, and a and e
+	// only share a callee.
+	for _, ends := range [][2]string{{"d", "a"}, {"a", "e"}} {
+		path, _, err = ShortestPath(context.Background(), st, ends[0], ends[1], 5)
+		if err != nil || path != nil {
+			t.Fatalf("ShortestPath(%s,%s) = %v, %v, want no path", ends[0], ends[1], path, err)
+		}
 	}
 
 	if _, _, err := ShortestPath(context.Background(), st, "nope", "a", 5); !errors.Is(err, ErrUnknownNode) {

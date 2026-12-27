@@ -196,3 +196,15 @@ func TestCompactRelationsListsMoreThanThreeCandidates(t *testing.T) {
 		t.Fatalf("output = %q", out)
 	}
 }
+
+func TestPathFollowsCallsAndSaysWhenOnlyTheReverseExists(t *testing.T) {
+	dir := answerFixture(t)
+	out := queryOK(t, dir, "cart.checkout", "--action", "path", "--to", "cart.round")
+	if !strings.Contains(out, `"reachable": true`) {
+		t.Fatalf("checkout reaches round: %s", out)
+	}
+	out = queryOK(t, dir, "cart.round", "--action", "path", "--to", "cart.checkout")
+	if !strings.Contains(out, `"reachable": false`) || !strings.Contains(out, "only the reverse exists") || !strings.Contains(out, `"reverse_path"`) {
+		t.Fatalf("round does not call checkout: %s", out)
+	}
+}
