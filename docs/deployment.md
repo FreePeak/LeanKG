@@ -22,14 +22,20 @@ should know before adopting it. Setup steps are in
 
 | Capability | How it works | Evidence |
 | --- | --- | --- |
-| Role model | Viewer (read), Contributor (writes such as import and memory writes), Admin (management actions) | [`internal/auth/auth.go`](../internal/auth/auth.go) |
+| Role model | Viewer (read), Contributor (writes such as import and memory writes), Admin (management actions); an org role can only lower a token's role | [`internal/auth/auth.go`](../internal/auth/auth.go) |
 | Role floors per route | Every route on a gated listener declares its role at registration: `auth.Require(role, h)` or `auth.Public(h)` | [`internal/auth/route.go`](../internal/auth/route.go), [`internal/rest/rest.go`](../internal/rest/rest.go) |
-| Bearer tokens | Opaque `lkg_...` secrets sent as `Authorization: Bearer`; optional expiry; revocable | [`internal/auth/tokens.go`](../internal/auth/tokens.go) |
+| Bearer tokens | Opaque `lkg_...` secrets sent as `Authorization: Bearer`; optional expiry; revocable; a token minted by a token keeps its scope, expires with it and dies when it is revoked | [`internal/auth/tokens.go`](../internal/auth/tokens.go) |
 | Project grants | `project:<name>` scopes limit a token to named projects; a withheld or unknown project gets the same refusal | [`AGENTS.md`](../AGENTS.md#auth-and-the-http-gate) |
-| Admin bootstrap | `leankg auth admin init` creates one site-admin account; only the PBKDF2 hash is stored, credentials go to a 0600 env file | [`cmd/leankg/auth.go`](../cmd/leankg/auth.go) |
+| Admin bootstrap | `leankg auth admin init` creates one site-admin account with a generated password; only the PBKDF2 hash is stored, credentials go to a 0600 env file that git does not track | [`cmd/leankg/auth.go`](../cmd/leankg/auth.go) |
+| Accounts and project claims | With the gate on, only a server admin (no org or project scope) may register an account or claim a project | [`internal/auth/http.go`](../internal/auth/http.go) |
+| Browser guard | Refuses cross-origin state-changing requests and non-protocol browser bodies; while the gate is off, a loopback connection also needs a `localhost` or loopback `Host`, so a proxy or container using another name needs a token | [`internal/httpx/browser.go`](../internal/httpx/browser.go) |
+| Request body limit | A body has 30 seconds to arrive; the bearer gate lifts the limit for an accepted caller (MCP bodies keep it) | [`internal/httpx/deadline.go`](../internal/httpx/deadline.go) |
 | Password storage | PBKDF2-HMAC-SHA256 at 600,000 iterations (standard library) | [`internal/auth/accounts.go`](../internal/auth/accounts.go) |
 | Login throttling | After 5 consecutive failures for a username, `authenticate` locks that username for 60 seconds | [`internal/auth/login_throttle.go`](../internal/auth/login_throttle.go) |
 | Exposure guard | A non-loopback `--http`, `--rest` or `--rpc` bind exits unless a bearer token is configured | [`cmd/leankg/main.go`](../cmd/leankg/main.go), [`internal/servebind`](../internal/servebind) |
+| Secret files | No surface reads or imports a file that may hold secrets, also through a symlink or another letter case: `.env*` and `*.env` (the `.env.example`, `.sample`, `.template` and `.dist` templates stay readable), key and certificate files, credential files (`.netrc`, `.npmrc`, `.git-credentials`, `.mcp.json`, `secrets.*` and `credentials.*` data files), `.git/`, `.ssh/` and similar, and `.leankg/` except `ontology/` and `memory/`. Other dot files stay readable | [`internal/index/secretfile.go`](../internal/index/secretfile.go) |
+| File reads and project grants | A caller limited to some projects reads files only below the project it is served; the `LEANKG_PROJECT_DIRS` sibling lookup of `/api/file` is for unlimited callers | [`internal/web/api_file.go`](../internal/web/api_file.go) |
+| Shared memory | Under `--memory-global` a caller limited to some projects reaches only the bank named for the project it is served; other banks, the shared bank, and the memory files and search are refused | [`internal/core/memorybanks.go`](../internal/core/memorybanks.go) |
 | Read-only serving | `serve --read-only` opens the store read-only and skips migrations | [`cmd/leankg/main.go`](../cmd/leankg/main.go), [`internal/errs`](../internal/errs) |
 | Secret redaction | A shared redaction helper scrubs secrets from stored memory and session-link text | [`internal/telemetry`](../internal/telemetry) |
 
@@ -139,9 +145,14 @@ PostgreSQL, model keys only for the embed provider (and `LEANKG_LLM_*` with
 process that indexes this checkout: a `leankg writer`, a cron job, and a
 `leankg serve` with no webhook secret whose checkout other people can push to.
 
-Under the same three settings, and for every project of a server that serves
-several (`LEANKG_PROJECT_DIRS`, `--hosted`, registered projects) whether or not a
-webhook is on, the repository also does not choose where the store is: `db.standalone_db_path` and `db.url` in `leankg.yaml` are not used (set
+A server that serves several projects (`LEANKG_PROJECT_DIRS`, `--hosted`,
+registered projects) runs no repository tool either, with or without those
+settings. This covers queries as well as indexing: `query` with `action=lsp` is
+refused, and `action=pattern` answers with keyword search and says why instead of
+running `ast-grep`. A single-project `serve` and local CLI runs keep both.
+
+Under the same three settings, and for every project of such a server whether or
+not a webhook is on, the repository also does not choose where the store is: `db.standalone_db_path` and `db.url` in `leankg.yaml` are not used (set
 `LEANKG_DB_PATH` for one hub-wide file, `LEANKG_PG_URL` for PostgreSQL), and a
 `project.project_path` or `project.root` that leads outside the project is ignored, so a push cannot make one project
 answer with another project's rows. The process that ignores a value logs it
@@ -153,6 +164,19 @@ message that names the path, and a shared server refuses to open the project.
 The webhook then stops updating that checkout until someone removes the link
 there. A `leankg.yaml` or `.leankg/leankg.yaml` that leads out of the checkout is
 neither read nor rewritten. A local run follows its user's own `.leankg` link.
+
+The memory layer follows the same rule for its folder: under those settings, and
+on a server of several projects, a `.leankg` or `.leankg/memory` link that leads
+outside the project keeps the memory tree closed, while a local run follows its
+user's own. A file or folder inside the tree that leads out of the tree is
+neither read nor written, on any run. Your own `~/.leankg/memory` (and
+`$LEANKG_HOME/memory`) may be a link. A server that ran an earlier version on a
+checkout with such links should delete that tree's `index.db`, which is rebuilt
+from the files.
+
+A single-project server that other people can reach, and that has no webhook
+secret, should set `LEANKG_NO_REPO_EXEC=1`, because without a marker the server
+trusts the repository's own settings and folder links.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked
@@ -198,6 +222,12 @@ missed delivery:
   `sqlite3 .backup` or a filesystem snapshot while the writer is stopped.
 - Run `leankg gc` to drop abandoned embedding collections and
   `leankg vacuum` to reclaim space.
+- Upgrading to the hub-auth rules: tokens, self-registered accounts and resource
+  claims made before this version stay valid. Review them (`leankg auth token
+  list`), revoke what you did not intend (`leankg auth token revoke --token-id
+  ID`), and on a hosted hub drop a wrong claim with `DELETE /api/v1/projects`.
+  Stop every server of the old version before you start the new one: an old
+  server can hold the index lock, and a server can exit during a mixed start.
 - After an upgrade, `leankg doctor` is the first check; `leankg status`
   reports freshness and embedding state.
 

@@ -24,6 +24,8 @@ import (
 	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -62,6 +64,7 @@ func (e ErrOverflow) Error() string {
 type Memory struct {
 	root    string // logical root
 	real    string // symlink-resolved root
+	repo    string // the project a repository tree belongs to; "" for the user's own
 	fts     *sql.DB
 	ftsPath string
 
@@ -100,7 +103,7 @@ func Open(ctx context.Context, projectDir string, global bool) (*Memory, error) 
 	if err != nil {
 		return nil, err
 	}
-	return OpenRoot(ctx, root)
+	return openPrepared(ctx, root, repositoryOf(projectDir, global))
 }
 
 // treeRoot is the memory root Open and OpenServing open.
@@ -121,7 +124,11 @@ func treeRoot(projectDir string, global bool) (string, error) {
 // OpenRoot is Open over the memory tree at root itself, for a caller that
 // resolves the root elsewhere (the harness index honours LEANKG_HOME).
 func OpenRoot(ctx context.Context, root string) (*Memory, error) {
-	m, err := openTree(ctx, root)
+	return openPrepared(ctx, root, "")
+}
+
+func openPrepared(ctx context.Context, root, repo string) (*Memory, error) {
+	m, err := openTree(ctx, root, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -134,12 +141,25 @@ func OpenRoot(ctx context.Context, root string) (*Memory, error) {
 
 // openTree creates the files of the tree and a handle that has not yet read or
 // written index.db; prepare does that.
-func openTree(ctx context.Context, root string) (*Memory, error) {
+func openTree(ctx context.Context, root, repo string) (*Memory, error) {
+	// Before anything is created: where the repository's files are not trusted
+	// its memory folder stays inside it. A local run follows its user's own
+	// folder link. A project that does not exist yet has none.
+	if repo != "" {
+		if _, err := os.Lstat(repo); err == nil {
+			if err := setupcfg.ConfineRepoFile(repo, filepath.Join(repo, ".leankg", "memory")); err != nil {
+				return nil, fmt.Errorf("memory: %w", err)
+			}
+		}
+	}
 	if err := os.MkdirAll(filepath.Join(root, "topics"), leankghome.DirMode); err != nil {
 		return nil, fmt.Errorf("memory: create root: %w", err)
 	}
 	for _, core := range []string{"MEMORY.md", "USER.md"} {
 		p := filepath.Join(root, core)
+		if repo != "" && pathguard.Escapes(p, root) {
+			continue // left for the read to refuse
+		}
 		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
 			if err := os.WriteFile(p, nil, 0o644); err != nil {
 				return nil, fmt.Errorf("memory: create %s: %w", core, err)
@@ -150,7 +170,12 @@ func openTree(ctx context.Context, root string) (*Memory, error) {
 	if err != nil {
 		return nil, fmt.Errorf("memory: resolve root: %w", err)
 	}
-	m := &Memory{root: root, real: real, ftsPath: filepath.Join(root, "index.db")}
+	m := &Memory{root: root, real: real, repo: repo, ftsPath: filepath.Join(root, "index.db")}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		if _, err := m.file("index.db" + suffix); err != nil {
+			return nil, fmt.Errorf("memory: %w", err)
+		}
+	}
 	if m.fts, err = openDB(m.ftsPath); err != nil {
 		return nil, err
 	}
@@ -235,11 +260,11 @@ func (m *Memory) Snapshot(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	mem, err := os.ReadFile(filepath.Join(m.real, "MEMORY.md"))
+	mem, err := m.readFile("MEMORY.md")
 	if err != nil {
 		return "", err
 	}
-	usr, err := os.ReadFile(filepath.Join(m.real, "USER.md"))
+	usr, err := m.readFile("USER.md")
 	if err != nil {
 		return "", err
 	}

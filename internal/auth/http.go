@@ -45,6 +45,16 @@ func Routes(st Store) http.Handler {
 		if !decodeBody(w, r, &req) {
 			return
 		}
+		// On a gated hub only a server admin creates accounts; the open local
+		// default resolves to one. The first admin comes from `auth admin init`.
+		ctx, ok := caller(st, w, r)
+		if !ok {
+			return
+		}
+		if !ctx.ServerAdmin() {
+			httpx.WriteMessage(w, http.StatusForbidden, "creating an account needs a server admin token")
+			return
+		}
 		account, err := Register(r.Context(), st, req.Email, req.Password, req.Name)
 		if errors.Is(err, ErrAccountExists) {
 			// Generic on purpose (#586): a duplicate answers like any other
@@ -113,6 +123,28 @@ func Routes(st Store) http.Handler {
 		if want, known := RoleFromString(role); !known || want > ctx.Role {
 			role = ctx.Role.String()
 		}
+		// The org scope is inherited like the project grant: an org-scoped token
+		// mints only inside its org, and below admin an org may be named only by
+		// an account that belongs to it.
+		orgID := req.OrgID
+		switch {
+		case ctx.OrgID != "":
+			if orgID != "" && orgID != ctx.OrgID {
+				httpx.WriteMessage(w, http.StatusForbidden, "an org-scoped token mints tokens for its own org only")
+				return
+			}
+			orgID = ctx.OrgID
+		case orgID != "" && !ctx.CanAdmin():
+			member, err := OrgRoleSufficient(r.Context(), st, orgID, ctx.AccountID, OrgRoleViewer)
+			if err != nil {
+				httpx.WriteErrorAs(w, http.StatusBadRequest, err)
+				return
+			}
+			if !member {
+				httpx.WriteMessage(w, http.StatusForbidden, "minting a token for an org needs membership in it")
+				return
+			}
+		}
 		// ttl_secs is client input: convert through time.Duration only within
 		// its whole-second range. Beyond it the multiply wraps and a token
 		// meant to expire could be minted as never-expiring (TTL 0).
@@ -132,9 +164,13 @@ func Routes(st Store) http.Handler {
 			Name:      req.Name,
 			Role:      role,
 			AccountID: req.AccountID,
-			OrgID:     req.OrgID,
+			OrgID:     orgID,
 			Scopes:    ctx.ProjectScopes(),
 			TTL:       ttl,
+			// The new token ends with the one minting it (env and open callers
+			// have no stored token and no parent).
+			ParentID:        ctx.TokenID,
+			ParentExpiresAt: ctx.ExpiresAt,
 		})
 		if err != nil {
 			httpx.WriteErrorAs(w, http.StatusBadRequest, err)
@@ -184,12 +220,6 @@ func Routes(st Store) http.Handler {
 		if !ok {
 			return
 		}
-		// A project-restricted caller reaches only its own token. Any other id
-		// answers like an unknown one, so the answer cannot show that it exists.
-		if ctx.ProjectRestricted() && req.TokenID != ctx.TokenID {
-			writeOK(w, false)
-			return
-		}
 		rows, err := st.TokenList(r.Context())
 		if err != nil {
 			httpx.WriteErrorAs(w, http.StatusBadRequest, store.Fail("token list", err))
@@ -197,7 +227,9 @@ func Routes(st Store) http.Handler {
 		}
 		revoked := false
 		for _, t := range rows {
-			if t.ID != req.TokenID {
+			// A token outside the caller's scope answers like an unknown id, so
+			// the answer cannot show that it exists.
+			if t.ID != req.TokenID || !tokenInScope(ctx, t) {
 				continue
 			}
 			if !ctx.CanAdmin() && (ctx.AccountID == "" || t.AccountID != ctx.AccountID) {
@@ -227,6 +259,10 @@ func Routes(st Store) http.Handler {
 		if !ok {
 			return
 		}
+		// A new org is never the scoped caller's own, so it could not manage it.
+		if !inOrgScope(ctx, "", w) {
+			return
+		}
 		org, err := CreateOrg(r.Context(), st, name, ctx.AccountID)
 		if err != nil {
 			httpx.WriteErrorAs(w, http.StatusBadRequest, err)
@@ -247,6 +283,9 @@ func Routes(st Store) http.Handler {
 			return
 		}
 		orgID := r.PathValue("org_id")
+		if !inOrgScope(ctx, orgID, w) {
+			return
+		}
 		allowed, err := OrgRoleSufficient(r.Context(), st, orgID, ctx.AccountID, OrgRoleAdmin)
 		if err != nil {
 			httpx.WriteErrorAs(w, http.StatusBadRequest, err)
@@ -269,6 +308,9 @@ func Routes(st Store) http.Handler {
 			return
 		}
 		orgID := r.PathValue("org_id")
+		if !inOrgScope(ctx, orgID, w) {
+			return
+		}
 		allowed, err := OrgRoleSufficient(r.Context(), st, orgID, ctx.AccountID, OrgRoleViewer)
 		if err != nil {
 			httpx.WriteErrorAs(w, http.StatusBadRequest, err)
@@ -296,6 +338,12 @@ func Routes(st Store) http.Handler {
 		}
 		ctx, ok := requireAccount(st, w, r)
 		if !ok {
+			return
+		}
+		// A claim decides which org is served a project, so no account may
+		// claim for itself.
+		if !ctx.ServerAdmin() {
+			httpx.WriteMessage(w, http.StatusForbidden, "claiming a resource needs a server admin token")
 			return
 		}
 		if err := ClaimResource(r.Context(), st, req.ResourceType, req.ResourceID, ctx.AccountID, req.OrgID); err != nil {
@@ -356,16 +404,38 @@ type tokenSummary struct {
 	LastUsedAt int64    `json:"last_used_at,omitempty"`
 }
 
-// tokenVisibleTo is the token-list rule. A caller with an account sees only its
-// own tokens (Rust list_tokens(ctx.client_id)). A process-level caller (an env
-// token, or a DB token with no account) has no account to filter by, so it sees
-// the full list only when it is an admin; below admin it sees nothing (#586).
-// A project-restricted caller sees only its own token.
-func tokenVisibleTo(ctx AuthContext, t store.Token) bool {
+// inOrgScope refuses an org-scoped caller acting on another org, whatever role
+// its account holds there.
+func inOrgScope(ctx AuthContext, orgID string, w http.ResponseWriter) bool {
+	if ctx.OrgID == "" || ctx.OrgID == orgID {
+		return true
+	}
+	httpx.WriteMessage(w, http.StatusForbidden, "an org-scoped token manages its own org only")
+	return false
+}
+
+// tokenInScope reports whether managing t stays inside the caller's own grant: a
+// project-restricted caller reaches its own token only, an org-scoped one its
+// org's tokens, and an unscoped caller is bounded by ownership and role alone.
+func tokenInScope(ctx AuthContext, t store.Token) bool {
 	if ctx.ProjectRestricted() {
 		return t.ID == ctx.TokenID
 	}
-	if ctx.AccountID == "" {
+	return ctx.OrgID == "" || t.OrgID == ctx.OrgID
+}
+
+// tokenVisibleTo is the token-list rule, inside tokenInScope. A caller with an
+// account sees only its own tokens (Rust list_tokens(ctx.client_id)). A
+// process-level caller (an env token, or a DB token with no account) has no
+// account to filter by, so it sees them only when it is an admin; below admin it
+// sees nothing (#586).
+func tokenVisibleTo(ctx AuthContext, t store.Token) bool {
+	switch {
+	case !tokenInScope(ctx, t):
+		return false
+	case ctx.ProjectRestricted():
+		return true
+	case ctx.AccountID == "":
 		return ctx.CanAdmin()
 	}
 	return t.AccountID == ctx.AccountID

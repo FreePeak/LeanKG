@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -35,7 +34,7 @@ type BankStats struct {
 // not an error: every read route answers an empty result for a bank that was
 // never written, which is what makes the client's ensure-then-read walk work.
 func (m *Memory) readBankRows(bank string) ([]Entry, error) {
-	data, err := os.ReadFile(m.bankPath(bank))
+	data, err := m.readFile(bankRel(bank))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -73,7 +72,7 @@ func (m *Memory) Stats(bank string) (BankStats, error) {
 	if fi, err := os.Stat(m.bankPath(bank)); err == nil {
 		out.Bytes = fi.Size()
 	}
-	if files, err := os.ReadDir(filepath.Join(m.root, "banks")); err == nil {
+	if files, err := m.readDir("banks"); err == nil {
 		for _, f := range files {
 			if !f.IsDir() && strings.HasSuffix(f.Name(), ".jsonl") {
 				out.Banks++
@@ -137,7 +136,7 @@ func (m *Memory) List(bank string, offset, limit int) ([]Entry, int, error) {
 // Banks lists the bank names present in this root, sorted, without the .jsonl
 // suffix. Read-only sibling of sessionCursor's directory walk.
 func (m *Memory) Banks() ([]string, error) {
-	files, err := os.ReadDir(filepath.Join(m.root, "banks"))
+	files, err := m.readDir("banks")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil

@@ -396,16 +396,28 @@ func rpcHandler(st auth.Store, router *projects.Router, engine *core.Engine, rec
 // returns JSON 404 for unknown api/* paths). The API handler routes ?project=
 // like the REST and MCP mounts, so the dashboard follows the selected project.
 // The dashboard's project switcher is real only when this listener serves
-// several projects: hand the handler the router's Authorize, which bounds the
-// answer to the registered set and to the caller's grant (unknown selectors
-// still refuse). Authorize never opens a store or starts language servers, so
-// asking the UI about a path has no side effect.
+// several projects: hand the handler the router's AuthorizeAs, which bounds the
+// answer to the registered set and to the caller's org scope and grant, the
+// decision REST routing makes (unknown selectors still refuse). It never opens a
+// store or starts language servers, so asking the UI about a path has no side
+// effect.
 func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory) http.Handler {
 	switcher := func(ctx context.Context, path string) (string, error) {
 		if router == nil {
 			return "", errors.New("no project registry")
 		}
-		return router.Authorize(ctx, path)
+		ac, _ := auth.AuthFrom(ctx)
+		scope, err := auth.ProjectScope(ctx, st, ac)
+		if err != nil {
+			return "", auth.ProjectDenied(path)
+		}
+		dir, err := router.AuthorizeAs(ctx, path, scope)
+		// The handler answers any refusal but PermissionDenied from the
+		// filesystem, which would tell a scoped caller which paths exist.
+		if err != nil && scope != nil {
+			return "", auth.ProjectDenied(path)
+		}
+		return dir, err
 	}
 	dash := routeByProject(router, st, nil,
 		web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),
@@ -814,7 +826,7 @@ afterSidecars:
 		autoConfig := restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
 			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr), embedPolicy(embedCfg, embedCfgErr)))
 		h = gateAutoConfig(st, h, autoConfig)
-		eps = append(eps, endpoint{addr: addr, h: h})
+		eps = append(eps, endpoint{addr: addr, h: h, open: openGate(st)})
 	}
 	if *restAddr != "" {
 		var restOpts []rest.HandlerOption
@@ -863,11 +875,11 @@ afterSidecars:
 			Engine: eng, PGURL: projectcfg.PGURL(dir),
 		}), hook, h)
 		log.Printf("leankg serve (REST) on %s", *restAddr)
-		eps = append(eps, endpoint{addr: *restAddr, h: root})
+		eps = append(eps, endpoint{addr: *restAddr, h: root, open: openGate(st)})
 	}
 	if *rpcAddr != "" {
 		log.Printf("leankg serve (ConnectRPC: gRPC+gRPC-Web+JSON) on %s", *rpcAddr)
-		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec)})
+		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec), open: openGate(st)})
 	}
 	if *uiAddr != "" {
 		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem)
@@ -884,7 +896,7 @@ afterSidecars:
 			}
 			log.Printf("warning: dashboard bound to %s — its query/import API is unauthenticated and /api/file is refused unless a token is configured; bind loopback or front it with a proxy", bound)
 		}
-		eps = append(eps, endpoint{addr: *uiAddr, h: uiMux})
+		eps = append(eps, endpoint{addr: *uiAddr, h: uiMux, open: openGate(st)})
 	}
 	ls, err := bindAll(eps...)
 	if err != nil {

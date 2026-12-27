@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -120,6 +121,23 @@ func joinFleet(done <-chan struct{}, budget time.Duration) bool {
 type endpoint struct {
 	addr string
 	h    http.Handler
+	// open reports whether the server gates nobody (see openGate). Nil is a
+	// listener with no gate at all.
+	open func(context.Context) bool
+	// bodyTimeout overrides the default bodyTimeout; tests shorten it.
+	bodyTimeout time.Duration
+}
+
+// bodyTimeout is how long an unauthenticated request body may take to arrive.
+const bodyTimeout = 30 * time.Second
+
+// openGate reports whether st authenticates no caller. An unknown state counts
+// as open, the stricter side for the browser guard.
+func openGate(st auth.Store) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		gated, err := auth.GateEnabled(ctx, st)
+		return err != nil || !gated
+	}
 }
 
 // listener is a bound socket and the server that serves it.
@@ -129,7 +147,8 @@ type listener struct {
 }
 
 // bindAll binds every endpoint before anything serves, so a port that is
-// already in use is reported before a request is accepted. When one bind
+// already in use is reported before a request is accepted. Every listener is
+// wrapped in the guards its requests need before a route sees them. When one bind
 // fails, the listeners bound so far are closed and the error is returned.
 func bindAll(eps ...endpoint) ([]listener, error) {
 	ls := make([]listener, 0, len(eps))
@@ -141,7 +160,10 @@ func bindAll(eps ...endpoint) ([]listener, error) {
 			}
 			return nil, fmt.Errorf("bind %s: %w", ep.addr, err)
 		}
-		ls = append(ls, listener{ln: ln, srv: &http.Server{Handler: ep.h, ReadHeaderTimeout: 5 * time.Second}})
+		ls = append(ls, listener{ln: ln, srv: &http.Server{
+			Handler:           httpx.BodyDeadline(cmp.Or(ep.bodyTimeout, bodyTimeout), httpx.BrowserGuard(ep.open, webhook.Path, ep.h)),
+			ReadHeaderTimeout: 5 * time.Second,
+		}})
 	}
 	return ls, nil
 }

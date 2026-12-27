@@ -1,0 +1,98 @@
+package index
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/errs"
+)
+
+// The one list of files a server never hands out or takes into the store. It
+// extends the repository's own ignored secrets (.env*, *.key, *.p12, *.pfx,
+// .mcp.json) with the usual credential stores. Dot files are not secret by
+// themselves: CI workflows and linter configs stay readable.
+var (
+	secretDirs = []string{".git", ".ssh", ".aws", ".gnupg", ".kube"}
+	// envTemplates are committed placeholders, as `!.env.example` says.
+	envTemplates = []string{".env.example", ".env.sample", ".env.template", ".env.dist"}
+	secretNames  = []string{
+		".env", ".envrc", ".netrc", "_netrc", ".pgpass", ".my.cnf", ".npmrc", ".pypirc",
+		".git-credentials", ".htpasswd", ".dockercfg", ".mcp.json", "settings.local.json",
+		"kubeconfig", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+	}
+	secretExts = []string{".env", ".key", ".pem", ".p12", ".pfx", ".jks", ".keystore", ".ppk", ".kdbx", ".tfstate", ".tfvars"}
+	// secretStems are secret only as data: secrets.go and credentials.ts are
+	// source code.
+	secretStems = []string{"secret", "secrets", "credential", "credentials"}
+	dataExts    = []string{"", ".json", ".yaml", ".yml", ".toml", ".ini", ".xml", ".properties", ".txt"}
+)
+
+// SecretPath reports whether the root-relative path rel names a secret-bearing
+// file, ignoring case.
+func SecretPath(rel string) bool {
+	parts := strings.Split(strings.ToLower(filepath.ToSlash(filepath.Clean(rel))), "/")
+	for i, p := range parts {
+		if slices.Contains(secretDirs, p) {
+			return true
+		}
+		// .leankg is the server's own state (store, config, sessions), except
+		// the ontology and shared memory a team commits there.
+		if p == ".leankg" || strings.HasPrefix(p, ".leankg.") || strings.HasPrefix(p, ".leankg_") {
+			if i+1 == len(parts) || (parts[i+1] != "ontology" && parts[i+1] != "memory") {
+				return true
+			}
+		}
+	}
+	name := parts[len(parts)-1]
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	switch {
+	case slices.Contains(envTemplates, name):
+		return false
+	case slices.Contains(secretNames, name), slices.Contains(secretExts, ext):
+		return true
+	case strings.HasPrefix(name, ".env."), strings.HasPrefix(name, ".env-"), strings.HasPrefix(name, ".env_"):
+		return true
+	case strings.HasPrefix(name, "leankg.db"), strings.HasSuffix(name, ".tfstate.backup"):
+		return true
+	case slices.Contains(secretStems, stem) && slices.Contains(dataExts, ext):
+		return true
+	case ext == ".json" && (strings.HasPrefix(stem, "service-account") || strings.HasPrefix(stem, "serviceaccount")):
+		return true
+	}
+	return name == "config.json" && len(parts) > 1 && parts[len(parts)-2] == ".docker"
+}
+
+// SecretFile is SecretPath for a file about to be opened: asked is the path the
+// caller named and abs the file that would be read. Either one matching is
+// enough, so a harmless-looking symlink to a secret file is refused too.
+func SecretFile(root, asked, abs string) bool {
+	if filepath.IsAbs(asked) {
+		// Only the part below root counts: a root may itself live under .leankg.
+		if rel, err := filepath.Rel(root, asked); err == nil && filepath.IsLocal(rel) {
+			asked = rel
+		} else {
+			asked = filepath.Base(asked)
+		}
+	}
+	if SecretPath(asked) {
+		return true
+	}
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = r
+	}
+	rel, err := filepath.Rel(root, abs)
+	return err != nil || SecretPath(rel)
+}
+
+// SecretRefusal is the answer for a secret-bearing file on every surface.
+func SecretRefusal(path string) error {
+	return errs.NewError(errs.PermissionDenied,
+		fmt.Sprintf("%q may hold secrets, so LeanKG does not serve or import it", path),
+		"read the file on the machine that holds it")
+}

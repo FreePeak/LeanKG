@@ -42,7 +42,11 @@ func (m *Memory) lockBanks(ctx context.Context) (func(), error) {
 // lockBanksWithin is lockBanks without the wait for the index, for the rebuild.
 func (m *Memory) lockBanksWithin(ctx context.Context, wait time.Duration) (func(), error) {
 	m.bankMu.Lock()
-	release, err := lockFile(ctx, filepath.Join(m.root, bankLockFile), wait)
+	path, err := m.file(bankLockFile)
+	var release func()
+	if err == nil {
+		release, err = lockFile(ctx, path, wait)
+	}
 	if err != nil {
 		m.bankMu.Unlock()
 		return nil, err

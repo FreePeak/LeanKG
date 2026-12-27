@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -62,7 +61,7 @@ func (m *Memory) rebuildIndex(ctx context.Context) error {
 		}
 	}
 	keys := []string{"MEMORY.md", "USER.md"}
-	if topics, err := os.ReadDir(filepath.Join(m.real, "topics")); err == nil {
+	if topics, err := m.readDir("topics"); err == nil {
 		for _, t := range topics {
 			if !t.IsDir() && strings.HasSuffix(t.Name(), ".md") {
 				keys = append(keys, "topics/"+t.Name())
@@ -70,7 +69,7 @@ func (m *Memory) rebuildIndex(ctx context.Context) error {
 		}
 	}
 	for _, key := range keys {
-		data, err := os.ReadFile(filepath.Join(m.real, filepath.FromSlash(key)))
+		data, err := m.readFile(filepath.FromSlash(key))
 		if err != nil {
 			continue
 		}
@@ -78,7 +77,7 @@ func (m *Memory) rebuildIndex(ctx context.Context) error {
 			return err
 		}
 	}
-	banks, _ := os.ReadDir(filepath.Join(m.root, "banks"))
+	banks, _ := m.readDir("banks")
 	for _, b := range banks {
 		if b.IsDir() || !strings.HasSuffix(b.Name(), ".jsonl") {
 			continue

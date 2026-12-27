@@ -86,9 +86,10 @@ func canonical(dir string) string {
 	return dir
 }
 
-// distrust says why the files of the project at dir may not reach outside it,
-// or "" for a local run, where they are the user's own.
-func distrust(dir string) string {
+// Distrust says why the files of the project at dir may not reach outside it,
+// by naming an executable, a store or a link, or "" for a local run, where they
+// are the user's own.
+func Distrust(dir string) string {
 	if why := RepoExecForbidden(); why != "" {
 		return why + " is set"
 	}
@@ -102,7 +103,7 @@ func distrust(dir string) string {
 // when the project's files are not trusted: a pushed symlink would carry a read
 // or a write out of the checkout. A local run follows its user's own links.
 func ConfineRepoFile(dir, path string) error {
-	why := distrust(dir)
+	why := Distrust(dir)
 	if why == "" || !pathguard.Escapes(path, dir) {
 		return nil
 	}
@@ -121,7 +122,7 @@ func ReadRepoFile(dir, path string) ([]byte, error) {
 // at dir that chooses the store is to be ignored: content other people control
 // never chooses it. It logs once per project and key, and never the value.
 func IgnoreRepoStoreSetting(dir, key string) bool {
-	why := distrust(dir)
+	why := Distrust(dir)
 	if why == "" {
 		return false
 	}
