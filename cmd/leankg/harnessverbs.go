@@ -1,5 +1,6 @@
-// The harness index verbs: `leankg harness <subcommand>`. Domain logic lives in
-// internal/harnessdocs; these functions only parse flags and print.
+// The harness verbs: `leankg harness <subcommand>`. Domain logic lives in
+// internal/harnessdocs (the index) and internal/harnesssource (status, apply
+// and undo); these functions only parse flags and print.
 package main
 
 import (
@@ -10,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +19,8 @@ import (
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/harnessdocs"
+	"github.com/FreePeak/LeanKG/internal/harnesssource"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/memory"
 )
 
@@ -25,12 +29,14 @@ var harnessSynopsis = []string{
 	"leankg harness sync [--project DIR] [--dry-run] [--json]",
 	"leankg harness list [--harness H] [--kind K]",
 	"leankg harness search <query...> [--kind K] [--harness H] [--limit N] (keyword search)",
+	"leankg harness status [--source DIR]... [--harness H] [--json]",
 }
 
 var harnessSubcommands = map[string]verbFunc{
 	"sync":   cmdHarnessSync,
 	"list":   cmdHarnessList,
 	"search": cmdHarnessSearch,
+	"status": cmdHarnessStatus,
 }
 
 func cmdHarness(ctx context.Context, args []string) error {
@@ -161,6 +167,84 @@ func harnessRead(ctx context.Context, verb string, args []string, search bool) e
 		}
 	}
 	return nil
+}
+
+// harnessOptions adds the flags every source verb takes and returns the options
+// they fill once args are parsed.
+func harnessOptions(verb string, flags *flag.FlagSet, args []string) (harnesssource.Options, error) {
+	var sources stringList
+	flags.Var(&sources, "source", "source repository with a harness.yaml (default: the current directory); repeatable, team first")
+	harness := flags.String("harness", "", "only this harness ("+strings.Join(harnessdocs.Harnesses, ", ")+")")
+	if _, err := parseInterspersed(verb, flags, args, 0); err != nil {
+		return harnesssource.Options{}, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return harnesssource.Options{}, verbFatal(err)
+	}
+	if len(sources) == 0 {
+		sources = stringList{"."}
+	}
+	return harnesssource.Options{
+		Home: home, StateDir: filepath.Join(leankghome.Dir(), "harness-source"),
+		Sources: sources, Harness: *harness,
+	}, nil
+}
+
+// harnessFailed reports an error of a source verb, which is exit status 2.
+func harnessFailed(err error) error {
+	fmt.Fprintln(os.Stderr, "leankg harness: "+err.Error())
+	return cliexit.Code(2)
+}
+
+// exitStatus is the error for an exit status, nil for 0.
+func exitStatus(code int) error {
+	if code == 0 {
+		return nil
+	}
+	return cliexit.Code(code)
+}
+
+func cmdHarnessStatus(_ context.Context, args []string) error {
+	flags := flag.NewFlagSet("harness status", flag.ContinueOnError)
+	jsonOut := flags.Bool("json", false, "print the report as JSON")
+	opts, err := harnessOptions("harness status", flags, args)
+	if err != nil {
+		return err
+	}
+	report, err := harnesssource.Status(opts)
+	if err != nil {
+		return harnessFailed(err)
+	}
+	if *jsonOut {
+		if err := printOrgJSON(report); err != nil {
+			return harnessFailed(err)
+		}
+	} else {
+		for _, r := range report.Results {
+			fmt.Println(harnessLine(r.State, r))
+		}
+		printHarnessNotes(report.Notes)
+	}
+	return exitStatus(report.ExitCode())
+}
+
+// harnessLine is one target on one line, led by its state or planned action.
+func harnessLine(lead string, r harnesssource.Result) string {
+	line := fmt.Sprintf("%-12s %-12s %s", lead, r.Harness, strings.TrimSpace(r.Kind+" "+r.Name))
+	if r.Target != "" {
+		line += " " + r.Target
+	}
+	if r.Detail != "" {
+		line += " (" + r.Detail + ")"
+	}
+	return line
+}
+
+func printHarnessNotes(notes []string) {
+	for _, n := range notes {
+		fmt.Println("note: " + n)
+	}
 }
 
 // harnessHookBudget bounds the index refresh of a session start, the same
