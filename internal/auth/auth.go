@@ -116,6 +116,22 @@ func GateEnabled(ctx context.Context, st Store) (bool, error) {
 	return fromEnv().tokensConfigured(ctx, st)
 }
 
+// AccountsOn reports whether st itself has accounts on: a live token or a site
+// admin. An env token gates a process, not a store, so it does not count.
+func AccountsOn(ctx context.Context, st Store) (bool, error) {
+	return (&registry{}).tokensConfigured(ctx, st)
+}
+
+// OnAccounts, when set, is told of a store that Mint or CreateSiteAdmin just
+// wrote a token or an account into. The composition root sets it, once.
+var OnAccounts func(ctx context.Context, st Store)
+
+func accountsStored(ctx context.Context, st Store) {
+	if OnAccounts != nil {
+		OnAccounts(ctx, st)
+	}
+}
+
 // RoleOrAnonymous resolves an HTTP caller for the MCP gate. A request with no
 // Authorization header is anonymous while the gate is on, and Admin while it is
 // off (the local default). A lookup error that leaves the gate state unknown

@@ -37,15 +37,23 @@ type worktreeCache struct {
 	next    time.Time // no new check before this
 	root    string
 	files   []string
+	failed  bool // the last check could not say
 }
 
 // changedFiles returns the sorted repo-relative paths of the indexable files
 // that differ from HEAD. It is empty for a clean tree, for a store that was not
 // built from git, and when git fails or is too slow.
 func (e *Engine) changedFiles(ctx context.Context) []string {
+	files, _ := e.worktreeFiles(ctx)
+	return files
+}
+
+// worktreeFiles is changedFiles that also reports whether git could say. One
+// git run answers every reader of the process for worktreeTTL.
+func (e *Engine) worktreeFiles(ctx context.Context) ([]string, bool) {
 	_, root, ok := store.GitSource(ctx, e.st)
 	if !ok {
-		return nil
+		return nil, false
 	}
 	c := &e.worktree
 	c.mu.Lock()
@@ -59,9 +67,9 @@ func (e *Engine) changedFiles(ctx context.Context) []string {
 		if err != nil {
 			files, wait = nil, c.backoff
 		}
-		c.root, c.files, c.next = root, files, time.Now().Add(wait)
+		c.root, c.files, c.next, c.failed = root, files, time.Now().Add(wait), err != nil
 	}
-	return c.files
+	return c.files, !c.failed
 }
 
 func indexableChanges(ctx context.Context, root string) ([]string, error) {

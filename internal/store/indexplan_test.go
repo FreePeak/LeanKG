@@ -53,7 +53,7 @@ func TestMigrationDropsIndexesNoStatementNeeds(t *testing.T) {
 		`CREATE INDEX idx_relationships_source ON relationships (project_id, source_qualified)`,
 		`CREATE INDEX idx_relationships_type ON relationships (rel_type)`,
 		`CREATE INDEX idx_code_elements_project ON code_elements (project_id)`,
-		`DELETE FROM schema_migrations WHERE version = 23`,
+		`DELETE FROM schema_migrations WHERE version = 24`,
 	} {
 		if _, err := st.db.ExecContext(ctx, ddl); err != nil {
 			t.Fatal(err)

@@ -196,6 +196,7 @@ Usage:
                    [--allow-remote --token T] [--format text|json]
   leankg telemetry status [--json] | enable [--bodies] [--sessions LIST|all] [--yes] | disable
                    | purge (--before 30d | --all) | link [--older-than 2m] | import-ab DIR
+                   | accounts [--forget <store path>] [--json]
   leankg auth register     [--project DIR] --email EMAIL --password PW --name NAME
   leankg auth token create [--project DIR] --name NAME [--role admin|contributor|viewer]
                            [--account-id ID] [--org-id ID] [--scopes a,b] [--ttl 24h]
@@ -604,7 +605,11 @@ afterSidecars:
 	// Process-wide capture sink (plan v4.15): a no-op unless the user granted
 	// consent in telemetry.yaml. Memory and lesson events and the REST and
 	// ConnectRPC call rows all go to it.
-	rec := telemetryRecorder(ctx)
+	// A store with accounts on is remembered by the ledger it serves and records
+	// into, now and when the recorder makes one.
+	noteAccounts := func(ctx context.Context) { rememberGated(ctx, st, false) }
+	noteAccounts(ctx)
+	rec := telemetryRecorder(ctx, noteAccounts)
 	defer closeTelemetry()
 	memory.SetRecorder(rec)
 	session.SetRecorder(rec)

@@ -119,7 +119,6 @@ func (c *CaptureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Tool:      route.tool,
 		Action:    route.action,
 		Command:   route.command,
-		Project:   r.URL.Query().Get("project"),
 		Identity:  id,
 	}
 	if route.decode && raw != nil {
@@ -133,7 +132,9 @@ func (c *CaptureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ev.Correlation = id.Correlation()
 
 	cw := &captureWriter{ResponseWriter: w}
-	c.next.ServeHTTP(cw, r.WithContext(telemetry.WithIdentity(r.Context(), id, transport)))
+	ctx, project := telemetry.WithProjectSlot(r.Context())
+	c.next.ServeHTTP(cw, r.WithContext(telemetry.WithIdentity(ctx, id, transport)))
+	ev.Project = project()
 
 	ev.LatencyMS = time.Since(start).Milliseconds()
 	ev.ID = newCallID(start)
