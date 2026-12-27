@@ -540,6 +540,11 @@ type TSUse struct {
 	Builtin, Value bool
 	On             string // the class a member use is made on, "" when not known
 	Under          string // the property name the used value is stored under
+	// Into is the definition of the project that the used value is handed to,
+	// Prop the JSX attribute it is handed as. Positional: it is returned in an
+	// array, whose reader names it.
+	Into, Prop string
+	Positional bool
 }
 
 // TSScan resolves the uses of a project's script files from disk.
@@ -606,6 +611,12 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open}
 		u.Source, _ = m.source(r)
 		u.On, u.Under = s.p.receiver(m, r), under[i]
+		u.Positional = r.Into < 0
+		if r.Into > 0 && v.isDef() {
+			if to, _ := s.p.ref(m, m.file.Refs[r.Into-1]); to.isDef() {
+				u.Into, u.Prop = to.qn(), r.Prop
+			}
+		}
 		if r.RecvKind == jsts.Bare {
 			switch r.Bind.Kind {
 			case jsts.Loose:

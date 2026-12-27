@@ -36,11 +36,19 @@ type lexer struct {
 	// heads tells, for each "(" of the code now open, whether a statement head
 	// starts there.
 	heads []bool
+	attrs []attr
 	budget
 }
 
-// lex returns the tokens of src; lost reports text it could not account for.
-func lex(src string, jsx bool) (out []token, lost bool) {
+// attr is a JSX attribute of a component element whose value is an expression.
+type attr struct {
+	group, tag int // tokens: the "(" around the value, the component's name
+	name       string
+}
+
+// lex returns the tokens of src and the JSX attributes of its components; lost
+// reports text it could not account for.
+func lex(src string, jsx bool) (out []token, attrs []attr, lost bool) {
 	l := &lexer{src: src, line: 1, jsx: jsx, budget: budget{baseSteps + lexStepsPerByte*len(src)}}
 	l.out = make([]token, 0, len(src)/6) // about a token each six bytes: grow once
 	for l.pos < len(l.src) {
@@ -50,7 +58,7 @@ func lex(src string, jsx bool) (out []token, lost bool) {
 			l.lost = true
 		}
 	}
-	return l.out, l.lost
+	return l.out, l.attrs, l.lost
 }
 
 // enter counts one level of nesting; the caller defers leave.
@@ -324,12 +332,13 @@ func (l *lexer) regex() {
 // element lexes the JSX element that starts at "<". When the text is not one (a
 // generic arrow function, a comparison) nothing is consumed and it returns false.
 func (l *lexer) element() bool {
-	pos, line, nl, n, lost, heads := l.pos, l.line, l.nl, len(l.out), l.lost, len(l.heads)
+	pos, line, nl, n, lost, heads, attrs := l.pos, l.line, l.nl, len(l.out), l.lost, len(l.heads), len(l.attrs)
 	if l.tryElement() {
 		return true
 	}
 	l.pos, l.line, l.nl, l.out, l.lost = pos, line, nl, l.out[:n], lost
 	l.heads = l.heads[:min(heads, len(l.heads))]
+	l.attrs = l.attrs[:attrs]
 	return false
 }
 
@@ -359,6 +368,7 @@ func (l *lexer) tryElement() bool {
 	if l.at(",") || l.at("=") || l.at("extends ") || l.at("|") || l.at("&") || l.at(")") || l.at("(") {
 		return false // type parameters or a comparison
 	}
+	tag := -1
 	if parts := strings.Split(name, "."); len(parts) > 1 || name[0] >= 'A' && name[0] <= 'Z' {
 		for i, p := range parts {
 			if i > 0 {
@@ -366,7 +376,8 @@ func (l *lexer) tryElement() bool {
 			}
 			l.emit(tIdent, p, line)
 		}
-		l.out[len(l.out)-1].tag = true
+		tag = len(l.out) - 1
+		l.out[tag].tag = true
 	}
 	for depth := 0; l.at("<") || depth > 0; l.advance(l.pos + 1) { // <List<Item> …>
 		if l.pos >= len(l.src) {
@@ -394,7 +405,7 @@ func (l *lexer) tryElement() bool {
 			l.punct(",")
 			l.group()
 		case l.pos < len(l.src) && isIdentStart(l.src[l.pos]):
-			l.jsxName()
+			key := l.jsxName()
 			l.space()
 			if !l.at("=") {
 				continue
@@ -405,6 +416,9 @@ func (l *lexer) tryElement() bool {
 			case l.at("{"):
 				l.pos++
 				l.punct(",")
+				if tag >= 0 {
+					l.attrs = append(l.attrs, attr{len(l.out), tag, key})
+				}
 				l.group()
 			case l.at(`"`) || l.at("'"):
 				end := strings.IndexByte(l.src[l.pos+1:], l.src[l.pos])

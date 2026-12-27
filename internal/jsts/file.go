@@ -76,6 +76,10 @@ type Ref struct {
 	Class    string  // This: the enclosing class or object
 	Super    bool
 	Bind     Binding // Bare: what Name is
+	// Into is 1 + the index in File.Refs of the call or element this value is
+	// handed to, -1 in a returned array, else 0. Prop is the element's attribute.
+	Into int
+	Prop string
 }
 
 // File is what one source file declares and uses.

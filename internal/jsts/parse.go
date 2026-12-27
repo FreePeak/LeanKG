@@ -38,12 +38,23 @@ type parser struct {
 	loaded map[int]*Binding
 	// under holds, by the token of a use, the property name it is stored under.
 	under map[int]string
+	// passed holds, by the token of a name, where its value is handed to, and
+	// calls the use made of the callee at a token.
+	passed map[int]handed
+	calls  map[int]int
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	budget
 }
 
 type field struct{ class, name, typ string }
+
+// handed is where a value goes: an argument of the call whose callee is at into,
+// or the attribute prop of the element named there. into -1: a returned array.
+type handed struct {
+	into int
+	prop string
+}
 
 // handedOver marks a pending name that is given to a call whose result is exported.
 const handedOver = -2
@@ -68,7 +79,7 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 			f.Incomplete = true
 		}
 	}()
-	toks, lost := lex(string(src), jsx)
+	toks, attrs, lost := lex(string(src), jsx)
 	n := len(toks)
 	p := &parser{t: toks, typed: typed, f: empty(), budget: budget{baseSteps + parseStepsPerWord*n}}
 	p.f.Incomplete = lost
@@ -76,10 +87,14 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 	p.brackets()
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
+	p.passed, p.calls = map[int]handed{}, map[int]int{}
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
 	p.defs = nest(p.spans, n)
+	for _, a := range attrs {
+		p.hand(a.group+1, p.end(a.group)-1, handed{a.tag, a.name})
+	}
 	for i := 0; i < n; i++ {
 		p.use(i)
 	}
@@ -1493,6 +1508,16 @@ func (p *parser) ref(r Ref, at int, recvName string) {
 	if name, ok := p.under[at]; ok {
 		p.f.Stored = append(p.f.Stored, Stored{Name: name, Ref: len(p.f.Refs)})
 	}
+	if h, ok := p.passed[at]; ok && !r.Call {
+		if h.into < 0 {
+			r.Into = -1
+		} else if callee, ok := p.calls[h.into]; ok {
+			r.Into, r.Prop = callee+1, h.prop
+		}
+	}
+	if r.Call {
+		p.calls[at] = len(p.f.Refs)
+	}
 	p.pend = append(p.pend, pending{at: at, ref: len(p.f.Refs), name: r.Name, recvName: recvName})
 	p.f.Refs = append(p.f.Refs, r)
 }
@@ -1615,6 +1640,9 @@ func (p *parser) use(i int) {
 		p.f.Refs = append(p.f.Refs, Ref{Line: t.line, Def: p.enclosing(i), Name: t.text, Call: true, Bind: b})
 		return
 	}
+	if t.text == "return" && p.is(i+1, "[") {
+		p.list(i+1, handed{into: -1})
+	}
 	// A label is on the line of its "break" or "continue".
 	if reserved[t.text] || !t.nl && (p.is(i-1, "break") || p.is(i-1, "continue")) {
 		return
@@ -1626,6 +1654,52 @@ func (p *parser) use(i int) {
 		return
 	}
 	p.ref(Ref{Line: t.line, Name: t.text, Call: call}, i, "")
+	p.arguments(i, call)
+}
+
+// hand records that the value from i to end goes to h, when it is a name, a
+// member chain or one bound with "bind".
+func (p *parser) hand(i, end int, h handed) {
+	if p.is(end, ")") && end < len(p.t) && p.match[end] >= 2 && p.is(p.match[end]-1, "bind") && p.is(p.match[end]-2, ".") {
+		end = p.match[end] - 3
+	}
+	for k := i; p.ident(k) && k <= end; k += 2 {
+		if k == end {
+			p.passed[end] = h
+		} else if !p.is(k+1, ".") {
+			return
+		}
+	}
+}
+
+// list hands each element of the brackets at open to h.
+func (p *parser) list(open int, h handed) {
+	from, last := open+1, p.end(open)
+	for k := from; k <= last; k++ {
+		switch {
+		case k == last || p.is(k, ","):
+			p.hand(from, k-1, h)
+			from = k + 1
+		case p.is(k, "(") || p.is(k, "[") || p.is(k, "{"):
+			k = p.end(k)
+		}
+	}
+}
+
+// arguments hands the arguments of the call of the name at i to it.
+func (p *parser) arguments(i int, call bool) {
+	j := i + 1
+	if p.is(j, "?.") {
+		j++
+	}
+	if p.is(j, "<") {
+		if c := p.typeArgs(j); c >= 0 {
+			j = c + 1
+		}
+	}
+	if call && p.is(j, "(") && !p.t[i].tag {
+		p.list(j, handed{into: i})
+	}
 }
 
 func (p *parser) member(i int) {
@@ -1659,6 +1733,7 @@ func (p *parser) member(i int) {
 		}
 	}
 	p.ref(r, i, recv)
+	p.arguments(i, r.Call)
 	// Fastify: "app.decorate('name', fn)" is read back as "app.name".
 	if strings.HasPrefix(t.text, "decorate") && p.is(i+1, "(") && i+3 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ",") {
 		p.store(i+4, p.exprEnd(i+4), p.t[i+2].text)

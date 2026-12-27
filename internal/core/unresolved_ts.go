@@ -104,6 +104,8 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	}
 	found := map[string]string{}
 	unread := map[string]bool{} // files that hold a name and were not parsed
+	given := map[handedTo]bool{}
+	positional := "" // the first site that returns a target in an array
 	for _, file := range holds {
 		ok := uses[file] != nil
 		if !ok || scan.Partial(file) {
@@ -120,11 +122,24 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 			if hit && !attributed[useKey{file: file, line: u.Line}] {
 				sites = append(sites, u.Line)
 			}
+			if wanted[u.Target] && u.Into != "" {
+				given[handedTo{u.Into, u.Prop}] = true
+			}
+			if wanted[u.Target] && u.Positional && positional == "" {
+				positional = fmt.Sprintf("%s:%d", file, u.Line)
+			}
 		}
 		addSites(found, file, sites)
 	}
+	if err := e.handedCalls(ctx, scan, given, keep, attributed, found); err != nil {
+		return out, err
+	}
 	out = e.listSites(out, found)
 	out.Unsearched = unreadNote(unread)
+	if positional != "" {
+		out.Unverified = true
+		out.Unsearched = strings.TrimPrefix(out.Unsearched+"\nreturned in an array at "+positional+": calls under the reader's names are not listed", "\n")
+	}
 	if out.Total > 0 {
 		return out, nil
 	}
@@ -140,6 +155,49 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 	out.Unsearched = strings.TrimSuffix(out.Unsearched, "\n")
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
+}
+
+// handedTo is a definition a target is handed to, and the JSX attribute it is
+// handed as, "" for a call argument.
+type handedTo struct{ into, prop string }
+
+// handedCalls adds the sites inside each definition a target is handed to that
+// may run it: for an argument the calls of a parameter or local value, for an
+// attribute the uses of its name, the calls before the reads.
+func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[handedTo]bool,
+	keep func(string) bool, attributed map[useKey]bool, found map[string]string,
+) error {
+	reads := e.graphReads()
+	for to := range given {
+		el, ok, err := elementByQN(ctx, reads, to.into)
+		if err != nil {
+			return err
+		}
+		if !ok || !keep(el.FilePath) {
+			continue
+		}
+		uses, _ := scan.Uses(el.FilePath)
+		var calls, others []int
+		for _, u := range uses {
+			if u.Line < el.LineStart || u.Line > el.LineEnd || attributed[useKey{file: el.FilePath, line: u.Line}] {
+				continue
+			}
+			switch {
+			case to.prop == "" && u.Call && u.Value:
+				calls = append(calls, u.Line)
+			case to.prop == "" || u.Name != to.prop || !u.Open && !u.Value:
+			case u.Call:
+				calls = append(calls, u.Line)
+			default:
+				others = append(others, u.Line)
+			}
+		}
+		if len(calls) == 0 {
+			calls = others
+		}
+		addSites(found, el.FilePath, calls)
+	}
+	return nil
 }
 
 // storeRounds bounds how often a function is followed from one property name to

@@ -259,7 +259,7 @@ export function Shop() {
     </>
   )
 }
-`, ask: []string{"useCart.ts::add", "useCart.ts::clear", "useCart.ts::useCart"}, open: []string{"useCart.ts::add", "useCart.ts::clear"}},
+`, ask: []string{"useCart.ts::add", "useCart.ts::clear", "useCart.ts::useCart"}},
 
 	{name: "react/context", src: `
 -- auth.tsx --
@@ -421,7 +421,7 @@ export function Toolbar(props: { onDone: () => void; onCancel: () => void }) {
     </div>
   )
 }
-`, ask: []string{"Editor.tsx::save", "Editor.tsx::discard", "Toolbar.tsx::Toolbar"}, open: []string{"Editor.tsx::save", "Editor.tsx::discard"}},
+`, ask: []string{"Editor.tsx::save", "Editor.tsx::discard", "Toolbar.tsx::Toolbar"}},
 
 	{name: "react/props-destructured", src: `
 -- List.tsx --
@@ -443,7 +443,7 @@ export function pick(i: number) {}
 export function label(i: number) {
   return String(i)
 }
-`, ask: []string{"util.ts::pick", "util.ts::label", "List.tsx::List"}, open: []string{"util.ts::pick", "util.ts::label"}},
+`, ask: []string{"util.ts::pick", "util.ts::label", "List.tsx::List"}},
 
 	{name: "react/props-renamed", src: `
 -- Dialog.tsx --
@@ -458,7 +458,7 @@ export function Files() {
 }
 -- fs.ts --
 export function remove(ok: boolean) {}
-`, ask: []string{"fs.ts::remove", "Dialog.tsx::Dialog"}, open: []string{"fs.ts::remove"}},
+`, ask: []string{"fs.ts::remove", "Dialog.tsx::Dialog"}},
 
 	{name: "react/effects-reducer", src: `
 -- reducer.ts --
@@ -635,7 +635,7 @@ async function getMe(req: Request) {
   return new Response('ok')
 }
 export const GET = withAuth(getMe) //@withAuth,getMe
-`, ask: []string{"lib/users.ts::listUsers", "lib/users.ts::createUser", "lib/auth.ts::withAuth", "app/api/me/route.ts::getMe", "> app/api/users/route.ts::POST lib/users.ts::createUser"}, open: []string{"app/api/me/route.ts::getMe"}},
+`, ask: []string{"lib/users.ts::listUsers", "lib/users.ts::createUser", "lib/auth.ts::withAuth", "app/api/me/route.ts::getMe", "> app/api/users/route.ts::POST lib/users.ts::createUser"}},
 
 	{name: "next/pages-router", src: `
 -- lib/api.ts --
@@ -681,7 +681,7 @@ function hello(req, res) {
   res.json({})
 }
 export default allow(['GET'], hello) //@allow,hello
-`, ask: []string{"lib/method.js::allow", "pages/api/hello.js::hello"}, open: []string{"pages/api/hello.js::hello"}},
+`, ask: []string{"lib/method.js::allow", "pages/api/hello.js::hello"}},
 
 	{name: "express/router", src: `
 -- routes/users.js --
@@ -1976,7 +1976,7 @@ export async function main(tree: any) {
   for (const x of leaves(tree)) {} //@leaves
   for await (const p of pages(load)) {} //@pages,load
 }
-`, ask: []string{"walk.ts::leaves", "walk.ts::pages", "main.ts::load"}, open: []string{"main.ts::load"}},
+`, ask: []string{"walk.ts::leaves", "walk.ts::pages", "main.ts::load"}},
 
 	{name: "dynamic/import", src: `
 -- jobs/report.ts --
@@ -2068,7 +2068,7 @@ export async function sync() {}
 export const start = () => withRetry(sync) //@sync,withRetry
 export const timer = () => setTimeout(sync, 10) //@sync
 export const chain = () => Promise.resolve().then(sync) //@sync
-`, ask: []string{"sync.ts::sync", "retry.ts::withRetry"}, open: []string{"sync.ts::sync"}},
+`, ask: []string{"sync.ts::sync", "retry.ts::withRetry"}},
 
 	{name: "values/object-config", src: `
 -- columns.tsx --
