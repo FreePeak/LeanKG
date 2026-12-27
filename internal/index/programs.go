@@ -26,7 +26,9 @@ func buildLine(src []byte) string {
 	for line := range strings.Lines(string(src)) {
 		line = strings.TrimSpace(line)
 		if constraint.IsGoBuild(line) {
-			return strings.TrimSpace(strings.TrimPrefix(line, "//go:build"))
+			// A copy: a substring would keep the text of the whole file alive for
+			// as long as the run holds the expression.
+			return strings.Clone(strings.TrimSpace(strings.TrimPrefix(line, "//go:build")))
 		}
 		if strings.HasPrefix(line, "package ") {
 			break

@@ -138,18 +138,29 @@ type nameHits struct {
 // newNameHits indexes the refs of one name, keeping their order. unit is the
 // package directory of a file.
 func newNameHits(refs []symRef, capped bool, unit func(string) string) nameHits {
-	h := nameHits{owners: map[[2]string][]symRef{}, funcs: map[string][]string{}, types: map[string]bool{}, capped: capped}
+	// One of these is kept for every name a seed asks for, most with no method
+	// or no type: a map is made only when it gets an entry.
+	h := nameHits{capped: capped}
 	for _, r := range refs {
 		dir := unit(r.rel)
 		if r.etype != "method" {
+			if h.funcs == nil {
+				h.funcs = map[string][]string{}
+			}
 			h.funcs[dir] = append(h.funcs[dir], r.qn)
 			if r.etype == "type" {
+				if h.types == nil {
+					h.types = map[string]bool{}
+				}
 				h.types[r.qn] = true
 			}
 			continue
 		}
 		h.methods = append(h.methods, r)
 		k := [2]string{dir, ownerOf(r.qn)}
+		if h.owners == nil {
+			h.owners = map[[2]string][]symRef{}
+		}
 		h.owners[k] = append(h.owners[k], r)
 	}
 	return h
