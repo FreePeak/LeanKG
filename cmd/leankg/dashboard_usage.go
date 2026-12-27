@@ -92,10 +92,20 @@ func openCodeReadOnly(ctx context.Context, dir string) (readCode, error) {
 // against, has accounts off, accounts on in any other store of the home close
 // the usage API. A caller of a listener with accounts on has already passed
 // the server admin check.
+//
+// A store that cannot be read closes it too: whether that store has accounts is
+// not known, and loopback is open to every user of the machine.
 func guardHomeLedger(st auth.Store, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !servingGate(r.Context(), st)() {
-			if path := gatedStore(r.Context()); path != "" {
+			path, err := gatedStore(r.Context())
+			if err != nil {
+				log.Printf("dashboard: usage data refused: cannot read %s, so its accounts are not known: %v", path, err)
+				httpx.WriteMessage(w, http.StatusForbidden, "a LeanKG store of this home cannot be read, so it is not known "+
+					"whether it has accounts: the dashboard's log names the file; repair it or move it away")
+				return
+			}
+			if path != "" {
 				log.Printf("dashboard: usage data refused: accounts are on in %s", path)
 				httpx.WriteMessage(w, http.StatusForbidden, "accounts are on in another LeanKG store of this home: "+
 					"start the dashboard from the project that has them and send a server admin token")
@@ -108,39 +118,55 @@ func guardHomeLedger(st auth.Store, next http.Handler) http.Handler {
 
 // gatedStore names a store of this home that has accounts on, or "". The stores
 // are the shared one and those of the projects the usage ledger holds rows
-// about, in either layout. A store that cannot be read counts as on.
-func gatedStore(ctx context.Context) string {
+// about, in either layout. Accounts found on win over a store that cannot be
+// read, which is named with the error.
+func gatedStore(ctx context.Context) (string, error) {
 	dirs, err := telemetry.Projects(ctx, telemetry.Home())
 	if err != nil {
-		return telemetry.DBPath(telemetry.Home())
+		return telemetry.DBPath(telemetry.Home()), err
 	}
-	// The shared store is read as the current directory's: tokens are not
-	// kept per project.
+	var unread string
+	var unreadErr error
 	seen := map[string]bool{}
 	gated := func(dir, path string) bool {
 		if seen[path] {
 			return false
 		}
 		seen[path] = true
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			return false
+		on, err := storeAccounts(ctx, dir, path)
+		if err != nil && unreadErr == nil {
+			unread, unreadErr = path, err
 		}
-		st, err := openStoreWith(ctx, dir, store.EngineSQLite, path, store.RO)
-		if err != nil {
-			return true
-		}
-		defer st.Close()
-		return servingGate(ctx, st)()
+		return on
 	}
+	// The shared store is read as the current directory's: tokens are not
+	// kept per project.
 	if path := store.DefaultDBPath(); gated(".", path) {
-		return path
+		return path, nil
 	}
 	for _, dir := range dirs {
 		for _, path := range []string{store.SQLitePath(dir), filepath.Join(dir, ".leankg", "leankg.db")} {
 			if gated(dir, path) {
-				return path
+				return path, nil
 			}
 		}
 	}
-	return ""
+	return unread, unreadErr
+}
+
+// storeAccounts reports whether the store file at path has accounts on. No
+// file means no accounts.
+func storeAccounts(ctx context.Context, dir, path string) (bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	st, err := openStoreWith(ctx, dir, store.EngineSQLite, path, store.RO)
+	if err != nil {
+		return false, err
+	}
+	defer st.Close()
+	return auth.GateEnabled(ctx, st)
 }

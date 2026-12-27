@@ -16,14 +16,16 @@ import (
 
 // View is the window and the grants every usage route shares.
 type View struct {
-	Since    time.Time // inclusive start of the window
-	Until    time.Time // zero = now
-	Level    telemetry.Level
-	Client   string
-	Project  string
-	Now      time.Time
-	Granted  func(client string) bool // transcript grant; nil grants nobody
-	Compared map[string]bool          // call id -> a comparison found missed places
+	Since   time.Time // inclusive start of the window
+	Until   time.Time // zero = now
+	Level   telemetry.Level
+	Client  string
+	Project string
+	Now     time.Time
+	Granted func(client string) bool // transcript grant; nil grants nobody
+	// NoCompare says why a look-up of a session page cannot be compared, ""
+	// when it can; nil says nothing.
+	NoCompare func(telemetry.CallEvent) string
 }
 
 // WindowStart is the start of a window of days calendar days ending today.
@@ -111,7 +113,7 @@ func (v View) sessions(ctx context.Context, st telemetry.Store, id string) ([]ju
 func (v View) judge(c telemetry.CallEvent, w *sessionlink.Window, later []telemetry.CallEvent) judged {
 	a := readAnswer(c)
 	next := nextStep(c, a, w, later)
-	verdictName, basis := verdict(c, a, next, v.Compared)
+	verdictName, basis := verdict(c, a, next)
 	action, query := CallArgs(c)
 	res := report.Result{Count: max(a.count, 0), Unit: a.unit}
 	res.Summary = fmt.Sprintf("%d %s", res.Count, res.Unit)
@@ -199,6 +201,9 @@ func Page(ctx context.Context, st telemetry.Store, v View, id string) (report.Se
 	js := all[0]
 	p := report.SessionPage{Session: js.card(), Insight: js.insight(), Prompts: []report.Prompt{}, Lookups: []report.Lookup{}}
 	for _, l := range js.lookups {
+		if v.NoCompare != nil {
+			l.lookup.NoCompare = v.NoCompare(l.call)
+		}
 		p.Lookups = append(p.Lookups, l.lookup)
 	}
 	seen := map[string]bool{}

@@ -20,7 +20,7 @@ types of these files.
 | search.json | GET /api/search?q= | code API envelope |
 
 next_step.kind: searched_again, searched_elsewhere, used_result, moved_on, unknown.
-verdict: full, partial, none, unknown. verdict_basis: compared, next step, answer itself, none.
+verdict: full, partial, none, unknown. verdict_basis: next step, answer itself, none.
 
 overview.json metrics: `link` is `<page>[?filter]` or `overview#<section>`.
 `value` null means not measured; `n` is what a value was computed from.

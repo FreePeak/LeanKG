@@ -65,6 +65,8 @@ export interface Lookup {
   latency_ms: number;
   tokens: number;
   freshness: string;
+  /** Why there is no comparison with a plain search to ask for. */
+  no_compare?: string;
 }
 export interface SessionDetail {
   session: SessionRow;

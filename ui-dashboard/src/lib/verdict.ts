@@ -12,7 +12,6 @@ export function verdictKind(v: string): Verdict {
 export const verdictLabel = (v: string) => LABELS[verdictKind(v)];
 
 const BASIS: Record<string, string> = {
-  compared: 'Checked against a plain search',
   'next step': 'Judged from what the agent did next',
   'answer itself': 'Judged from the answer itself',
 };
