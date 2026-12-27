@@ -14,7 +14,7 @@ import (
 // whose uses name it, although none of their files changed.
 const (
 	surfaceKVNamespace = "go-surface" // directory -> "name\tqualified\ttype" lines
-	usesKVNamespace    = "go-uses"    // directory -> the keys below it looked up
+	usesKVNamespace    = "go-lookups" // directory -> the keys below it looked up
 	relinkKVKey        = "go_relink_dirs"
 )
 
