@@ -293,6 +293,14 @@ func TestScriptFunctionStoredUnderAProperty(t *testing.T) {
 			"b.js": "module.exports = { save: require('./a').save }\n",
 			"c.js": "const api = require('./b')\nfunction f(x) {\n  x.on(api.save)\n}\n",
 		}},
+		{"assigned to a property", "card.tsx::CardHeader", []string{"app.tsx:3"}, map[string]string{
+			"card.tsx": "export function Card() { return null }\nfunction CardHeader() { return null }\nCard.Header = CardHeader\n",
+			"app.tsx":  "import { Card } from './card'\nexport function App() {\n  return <Card.Header />\n}\n",
+		}},
+		{"assigned, memo", "card.tsx::CardBody", []string{"app.tsx:3"}, map[string]string{
+			"card.tsx": "import { memo } from 'react'\nexport function Card() { return null }\nfunction CardBody() { return null }\nCard.Body = memo(CardBody)\n",
+			"app.tsx":  "import { Card } from './card'\nexport function App() {\n  return <Card.Body />\n}\n",
+		}},
 		{"stored twice over", "a.ts::getUser", []string{"c.ts:3"}, map[string]string{
 			"a.ts": "export function getUser() {}\n",
 			"b.ts": "import { getUser } from './a'\nexport const api = { user: getUser }\n",

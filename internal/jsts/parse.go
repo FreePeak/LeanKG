@@ -1530,6 +1530,9 @@ func (p *parser) member(i int) {
 		}
 	}
 	p.ref(r, i, recv)
+	if r.Write { // "Card.Header = CardHeader"
+		p.store(i+2, p.exprEnd(i+2), t.text)
+	}
 }
 
 // visible is the binding of name in the smallest scope around token at.
