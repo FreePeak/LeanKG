@@ -1,0 +1,301 @@
+{
+ "date": "2026-12-27",
+ "corpus": {
+  "repository": "golang/go",
+  "tag": "go1.26.11",
+  "commit": "26b4433",
+  "source_mb": 72
+ },
+ "machine": "10 cores, 16 GiB, macOS on Apple silicon",
+ "runs": 1,
+ "embeddings": "off, except the vectors codebase-memory-mcp builds by default",
+ "callers_of": [
+  "io.ReadAll",
+  "net/http.(*Server).Serve",
+  "strings.TrimSpace"
+ ],
+ "tools": [
+  {
+   "tool": "LeanKG",
+   "version": "development, commit bce2efb",
+   "licence": "Apache License",
+   "kind": "code graph",
+   "store_mib": 150.6,
+   "definitions": 237874,
+   "relations": 611257,
+   "stores_source_text": true,
+   "stores_vectors": false,
+   "index": {
+    "cpu_s": 56.7,
+    "wall_s": 54.6,
+    "peak_gib": 0.52
+   },
+   "edit": {
+    "cpu_s": 1.45,
+    "wall_s": 1.24,
+    "store_growth_mib": 0.1
+   },
+   "callers": [
+    310,
+    21,
+    270
+   ],
+   "query_wall_s": [
+    0.17,
+    0.16,
+    0.27
+   ],
+   "note": "load average 8 to 11 during the run; query wall is the median of 5 command starts"
+  },
+  {
+   "tool": "CodeGraph",
+   "version": "1.6.7",
+   "licence": "MIT",
+   "url": "https://github.com/colbymchenry/codegraph",
+   "kind": "code graph",
+   "store_mib": 606,
+   "definitions": 226000,
+   "relations": 686537,
+   "stores_source_text": false,
+   "stores_vectors": false,
+   "index": {
+    "cpu_s": 176,
+    "wall_s": 58,
+    "peak_gib": 3.7
+   },
+   "edit": {
+    "cpu_s": 16,
+    "wall_s": 14,
+    "store_growth_mib": 1.8
+   },
+   "callers": [
+    0,
+    20,
+    1
+   ],
+   "note": "344 io.ReadAll and 346 strings.TrimSpace call sites are stored as unresolved; the std module of golang/go is an unusual layout and may be the reason"
+  },
+  {
+   "tool": "codebase-memory-mcp",
+   "version": "0.13.0",
+   "licence": "MIT",
+   "url": "https://github.com/DeusData/codebase-memory-mcp",
+   "kind": "code graph",
+   "store_mib": 1267,
+   "definitions": 165000,
+   "relations": 1294808,
+   "stores_source_text": false,
+   "stores_vectors": true,
+   "index": {
+    "cpu_s": 106,
+    "wall_s": 26,
+    "peak_gib": 1.8
+   },
+   "edit": {
+    "cpu_s": 104,
+    "wall_s": 31,
+    "store_growth_mib": 1
+   },
+   "callers": [
+    310,
+    20,
+    257
+   ],
+   "note": "103 MiB of the store are vectors; 1,064 MiB in its fast mode without them; CPU and memory sampled from its daemon"
+  },
+  {
+   "tool": "GitNexus",
+   "version": "1.6.12",
+   "licence": "PolyForm Noncommercial",
+   "url": "https://github.com/abhigyanpatwari/GitNexus",
+   "kind": "code graph",
+   "store_mib": 1903,
+   "definitions": 237000,
+   "relations": 767591,
+   "stores_source_text": true,
+   "stores_vectors": false,
+   "index": {
+    "cpu_s": 856,
+    "wall_s": 378,
+    "peak_gib": 5.6
+   },
+   "edit": {
+    "cpu_s": 272,
+    "wall_s": 185,
+    "store_growth_mib": 556
+   },
+   "callers": [
+    0,
+    2,
+    0
+   ],
+   "note": "the graph file alone is 666 MiB, the rest are parse caches; its text index needs a download and was not built"
+  },
+  {
+   "tool": "Graphify",
+   "version": "0.9.134",
+   "licence": "Apache-2.0",
+   "url": "https://github.com/Graphify-Labs/graphify",
+   "kind": "code graph",
+   "store_mib": null,
+   "definitions": null,
+   "relations": null,
+   "stores_source_text": false,
+   "stores_vectors": false,
+   "index": {
+    "cpu_s": null,
+    "wall_s": null,
+    "peak_gib": 2.2
+   },
+   "edit": null,
+   "callers": null,
+   "note": "stopped at the limit of 15 minutes, after more than 720 s of CPU"
+  },
+  {
+   "tool": "scip-go",
+   "version": "0.2.10",
+   "licence": "Apache-2.0",
+   "url": "https://github.com/scip-code/scip-go",
+   "kind": "type-checked reference index, Go only",
+   "store_mib": 198,
+   "definitions": 125000,
+   "relations": 1339749,
+   "stores_source_text": false,
+   "stores_vectors": false,
+   "index": {
+    "cpu_s": 54,
+    "wall_s": 38,
+    "peak_gib": 1.9
+   },
+   "edit": {
+    "cpu_s": 40,
+    "wall_s": 18,
+    "store_growth_mib": null
+   },
+   "callers": [
+    327,
+    22,
+    319
+   ],
+   "note": "counts references, not calling functions; one platform; every update is a full run"
+  },
+  {
+   "tool": "Zoekt",
+   "version": "5405482efa",
+   "licence": "Apache-2.0",
+   "url": "https://github.com/sourcegraph/zoekt",
+   "kind": "text search",
+   "store_mib": 289,
+   "definitions": 0,
+   "relations": 0,
+   "stores_source_text": true,
+   "stores_vectors": false,
+   "index": {
+    "cpu_s": 5,
+    "wall_s": 5,
+    "peak_gib": 0.7
+   },
+   "edit": {
+    "cpu_s": 5,
+    "wall_s": 5,
+    "store_growth_mib": null
+   },
+   "callers": null,
+   "note": "no relations; text hits for the three names: 367, 30, 414"
+  },
+  {
+   "tool": "universal-ctags",
+   "version": "2026-12-26 nightly",
+   "licence": "GPL-2.0",
+   "url": "https://github.com/universal-ctags/ctags",
+   "kind": "definitions only",
+   "store_mib": 61,
+   "definitions": 471250,
+   "relations": 0,
+   "stores_source_text": false,
+   "stores_vectors": false,
+   "index": {
+    "cpu_s": 3,
+    "wall_s": 6,
+    "peak_gib": 0.1
+   },
+   "edit": {
+    "cpu_s": 3,
+    "wall_s": 3,
+    "store_growth_mib": null
+   },
+   "callers": null,
+   "note": "no relations; every update is a full run"
+  }
+ ],
+ "call_pairs": {
+  "measured_on": "LeanKG d4d6bd4, before its Go relations were limited to one program and one build",
+  "counts": {
+   "LeanKG": 341609,
+   "CodeGraph": 151234,
+   "GitNexus": 147099
+  },
+  "shared_with_leankg": {
+   "CodeGraph": 127625,
+   "GitNexus": 114073
+  },
+  "estimated_correct_percent": {
+   "LeanKG": "60-65",
+   "CodeGraph": "96",
+   "GitNexus": "87"
+  },
+  "judged_samples": [
+   {
+    "sample": "only CodeGraph",
+    "against": "LeanKG",
+    "real": 29,
+    "possible_dispatch": 14,
+    "other_platform": 0,
+    "wrong_target": 17,
+    "not_a_call": 0
+   },
+   {
+    "sample": "only LeanKG",
+    "against": "CodeGraph",
+    "real": 25,
+    "possible_dispatch": 2,
+    "other_platform": 18,
+    "wrong_target": 13,
+    "not_a_call": 2
+   },
+   {
+    "sample": "only GitNexus",
+    "against": "LeanKG",
+    "real": 18,
+    "possible_dispatch": 8,
+    "other_platform": 0,
+    "wrong_target": 8,
+    "not_a_call": 26
+   },
+   {
+    "sample": "only LeanKG",
+    "against": "GitNexus",
+    "real": 24,
+    "possible_dispatch": 0,
+    "other_platform": 18,
+    "wrong_target": 16,
+    "not_a_call": 2
+   }
+  ]
+ },
+ "leankg_after_fix": {
+  "commit": "c06810a",
+  "method": "answers for 60 random functions against the Go type checker, including test/ and platform files",
+  "rows_confirmed_percent": 91.8,
+  "rows_confirmed_percent_before": 75.6,
+  "static_callers_found": [
+   422,
+   500
+  ],
+  "interface_callers_found": [
+   5,
+   28
+  ],
+  "wrong_complete": 0
+ }
+}

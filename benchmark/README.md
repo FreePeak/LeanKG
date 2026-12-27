@@ -2,6 +2,8 @@
 
 One benchmark measures LeanKG. It replaces every earlier one. Unit, integration and golden tests are not part of it.
 
+Size, speed and call graph beside other code graphs are measured apart: [code-graphs.md](code-graphs.md).
+
 ## Repositories
 
 Only large open source repositories: golang/go and opencode, each a fresh public clone at a commit pinned for the round and recorded in every result row. Agent instruction files inside them are removed for both arms and install scripts do not run.
