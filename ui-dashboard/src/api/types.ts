@@ -24,6 +24,8 @@ export interface Benchmark {
   runs: number;
   questions: number;
   rules: { group: string; token_change_pct: number; target_pct: number; score: number | null; score_target: number | null; met: boolean }[];
+  /** Absent when nothing imported carries a difficulty level. */
+  levels?: { level: string; group?: string; questions: number; direction_only: boolean; token_change_pct: number | null; score: number | null; score_target: number | null; met: boolean | null }[];
   note: string;
   metrics: { metric: string; unit: string; with: Quartiles; without: Quartiles }[];
 }

@@ -702,3 +702,18 @@ carries the verdict of the benchmark's pass rule. The dashboard shows it as
 ```json
 {"group":"relation questions","token_change_pct":-4.5,"target_pct":-20,"score":0.9,"score_target":0.9,"met":false}
 ```
+
+**Difficulty.** A run record and a pass rule record may carry
+`"level":"easy"`, `"medium"` or `"hard"`. The Benchmark section then adds one
+row per level with its token change, score and verdict; a level with fewer than
+6 questions is marked "direction only". A level with pass rule records shows
+their figures, one row per group. A level with runs only shows the figures of
+those runs (tokens against plain search, mean judge score with LeanKG) and no
+verdict. "Questions" counts the level's questions that have runs in both arms.
+An unknown level is reported: the run is kept without it, the pass rule record
+is skipped. Give the level in the first import: a changed record is stored as a
+new run. Records without a level show as before.
+
+```json
+{"group":"relation questions","level":"hard","token_change_pct":-12,"target_pct":-20,"met":false}
+```
