@@ -110,3 +110,26 @@ export class Service {
 }
 `, map[string]string{"uc.ts::Uc.execute": "execute", "mail.ts::Smtp.send": "none", "uc.ts::Uc": "Uc"})
 }
+
+// The written Class.method finds its element however many methods share the
+// name.
+func TestScriptMemberAmongManyNamesakes(t *testing.T) {
+	files := map[string]string{
+		"libs/deeply/nested/subscriber-job-bound.ts": "export class SubscriberJobBound {\n  execute() {}\n}\n",
+		"libs/deeply/nested/pkg/run.ts":              "export function execute() {}\n",
+	}
+	for i := range 230 {
+		files[fmt.Sprintf("a/%03d.ts", i)] = fmt.Sprintf("export class C%03d {\n  execute() {}\n}\n", i)
+	}
+	e := engineOver(t, files)
+	for symbol, want := range map[string]string{
+		"SubscriberJobBound.execute":                                 "libs/deeply/nested/subscriber-job-bound.ts::SubscriberJobBound.execute",
+		"nested/subscriber-job-bound.ts::SubscriberJobBound.execute": "libs/deeply/nested/subscriber-job-bound.ts::SubscriberJobBound.execute",
+		"pkg.execute": "libs/deeply/nested/pkg/run.ts::execute",
+	} {
+		got, err := e.Relations(context.Background(), "callers", symbol, 0, 100, "")
+		if err != nil || got.Seed != want {
+			t.Errorf("%s: seed %q, %v; want %q", symbol, got.Seed, err, want)
+		}
+	}
+}
