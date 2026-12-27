@@ -180,6 +180,11 @@ a site admin exists, also one created while it runs) and when any listener is
 beyond loopback, with one project or many. Such a server starts no language
 server from `leankg.yaml` and refuses repository links that lead out of the
 project; the start log says which state applies.
+CLI commands, `serve --stdio`, and an open server on loopback with one
+project trust the repository as before. To get that trust back on a server,
+for example when only you can push to the checkout, set `LEANKG_TRUST_REPO=1`;
+it is ignored when `LEANKG_WEBHOOK_SECRET` is set, and it overrides neither
+`LEANKG_NO_REPO_EXEC`, `LEANKG_SETUP` nor the several-projects rule.
 
 **A listening server takes no store and no root from the repository.** `leankg
 serve` (not `--stdio`) refuses to start, on loopback and with no accounts too,
@@ -193,11 +198,6 @@ no accounts. Decide with `--db`, `LEANKG_DB_PATH` or `LEANKG_PG_URL` (the root:
 `project_path` of the project itself, which starts; a checkout copied or linked
 elsewhere whose config still names the old folder does not. A push that adds
 such a setting therefore stops the next restart until one of those is done.
-CLI commands, `serve --stdio`, and an open server on loopback with one
-project trust the repository as before. To get that trust back on a server,
-for example when only you can push to the checkout, set `LEANKG_TRUST_REPO=1`;
-it is ignored when `LEANKG_WEBHOOK_SECRET` is set, and it overrides neither
-`LEANKG_NO_REPO_EXEC`, `LEANKG_SETUP` nor the several-projects rule.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked
