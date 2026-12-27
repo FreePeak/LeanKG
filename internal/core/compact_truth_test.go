@@ -2,12 +2,15 @@ package core_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/errs"
 )
 
 // indexed is engineOver with the inventory an index run leaves, so that an
@@ -197,6 +200,50 @@ func TestCompactContextSaysWhatIsOpen(t *testing.T) {
 	for query, word := range map[string]string{"tool.py::grind": "not verified", "bar.ts::Bar.pour": "possible=1"} {
 		if text := callers(query); !strings.Contains(text, word) {
 			t.Errorf("callers %s: %s", query, text)
+		}
+	}
+}
+
+// args.rel_type filters the call sites and leaves the implementers, as in the
+// JSON answer; a type no edge can have is refused.
+func TestCompactCallersTakesRelTypeAsJSONDoes(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"p/p.go": "package p\n\ntype Saver interface {\n\tSave()\n}\n\ntype Disk struct{}\n\nfunc (Disk) Save() {}\n\nfunc use(s Saver) { s.Save() }\n\nfunc open() Saver { return Disk{} }\n",
+	})
+	row := regexp.MustCompile(`(?m)^p/p\.go:[\d,]+ (\S+) `)
+	for _, symbol := range []string{"p/p.go::Saver", "p/p.go::Saver.Save"} {
+		for _, rel := range []string{"", "calls", "references", "implements"} {
+			req := core.QueryRequest{Action: "callers", Query: symbol, Args: map[string]any{"rel_type": rel}}
+			full, err := e.Query(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]bool{}
+			for _, key := range []string{"callers", "implementers"} {
+				for _, qn := range core.Strings(full[key]) {
+					want[strings.TrimPrefix(qn, "p/p.go::")] = true
+				}
+			}
+			text := compactText(t, e, req)
+			got := map[string]bool{}
+			for _, m := range row.FindAllStringSubmatch(text, -1) {
+				got[m[1]] = true
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("%s rel_type=%q: rows %v, JSON %v:\n%s", symbol, rel, got, want, text)
+			}
+		}
+	}
+	for _, action := range []string{"callers", "callees", "impact", "context"} {
+		for _, format := range []string{core.FormatCompact, core.FormatJSON} {
+			req := core.QueryRequest{Action: action, Query: "p/p.go::Saver", Format: format, Args: map[string]any{"rel_type": "bogus"}}
+			ans, err := e.QueryAnswer(context.Background(), req)
+			var refused *errs.Error
+			if !errors.As(err, &refused) || refused.Entry.Code != errs.InvalidParam.Code ||
+				!strings.Contains(refused.Cause, "calls, references, implements") {
+				t.Errorf("%s %s rel_type=bogus: err %v, answer %q", action, format, err, ans.Text)
+			}
 		}
 	}
 }

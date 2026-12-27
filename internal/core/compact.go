@@ -798,6 +798,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	if res.ProdOnly {
 		walked = append(walked, "tests left out")
 	}
+	if res.relType != "" && verb != "impact" {
+		walked = append(walked, "rel_type "+res.relType)
+	}
 	if res.Added {
 		walked = append(walked, "only in uncommitted files")
 	}

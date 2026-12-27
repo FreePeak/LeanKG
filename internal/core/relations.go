@@ -60,7 +60,8 @@ type Relations struct {
 	limited           bool
 	// doubt is why each symbol that no certain row names is doubtful, over all
 	// rows, listed or not.
-	doubt map[string]string
+	doubt   map[string]string
+	relType string // args.rel_type, the sites asked for
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
@@ -189,6 +190,10 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	if verb == "callees" && depth > 1 {
 		return out, errCalleeDepth
 	}
+	rel := strings.Join(relType, "")
+	if err := checkRelType(rel); err != nil {
+		return out, err
+	}
 	if err := e.rebuilding(ctx); err != nil {
 		return out, err
 	}
@@ -197,7 +202,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	dirty := make(chan []string, 1)
 	go func() { dirty <- e.changedFiles(ctx) }()
 
-	rel := strings.Join(relType, "")
+	out.relType = rel
 	reads := e.graphReads()
 	switch {
 	case depth > graph.MaxDepth:
@@ -652,7 +657,9 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 	slices.SortFunc(out, func(a, b Relation) int {
 		return cmp.Or(cmp.Compare(a.Symbol, b.Symbol), byStrength(a, b))
 	})
-	if incoming && relType == "" {
+	// A rel_type filters the sites; the implementers are listed beside them,
+	// as the JSON answer does.
+	if incoming {
 		impls, loose, err := e.implementers(ctx, seed)
 		if err != nil {
 			return nil, false, err
