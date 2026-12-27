@@ -140,6 +140,34 @@ func decodePkgRecord(v string) (imps pkgImports, ok bool) {
 	return imps, true
 }
 
+const goneGoKVKey = "gone_go_dirs"
+
+// goneGoDirs is the directory of every deleted Go file: those of missing, and
+// after an interrupted run (resumed) those it had recorded and not finished.
+func goneGoDirs(ctx context.Context, st store.KV, missing []string, resumed bool) ([]string, error) {
+	var dirs []string
+	if resumed {
+		v, _, err := st.KVGet(ctx, rootKVNamespace, goneGoKVKey)
+		if err != nil {
+			return nil, err
+		}
+		if v != "" {
+			dirs = strings.Split(v, "\n")
+		}
+	}
+	for _, m := range missing {
+		if strings.HasSuffix(m, ".go") {
+			dirs = append(dirs, dirOf(m))
+		}
+	}
+	if len(dirs) == 0 {
+		return nil, nil
+	}
+	slices.Sort(dirs)
+	dirs = slices.Compact(dirs)
+	return dirs, st.KVSet(ctx, rootKVNamespace, goneGoKVKey, strings.Join(dirs, "\n"))
+}
+
 // refreshPackages is the package pass of a run, before the directory writes. It
 //   - removes the package of a directory that lost its last Go file (element,
 //     edges, record); the orphan sweep removes the edges that name it;

@@ -472,17 +472,17 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return res, err
 		}
 	}
+	// Recorded before the files go: a run that stops after it can no longer
+	// tell which directories lost a file.
+	goGone, err := goneGoDirs(ctx, st, missing, resumed)
+	if err != nil {
+		return res, err
+	}
 	deleted, err := DeleteFiles(ctx, st, missing)
 	if err != nil {
 		return res, err
 	}
 	res.DeletedFiles += deleted
-	var goGone []string // the directory of every deleted Go file
-	for _, m := range missing {
-		if strings.HasSuffix(m, ".go") {
-			goGone = append(goGone, dirOf(m))
-		}
-	}
 
 	// Changed/new files. A git candidate is keyed by its blob ID: a stored record
 	// with the same key is skipped without reading anything. A walk candidate
@@ -809,6 +809,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	// git tree, and claiming one would be a lie the reconcile would act on.
 	if err := store.SetHead(ctx, st, headCommit); err != nil {
 		return res, err
+	}
+	if len(goGone) > 0 {
+		if err := st.KVSet(ctx, rootKVNamespace, goneGoKVKey, ""); err != nil {
+			return res, err
+		}
 	}
 	if marked {
 		if err := store.SetIndexIncomplete(ctx, st, false); err != nil {
