@@ -94,6 +94,14 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   a, b, c?`, exit 0 (JSON `did_you_mean`). A file with no symbol says
   `is indexed and holds no symbol`; a member or a TypeScript type the index has
   no element for says where the type is declared.
+- Go: no type checker. A method call resolves through the receiver's declared
+  type or the value it is set from: parameters, locals, struct fields
+  (embedded ones by name too) and package variables, also `pkg.Var`. An
+  interface type gives a dispatch (`?iface`). Listed as possible: a receiver of
+  an anonymous struct type, the result of a function literal or of a function
+  kept in a field, a `(*T)(x)` conversion, a variable that two builds declare
+  with different types, and a type from outside the indexed files (`vendor` is
+  not indexed).
 - TypeScript and JavaScript: no Node or type checker. Uses resolve through
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
