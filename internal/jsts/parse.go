@@ -1035,7 +1035,7 @@ func (p *parser) entries(open int) bool {
 	case "if", "for", "while", "switch", "with":
 		return false
 	case "async", "get", "set":
-		if p.ident(i + 1) {
+		if p.ident(i+1) || p.is(i+1, "*") || p.is(i+1, "[") {
 			return true
 		}
 	}
