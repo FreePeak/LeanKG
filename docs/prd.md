@@ -10,6 +10,12 @@
 
 ## Changelog
 
+### concurrent-first-start: servers that start together on a new store all start (FR-START-01) (2026-12-27)
+
+**Trigger (v0.43.0):** six servers started together on an empty home, and five exited while migrating, most on `UNIQUE constraint failed: schema_migrations.version`.
+
+**Acceptance:** (1) Concurrent first opens of a missing store all succeed and leave each migration recorded once, the larger page size and WAL. (2) A start with nothing pending takes no write lock, so it does not wait for an index run. (3) A migration, the adoption of legacy rows and the FTS terms rebuild check again after taking the lock, and each happens once. (4) Five rounds of six servers on an empty home: none exits, and the store holds the counts of one index run. Tests: `internal/store/migrate_race_test.go`, `internal/store/migrate_concurrent_test.go`. Limits: SQLite only, the PostgreSQL migrator still reads its ledger without a lock; an older binary starting at the same moment can still exit; a server that starts on an empty home does not auto-index on that start.
+
 ### release-regressions: fixes against v0.43.0 (FR-REG-01) (2026-12-27)
 
 - Indexing, refresh, import and watch work on a project directory that cannot be written, with the shared store.
