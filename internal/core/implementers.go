@@ -97,12 +97,10 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (goImplemen
 	keys := slices.Sorted(maps.Keys(set.methods))
 	// A struct that embeds a type outside the index may hold the methods, unless
 	// a signature names what no outside type can.
-	var types <-chan typesRead
-	if len(keys) > 0 && !slices.ContainsFunc(keys, func(key string) bool {
+	types := g.readTypes()
+	outsideCan := len(keys) > 0 && !slices.ContainsFunc(keys, func(key string) bool {
 		return set.methods[key].local || methodName(key) != key
-	}) {
-		types = g.readTypes()
-	}
+	})
 	holders := make([]map[string]*promoted, len(keys))
 	partial := map[string]bool{}
 	for i, key := range keys {
@@ -184,7 +182,7 @@ candidates:
 			out.note = name + " cannot be read: " + strings.Join(set.open, "; ")
 		}
 	}
-	if types != nil {
+	if outsideCan {
 		var unread []string
 		for _, k := range g.outsideEmbedders(types) {
 			if !listed[k] {

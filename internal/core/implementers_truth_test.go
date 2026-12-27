@@ -172,3 +172,17 @@ func TestImplementersThroughAnEmbeddedError(t *testing.T) {
 	})
 	wantImplementers(t, e, "a/a.go::Timeout", "Wrap", ": 1, complete;")
 }
+
+// A field hides a promoted method, an alias embeds what it names, and a name a
+// signature cannot resolve is not a difference.
+func TestImplementersFieldsAliasesAndUnresolvedNames(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype Token struct{}\n\ntype S interface {\n\tString() string\n}\n\ntype P interface {\n\tPut(Token)\n}\n",
+		"b/b.go": "package b\n\ntype Base struct{}\n\nfunc (Base) String() string { return \"\" }\n\ntype Alias = Base\n\ntype Through struct{ Alias }\n\n" +
+			"type Hidden struct {\n\tBase\n\tString string\n}\n",
+		"c/c.go": "package c\n\nimport . \"ex/a\"\n\ntype Dot struct{}\n\nfunc (Dot) Put(Token) {}\n",
+	})
+	wantImplementers(t, e, "a/a.go::S", "Base Through", ": 2, complete;")
+	wantImplementers(t, e, "a/a.go::P", "Dot?", "not verified")
+}

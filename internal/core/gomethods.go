@@ -37,8 +37,10 @@ type goSet struct {
 	imports  map[string]map[string]string
 	aliases  map[string]string // "unit name" to what the name stands for
 
-	stored store.GoUseStore // nil unless it holds the uses of every Go file
-	reads  qnReads          // the elements of a file, read once
+	stored    store.GoUseStore           // nil unless it holds the uses of every Go file
+	aliasedAs map[string][]store.Element // alias declarations, by the name they stand for
+	fields    map[string]map[string]bool // the field names of an embedding struct, by "unit name"
+	reads     qnReads                    // the elements of a file, read once
 	// Read once per query: many types share a name, and each method walks them.
 	specs      map[string]*ast.TypeSpec
 	embeds     map[string][]goType // by embedded name
@@ -72,7 +74,8 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 		imports: map[string]map[string]string{}, aliases: map[string]string{},
 		byQN: map[string]store.Element{}, users: map[string][]goType{},
 		specs: map[string]*ast.TypeSpec{}, embeds: map[string][]goType{}, bareBy: map[string][]string{},
-		embeddedBy: map[goEmbedder][]goEmbedder{}, reads: e.graphReads()}
+		embeddedBy: map[goEmbedder][]goEmbedder{}, reads: e.graphReads(), fields: map[string]map[string]bool{},
+		aliasedAs: map[string][]store.Element{}}
 	if st, ok := e.st.(store.GoUseStore); ok {
 		all, err := e.allRecorded(ctx, st)
 		if err != nil {
@@ -310,6 +313,8 @@ func (w *typeWriter) signature(ft *ast.FuncType) {
 func (w *typeWriter) declared(unit, name string) {
 	el, ok := w.g.lookup(unit, name)
 	if !ok {
+		// A dot import, or a file the index does not hold.
+		w.opaque = true
 		w.b.WriteString(unit + "." + name)
 		w.local = true
 		return
@@ -605,6 +610,16 @@ func receiverTypeParams(x ast.Expr) map[string]bool {
 // isTestdata reports a file the go tool builds no package from.
 func isTestdata(file string) bool { return strings.Contains("/"+file, "/testdata/") }
 
+func fieldNames(t *ast.StructType) map[string]bool {
+	out := map[string]bool{}
+	for _, f := range t.Fields.List {
+		for _, n := range f.Names {
+			out[n.Name] = true
+		}
+	}
+	return out
+}
+
 // embeddedFields is the types a struct embeds, without pointer or arguments.
 func embeddedFields(t *ast.StructType) []ast.Expr {
 	var out []ast.Expr
@@ -785,6 +800,13 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 	if iface || !stored {
 		types = append(types, g.namedBy(key)...)
 	}
+	// A struct may embed the type under the name of an alias of it.
+	for _, a := range g.aliasedAs[name] {
+		if ts, ok := g.spec(a); ok && g.target(ts.Type, a.FilePath) == key {
+			aliased, _, _ := g.storedEmbeds(a.Name)
+			types = append(types, aliased...)
+		}
+	}
 	seen := map[string]bool{}
 	var out []goEmbedder
 	for _, t := range types {
@@ -793,6 +815,7 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 		switch x := t.spec.Type.(type) {
 		case *ast.StructType:
 			embedded = embeddedFields(x)
+			g.fields[from.key] = fieldNames(x)
 		case *ast.InterfaceType:
 			from.iface = true
 			for _, m := range x.Methods.List {
@@ -805,7 +828,13 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 				embedded = []ast.Expr{t.spec.Type}
 			}
 		}
-		if !seen[from.key] && slices.ContainsFunc(embedded, func(x ast.Expr) bool { return g.target(x, t.el.FilePath) == key }) {
+		if !seen[from.key] && slices.ContainsFunc(embedded, func(x ast.Expr) bool {
+			to := g.target(x, t.el.FilePath)
+			if to == "" && embeddedName(x) == name {
+				g.unread = "an embedded " + name + " could not be resolved"
+			}
+			return to == key
+		}) {
 			seen[from.key] = true
 			out = append(out, from)
 		}
@@ -833,39 +862,39 @@ func (g *goSet) definedFrom(key string) []string {
 // qualifiedEmbed is a line that may embed a type of another package.
 var qualifiedEmbed = regexp.MustCompile(`(?m)(^|[{;])\s*\*?[\pL_][\pL\pN_]*\.[\pL_][\pL\pN_]*(\[[^\]]*\])?[ \t]*($|[;}]|//|\x60|")`)
 
-// typesRead is one read of every Go type.
-type typesRead struct {
-	types []store.Element
-	err   error
-}
+// aliasDecl is a line that may declare an alias, and names what it stands for.
+var aliasDecl = regexp.MustCompile(`(?m)^(?:type[ \t]+)?[\pL_][\pL\pN_]*[ \t]*=[ \t]*\*?(?:[\pL_][\pL\pN_]*\.)?([\pL_][\pL\pN_]*)`)
 
-// readTypes starts reading every Go type: the read takes as long as the rest of
-// an answer, so it runs beside it.
-func (g *goSet) readTypes() <-chan typesRead {
+// readTypes reads every Go type once: an alias is embedded under its own name,
+// and no reference names a struct that embeds a type from outside the index.
+func (g *goSet) readTypes() []store.Element {
 	read := g.e.st.GoTypes
 	if st, ok := g.e.st.(interface {
 		GoTypeSources(context.Context) ([]store.Element, error)
 	}); ok {
 		read = st.GoTypeSources
 	}
-	out := make(chan typesRead, 1)
-	go func() {
-		types, err := read(g.ctx)
-		out <- typesRead{types, err}
-	}()
-	return out
-}
-
-// outsideEmbedders is the structs of read that embed a type the index does not
-// hold, by "unit name". No reference names one, so every type is read.
-func (g *goSet) outsideEmbedders(read <-chan typesRead) []string {
-	all := <-read
-	if all.err != nil {
-		g.err = all.err
+	types, err := read(g.ctx)
+	if err != nil {
+		g.err = err
 		return nil
 	}
+	for _, el := range types {
+		if !strings.Contains(el.Content, "=") {
+			continue
+		}
+		for _, m := range aliasDecl.FindAllStringSubmatch(el.Content, -1) {
+			g.aliasedAs[m[1]] = append(g.aliasedAs[m[1]], el)
+		}
+	}
+	return types
+}
+
+// outsideEmbedders is the structs of types that embed a type the index does not
+// hold, by "unit name". No reference names one, so every type is read.
+func (g *goSet) outsideEmbedders(types []store.Element) []string {
 	var out []string
-	for _, el := range all.types {
+	for _, el := range types {
 		if isTestdata(el.FilePath) || !strings.Contains(el.Content, "struct") || !qualifiedEmbed.MatchString(el.Content) {
 			continue
 		}
@@ -952,6 +981,7 @@ func (g *goSet) holders(key string) map[string]*promoted {
 			for _, t := range g.embedders(k, from.iface) {
 				have := out[t.key]
 				switch {
+				case g.fields[t.key][name]: // a field of that name hides it
 				case have == nil:
 					out[t.key] = &promoted{depth: depth, decls: from.decls, iface: t.iface}
 					next = append(next, t.key)
