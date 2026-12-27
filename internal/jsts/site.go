@@ -66,7 +66,7 @@ type Arg struct {
 	Bind   Binding // ArgName: what its first name is
 	Module bool    // ArgName: the first name is declared at module level
 	Scope  int     // ArgName: as Chain.Scope
-	First  string  // ArgFunc: the name of the first parameter of the function
+	First  string  // ArgFunc: the first parameter; ArgCall: the member names in it
 	Lazy   string  // ArgFunc: the module that "() => import(…)" imports
 	Ref    int     // ArgName: the use of its last name in File.Refs, -1
 	Param  int     // ArgName: its place, from 1, among the parameters of the definition around
@@ -485,6 +485,9 @@ func (p *parser) arg(from, to, depth int) Arg {
 		}
 		if a.Kind == ArgOther && p.ident(from) {
 			a.Kind, a.Bind = ArgCall, p.lookup(from, p.t[from].text)
+			if p.sites.wanted["repeat"] {
+				a.First = p.membersUsed(from, to)
+			}
 		}
 	}
 	return a
@@ -501,6 +504,17 @@ func (p *parser) substitutions(i int) int {
 		i = p.end(i + 1)
 	}
 	return i
+}
+
+// membersUsed are the member names written in from..to.
+func (p *parser) membersUsed(from, to int) string {
+	var names []string
+	for k := from + 1; k <= to; k++ {
+		if p.ident(k) && p.is(k-1, ".") {
+			names = append(names, p.t[k].text)
+		}
+	}
+	return strings.Join(names, " ")
 }
 
 // firstParam is the first parameter of the first function written in from..to.

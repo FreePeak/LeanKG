@@ -51,6 +51,11 @@ var (
 	lifecycleHooks = map[string]bool{"onModuleInit": true, "onModuleDestroy": true, "onApplicationBootstrap": true, "onApplicationShutdown": true, "beforeApplicationShutdown": true, "afterInit": true, "handleConnection": true, "handleDisconnect": true}
 )
 
+// endingSchedules are the combinators of Effect's Schedule that end a
+// repetition.
+var endingSchedules = map[string]bool{"recurs": true, "once": true, "upTo": true, "during": true, "recurUntil": true, "recurWhile": true,
+	"untilInput": true, "untilOutput": true, "whileInput": true, "whileOutput": true, "recurUpTo": true, "take": true, "while": true, "until": true}
+
 var gatewayHooks = map[string]string{"handleConnection": "connection", "handleDisconnect": "disconnect", "afterInit": "init"}
 
 // nestPackages hold the decorators that register; the ones that only describe,
@@ -802,11 +807,17 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			e.add(e.handled(f, at(0), s.Def))
 		case o.obj == objEffect && (seg.Name == "repeat" || seg.Name == "schedule"):
 			// Only what is made by Schedule of the same library is a schedule.
-			every := last
+			every, ends := last, false
 			if v, ok := property(every, "schedule"); ok {
 				every = v
+				// A repetition with a condition or a count ends: a poll, a retry.
+				for _, option := range []string{"until", "while", "times"} {
+					_, bounded := property(last, option)
+					ends = ends || bounded
+				}
 			}
-			if every.Kind == jsts.ArgCall && every.Bind.Kind == jsts.Imported && every.Bind.Name == "Schedule" {
+			ends = ends || slices.ContainsFunc(strings.Fields(every.First), func(name string) bool { return endingSchedules[name] })
+			if !ends && every.Kind == jsts.ArgCall && every.Bind.Kind == jsts.Imported && every.Bind.Name == "Schedule" {
 				f.Kind, f.Parts, f.Handler, f.Inline = EntrySchedule, []entryPart{text(seg.Name), text(every.Text)}, e.m.definition(s.Def), true
 				e.add(f)
 			}
