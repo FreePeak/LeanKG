@@ -637,10 +637,20 @@ var findExactSQL = `SELECT ` + elementCols + ` FROM code_elements ce
 // qualified name, then path and qualified name ascending, so the order never
 // depends on the order the rows were written.
 func (s *Store) FindExact(ctx context.Context, name string) ([]Element, error) {
+	return s.findExact(ctx, findExactSQL, name)
+}
+
+// ElementHeadsNamed is FindExact for a walk: no content, and the metadata only
+// of an interface method.
+func (s *Store) ElementHeadsNamed(ctx context.Context, name string) ([]Element, error) {
+	return s.findExact(ctx, findExactHeadsSQL, name)
+}
+
+func (s *Store) findExact(ctx context.Context, query, name string) ([]Element, error) {
 	// The name index and the symbols pick the rows. The unary plus keeps the
 	// planner off the project, which would read every element of it.
 	pre, local := splitName(name)
-	rows, err := s.read(ctx, findExactSQL, name, pre, local, s.project, name, name)
+	rows, err := s.read(ctx, query, name, pre, local, s.project, name, name)
 	if err != nil {
 		return nil, err
 	}
@@ -650,8 +660,19 @@ func (s *Store) FindExact(ctx context.Context, name string) ([]Element, error) {
 
 const elementCols = `ce.qualified_name, ce.element_type, ce.name, ce.file_path, ce.line_start, ce.line_end, ce.language, COALESCE(ce.parent_qualified,''), ce.content, COALESCE(ce.metadata,'{}')`
 
-var elementHeadCols = strings.NewReplacer("ce.content", "''",
-	"COALESCE(ce.metadata,'{}')", `CASE WHEN instr(ce.metadata,'interface_spec') > 0 THEN ce.metadata ELSE '{}' END`).Replace(elementCols)
+var findExactHeadsSQL = strings.Replace(findExactSQL, elementCols, elementHeadCols, 1)
+
+// elementBareCols are elementCols without the content; elementHeadCols keep the
+// metadata of an interface method only, too.
+var elementBareCols = strings.Replace(elementCols, "ce.content", "''", 1)
+
+var elementHeadCols = strings.Replace(elementBareCols,
+	"COALESCE(ce.metadata,'{}')", `CASE WHEN instr(ce.metadata,'interface_spec') > 0 THEN ce.metadata ELSE '{}' END`, 1)
+
+// fileSpansSQL is the elements of one file without content, each with where its
+// text lies in the text of the file.
+var fileSpansSQL = `SELECT ` + elementBareCols + `, x.off, x.len FROM code_elements ce JOIN elem x ON x.id = ce.id
+	WHERE ce.file = ` + fileByPathSQL + ` ORDER BY ce.line_start, ce.qualified_name`
 
 // FuzzyMatch is one L2 hit with its bm25 relevance score (lower is better).
 type FuzzyMatch struct {

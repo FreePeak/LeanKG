@@ -184,7 +184,14 @@ func (e *Engine) outsideNote(ctx context.Context, reads qnReads, qn string) (str
 		return "", err
 	}
 	want, ok := outsideInterfaces[el.Name]
-	if !ok || signatureOf(el.Content) != want.sig {
+	if !ok {
+		return "", nil
+	}
+	withText, err := reads.withText(ctx, el.FilePath)
+	if err != nil {
+		return "", err
+	}
+	if el, _ = graph.ExactQN(withText, qn); signatureOf(el.Content) != want.sig {
 		return "", nil
 	}
 	dir, owner, _ := receiverOf(qn)

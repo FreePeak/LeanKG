@@ -118,9 +118,60 @@ func (s *Store) ElementNames(ctx context.Context) ([]Element, error) {
 	return out, rows.Err()
 }
 
-// ElementsInFile returns the elements of one file, ordered by line_start.
+// ElementsInFile returns the elements of one file, ordered by line_start. The
+// text of the file is read once and cut for each element: the content column of
+// the view would copy it for every row.
 func (s *Store) ElementsInFile(ctx context.Context, path string) ([]Element, error) {
-	return s.elementsInFile(ctx, elementCols, path)
+	rows, err := s.read(ctx, fileSpansSQL, s.project, path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	els := []Element{}
+	var spans [][2]int
+	for rows.Next() {
+		var e Element
+		var span [2]int
+		if err := scanElement(rows, &e, &span[0], &span[1]); err != nil {
+			return nil, err
+		}
+		els, spans = append(els, e), append(spans, span)
+	}
+	if err := rows.Err(); err != nil || len(els) == 0 {
+		return els, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	text, err := s.storedText(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	for i, span := range spans {
+		if off, n := span[0], span[1]; n > 0 && off+n <= len(text) {
+			els[i].Content = string(text[off : off+n])
+		}
+	}
+	return els, nil
+}
+
+// storedText is the text the store holds for the elements of one file.
+func (s *Store) storedText(ctx context.Context, path string) ([]byte, error) {
+	rows, err := s.read(ctx, `SELECT data FROM source_text WHERE file = `+fileByPathSQL, s.project, path)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var data []byte
+	if rows.Next() {
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return inflate(data)
 }
 
 // ElementHeadsInFile is ElementsInFile for a walk over many files: no content,
