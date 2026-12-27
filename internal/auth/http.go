@@ -259,6 +259,10 @@ func Routes(st Store) http.Handler {
 		if !ok {
 			return
 		}
+		// A new org is never the scoped caller's own, so it could not manage it.
+		if !inOrgScope(ctx, "", w) {
+			return
+		}
 		org, err := CreateOrg(r.Context(), st, name, ctx.AccountID)
 		if err != nil {
 			httpx.WriteErrorAs(w, http.StatusBadRequest, err)

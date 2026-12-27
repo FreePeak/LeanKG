@@ -149,8 +149,15 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 		t.Fatalf("listed token = %v; want account %s", rows[0], accountID)
 	}
 
+	// Creating orgs, accounts and claims is beyond accessToken, which is scoped
+	// to the bootstrap org.
+	adminSecret, _, err := Mint(context.Background(), st, MintRequest{Name: "admin", Role: "admin", AccountID: accountID})
+	if err != nil {
+		t.Fatalf("mint admin: %v", err)
+	}
+
 	// create org takes a bare JSON string body (Rust Json<String>).
-	code, resp = doJSON(t, h, "POST", "/api/v1/auth/org", accessToken, "Second org")
+	code, resp = doJSON(t, h, "POST", "/api/v1/auth/org", adminSecret, "Second org")
 	if code != http.StatusOK || resp["success"] != true {
 		t.Fatalf("create org = %d %v", code, resp)
 	}
@@ -159,13 +166,6 @@ func TestAuthRoutesHappyPath(t *testing.T) {
 		t.Fatalf("created org = %v", org)
 	}
 	orgID, _ := org["id"].(string)
-
-	// Creating accounts and claiming resources are a server admin's calls, and
-	// accessToken is scoped to the bootstrap org, so it manages no other.
-	adminSecret, _, err := Mint(context.Background(), st, MintRequest{Name: "admin", Role: "admin", AccountID: accountID})
-	if err != nil {
-		t.Fatalf("mint admin: %v", err)
-	}
 
 	// A second account joins the org through the admin+ endpoint.
 	code, resp = doJSON(t, h, "POST", "/api/v1/auth/register", adminSecret, map[string]string{
