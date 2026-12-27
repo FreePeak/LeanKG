@@ -28,7 +28,7 @@ const SERIES = [['first_time', 'Answered', 'first'], ['second_search', 'Needed a
 export function DayChart({ days, selected, onPick, firstLabel }: { days: Daily[]; selected: string; onPick: (d: string) => void; firstLabel: string }) {
   const tip = useTip();
   const narrow = useNarrow();
-  const [W, H, L, B, T] = narrow ? [360, 240, 30, 26, 8] : [860, 300, 36, 30, 8];
+  const [W, H, L, B, T] = narrow ? [360, 240, 30, 26, 8] : [860, 335, 36, 30, 8];
   const marks = ticks(Math.max(0, ...days.map((d) => d.first_time + d.second_search + d.failed)));
   const max = marks[marks.length - 1];
   const y = (v: number) => T + (H - T - B) * (1 - v / max);
@@ -126,7 +126,7 @@ export function ChangeChart({ bench }: { bench: Benchmark }) {
             </g>
           );
         })}
-        <text className="ax" x={mid - 10} y={h + 20} textAnchor="end" fontSize="13">LeanKG uses less</text>
+        <text className="ax" x={mid - 10} y={h + 20} textAnchor="end" fontSize="13">LeanKG uses fewer</text>
         <text className="ax" x={mid + 10} y={h + 20} fontSize="13">LeanKG uses more</text>
       </svg>
     </>

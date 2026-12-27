@@ -4,7 +4,7 @@ import type { ActionRow, Metric, Overview } from '@/api/types';
 import { BenchPairs, LineChart } from '@/components/charts';
 import { Consent } from '@/components/consent';
 import { HBars } from '@/components/ui';
-import { clientName, compact, fmtInt, fmtWhen } from '@/lib/format';
+import { clientName, compact, fmtInt, fmtWhen, plural } from '@/lib/format';
 import { BENCH_COMMAND, fmtValue, GROUPS, linkState, notMeasuredHint } from '@/lib/metrics';
 import type { View } from '@/view';
 
@@ -27,7 +27,7 @@ function MetricTable({ view, rows }: { view: View; rows: Metric[] }) {
               <td data-label="Before">{m.previous === null ? <span className="muted">Not recorded</span> : fmtValue(m.previous, m.unit)}</td>
               <td data-label="How">
                 {m.value === null ? notMeasuredHint(m, view.caps?.recording ?? 'off') : (
-                  <>{m.basis === 'estimate' ? <span className="tag">Estimate</span> : null}{m.method || (m.n && m.unit !== 'bytes' && m.unit !== 'days' ? `From ${fmtInt(m.n)} records` : 'Measured')}{m.method && m.unit === 'percent' ? `, from ${fmtInt(m.n)}` : ''}</>
+                  <>{m.basis === 'estimate' ? <span className="tag">Estimate</span> : null}{m.method || (m.n && m.unit !== 'bytes' && m.unit !== 'days' ? `From ${plural(m.n, 'record')}` : 'Measured')}{m.method && m.unit === 'percent' ? `, from ${fmtInt(m.n)}` : ''}</>
                 )}
               </td>
             </tr>
@@ -91,7 +91,8 @@ export function MetricGroups({ view, data }: { view: View; data: Overview }) {
                 return m && m.value !== null ? [{ key: k, label: m.label, value: m.value, tone, href: metricHref(view, m.link) }] : [];
               })} />
             ) : null}
-            {key === 'speed' ? <div className="cols">{line('p50 latency per day', 'ms', 'p50_ms')}{line('p95 latency per day', 'ms', 'p95_ms')}{line('Sessions per day', 'sessions', 'sessions')}</div> : null}
+            {key === 'speed' ? <div className="cols">{line('p50 latency per day', 'ms', 'p50_ms')}{line('p95 latency per day', 'ms', 'p95_ms')}</div> : null}
+            {key === 'usage' ? <div className="cols">{line('Sessions per day', 'sessions', 'sessions')}</div> : null}
             {key === 'tokens' ? <div className="cols">{line('Tokens returned per day', 'tokens', 'out_tokens')}{line('Estimated saving per day', 'tokens', 'tokens_saved')}</div> : null}
             <MetricTable view={view} rows={metrics.filter((m) => m.group === key)} />
             {key === 'tokens' ? <p className="muted">The saving is an estimate against reading whole files. The <a href={view.href({ section: 'benchmark' })}>controlled benchmark</a> can contradict it.</p> : null}

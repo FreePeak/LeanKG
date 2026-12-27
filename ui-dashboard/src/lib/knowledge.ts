@@ -9,6 +9,6 @@ export function knowledgeHeadline(k: Pick<Knowledge, 'sources' | 'harnesses'>): 
   const best = ranked[0], worst = ranked[ranked.length - 1];
   if (!bad(worst)) return 'Every agent has your rules and skills.';
   const first = !bad(best) ? `${clientName(best.name)} has your rules and skills. ` : '';
-  const rest = !worst.in_sync && !worst.differs ? 'has none of them yet.' : `has ${worst.missing} missing and ${worst.differs} to replace.`;
+  const rest = !worst.in_sync && !worst.differs ? 'has none of them yet.' : `has ${[worst.missing && `${worst.missing} missing`, worst.differs && `${worst.differs} to replace`].filter(Boolean).join(' and ')}.`;
   return `${first}${clientName(worst.name)} ${rest}`;
 }

@@ -19,13 +19,13 @@ export function TrackMap({ map, onFocus, height }: { map: GraphMap; onFocus: (id
         const x = p.x + (n.entry_point ? 20 : 12);
         const cls = ['st', n.level === 0 && 'focus', n.entry_point && 'entry', lit.nodes.has(n.id) && 'lit'].filter(Boolean).join(' ');
         return (
-          <g key={n.id} className={cls} tabIndex={0} role="button" aria-label={`${n.name}, ${place(n.path, n.line)}${n.entry_point ? ', entry point' : ''}`}
+          <g key={n.id} className={cls} tabIndex={0} role="button"
             onClick={() => onFocus(n.id)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onFocus(n.id); } }}
             onPointerEnter={() => setHover(n.id)} onPointerLeave={() => setHover(null)} onFocus={() => setHover(n.id)} onBlur={() => setHover(null)}>
             <rect x={p.x} y={p.y} width={NODE_W} height={NODE_H} rx={n.entry_point ? NODE_H / 2 : 4} />
             <text className="nm" x={x} y={p.y + 21}>{short(n.name, 21)}</text>
             <text className="fl" x={x} y={p.y + 38}>{short(place(n.path.replace(/^internal\//, ''), n.line), 27)}</text>
-            <title>{`${n.name}, ${place(n.path, n.line)}`}</title>
+            <title>{`${n.name}, ${place(n.path, n.line)}${n.entry_point ? ', entry point' : ''}`}</title>
           </g>
         );
       })}

@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { Component, useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { ApiError, apiGet, codeGet, setToken } from '@/api/client';
 import type { Capabilities } from '@/api/types';
 import { useLoad } from '@/api/use-load';
@@ -14,6 +14,17 @@ import type { View } from '@/view';
 
 const NAV: [Page, string][] = [['overview', 'Overview'], ['sessions', 'Sessions'], ['map', 'Code map'], ['failures', 'Failures'], ['knowledge', 'Knowledge']];
 const SCREENS = { overview: OverviewPage, sessions: SessionsPage, map: MapPage, failures: FailuresPage, knowledge: KnowledgePage };
+
+/** A page that fails to draw says so, instead of leaving the window blank. */
+class Boundary extends Component<{ children: ReactNode }, { error?: Error }> {
+  state: { error?: Error } = {};
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    return this.state.error ? <Problem what="this page" error={this.state.error} retry={() => window.location.reload()} /> : this.props.children;
+  }
+}
 
 const subscribe = (cb: () => void) => {
   window.addEventListener('hashchange', cb);
@@ -78,7 +89,7 @@ export default function App() {
         ) : (
           <>
             {caps.error ? <Problem what="the server's capabilities" error={caps.error} retry={caps.reload} /> : null}
-            {caps.data || caps.error ? <Screen key={url.project ?? ''} view={view} /> : <p className="muted" role="status">Loading</p>}
+            {caps.data || caps.error ? <Boundary key={`${url.page} ${url.project ?? ''}`}><Screen view={view} /></Boundary> : <p className="muted" role="status">Loading</p>}
           </>
         )}
       </main>
