@@ -53,7 +53,7 @@ type Result struct {
 	Elements      int
 	Relationships int
 	Skipped       int
-	// ParseFallbacks counts changed Go files the parser rejected; the regex tier
+	// ParseFallbacks counts changed files their parser rejected; the regex tier
 	// indexed them, and each was logged. Zero is omitted from JSON.
 	ParseFallbacks int `json:"parse_fallbacks,omitempty"`
 	// Failed counts changed files that could not be read or extracted. Each was
@@ -364,7 +364,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 25: an incremental run re-links the directories a change can answer
 // differently, from the records each now keeps.
 // 26: the uses of each Go file are stored by name (go_uses).
-const extractorVersion = "26"
+// 27: the files a grammar refuses are recorded as not parsed.
+const extractorVersion = "27"
 
 const extractorKVKey = "extractor_version"
 
@@ -503,6 +504,13 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		return res, err
 	}
 	res.DeletedFiles += deleted
+	unparsed, err := loadUnparsed(ctx, st)
+	if err != nil {
+		return res, err
+	}
+	if err := unparsed.drop(ctx, st, missing); err != nil {
+		return res, err
+	}
 
 	// Changed/new files. A git candidate is keyed by its blob ID: a stored record
 	// with the same key is skipped without reading anything. A walk candidate
@@ -697,7 +705,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			}
 			if fe.fallbackErr != nil {
 				res.ParseFallbacks++
-				log.Printf("index: %s: Go parser rejected the file, regex tier used: %v", f.rel, fe.fallbackErr)
+				log.Printf("index: %s: %v", f.rel, fe.fallbackErr)
 			}
 			pending = append(pending, pendingFile{changedFile: f, fe: fe, src: src})
 		}
@@ -765,6 +773,19 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		if err := putChanged(wctx, st, usesKVNamespace, d, usesAll); err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
 		}
+		// Listed before the files are written and unlisted after, so a cut run
+		// lists too much, never too little.
+		var refused, read []string
+		for _, p := range pending {
+			if p.lang != "go" && p.fe.fallbackErr != nil {
+				refused = append(refused, p.rel)
+			} else {
+				read = append(read, p.rel)
+			}
+		}
+		if err := unparsed.add(wctx, st, refused); err != nil {
+			return dirStart, rollbackDir(wctx, st, touched, err)
+		}
 		err := func() error {
 			for _, p := range pending {
 				if err := ctx.Err(); err != nil {
@@ -814,6 +835,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		}()
 		if err != nil {
 			return dirStart, rollbackDir(wctx, st, touched, err)
+		}
+		if err := unparsed.drop(wctx, st, read); err != nil {
+			return res, err
 		}
 		if err := cx.saveUses(wctx, st, d); err != nil {
 			return res, err

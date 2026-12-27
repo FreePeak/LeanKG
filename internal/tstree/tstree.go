@@ -14,6 +14,7 @@ package tstree
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/tstree/dart"
@@ -133,6 +134,42 @@ var kindSpec = map[string]string{
 	"actor_declaration":                "type",
 }
 
+// maxNesting bounds the open brackets, and the open angle brackets of one
+// statement, of a file handed to the C parser. On deeper unbalanced input its
+// error recovery takes quadratic time or worse and does not stop for a
+// cancelled context. The count ignores strings and comments: real code stays far
+// below the bound. The walker bounds the file size.
+const maxNesting = 1000
+
+// refuse says why src must not reach the C parser, nil when it may.
+func refuse(src []byte) error {
+	brackets, angles := 0, 0
+	for _, c := range src {
+		switch c {
+		case 0:
+			return errors.New("tstree: binary content")
+		case '(', '[':
+			brackets++
+		case ')', ']':
+			brackets = max(0, brackets-1)
+		case '{':
+			brackets, angles = brackets+1, 0
+		case '}':
+			brackets, angles = max(0, brackets-1), 0
+		case ';':
+			angles = 0
+		case '<':
+			angles++
+		case '>':
+			angles = max(0, angles-1)
+		}
+		if brackets > maxNesting || angles > maxNesting {
+			return errors.New("tstree: nesting too deep")
+		}
+	}
+	return nil
+}
+
 // parse parses src as lang with a parser of its own and returns the tree. A
 // nil tree with a nil error means no grammar is bundled for lang. ctx bounds
 // the parse: a cancelled ctx returns its error and stops the grammar.
@@ -148,6 +185,9 @@ func parse(ctx context.Context, src []byte, lang string) (*sitter.Tree, error) {
 	g := Grammar(lang)
 	if g == nil {
 		return nil, nil
+	}
+	if err := refuse(src); err != nil {
+		return nil, err
 	}
 	p := sitter.NewParser()
 	defer p.Close()

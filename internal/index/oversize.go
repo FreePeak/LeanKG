@@ -3,11 +3,11 @@ package index
 import (
 	"io/fs"
 	"path/filepath"
-	"strings"
 )
 
-// Oversize lists the Go files under dir that an index run leaves out for their
-// size, as sorted repo-relative paths.
+// Oversize lists the source files under dir, of the languages whose answers
+// name what was not searched, that an index run leaves out for their size, as
+// sorted repo-relative paths.
 func Oversize(dir string) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -19,7 +19,7 @@ func Oversize(dir string) ([]string, error) {
 				return filepath.SkipDir
 			}
 			return nil
-		case !d.Type().IsRegular() || !strings.HasSuffix(path, ".go") || dotFile(d.Name()):
+		case !d.Type().IsRegular() || !searchedSource(path) || dotFile(d.Name()):
 			return nil
 		}
 		rel, err := filepath.Rel(dir, path)
@@ -37,4 +37,14 @@ func Oversize(dir string) ([]string, error) {
 		return nil
 	})
 	return out, err
+}
+
+// searchedSource reports whether an answer looks for a name in the file when the
+// index left it out.
+func searchedSource(path string) bool {
+	switch extLang[filepath.Ext(path)] {
+	case "go", "java", "kotlin", "swift", "objc", "dart":
+		return true
+	}
+	return false
 }

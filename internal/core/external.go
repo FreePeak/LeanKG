@@ -2,11 +2,13 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -235,8 +237,42 @@ func (e *Engine) unsearched(names []string, keep func(string) bool) (string, err
 		return "", nil
 	}
 	large, err := index.Oversize(e.projectDir)
-	if err != nil || len(large) == 0 {
+	if err != nil {
 		return "", err
+	}
+	return e.holding("not searched, too large to index: ", large, names, keep)
+}
+
+// notSearched is unsearched and the files no parser read that hold one of names,
+// one line each.
+func (e *Engine) notSearched(ctx context.Context, names []string, keep func(string) bool) (string, error) {
+	large, err := e.unsearched(names, keep)
+	if err != nil || e.projectDir == "" {
+		return large, err
+	}
+	files, err := index.Unparsed(ctx, e.st)
+	if err != nil {
+		return "", err
+	}
+	refused, err := e.holding(notParsedLabel, files, names, keep)
+	return strings.Trim(large+"\n"+refused, "\n"), err
+}
+
+const notParsedLabel = "not searched, not parsed: "
+
+// notParsed names the files no parser read that keep accepts, "" for none.
+func (e *Engine) notParsed(ctx context.Context, keep func(string) bool) (string, error) {
+	files, err := index.Unparsed(ctx, e.st)
+	if err != nil {
+		return "", err
+	}
+	return someFiles(notParsedLabel, slices.DeleteFunc(files, func(f string) bool { return !keep(f) })), nil
+}
+
+// holding names, after label, the files keep accepts that hold one of names.
+func (e *Engine) holding(label string, files, names []string, keep func(string) bool) (string, error) {
+	if len(files) == 0 {
+		return "", nil
 	}
 	quoted := make([]string, len(names))
 	for i, name := range names {
@@ -244,11 +280,14 @@ func (e *Engine) unsearched(names []string, keep func(string) bool) (string, err
 	}
 	word := regexp.MustCompile(`\b(?:` + strings.Join(quoted, "|") + `)\b`)
 	var hit []string
-	for _, rel := range large {
+	for _, rel := range files {
 		if !keep(rel) {
 			continue
 		}
 		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(rel)))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return "", err
 		}
@@ -256,12 +295,17 @@ func (e *Engine) unsearched(names []string, keep func(string) bool) (string, err
 			hit = append(hit, rel)
 		}
 	}
-	if len(hit) == 0 {
-		return "", nil
+	return someFiles(label, hit), nil
+}
+
+// someFiles is label and the first files, with a count of the others.
+func someFiles(label string, files []string) string {
+	if len(files) == 0 {
+		return ""
 	}
-	s := "not searched, too large to index: " + strings.Join(hit[:min(len(hit), externalShown)], ", ")
-	if len(hit) > externalShown {
-		s += fmt.Sprintf(" +%d more", len(hit)-externalShown)
+	s := label + strings.Join(files[:min(len(files), externalShown)], ", ")
+	if len(files) > externalShown {
+		s += fmt.Sprintf(" +%d more", len(files)-externalShown)
 	}
-	return s, nil
+	return s
 }

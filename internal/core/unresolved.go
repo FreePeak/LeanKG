@@ -76,6 +76,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 	var out unresolvedSites
 	reads := e.graphReads()
 	wanted := map[string]*wantedName{}
+	var foreign []string // names of targets no open-use check covers
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
 		if err != nil {
@@ -85,8 +86,10 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 			continue
 		}
 		if path.Ext(el.FilePath) != ".go" {
-			out.Unverified = true
-			return out, nil
+			// The name as a call spells it: a selector's first part.
+			name, _, _ := strings.Cut(el.Name, ":")
+			foreign = append(foreign, name)
+			continue
 		}
 		w := wanted[el.Name]
 		if w == nil {
@@ -100,9 +103,14 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 			w.renamed = w.renamed || e.renamedPackage(el.FilePath)
 		}
 	}
-	if len(wanted) == 0 {
+	if len(foreign) > 0 || len(wanted) == 0 {
 		out.Unverified = true
-		return out, nil
+		var err error
+		if len(foreign) > 0 {
+			other := func(f string) bool { return !strings.HasSuffix(f, ".go") && keep(f) }
+			out.Unsearched, err = e.notSearched(ctx, foreign, other)
+		}
+		return out, err
 	}
 	attributed, err := e.accounted(ctx, reads, targets, wanted)
 	if err != nil {
@@ -151,7 +159,7 @@ func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep fun
 		return out, err
 	}
 	// Nothing open in the indexed files: "complete" also needs the others.
-	out.Unsearched, err = e.unsearched(names, keep)
+	out.Unsearched, err = e.unsearched(names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
 }
@@ -228,7 +236,10 @@ func (e *Engine) possibleCallees(ctx context.Context, qn string) (unresolvedSite
 	}
 	if !ok || path.Ext(seed.FilePath) != ".go" {
 		out.Unverified = true
-		return out, nil
+		if ok {
+			out.Unsearched, err = e.notParsed(ctx, func(f string) bool { return f == seed.FilePath })
+		}
+		return out, err
 	}
 	attributed := map[useKey]bool{}
 	if err := eachSite(ctx, reads, []string{qn}, false, func(s graph.Site) {

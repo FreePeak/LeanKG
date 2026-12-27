@@ -136,7 +136,7 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 			fe.setPackage(pkg)
 			return fe, err
 		}
-		fallbackErr = err
+		fallbackErr = fmt.Errorf("Go parser rejected the file, regex tier used: %w", err)
 	} else {
 		// Tree-sitter tier (tstree build only): richer symbol extraction for
 		// the bundled grammars, with real end lines. No grammar for the
@@ -145,7 +145,9 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 		if cerr := ctx.Err(); cerr != nil {
 			return fileElements{}, cerr
 		}
-		if err == nil && len(defs) > 0 {
+		if err != nil {
+			fallbackErr = fmt.Errorf("not parsed, regex tier used: %w", err)
+		} else if len(defs) > 0 {
 			return finishDefinitions(ctx, rel, src, lines, lang, defs, nil, nil)
 		}
 	}
@@ -249,8 +251,8 @@ type fileElements struct {
 	uses []GoUse
 	// decls are the Go type declarations receiver typing reads (goast.go).
 	decls goDecls
-	// fallbackErr is the Go parser's error when a Go file fell back to the regex
-	// tier; nil otherwise.
+	// fallbackErr is the parser's error when a file fell back to the regex tier;
+	// nil otherwise.
 	fallbackErr error
 	// pkg is the Go package clause ("" for other languages and for a Go file the
 	// parser rejects). Same-directory name lookups are keyed by it (nameTableOf).
