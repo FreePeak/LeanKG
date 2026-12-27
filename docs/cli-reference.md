@@ -45,8 +45,13 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - TypeScript and JavaScript: no Node or type checker. Uses resolve through
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
-  A member of any other receiver is listed as possible. Not seen: recursion,
-  computed names, unindexed files (`.mjs`, `.cjs`, `.vue`, `.svelte`).
+  A member of any other receiver is listed as possible, as is a call on a class
+  that the target's class extends or implements. A bare import that no
+  `package.json` above it declares is not taken as external. Not seen:
+  recursion, computed names, a class that matches another by shape alone. An
+  answer is not "complete" when a file holding the name is not indexed (`.mjs`,
+  `.cjs`, `.vue`, `.svelte`, `.astro`) or not fully parsed (broken syntax, a
+  `namespace` body, an input past the parser's bounds).
 
 `leankg index --hook` exits 0 without indexing when HEAD has more than
 `LEANKG_HOOK_MAX_FILES` (default 10000) indexable files, or when another index
