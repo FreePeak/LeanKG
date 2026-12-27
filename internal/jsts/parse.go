@@ -713,8 +713,12 @@ func (p *parser) params(open, close int, s span, class string) {
 				i = p.skipType(i + 1)
 			}
 		}
+		// The place among the arguments: a pattern takes one, "this" none.
+		if len(names) != 1 || names[0] != "this" {
+			place++
+		}
 		for _, n := range names {
-			if place++; p.sites.wanted != nil {
+			if p.sites.wanted != nil {
 				p.sites.params[initKey{s, n}] = place
 			}
 			switch from := p.loaded[open]; {

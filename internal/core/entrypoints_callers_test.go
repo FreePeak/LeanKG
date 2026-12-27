@@ -39,7 +39,7 @@ import { Bull } from './bull'
 export class Lone { constructor(private topic: string, private bull: Bull) {} go(p: any) { this.bull.createWorker(this.topic, p) } }
 -- tools.ts --
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-export function createTool(server: McpServer, config: any) {
+export function createTool(server: McpServer, { url, token }: any, config: any) {
   const callback = async () => {}
   server.registerTool(config.name, {}, callback)
 }
@@ -47,8 +47,8 @@ export function createTool(server: McpServer, config: any) {
 import { createTool } from './tools'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 const server = new McpServer({})
-createTool(server, { name: 'search' })
-createTool(server, { name: 'fetch' })
+createTool(server, {}, { name: 'search' })
+createTool(server, {}, { name: 'fetch' })
 `).files)
 	rows, _ := entryLines(t, e, "", nil)
 	wantRows(t, rows, []string{
