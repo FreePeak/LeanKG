@@ -704,17 +704,14 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	if err != nil {
 		return res, err
 	}
+	// The writes of a first index run behind the extraction, many files to a
+	// transaction (dirWriter).
+	writer := newDirWriter(st, len(prev) == 0 && !resumed)
+	defer func() { err = writer.close(wctx, &res, err) }()
 	for i, d := range dirOrder {
-		if i > 0 {
-			select {
-			case <-spent:
-				// A signal also closes spent (the command derives the budget from
-				// its signal context): that must still report the cancel.
-				if err := ctx.Err(); err != nil {
-					return res, err
-				}
-				return res, ErrBudget
-			default:
+		if i > 0 && !writer.behind {
+			if err := stopped(ctx, spent); err != nil {
+				return res, err
 			}
 		}
 		files := byDir[d]
@@ -731,12 +728,21 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			if err != nil {
 				// A blob read that fails is the object reader, not one file.
 				if f.oid == "" {
+					if werr := writer.wait(&res); werr != nil {
+						return dirStart, werr
+					}
 					err = skipFile(wctx, st, f.rel, err, &res)
 				}
 				if err != nil {
 					return dirStart, rollbackDir(wctx, st, touched, err)
 				}
 				continue
+			}
+			// A specialist writes as it reads, after the directory before it.
+			if SpecialistClaim(f.rel) {
+				if err := writer.wait(&res); err != nil {
+					return dirStart, err
+				}
 			}
 			handled, err := indexSpecialistFile(wctx, st, f.rel, src, f.size, f.mtimeNS, f.hash, &res)
 			if handled {
@@ -753,6 +759,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				return dirStart, rollbackDir(wctx, st, touched, err)
 			}
 			if fe.failErr != nil {
+				if err := writer.wait(&res); err != nil {
+					return dirStart, err
+				}
 				if err := skipFile(wctx, st, f.rel, fe.failErr, &res); err != nil {
 					return dirStart, rollbackDir(wctx, st, touched, err)
 				}
@@ -809,137 +818,186 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return res, err
 		}
 		cx.startUses()
-		// A cut file is listed before its links are written, and a whole one is
-		// unlisted after the directory, so a stopped run lists too much.
-		var whole []string
-		// Sibling edges go first: a cancel or crash after this point leaves the
-		// changed files' records stale, so the rerun redoes the whole directory.
-		for _, fe := range siblings {
-			if err := ctx.Err(); err != nil {
-				return dirStart, rollbackDir(wctx, st, touched, err)
-			}
+		// Every name is resolved here. What follows only writes, so it can run
+		// behind the extraction of the next directory.
+		var size int64
+		siblingRels := make([]resolvedFile, len(siblings))
+		for i, fe := range siblings {
 			rels, isCut := fileRelationships(fe, names.forFile(cx, fe))
-			if !isCut {
-				whole = append(whole, fe.rel)
-			} else if err := cut.add(wctx, st, []string{fe.rel}); err != nil {
-				return dirStart, rollbackDir(wctx, st, touched, err)
-			}
-			rels = callEdges(rels)
-			if err := st.ReplaceFileRelationships(wctx, fe.rel, callEdgeTypes, rels); err != nil {
-				return dirStart, rollbackDir(wctx, st, touched, err)
-			}
-			linked[fe.rel] = true
+			siblingRels[i] = resolvedFile{callEdges(rels), isCut}
 		}
-		// The package of a Go directory is written before its files, like the
-		// sibling edges: a cut run leaves the files' records stale, so the rerun
-		// redoes the whole directory and rewrites the package.
-		if pr.pkgs[d] && len(files) > 0 {
-			fes := make([]fileElements, 0, len(pending)+len(siblings))
-			for _, p := range pending {
-				fes = append(fes, p.fe)
+		fileRels := make([]resolvedFile, len(pending))
+		for i := range pending {
+			p := &pending[i]
+			size += p.size
+			rels, isCut := fileRelationships(p.fe, names.forFile(cx, p.fe))
+			fileRels[i] = resolvedFile{rels, isCut}
+			p.fe.releaseSeeds()
+		}
+		used := cx.used
+		write := func(res *Result) error {
+			// A rollback stores what is gathered first, then takes this
+			// directory's files out again.
+			rollback := func(err error) error {
+				return rollbackDir(wctx, st, touched, errors.Join(writer.batch.flush(wctx), err))
 			}
-			fes = append(fes, siblings...)
-			if err := writeGoPackage(ctx, st, pr, d, goImports(fes), &res); err != nil {
-				return dirStart, rollbackDir(wctx, st, touched, err)
-			}
-		}
-		// Until the lookups are saved below, the directory counts as using
-		// everything: a stop in between links it again on the next change.
-		if err := putChanged(wctx, st, usesKVNamespace, d, usesAll); err != nil {
-			return dirStart, rollbackDir(wctx, st, touched, err)
-		}
-		// Listed before the files are written and unlisted after, so a cut run
-		// lists too much, never too little.
-		var refused, read []string
-		for _, p := range pending {
-			if !readInPart(p.lang) && p.fe.fallbackErr != nil {
-				refused = append(refused, p.rel)
-			} else {
-				read = append(read, p.rel)
-			}
-		}
-		if err := unparsed.add(wctx, st, refused); err != nil {
-			return dirStart, rollbackDir(wctx, st, touched, err)
-		}
-		partialChanged := false
-		var unkept []store.GoFileUses // the uses no file write has kept
-		err := func() error {
-			for _, p := range pending {
+			// A cut file is listed before its links are written, and a whole one is
+			// unlisted after the directory, so a stopped run lists too much.
+			var whole []string
+			// Sibling edges go first: a cancel or crash after this point leaves the
+			// changed files' records stale, so the rerun redoes the whole directory.
+			for i, fe := range siblings {
 				if err := ctx.Err(); err != nil {
-					return err
+					return rollback(err)
 				}
-				f := p.changedFile
-				touched = append(touched, f.rel)
-				rels, isCut := fileRelationships(p.fe, names.forFile(cx, p.fe))
-				if !isCut {
-					whole = append(whole, f.rel)
-				} else if err := cut.add(wctx, st, []string{f.rel}); err != nil {
-					return err
+				rels := siblingRels[i].rels
+				if !siblingRels[i].cut {
+					whole = append(whole, fe.rel)
+				} else if err := cut.add(wctx, st, []string{fe.rel}); err != nil {
+					return rollback(err)
 				}
-				write := store.FileWrite{
-					Record:   store.FileRecord{Path: f.rel, Size: f.size, MtimeNS: f.mtimeNS, ContentHash: f.hash},
-					Elements: p.fe.toStore(), Relationships: rels,
+				if err := st.ReplaceFileRelationships(wctx, fe.rel, callEdgeTypes, rels); err != nil {
+					return rollback(err)
 				}
-				if uses != nil && f.lang == "go" {
-					write.Uses = &store.GoFileUses{
-						Path: f.rel, Hash: UsesMark(f.hash, p.fe.fallbackErr == nil),
-						Uses: p.fe.uses, Embeds: p.fe.decls.embeds,
+				linked[fe.rel] = true
+			}
+			// The package of a Go directory is written before its files, like the
+			// sibling edges: a cut run leaves the files' records stale, so the rerun
+			// redoes the whole directory and rewrites the package.
+			if pr.pkgs[d] && len(files) > 0 {
+				fes := make([]fileElements, 0, len(pending)+len(siblings))
+				for _, p := range pending {
+					fes = append(fes, p.fe)
+				}
+				fes = append(fes, siblings...)
+				if err := writeGoPackage(ctx, st, pr, d, goImports(fes), res); err != nil {
+					return rollback(err)
+				}
+			}
+			// Until the lookups are saved below, the directory counts as using
+			// everything: a stop in between links it again on the next change.
+			if err := putChanged(wctx, st, usesKVNamespace, d, usesAll); err != nil {
+				return rollback(err)
+			}
+			// Listed before the files are written and unlisted after, so a cut run
+			// lists too much, never too little.
+			var refused, read []string
+			for _, p := range pending {
+				if !readInPart(p.lang) && p.fe.fallbackErr != nil {
+					refused = append(refused, p.rel)
+				} else {
+					read = append(read, p.rel)
+				}
+			}
+			if err := unparsed.add(wctx, st, refused); err != nil {
+				return rollback(err)
+			}
+			partialChanged := false
+			var unkept []store.GoFileUses // the uses no file write has kept
+			err := func() error {
+				for i, p := range pending {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					f := p.changedFile
+					touched = append(touched, f.rel)
+					rels := fileRels[i].rels
+					if !fileRels[i].cut {
+						whole = append(whole, f.rel)
+					} else if err := cut.add(wctx, st, []string{f.rel}); err != nil {
+						return err
+					}
+					write := store.FileWrite{
+						Record:   store.FileRecord{Path: f.rel, Size: f.size, MtimeNS: f.mtimeNS, ContentHash: f.hash},
+						Elements: p.fe.toStore(), Relationships: rels,
+					}
+					if uses != nil && f.lang == "go" {
+						write.Uses = &store.GoFileUses{
+							Path: f.rel, Hash: UsesMark(f.hash, p.fe.fallbackErr == nil),
+							Uses: p.fe.uses, Embeds: p.fe.decls.embeds,
+						}
+					}
+					done, err := writer.batch.write(wctx, write, f.size)
+					if err != nil {
+						return err
+					}
+					if !done && write.Uses != nil {
+						unkept = append(unkept, *write.Uses)
+					}
+					linked[f.rel] = true
+					if rejected := readInPart(f.lang) && p.fe.fallbackErr != nil; rejected != partial[f.rel] {
+						partialChanged = true
+						if rejected {
+							partial[f.rel] = true
+						} else {
+							delete(partial, f.rel)
+						}
+					}
+					res.Files++
+					res.Elements += len(p.fe.elements)
+					res.Relationships += len(rels)
+					if f.lang == "kotlin" {
+						extras := func() error { return indexKotlinExtras(wctx, st, p.fe, p.src, res) }
+						if err := writer.batch.then(extras); err != nil {
+							return err
+						}
 					}
 				}
-				done, err := writeFile(wctx, st, write)
-				if err != nil {
+				if uses == nil {
+					return nil
+				}
+				// After the file records, so a cut run leaves no mark that agrees.
+				return uses.ReplaceGoUses(wctx, unkept)
+			}()
+			if err != nil {
+				return rollback(err)
+			}
+			// Once the files are stored: what lists them as unread, cut or unsaved.
+			if err := writer.batch.then(func() error {
+				if err := unparsed.drop(wctx, st, read); err != nil {
 					return err
 				}
-				if !done && write.Uses != nil {
-					unkept = append(unkept, *write.Uses)
+				if err := cut.drop(wctx, st, whole); err != nil {
+					return err
 				}
-				linked[f.rel] = true
-				if rejected := readInPart(f.lang) && p.fe.fallbackErr != nil; rejected != partial[f.rel] {
-					partialChanged = true
-					if rejected {
-						partial[f.rel] = true
-					} else {
-						delete(partial, f.rel)
-					}
+				if err := putChanged(wctx, st, usesKVNamespace, d, joinSorted(used)); err != nil {
+					return err
 				}
-				res.Files++
-				res.Elements += len(p.fe.elements)
-				res.Relationships += len(rels)
-				if f.lang == "kotlin" {
-					if err := indexKotlinExtras(wctx, st, p.fe, p.src, &res); err != nil {
+				if partialChanged {
+					if err := savePartial(wctx, st, partial); err != nil {
 						return err
 					}
 				}
-			}
-			if uses == nil {
+				if reextract && d > cursor {
+					cursor = d
+					if err := st.KVSet(wctx, rootKVNamespace, reextractKVKey, extractorVersion+"\n"+d); err != nil {
+						return err
+					}
+				}
 				return nil
+			}); err != nil {
+				return err
 			}
-			// After the file records, so a cut run leaves no mark that agrees.
-			return uses.ReplaceGoUses(wctx, unkept)
-		}()
-		if err != nil {
-			return dirStart, rollbackDir(wctx, st, touched, err)
+			return nil
 		}
-		if err := unparsed.drop(wctx, st, read); err != nil {
-			return res, err
-		}
-		if err := cut.drop(wctx, st, whole); err != nil {
-			return res, err
-		}
-		if err := cx.saveUses(wctx, st, d); err != nil {
-			return res, err
-		}
-		if partialChanged {
-			if err := savePartial(wctx, st, partial); err != nil {
+		// A first index extracted this directory while the one before it was
+		// written: a budget spent or a signal that came meanwhile stops the run
+		// here, before this one is started.
+		if writer.behind && i > 0 {
+			if err := writer.wait(&res); err != nil {
+				return dirStart, err
+			}
+			if err := stopped(ctx, spent); err != nil {
 				return res, err
 			}
 		}
-		if reextract && d > cursor {
-			cursor = d
-			if err := st.KVSet(wctx, rootKVNamespace, reextractKVKey, extractorVersion+"\n"+d); err != nil {
-				return res, err
-			}
+		if err := writer.run(&res, size, write); err != nil {
+			return dirStart, err
 		}
+	}
+	// The passes below read and write what the directories stored.
+	if err := writer.finish(wctx, &res); err != nil {
+		return res, err
 	}
 	if relinkAll {
 		if err := relinkScripts(ctx, st, cx.ts, cands, linked, rd, spent); err != nil {
@@ -1018,6 +1076,21 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	return res, nil
 }
 
+// stopped is why a run stops between two directories: ErrBudget once the budget
+// is spent, or nil. A signal also closes spent (the command derives the budget
+// from its signal context): that must still report the cancel.
+func stopped(ctx context.Context, spent <-chan struct{}) error {
+	select {
+	case <-spent:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return ErrBudget
+	default:
+		return nil
+	}
+}
+
 // skipFile logs a file that could not be indexed, counts it, and removes its
 // rows and record: nothing stale stays, and the next run tries it again.
 func skipFile(ctx context.Context, st store.IndexWriter, rel string, reason error, res *Result) error {
@@ -1087,4 +1160,19 @@ func dirOf(rel string) string {
 func sha256Hex(content []byte) string {
 	sum := sha256.Sum256(content)
 	return hex.EncodeToString(sum[:])
+}
+
+// resolvedFile is the edges of one file, resolved, and whether a cap cut them.
+type resolvedFile struct {
+	rels []store.Relationship
+	cut  bool
+}
+
+// releaseSeeds drops the names fe asked for once its edges are resolved, so a
+// directory waiting to be written holds no more than what is written.
+func (fe *fileElements) releaseSeeds() {
+	for i := range fe.elements {
+		fe.elements[i].seeds = nil
+	}
+	fe.qualified = nil
 }
