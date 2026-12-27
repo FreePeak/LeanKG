@@ -10,7 +10,7 @@ import (
 // build line and declarations, inline interfaces included.
 func TestGoNamesMatchesExtraction(t *testing.T) {
 	sources := map[string]string{
-		"a.go": "//go:build linux\n\npackage a\n\ntype T struct{ f interface{ Close() error } }\n\nfunc (t T) M(w interface{ Write([]byte) }) {\n\tvar r interface{ Read() }\n\tr.Read()\n\tw.Write(nil)\n}\n\nvar V, U = 1, 2\n",
+		"a.go":   "//go:build linux\n\npackage a\n\ntype T struct{ f interface{ Close() error } }\n\nfunc (t T) M(w interface{ Write([]byte) }) {\n\tvar r interface{ Read() }\n\tr.Read()\n\tw.Write(nil)\n}\n\nvar V, U = 1, 2\n",
 		"bad.go": "package a\n\nfunc F() {\n\nfunc G() {}\n",
 	}
 	for rel, src := range sources {
