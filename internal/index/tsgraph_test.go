@@ -1,8 +1,11 @@
 package index
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 // Each case is one way TypeScript or JavaScript names the function it uses; the
@@ -101,5 +104,32 @@ func TestScriptUsesThatAreNotEdges(t *testing.T) {
 	indexTree(t, st, dir)
 	if got := targetsFrom(t, st, "app.tsx::run", "calls"); len(got) != 0 {
 		t.Fatalf("calls = %v, want none", got)
+	}
+}
+
+// Barrels that re-export each other are walked once each, not once per path.
+func TestScriptStarCycleEnds(t *testing.T) {
+	files := map[string]string{"app.ts": "import { missing } from './b0'\nexport function run() { missing() }\n"}
+	const barrels = 9
+	for i := range barrels {
+		var src strings.Builder
+		for j := range barrels {
+			if i != j {
+				fmt.Fprintf(&src, "export * from './b%d'\n", j)
+			}
+		}
+		files[fmt.Sprintf("b%d.ts", i)] = src.String()
+	}
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, files)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		indexTree(t, st, dir)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("indexing 9 barrels did not end")
 	}
 }

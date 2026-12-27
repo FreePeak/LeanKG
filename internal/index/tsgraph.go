@@ -97,13 +97,16 @@ type tsProject struct {
 	mods  map[string]*tsModule
 	confs map[string][]tsConfig // directory -> its tsconfig and jsconfig files
 	pkgs  map[string]tsPackage  // package.json name -> package
+	// found holds finished export lookups, asked the ones of the lookup now
+	// running: re-export cycles are walked once, not once per path.
+	found, asked map[tsKey]tsValue
 	// keepUses keeps each parsed file's uses for TSScan. A run drops them once
 	// linked, so its memory holds definitions and exports only.
 	keepUses bool
 }
 
 func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
-	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, confs: map[string][]tsConfig{}}
+	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, confs: map[string][]tsConfig{}, found: map[tsKey]tsValue{}}
 }
 
 // repoReader reads any repo file the way the run reads its candidates.
@@ -218,8 +221,31 @@ func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
 	return tsNothing
 }
 
+type tsKey struct {
+	mod  *tsModule
+	name string
+}
+
 // export is what module m exports as name.
 func (p *tsProject) export(m *tsModule, name string, depth int) tsValue {
+	k := tsKey{m, name}
+	if v, ok := p.found[k]; ok {
+		return v
+	}
+	if v, ok := p.asked[k]; ok {
+		return v // an outer step of this lookup is at it, or has been
+	}
+	if p.asked != nil {
+		p.asked[k] = tsNothing
+		return p.exportOf(m, name, depth)
+	}
+	p.asked = map[tsKey]tsValue{k: tsNothing}
+	v := p.exportOf(m, name, depth)
+	p.asked, p.found[k] = nil, v
+	return v
+}
+
+func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 	if depth > tsMaxFollows {
 		return tsOpen
 	}
@@ -241,9 +267,11 @@ func (p *tsProject) export(m *tsModule, name string, depth int) tsValue {
 				out.open = out.open || internal
 				continue
 			}
-			if v := p.export(target, name, depth+1); v.mod != nil {
+			v := p.export(target, name, depth+1)
+			if v.mod != nil {
 				return v
 			}
+			out.open = out.open || v.open
 		}
 		return out
 	}
