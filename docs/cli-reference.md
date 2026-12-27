@@ -98,7 +98,7 @@ The full action vocabulary is listed by `leankg help` and in the
 
 A file read or import refuses files that may hold secrets (`.env`, keys,
 credentials, `.git/`); see [deployment](deployment.md#security-and-access-control).
-On a server of several projects, `lsp` is refused and `pattern` answers with
+On a server of several projects, or one others can reach, `lsp` is refused and `pattern` answers with
 keyword search.
 
 `session_retain` is idempotent per session through a cursor:
