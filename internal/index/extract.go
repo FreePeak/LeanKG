@@ -132,6 +132,7 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 			fe, err := finishDefinitions(ctx, rel, src, lines, lang, defs, imports, seeds)
 			fe.uses = uses
 			fe.bareImports = bare
+			fe.addDotNames(bare.dot)
 			fe.decls = decls
 			fe.setPackage(pkg)
 			fe.build = buildLine(src)

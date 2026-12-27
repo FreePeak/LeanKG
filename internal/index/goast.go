@@ -313,6 +313,26 @@ func qualifiedOf(els []indexedElem) []qualifiedSeed {
 	return out
 }
 
+// addDotNames lets each exported bare name of fe also name the member of a dot
+// import: the compiler rejects a name that both the package and a dot import
+// declare, so only one of the two lookups can find it.
+func (fe *fileElements) addDotNames(paths []string) {
+	for _, path := range paths {
+		alias := "." + path // no identifier starts with a dot
+		fe.imports[alias] = path
+		for i := range fe.elements {
+			e := &fe.elements[i]
+			for _, s := range e.seeds {
+				if s.Kind == "ident" && token.IsExported(s.Name) {
+					s.Kind, s.Alias = "qualified", alias
+					e.seeds = append(e.seeds, s)
+					fe.qualified = append(fe.qualified, qualifiedSeed{Source: e.qn, Alias: alias, Name: s.Name, Line: s.Line, Call: s.Call})
+				}
+			}
+		}
+	}
+}
+
 // importPaths maps each import name of a file to its import path: the explicit
 // alias, or else the default package name, which is the last path element (a
 // trailing major-version element "v2" is skipped). Dot and blank imports are not

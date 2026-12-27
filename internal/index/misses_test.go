@@ -26,6 +26,7 @@ func TestReceiverTypesAcrossPackages(t *testing.T) {
 			"types/types.go::Header.Set": {"use/use.go::viaConv", "use/use.go::viaMake"},
 			"types/types.go::Other.Kind": nil,
 			"types/types.go::Other.Set":  nil,
+			"types/free.go::Free":        {"types/dot_test.go::useDot"},
 		} {
 			if got := callersIn(t, st, qn); !slices.Equal(got, want) {
 				t.Errorf("callers of %s = %v, want %v", qn, got, want)
@@ -36,4 +37,19 @@ func TestReceiverTypesAcrossPackages(t *testing.T) {
 	writeInto(t, dir, "use/use.go", files["use/use.go"]+"\n// changed\n")
 	index(t, st, dir)
 	check()
+}
+
+// The package under test cannot name what its external test package declares.
+func TestExternalTestPackageIsNotLinked(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":          "module ex\n",
+		"lib/lib.go":      "package lib\n\ntype A interface{ Append() }\n",
+		"lib/a_test.go":   "package lib\n\nfunc in(a A) { a.Append() }\n",
+		"lib/ext_test.go": "package lib_test\n\ntype E struct{}\n\nfunc (E) Append() {}\n",
+	})
+	st := newParityStore(t)
+	index(t, st, dir)
+	if got := callersIn(t, st, "lib/ext_test.go::E.Append"); got != nil {
+		t.Errorf("callers of the external test method = %v, want none", got)
+	}
 }
