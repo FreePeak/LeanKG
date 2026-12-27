@@ -139,12 +139,20 @@ PostgreSQL, model keys only for the embed provider (and `LEANKG_LLM_*` with
 process that indexes this checkout: a `leankg writer`, a cron job, and a
 `leankg serve` with no webhook secret whose checkout other people can push to.
 
-Under the same three settings the repository also does not choose the server or
-the project the store belongs to: `db.url` in `leankg.yaml` is not used (set
-`LEANKG_PG_URL` for PostgreSQL), and a `project.project_path` or `project.root`
-that leads outside the project is ignored, so a push cannot make one project
+Under the same three settings, and for every project of a server that serves
+several (`LEANKG_PROJECT_DIRS`, `--hosted`, registered projects) whether or not a
+webhook is on, the repository also does not choose where the store is: `db.standalone_db_path` and `db.url` in `leankg.yaml` are not used (set
+`LEANKG_DB_PATH` for one hub-wide file, `LEANKG_PG_URL` for PostgreSQL), and a
+`project.project_path` or `project.root` that leads outside the project is ignored, so a push cannot make one project
 answer with another project's rows. The process that ignores a value logs it
 once per project, without the value.
+
+Nor does such a process write through a link out of the checkout: when `.leankg`,
+or a file the index writes there, resolves outside it, the index refuses with a
+message that names the path, and a shared server refuses to open the project.
+The webhook then stops updating that checkout until someone removes the link
+there. A `leankg.yaml` or `.leankg/leankg.yaml` that leads out of the checkout is
+neither read nor rewritten. A local run follows its user's own `.leankg` link.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked

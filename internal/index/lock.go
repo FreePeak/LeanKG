@@ -14,6 +14,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/leankghome"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 )
 
 // The index lock of one project store: at most one process writes a project's
@@ -28,6 +29,10 @@ import (
 // LockWait is how long a caller that reports back (MCP import, gc, vacuum)
 // waits for another writer before it gives up.
 const LockWait = 2 * time.Minute
+
+// leanKGWrites are what an index writes at .leankg: the directory itself ("")
+// and the files in it.
+var leanKGWrites = []string{"", "index.lock", "config.json", "embed.lock", "leankg.db", "leankg.db-wal", "leankg.db-shm", "leankg.db-journal", "summarize"}
 
 // LockPath is the lock file of the project at projectDir.
 func LockPath(projectDir string) string {
@@ -79,6 +84,13 @@ func acquire(projectDir string, take func(string) (func(), error)) (func(), erro
 }
 
 func takeProject(projectDir string, take func(string) (func(), error)) (func(), error) {
+	// Every writer takes this lock first, so none of them writes through a
+	// pushed link.
+	for _, name := range leanKGWrites {
+		if err := setupcfg.ConfineRepoFile(projectDir, filepath.Join(projectDir, ".leankg", name)); err != nil {
+			return nil, err
+		}
+	}
 	path := LockPath(projectDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("create .leankg: %w", err)

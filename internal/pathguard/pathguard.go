@@ -75,6 +75,31 @@ func Within(p, dir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// Escapes reports whether opening path would reach outside root: a symlink on
+// the way leads out, or leads nowhere (a write would create its target). A path
+// that does not exist yet is judged by its nearest existing parent. Neither
+// argument needs to be resolved.
+func Escapes(path, root string) bool {
+	abs := func(p string) string {
+		if a, err := filepath.Abs(p); err == nil {
+			return a
+		}
+		return p
+	}
+	realRoot, err := filepath.EvalSymlinks(abs(root))
+	if err != nil {
+		return true
+	}
+	for p := abs(path); ; p = filepath.Dir(p) {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return !Within(real, realRoot)
+		}
+		if _, err := os.Lstat(p); err == nil || p == filepath.Dir(p) {
+			return true
+		}
+	}
+}
+
 // relativeTo expresses p relative to root. Absolute paths qualify only when
 // they sit under root or its resolved form; relative paths pass through for
 // os.Root to judge (it rejects any climb out).

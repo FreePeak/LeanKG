@@ -502,6 +502,7 @@ func serve(ctx context.Context, args []string) error {
 	// leankg.yaml project.project_path / project.root anchor, canonicalized
 	// before use (Rust MCPServer::resolve_project_root, N3); the writer applies
 	// the same rule (anchorProjectDir).
+	markSharedServe(dir, *hosted)
 	dir = anchorProjectDir(dir)
 
 	eng := *engineName
@@ -535,10 +536,8 @@ func serve(ctx context.Context, args []string) error {
 	if dbPath := projectcfg.StandaloneDBPath(dir); dbPath != "" {
 		goto afterSidecars
 	}
-	// FR-ZCP-13: the auto-index gates the mcp.auto_index_* keys configure, and
-	// the LEANKG_SETUP=1 post-bind setup trigger. Both run in the background so
-	// the listener binds immediately.
-	go maybeAutoIndexOnStart(ctx, dir, *readOnly)
+	// The LEANKG_SETUP=1 post-bind setup trigger, in the background so the
+	// listener binds immediately.
 	go maybeRunServeSetup(ctx, dir)
 
 afterSidecars:
@@ -556,6 +555,12 @@ afterSidecars:
 		if err := st.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
+	}
+	// FR-ZCP-13: the auto-index gates the mcp.auto_index_* keys configure, in
+	// the background. It reads the store to decide, so it starts once the store
+	// exists: a first start finds it empty and indexes.
+	if projectcfg.StandaloneDBPath(dir) == "" {
+		go maybeAutoIndexOnStart(ctx, dir, *readOnly)
 	}
 
 	// Process-wide capture sink (plan v4.15): a no-op unless the user granted

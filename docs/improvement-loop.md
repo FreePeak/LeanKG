@@ -44,6 +44,7 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 - A tool that waits to be called is not used. The agent's own rules sent code search to rg, so LeanKG stayed idle however good it was. Check the routing rules before improving the engine.
 - Fixed overhead is multiplied by every model request. Measure it before answer quality.
 - Several processes indexing one store dropped correct edges while status still said fresh. Concurrency needs a comparison with a single run, not only the absence of errors.
+- A concurrent run can look right while the single run it is compared with is wrong: a first start alone indexed nothing, six together indexed all. Check the single run against a known count.
 - A flag can carry a value nobody chose: old releases wrote `"embed": false` on every index. Look at who writes a setting before giving it an effect.
 - Importing the ontology silently turned semantic search off (39 of 40 questions to 0 of 40 in English). A feature that feeds a gate needs a test of the gate.
 - Questions that every arm answers perfectly measure cost only. Check difficulty before spending on a round.
@@ -59,11 +60,10 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 
 State on 2026-12-27: all fix branches are merged into `feat/lightweight-agent-hub`; gofmt and vet are clean; 76 packages pass on SQLite, and the parity test that failed there passes now. Nothing is on origin.
 
-1. Concurrent first starts on an uninitialised home: 5 of 6 servers exit on `UNIQUE constraint failed: schema_migrations.version`, on v0.43.0 too. The failing test is on branch `wip/migrate-race`. A local branch `fix/single-migrator` (21656e0) in the checkout this moved to already serialises migrations: review and merge it instead of writing a second fix. Pass: 5 rounds of 6 servers, no exit, the counts of a single run.
-2. Race tests of the packages touched by the security fixes (stopped before a result), and a second independent security review of hub and webhook. Blocks every release.
-3. A pushed `leankg.yaml` can still choose where the store is created (`db.standalone_db_path`) when a webhook indexes. It writes a database and runs nothing; close it before a release.
-4. `freshness` still says `fresh` beside `worktree.dirty: true`.
-5. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI (`leankg query --compress`). Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes). The set is kept outside the repository; whoever changes LeanKG does not open it.
-6. `harness status`, `apply` and `undo` are built. Show the owner the plan of a first `apply` before running it on a real machine.
-7. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
-8. Shadow router for bounded contexts, only if 5 to 7 leave goal 1 or 2 open.
+1. Race tests of the packages touched by the security fixes (stopped before a result), and a second independent security review of hub and webhook. Blocks every release.
+2. A pushed `leankg.yaml` can still choose where the store is created (`db.standalone_db_path`) when a webhook indexes. It writes a database and runs nothing; close it before a release.
+3. `freshness` still says `fresh` beside `worktree.dirty: true`.
+4. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI (`leankg query --compress`). Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes). The set is kept outside the repository; whoever changes LeanKG does not open it.
+5. `harness status`, `apply` and `undo` are built. Show the owner the plan of a first `apply` before running it on a real machine.
+6. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
+7. Shadow router for bounded contexts, only if 4 to 6 leave goal 1 or 2 open.
