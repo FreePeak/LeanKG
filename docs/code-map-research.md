@@ -26,6 +26,33 @@ Researched on 2026-12-27 for LeanKG without embeddings. "Self-reported" means me
 8. **Files that are always loaded do not raise success measurably and cost more** ([Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988)).
 9. **Independent comparisons are mixed.** In one benchmark by a competing author, two of four code tools scored below plain grep ([Sense](https://luuuc.github.io/sense/benchmark.html)).
 
+## Rivals, read from their source on 2026-12-27
+
+Read only, nothing was run. Ideas are taken, code is not; GitNexus is under a non-commercial licence.
+
+| Tool (commit) | What it does that LeanKG does not | What it shows |
+|---|---|---|
+| CodeGraph (`b071ed1`, MIT) | One tool for the agent, which returns numbered source, call paths and what depends on it. A hook on the user's prompt adds that answer to structural questions before the agent starts. It remembers per session what it already returned | Its authors name adoption as the reason for the hook. They measure whether an answer was enough by what the agent does next: in their own hard three-turn sessions only 18% of the answers were followed by an edit or the final answer, 47% by another call |
+| GitNexus (`6552890`) | A hook on Grep, Glob and shell searches adds callers, callees and the flow a symbol belongs to; keyword search only, for speed (goal below 200 ms warm) | The same direction as our step 3 |
+| codebase-memory-mcp (MIT) | A hook before searches and after file reads: at most 5 symbols, words of 4 letters or more, a hard time limit, and silence on every error. It warns when a file that was read is not covered by the index | It must never block a tool: an earlier version did (their issue 362) |
+| graphify (`64c17f0`, Apache-2.0) | Each edge says whether it was read from the source or inferred; also maps documents. A hook tells the agent to ask the graph first | On a repository of about 1M lines its authors report 70.8% to 82.0% with it, at about 140K tokens per query |
+
+All four use hooks, because agents do not reach for an extra tool on their own. LeanKG has hooks for memory and for indexing, none for searching.
+
+What we take: the search hook with a hard time limit and silence on doubt; a per-session record of what was already returned, which never withholds something the agent has not seen; "what did the agent do next" as a measure of each answer, which the dashboard verdicts already use; a label for inferred edges.
+
+What we do not take: telling the agent to stop using grep, 9,000 characters added to a prompt, a graph of documents.
+
+Where LeanKG can be better: call sites it could not resolve are listed instead of hidden; memory and rules are shared between harnesses; look-ups are compared with a plain search in the dashboard.
+
+## bgrep instead of ripgrep: not inside LeanKG
+
+[bgrep](https://blood-lang.org/bgrep) is a search tool with ripgrep's flags, written in Blood by the OpenCode team (MIT). LeanKG starts no `rg` or `grep` process, so there is nothing to replace. Linking it is not an option either: its [language](https://github.com/anomalyco/blood) calls itself early pre-alpha and advises against production use, and LeanKG ships as one Go binary without C. OpenCode itself still bundles ripgrep 16.0.0 (its changelog, source at `597073a7`).
+
+Measured on 2026-12-27, macOS arm64, bgrep 0.1.9 against ripgrep 14.1.1, 4 searches on 3 repositories, median of 9 runs, machine busy: same output in 12 of 12 cases. Without its cache between 0.8 and 1.9 times the speed of ripgrep. With `--cache` 1.5 to 7.8 times on 9 selective searches, 1.0 to 1.4 times when listing many files.
+
+An agent waits seconds for the model and 40 to 580 ms for a search here, so a faster grep changes neither turns nor tokens. What we take: the search hook must recognise `bgrep` next to `rg` and `grep` in shell commands. A user may install it for the harness; LeanKG does not depend on it.
+
 ## Decision
 
 LeanKG does not try to replace grep. It makes the agent's own search better and answers what text search cannot: who calls this, what breaks, is this list complete.
@@ -34,7 +61,7 @@ LeanKG does not try to replace grep. It makes the agent's own search better and 
 |---|---|---|
 | 1 | Relation answers show the source line of each place, and list text mentions that the graph could not resolve | recall not below rg, no "complete" while a mention is open |
 | 2 | Likely identifiers in one query; LeanKG says which words exist | held-out questions improve |
-| 3 | Search hook, opt-in: when the agent greps for a known symbol, add at most about 80 tokens of graph facts (definition, number of call sites, what grep cannot see). Never blocks, never delays by more than 100 ms, silent when it knows nothing | fewer turns at equal score, and no extra tokens on questions where it does not help |
+| 3 | Search hook, opt-in, one command with a thin adapter per harness: when the agent greps for a known symbol, add at most about 80 tokens of graph facts (definition, number of call sites, what grep cannot see). Never blocks, never delays by more than 100 ms, silent when it knows nothing | fewer turns at equal score, and no extra tokens on questions where it does not help |
 | 4 | Do not repeat what the session was already shown | fewer tokens at equal score |
 | 5 | Every part of one answer comes from the same index state; otherwise it says so | test with a rename during an update |
 
