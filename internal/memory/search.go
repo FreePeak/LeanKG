@@ -150,7 +150,7 @@ func (m *Memory) Search(ctx context.Context, query string, limit int) ([]Hit, er
 		return nil, err
 	}
 	rows, err := m.fts.QueryContext(ctx, `
-		SELECT path, doc, bm25(memory_fts) AS score
+		SELECT path, CASE WHEN doc = '' THEN body ELSE doc END, bm25(memory_fts) AS score
 		FROM memory_fts
 		WHERE memory_fts MATCH ? AND kind = 'file'
 		ORDER BY score
@@ -196,6 +196,10 @@ func matchQuery(query string) string {
 	for _, w := range words {
 		// Stopwords are matched before the fold: "đo" is not "do".
 		term := `"` + searchFold(w) + `"`
+		// An older release still running writes unfolded rows.
+		if raw := `"` + w + `"`; raw != term {
+			term += " OR " + raw
+		}
 		all = append(all, term)
 		if !stopwords[w] {
 			kept = append(kept, term)
