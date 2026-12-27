@@ -3,7 +3,6 @@ package core
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -434,7 +433,7 @@ func dropStale(ctx context.Context, reads qnReads, p pending, verb string, rows 
 
 const relImplements = "implements"
 
-var errCalleeDepth = errors.New("callees lists direct calls only: depth applies to callers and impact")
+var errCalleeDepth = badValue("callees lists direct calls only: depth applies to callers and impact", "drop depth, or ask callers or impact")
 
 // furtherCallers is the callers of level1's callers, levels 2 to depth, each
 // once at its smallest level; a caller reached only through a doubtful one is

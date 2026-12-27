@@ -1743,7 +1743,7 @@ func (e *Engine) LanguagesStatus() map[string]any {
 func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternArgs, resp map[string]any) (map[string]any, error) {
 	pattern := a.Pattern
 	if pattern == "" {
-		return nil, fmt.Errorf("query pattern requires args.pattern (AST pattern, e.g. \"func $F($A)\")")
+		return nil, missing("query pattern requires args.pattern (AST pattern, e.g. \"func $F($A)\")", "send args.pattern: the AST pattern")
 	}
 	lang := a.Lang
 	if lang == "" {
@@ -1751,7 +1751,7 @@ func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternAr
 		if active := e.activeLanguages(); len(active) == 1 {
 			lang = string(active[0])
 		} else {
-			return nil, fmt.Errorf("query pattern requires args.lang when multiple languages are active")
+			return nil, missing("query pattern requires args.lang when multiple languages are active", "send args.lang: one language id")
 		}
 	}
 	// The guard of the index run: ast-grep is a tool run over repository content.
@@ -1820,7 +1820,7 @@ func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp
 	}
 	prof, ok := e.langsReg.Lookup(a.Lang)
 	if !ok {
-		return nil, fmt.Errorf("unknown language %q", a.Lang)
+		return nil, badValue(fmt.Sprintf("unknown language %q", a.Lang), "send args.lang as a language id that action=languages lists")
 	}
 	if !e.langsReg.IsActive(prof.Language) {
 		return nil, fmt.Errorf("language %q is not active for this codebase (lazy: nothing spawned)", a.Lang)
@@ -1847,7 +1847,7 @@ func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp
 	}
 	h, ok := lspCommands[command]
 	if !ok {
-		return nil, fmt.Errorf("unknown lsp command %q (valid: workspace, document)", command)
+		return nil, badValue(fmt.Sprintf("unknown lsp command %q (valid: workspace, document)", command), "send args.command as workspace or document")
 	}
 	syms, err := h(e, ctx, client, req, a)
 	if err != nil {
@@ -1869,7 +1869,7 @@ func capSymbols(syms []lsp.Symbol, limit int) []lsp.Symbol {
 
 func (e *Engine) lspDocumentSymbols(ctx context.Context, client *lsp.Client, _ QueryRequest, a lspArgs) ([]lsp.Symbol, error) {
 	if a.Path == "" {
-		return nil, fmt.Errorf("lsp document requires args.path (file to inspect)")
+		return nil, missing("lsp document requires args.path (file to inspect)", "send args.path: the file to inspect")
 	}
 	path, _, err := e.projectPath(a.Path)
 	if err != nil {
@@ -1969,7 +1969,7 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 	if a.Tool != "" {
 		resp, _ := a.Response.(map[string]any)
 		if resp == nil {
-			return nil, fmt.Errorf("query compress with args.tool requires args.response (object)")
+			return nil, missing("query compress with args.tool requires args.response (object)", "send args.response: the tool answer as an object")
 		}
 		res, err := e.compressor.Reduce(compress.Request{Tool: a.Tool, Response: resp})
 		if err != nil {
@@ -1993,7 +1993,7 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 			output, _ = a.Response.(string)
 		}
 		if output == "" {
-			return nil, fmt.Errorf("query compress with args.cmd requires the captured output in query (or args.response as a string)")
+			return nil, missing("query compress with args.cmd requires the captured output in query (or args.response as a string)", "send the output as query")
 		}
 		res, err := e.compressor.Reduce(compress.Request{Cmd: a.Cmd, Output: output})
 		if err != nil {
@@ -2013,7 +2013,7 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 		// Treat the query text as the file path for reader-mode compression.
 		return e.compressRead(req.Query, a.compressReadArgs)
 	}
-	return nil, fmt.Errorf("query compress requires one of: args.tool+args.response, args.cmd (+ output in query), or a file path in query")
+	return nil, missing("query compress requires one of: args.tool+args.response, args.cmd (+ output in query), or a file path in query", "send one of these forms")
 }
 
 // SessionMemoryRead serves the FR-ZCP-07 harness reads on the query tool:
@@ -2093,6 +2093,10 @@ type fusionWeight struct {
 // two non-negative numbers, because a weight the caller cannot read is worse
 // than no weight at all: `0,0` ranks nothing, and a typo must fail the same way
 // an unknown scope does rather than quietly ranking the default.
+func badWeight(cause string) error {
+	return badValue(cause, "send args.weight as \"<vector>,<keyword>\", for example \"3,1\", or drop it")
+}
+
 func parseFusionWeight(raw string) (fusionWeight, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -2100,13 +2104,13 @@ func parseFusionWeight(raw string) (fusionWeight, error) {
 	}
 	parts := strings.Split(raw, ",")
 	if len(parts) != 2 {
-		return fusionWeight{}, fmt.Errorf("query weight %q must be \"<vector>,<keyword>\" (e.g. \"3,1\", or \"1,0\" to drop the keyword arm)", raw)
+		return fusionWeight{}, badWeight(fmt.Sprintf("query weight %q must be \"<vector>,<keyword>\" (e.g. \"3,1\", or \"1,0\" to drop the keyword arm)", raw))
 	}
 	nums := make([]float64, 2)
 	for i, p := range parts {
 		v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
 		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-			return fusionWeight{}, fmt.Errorf("query weight %q: %q is not a non-negative number", raw, strings.TrimSpace(p))
+			return fusionWeight{}, badWeight(fmt.Sprintf("query weight %q: %q is not a non-negative number", raw, strings.TrimSpace(p)))
 		}
 		nums[i] = v
 	}
@@ -2157,7 +2161,7 @@ func scopePredicate(scope string) (store.ElementFilter, string, error) {
 	case ScopeProd:
 		return prodFilter, ScopeProd, nil
 	}
-	return store.ElementFilter{}, "", fmt.Errorf("unknown scope %q (valid: all, code, prod)", scope)
+	return store.ElementFilter{}, "", badValue(fmt.Sprintf("unknown scope %q (valid: all, code, prod)", scope), "send args.scope as all, code or prod, or drop it")
 }
 
 // graphScope is the file rule a graph verb's args.scope applies to the files its

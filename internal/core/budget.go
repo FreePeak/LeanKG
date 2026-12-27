@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	"github.com/FreePeak/LeanKG/internal/budget"
-	"github.com/FreePeak/LeanKG/internal/errs"
 )
 
 // Answer is one query answer as every transport sees it. Body is the answer
@@ -153,5 +152,5 @@ func ParseTokenBudget(v any) (int, error) {
 }
 
 func invalidTokenBudget() error {
-	return errs.NewError(errs.InvalidParam, "token_budget must be a positive whole number", "")
+	return badValue("token_budget must be a positive whole number", "send args.token_budget as a positive whole number, or drop it")
 }

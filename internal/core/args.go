@@ -103,14 +103,18 @@ func unknownArgError(key string, fields map[string]reflect.Value) error {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	if len(names) == 0 {
-		return errs.NewError(errs.InvalidParam, fmt.Sprintf("unknown args key %q (this action takes no args)", key), "")
+	fix := "remove args." + key
+	if isQueryKey(key) {
+		fix = "send " + key + " as a top-level key, not in args"
 	}
-	return errs.NewError(errs.InvalidParam, fmt.Sprintf("unknown args key %q (valid: %s)", key, strings.Join(names, ", ")), "")
+	if len(names) == 0 {
+		return errs.NewError(errs.InvalidParam, fmt.Sprintf("unknown args key %q (this action takes no args)", key), fix)
+	}
+	return errs.NewError(errs.InvalidParam, fmt.Sprintf("unknown args key %q (valid: %s)", key, strings.Join(names, ", ")), fix)
 }
 
 func argTypeError(key, want string) error {
-	return errs.NewError(errs.InvalidParam, fmt.Sprintf("args.%s must be %s", key, want), "")
+	return invalidParam("args."+key, want)
 }
 
 // setArg stores raw into f, which is addressable. key names the arg in errors.

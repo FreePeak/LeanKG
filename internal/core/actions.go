@@ -238,7 +238,7 @@ type searchScope struct {
 // limit, the freshness of the element count and the population rule.
 func (e *Engine) searchPrelude(ctx context.Context, req QueryRequest, env envelopeArgs) (searchScope, error) {
 	if req.Query == "" {
-		return searchScope{}, fmt.Errorf("query requires query text")
+		return searchScope{}, missing("query requires query text", "send query: the search text or a symbol")
 	}
 	limit := req.Limit
 	if limit <= 0 {
@@ -566,7 +566,7 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	toRaw := a.To
 	if toRaw == "" {
-		return nil, fmt.Errorf("query path requires args.to (target qualified name)")
+		return nil, missing("query path requires args.to (target qualified name)", "send args.to: the symbol the path ends at")
 	}
 	tos, _, _, err := e.resolveGraphSeeds(ctx, toRaw)
 	if err != nil {
@@ -1083,7 +1083,7 @@ func queryMemoryAction(e *Engine, ctx context.Context, req QueryRequest) (map[st
 func (e *Engine) queryMemory(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
 	h, ok := queryMemoryCommands[a.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search, agent_recall, harness_search)", a.Command)
+		return nil, badValue(fmt.Sprintf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search, agent_recall, harness_search)", a.Command), "send one of them as args.command")
 	}
 	out, err := h(e, ctx, req, a)
 	if err != nil {
@@ -1271,7 +1271,7 @@ func (e *Engine) queryOntology(ctx context.Context, req QueryRequest, a ontology
 	}
 	h, ok := ontologyCommands[cmd]
 	if !ok {
-		return nil, fmt.Errorf("unknown ontology cmd (valid: matches, trace, status, concept_search, feature_flow, traceability)")
+		return nil, badValue("unknown ontology cmd (valid: matches, trace, status, concept_search, feature_flow, traceability)", "send one of them as args.command")
 	}
 	out, err := h(e, ctx, req)
 	if err == nil && alias && out != nil {

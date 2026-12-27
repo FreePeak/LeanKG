@@ -133,8 +133,14 @@ func lookup(fields map[string]any, key string) (any, bool) {
 }
 
 func invalidParam(key, want string) error {
-	return errs.NewError(errs.InvalidParam, fmt.Sprintf("%s must be %s", key, want), "")
+	return errs.NewError(errs.InvalidParam, fmt.Sprintf("%s must be %s", key, want), "send "+key+" as "+want)
 }
+
+// badValue is a parameter the engine cannot use, with the fix that fits it.
+func badValue(cause, fix string) error { return errs.NewError(errs.InvalidParam, cause, fix) }
+
+// missing is a request without a value the action needs.
+func missing(cause, fix string) error { return errs.NewError(errs.MissingParam, cause, fix) }
 
 func stringField(fields map[string]any, key string) (string, error) {
 	v, ok := lookup(fields, key)

@@ -1,3 +1,3 @@
 {
-  "error": "query requires query text"
+  "error": "LEANKG_ERROR_MISSING_PARAM: query requires query text. Fix: send query: the search text or a symbol (docs: docs/mcp-tool-contract.md)"
 }
