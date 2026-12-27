@@ -149,9 +149,36 @@ func Later() {
 `)
 	write("extra/extra.go", "package extra\n\nfunc Early() {}\n")
 	write("extra/gone.go", "package extra\n\nfunc Gone() { Early() }\n")
+	// Package variables: called in their own package and in another one, and one
+	// that is another package's variable or constructed value in turn.
+	write("vars/vars.go", "package vars\n\nimport \"example.com/m/maker\"\n\nvar Direct maker.A\n\nvar Built = maker.New()\n\nvar hidden maker.A\n\nvar Alias = hidden\n")
+	write("vars/own.go", "package vars\n\nfunc Own() {\n\tDirect.Spin()\n\tBuilt.Spin()\n\tAlias.Spin()\n\tLate.Spin()\n}\n")
+	write("chain/chain.go", "package chain\n\nimport \"example.com/m/vars\"\n\nvar Far = vars.Built\n")
+	write("outer/outer.go", `package outer
+
+import (
+	"example.com/m/chain"
+	"example.com/m/vars"
+)
+
+func Outer() {
+	vars.Direct.Spin()
+	vars.Alias.Spin()
+	vars.Late.Spin()
+}
+
+func Far() { chain.Far.Spin() }
+`)
 
 	check := freshParity(t, dir)
 	check("first run")
+	probe := newParityStore(t)
+	index(t, probe, dir)
+	for _, src := range []string{"vars/own.go::Own", "outer/outer.go::Outer", "outer/outer.go::Far"} {
+		if len(targetsFrom(t, probe, src, "calls")) == 0 {
+			t.Fatalf("%s calls nothing: the variable steps exercise nothing", src)
+		}
+	}
 
 	steps := []struct {
 		name  string
@@ -175,6 +202,29 @@ func Later() {
 		{"method removed", func() { write("impl/impl.go", "package impl\n\ntype Real struct{}\n\nfunc (Real) Frob() {}\n") }},
 		{"interface grew", func() {
 			write("iface/iface.go", "package iface\n\ntype Frobber interface {\n\tFrob()\n\tTag()\n\tMore()\n}\n")
+		}},
+		{"variable type changed", func() {
+			write("vars/vars.go", "package vars\n\nimport \"example.com/m/maker\"\n\nvar Direct maker.B\n\nvar Built = maker.New()\n\nvar hidden maker.A\n\nvar Alias = hidden\n")
+		}},
+		{"unexported variable behind an exported one changed", func() {
+			write("vars/vars.go", "package vars\n\nimport \"example.com/m/maker\"\n\nvar Direct maker.B\n\nvar Built = maker.New()\n\nvar hidden maker.B\n\nvar Alias = hidden\n")
+		}},
+		{"constructor of a variable changed", func() {
+			write("maker/maker.go", "package maker\n\ntype A struct{}\n\nfunc (*A) Spin() {}\n\ntype B struct{}\n\nfunc (*B) Spin() {}\n\nfunc New() *A { return nil }\n\ntype Items []*B\n")
+		}},
+		{"variable added", func() { write("vars/late.go", "package vars\n\nimport \"example.com/m/maker\"\n\nvar Late maker.A\n") }},
+		{"variable of a second build", func() {
+			write("vars/late_windows.go", "package vars\n\nimport \"example.com/m/maker\"\n\nvar Late maker.B\n")
+		}},
+		{"second build removed", func() {
+			if err := os.Remove(filepath.Join(dir, "vars/late_windows.go")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"variable removed", func() {
+			if err := os.Remove(filepath.Join(dir, "vars/late.go")); err != nil {
+				t.Fatal(err)
+			}
 		}},
 		{"file deleted", func() {
 			if err := os.Remove(filepath.Join(dir, "extra/gone.go")); err != nil {
