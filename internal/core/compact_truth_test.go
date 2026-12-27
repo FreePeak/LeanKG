@@ -145,3 +145,58 @@ func TestCompactContextKeepsNamesUnderTheBudget(t *testing.T) {
 		}
 	}
 }
+
+// A context says what callers and callees say about the same element: what could
+// not be checked, what is possible, which names are doubtful, which symbols of
+// the name it left out, and the scope it applied.
+func TestCompactContextSaysWhatIsOpen(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype Sink interface {\n\tPut(v int)\n}\n\ntype Mem struct{}\n\nfunc (Mem) Put(v int) {}\n\nfunc Drain(s Sink) { s.Put(1) }\n\n" +
+			"type Other struct{}\n\nfunc (Other) Stop() {}\n\ntype Timer struct{}\n\nfunc (Timer) Stop() {}\n\nfunc Target() {}\n\nfunc use() { Target() }\n",
+		"a/a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestTarget(t *testing.T) { Target() }\n",
+		"bar.ts":      "export class Bar {\n  pour() {}\n}\n",
+		"open.ts":     "export function typed(x: any) {\n  x.pour()\n}\n",
+		"tool.py":     "def grind():\n    pass\n\n\ndef brew():\n    grind()\n",
+	})
+	context := func(query string, args map[string]any) string {
+		return compactText(t, e, core.QueryRequest{Action: "context", Query: query, Args: args})
+	}
+	callers := func(query string) string {
+		return compactText(t, e, core.QueryRequest{Action: "callers", Query: query})
+	}
+	for _, c := range []struct {
+		query string
+		args  map[string]any
+		want  []string
+		not   []string
+	}{
+		{query: "tool.py::grind", want: []string{"<- calls: tool.py::brew ?name\n", ": not verified; 1 uncertain (?); index fresh\n"}},
+		{query: "a/a.go::Mem.Put", want: []string{"<- calls: a/a.go::Drain ?iface\n", ": complete; 1 uncertain (?); index fresh\n"}},
+		{query: "a/a.go::Drain", want: []string{"a/a.go::Mem.Put ?iface", "1 uncertain (?)"}},
+		{query: "bar.ts::Bar.pour", want: []string{"possible=1; index fresh\n"}},
+		{query: "Stop", want: []string{"cut (1 of 2 symbols answered)", "also named Stop (not answered; pass one qualified name): a/a.go::"},
+			not: []string{"complete", "merged"}},
+		{query: "a/a.go::Target", want: []string{"a/a_test.go::TestTarget", ": complete; index fresh\n"}},
+		{query: "a/a.go::Target", args: map[string]any{"scope": "prod"}, want: []string{"<- calls: a/a.go::use\n", " (tests left out): complete; index fresh\n"},
+			not: []string{"TestTarget"}},
+	} {
+		text := context(c.query, c.args)
+		for _, want := range c.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s %v: missing %q in:\n%s", c.query, c.args, want, text)
+			}
+		}
+		for _, not := range c.not {
+			if strings.Contains(text, not) {
+				t.Errorf("%s %v: has %q in:\n%s", c.query, c.args, not, text)
+			}
+		}
+	}
+	// The same words as callers, on the same element.
+	for query, word := range map[string]string{"tool.py::grind": "not verified", "bar.ts::Bar.pour": "possible=1"} {
+		if text := callers(query); !strings.Contains(text, word) {
+			t.Errorf("callers %s: %s", query, text)
+		}
+	}
+}

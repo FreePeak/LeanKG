@@ -58,6 +58,9 @@ type Relations struct {
 	// limit had cut already.
 	fullBytes, listed int
 	limited           bool
+	// doubt is why each symbol that no certain row names is doubtful, over all
+	// rows, listed or not.
+	doubt map[string]string
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
@@ -355,7 +358,12 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			out.Uncertain++
 		}
 	}
-	out.Total, out.Dirty = len(rows), len(changed)
+	out.Total, out.Dirty, out.doubt = len(rows), len(changed), map[string]string{}
+	for _, row := range rows {
+		if why, seen := out.doubt[row.Symbol]; !seen || why != "" {
+			out.doubt[row.Symbol] = row.Doubt
+		}
+	}
 	if limit <= 0 && verb == "impact" {
 		limit = graphCallerLimit
 	} else if limit <= 0 {

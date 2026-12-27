@@ -360,7 +360,8 @@ func (e *Engine) HitElements(ctx context.Context, hits []map[string]any, full bo
 	return out, nil
 }
 
-// compactContext is an element and one line per direction and edge type.
+// compactContext is an element and one line per direction and edge type, with
+// the state that callers and callees give the same element.
 func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, map[string]any, error) {
 	ask := req
 	ask.Limit = 0 // every edge; the limit cuts below, where it can be said
@@ -372,34 +373,100 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	if !found {
 		return notFound(req.Query, Strings(resp["did_you_mean"]), answerIndex(resp), req.Style) + emptyIndexNote(resp, req.Style), resp, nil
 	}
+	env, err := decodeKnownArgs[envelopeArgs](req.Args)
+	if err != nil {
+		return "", resp, err
+	}
+	keep, scope, err := graphScope(env.Scope)
+	if err != nil {
+		return "", resp, err
+	}
+	// A limit of one reads one source line; what is open and in doubt is
+	// counted over every row.
+	in, err := e.Relations(ctx, "callers", el.QualifiedName, 0, 1, env.Scope)
+	if err != nil {
+		return "", resp, err
+	}
+	out, err := e.Relations(ctx, "callees", el.QualifiedName, 0, 1, env.Scope)
+	if err != nil {
+		return "", resp, err
+	}
+	seeds, seedsCut, err := e.relationSeeds(ctx, req.Query)
+	if err != nil {
+		return "", resp, err
+	}
+
 	head := fmt.Sprintf("%s:%d %s %s", el.FilePath, el.LineStart, el.QualifiedName, el.ElementType)
 	if src := SourceLine(el, el.LineStart); src != "" {
 		head += " | " + src
 	}
 	lines := []listLine{{head: head}}
-	for _, dir := range []struct{ key, arrow string }{{"incoming", "<-"}, {"outgoing", "->"}} {
+	inScope := func(names []string) []string {
+		return slices.DeleteFunc(names, func(qn string) bool { return !keep(fileOfQN(qn)) })
+	}
+	uncertain := 0
+	for _, dir := range []struct {
+		key, arrow string
+		doubt      map[string]string
+		uses       []string // the edge types that dir's doubts are about
+	}{
+		{"incoming", "<-", in.doubt, []string{"calls", "references", relImplements}},
+		{"outgoing", "->", out.doubt, []string{"calls"}},
+	} {
 		edges, _ := resp[dir.key].(map[string]any)
 		for _, rel := range slices.Sorted(maps.Keys(edges)) {
-			if names := Strings(edges[rel]); len(names) > 0 {
+			names := inScope(slices.Clone(Strings(edges[rel])))
+			for i, qn := range names {
+				if why := dir.doubt[qn]; why != "" && slices.Contains(dir.uses, rel) {
+					names[i], uncertain = qn+" ?"+why, uncertain+1
+				}
+			}
+			if len(names) > 0 {
 				lines = append(lines, listLine{head: dir.arrow + " " + rel + ":", open: " ", names: names, total: len(names)})
 			}
 		}
 	}
 	if split, ok := resp["incoming_imports_summary"].(map[string]int); ok {
-		only := Strings(resp["incoming_imports_test_only"])
+		only := inScope(slices.Clone(Strings(resp["incoming_imports_test_only"])))
 		lines = append(lines, listLine{head: fmt.Sprintf("importers: %d non-test, %d test only", split["non_test"], split["test_only"]),
 			open: " (", names: only, close: ")", total: len(only)})
 	}
-	if guidance, _ := resp["guidance"].(string); guidance != "" {
+	var cuts []string
+	others := slices.DeleteFunc(slices.Clone(seeds), func(qn string) bool { return qn == el.QualifiedName })
+	if len(seeds) > 1 {
+		lines = append(lines, listLine{head: "also named " + req.Query + " (not answered; pass one qualified name):",
+			open: " ", names: others[:min(len(others), compactCandidates)], total: len(others)})
+		cuts = append(cuts, fmt.Sprintf("1 of %d symbols answered", len(seeds)))
+	} else if guidance, _ := resp["guidance"].(string); guidance != "" {
 		lines = append(lines, listLine{head: "note: " + guidance})
 	}
+	if seedsCut {
+		cuts = append(cuts, "name lookup")
+	}
+	if in.ByFramework && in.Total == 0 {
+		lines = append(lines, listLine{head: "note: " + in.Note})
+	}
+
 	text, cutBy := fitList(lines, stateRoom+len(el.QualifiedName), req.Limit, req.Style)
-	var words []string
 	if cutBy != "" {
-		words = append(words, "cut ("+cutBy+" for all)")
+		cuts = append([]string{cutBy + " for all"}, cuts...)
+	}
+	var words []string
+	if len(cuts) > 0 {
+		words = append(words, "cut ("+strings.Join(cuts, "; ")+")")
+	}
+	open := Relations{PossibleTotal: in.PossibleTotal + out.PossibleTotal, PossibleTests: in.PossibleTests + out.PossibleTests,
+		PossibleAtLeast: in.PossibleAtLeast || out.PossibleAtLeast, Unverified: in.unverified() || out.unverified()}
+	words = append(words, open.openWords()...)
+	seed, detail := el.QualifiedName, ""
+	if scope != ScopeAll {
+		seed += " (tests left out)"
+	}
+	if uncertain > 0 {
+		detail = fmt.Sprintf("; %d uncertain (?)", uncertain)
 	}
 	var foot answerText
-	foot.line("-- context of %s: %s", el.QualifiedName, state(words, "", answerIndex(resp), req.Style))
+	foot.line("-- context of %s: %s", seed, state(words, detail, worstIndex(answerIndex(resp), in.indexState(), out.indexState()), req.Style))
 	return text + foot.String(), resp, nil
 }
 
@@ -597,6 +664,54 @@ func searchState(resp map[string]any, style CompactStyle, advice string) string 
 	return "-- " + state(words, "", index, style) + "\n"
 }
 
+// atLeast is word for a count that is a lower bound.
+func atLeast(lower bool, word string) string {
+	if lower {
+		return word
+	}
+	return ""
+}
+
+// unverified reports that the uses of the seed could not all be checked. A
+// framework that calls the seed is a caller no list holds, said in the note.
+func (res Relations) unverified() bool {
+	return res.Unverified || res.ByFramework && res.Total == 0
+}
+
+// openWords is what the walk could not settle: the possible sites, which may
+// not be all of them either, and whether the rest could be checked at all.
+func (res Relations) openWords() []string {
+	var words []string
+	if res.PossibleTotal > 0 {
+		words = append(words, fmt.Sprintf("possible%s=%d%s", atLeast(res.PossibleAtLeast, ">"), res.PossibleTotal, InTests(res.PossibleTests)))
+	}
+	if res.unverified() {
+		words = append(words, stateUnverified)
+	}
+	return words
+}
+
+// indexState is the state of the index behind the answer.
+func (res Relations) indexState() string {
+	switch {
+	case res.Head == store.HeadSyncStale || res.Head == store.FreshnessPossiblyStale:
+		return indexBehind
+	case res.UncommittedTotal > 0 || res.Stale > 0 || res.Dirty > 0 || res.Added:
+		return indexDirty
+	}
+	return indexFresh
+}
+
+// worstIndex is the most out of date of the states.
+func worstIndex(states ...string) string {
+	for _, state := range []string{indexBehind, indexDirty} {
+		if slices.Contains(states, state) {
+			return state
+		}
+	}
+	return indexFresh
+}
+
 // compactCandidates caps the candidates an ambiguous symbol lists.
 const compactCandidates = 20
 
@@ -689,12 +804,6 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	if len(walked) > 0 {
 		seed += " (" + strings.Join(walked, ", ") + ")"
 	}
-	atLeast := func(lower bool, word string) string {
-		if lower {
-			return word
-		}
-		return ""
-	}
 	counted := fmt.Sprintf("-- %s of %s: %s%d%s, ", verb, seed, atLeast(res.Partial, "at least "), res.Total, InTests(res.InTests))
 	var words []string
 	switch {
@@ -712,21 +821,8 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	case res.SeedsCut:
 		words = append(words, "cut (name lookup)")
 	}
-	if res.PossibleTotal > 0 {
-		words = append(words, fmt.Sprintf("possible%s=%d%s", atLeast(res.PossibleAtLeast, ">"), res.PossibleTotal, InTests(res.PossibleTests)))
-	}
-	// The possible sites may not be all of them either. A framework that
-	// calls the seed is a caller no list holds, said in the note.
-	if res.Unverified || res.ByFramework && res.Total == 0 {
-		words = append(words, stateUnverified)
-	}
-	index := indexFresh
-	switch {
-	case res.Head == store.HeadSyncStale || res.Head == store.FreshnessPossiblyStale:
-		index = indexBehind
-	case res.UncommittedTotal > 0 || res.Stale > 0 || res.Dirty > 0 || res.Added:
-		index = indexDirty
-	}
+	words = append(words, res.openWords()...)
+	index := res.indexState()
 	uncertain := ""
 	if res.Uncertain > 0 {
 		uncertain = fmt.Sprintf("; %d uncertain (?)", res.Uncertain)
