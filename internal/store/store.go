@@ -21,12 +21,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
 
+	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	_ "modernc.org/sqlite"
 )
@@ -71,8 +73,11 @@ func openSQLite(ctx context.Context, path string, mode Mode) (*Store, error) {
 // project-owned data is scoped to.
 func openSQLiteProject(ctx context.Context, path string, mode Mode, project string) (*Store, error) {
 	if mode == RO {
-		if _, err := os.Stat(path); err != nil {
-			return nil, fmt.Errorf("store: read-only open of missing store %s: %w", path, err)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return nil, errs.NewError(errs.ProjectNotInitialized, "there is no index store at "+path+": nothing has been indexed there",
+				"run `leankg index <dir>` on the project, or point LEANKG_DB_PATH at the store you meant")
+		} else if err != nil {
+			return nil, fmt.Errorf("store: read-only open of %s: %w", path, err)
 		}
 	} else if err := leankghome.PrepareDatabase(path); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
