@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -123,7 +124,12 @@ type endpoint struct {
 	// open reports whether the server gates nobody (see openGate). Nil is a
 	// listener with no gate at all.
 	open func(context.Context) bool
+	// bodyTimeout overrides the default bodyTimeout; tests shorten it.
+	bodyTimeout time.Duration
 }
+
+// bodyTimeout is how long an unauthenticated request body may take to arrive.
+const bodyTimeout = 30 * time.Second
 
 // openGate reports whether st authenticates no caller. An unknown state counts
 // as open, the stricter side for the browser guard.
@@ -155,7 +161,7 @@ func bindAll(eps ...endpoint) ([]listener, error) {
 			return nil, fmt.Errorf("bind %s: %w", ep.addr, err)
 		}
 		ls = append(ls, listener{ln: ln, srv: &http.Server{
-			Handler:           httpx.BrowserGuard(ep.open, webhook.Path, ep.h),
+			Handler:           httpx.BodyDeadline(cmp.Or(ep.bodyTimeout, bodyTimeout), httpx.BrowserGuard(ep.open, webhook.Path, ep.h)),
 			ReadHeaderTimeout: 5 * time.Second,
 		}})
 	}
