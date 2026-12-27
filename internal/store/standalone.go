@@ -60,7 +60,7 @@ func StandaloneDBPath(dir string) string {
 		abs = dir
 	}
 	for d := abs; ; {
-		data, err := os.ReadFile(filepath.Join(d, "leankg.yaml"))
+		data, err := setupcfg.ReadRepoFile(d, filepath.Join(d, "leankg.yaml"))
 		if err == nil {
 			var cfg struct {
 				DB struct {

@@ -16,13 +16,14 @@ import (
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // ConfiguredName is the source name dir's leankg.yaml gives its pushes
 // (federation.name), or "" when it gives none.
 func ConfiguredName(dir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(dir, projectcfg.ConfigFileName))
+	data, err := setupcfg.ReadRepoFile(dir, filepath.Join(dir, projectcfg.ConfigFileName))
 	if os.IsNotExist(err) {
 		return "", nil
 	}

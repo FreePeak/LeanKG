@@ -247,10 +247,20 @@ func Parse(data []byte) (ProjectConfig, error) {
 	return cfg, nil
 }
 
+// readConfig reads <dir>/leankg.yaml, where dir is a project or its .leankg
+// directory.
+func readConfig(dir string) ([]byte, error) {
+	project := dir
+	if filepath.Base(dir) == ".leankg" {
+		project = filepath.Dir(dir)
+	}
+	return setupcfg.ReadRepoFile(project, ConfigPath(dir))
+}
+
 // Load reads <dir>/leankg.yaml. Both a missing file and a malformed document
 // are errors (Rust: `read_to_string(...)?` then `from_str(...)?`).
 func Load(dir string) (ProjectConfig, error) {
-	data, err := os.ReadFile(ConfigPath(dir))
+	data, err := readConfig(dir)
 	if err != nil {
 		return DefaultProjectConfig(), err
 	}
@@ -313,7 +323,7 @@ func ResolveProjectRoot(dbDir string) string {
 // The fallback is auth disabled with the static provider.
 func AuthFromDir(dbDir string) AuthSettings {
 	for dir := dbDir; ; {
-		if data, err := os.ReadFile(ConfigPath(dir)); err == nil {
+		if data, err := readConfig(dir); err == nil {
 			if cfg, err := Parse(data); err == nil {
 				return cfg.Auth
 			}
@@ -345,7 +355,7 @@ func ResolveProjectDBDir(dbDir string) string {
 }
 
 func anchoredDBDir(dbDir string) string {
-	data, err := os.ReadFile(ConfigPath(dbDir))
+	data, err := readConfig(dbDir)
 	if err != nil {
 		return dbDir
 	}
@@ -394,7 +404,7 @@ func DBConfigFromDir(dir string) *DBConfig {
 	for d := abs; ; {
 		p := ConfigPath(d)
 		if pathIsFile(p) {
-			data, err := os.ReadFile(p)
+			data, err := readConfig(d)
 			if err != nil {
 				return nil
 			}

@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
+	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/projects"
+	"github.com/FreePeak/LeanKG/internal/setup"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -93,5 +96,72 @@ func TestSharedServerOpensNoProjectThroughALeanKGLink(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "resolves outside the project") {
 		t.Errorf("open = %v, want a refusal that says the link leaves the project", err)
+	}
+}
+
+// outsideConfig is a config file outside any checkout that the index would
+// rewrite: it has a project block without project_path.
+func outsideConfig(t *testing.T) (path, content string) {
+	t.Helper()
+	path, content = filepath.Join(t.TempDir(), "leankg.yaml"), "project:\n  name: other\ndb:\n  url: postgres://u@db.example/d\n"
+	gittest.WriteFile(t, filepath.Dir(path), "leankg.yaml", content)
+	return path, content
+}
+
+func unchanged(t *testing.T, path, content string) {
+	t.Helper()
+	if got, err := os.ReadFile(path); err != nil || string(got) != content {
+		t.Errorf("the config file outside the checkout changed (%v):\n%s", err, got)
+	}
+}
+
+// A pushed config link would have a hub rewrite a file outside the checkout.
+func TestWebhookIndexRewritesNoConfigThroughAPushedLink(t *testing.T) {
+	for _, name := range []string{"leankg.yaml", ".leankg/leankg.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			exe, checkout, push := hubCheckout(t)
+			target, content := outsideConfig(t)
+			pushLink(t, checkout, name, target)
+			push("new.go", pushedSource)
+			if _, err := updateAndIndex(exe, func(string) []string { return os.Environ() })(context.Background(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			unchanged(t, target, content)
+		})
+	}
+}
+
+// A hub follows no config link out of the checkout, to read or to write; a
+// local run follows its user's.
+func TestConfigLinksAreFollowedOnlyLocally(t *testing.T) {
+	for _, hub := range []bool{false, true} {
+		isolate(t)
+		t.Setenv("LEANKG_PG_URL", "")
+		if hub {
+			t.Setenv(setupcfg.NoRepoExecEnv, "1")
+		}
+		dir := t.TempDir()
+		target, content := outsideConfig(t)
+		gittest.WriteFile(t, dir, ".leankg/keep", "")
+		for _, link := range []string{"leankg.yaml", ".leankg/leankg.yaml"} {
+			if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := projectcfg.Load(dir); (err != nil) != hub {
+			t.Errorf("hub=%v: Load = %v", hub, err)
+		}
+		if got := projectcfg.DBConfigFromDir(dir); (got == nil) != hub {
+			t.Errorf("hub=%v: DBConfigFromDir = %+v", hub, got)
+		}
+		_, err := setup.WriteProjectConfig(dir)
+		if (err != nil) != hub {
+			t.Errorf("hub=%v: WriteProjectConfig = %v", hub, err)
+		}
+		if hub {
+			unchanged(t, target, content)
+		} else if got, _ := os.ReadFile(target); string(got) == content {
+			t.Errorf("the local setup did not write through the user's own link")
+		}
 	}
 }

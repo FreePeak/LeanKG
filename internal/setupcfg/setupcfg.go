@@ -109,6 +109,14 @@ func ConfineRepoFile(dir, path string) error {
 	return fmt.Errorf("refusing %q: it resolves outside the project %q (%s)", path, dir, why)
 }
 
+// ReadRepoFile reads a config file of the project at dir, under ConfineRepoFile.
+func ReadRepoFile(dir, path string) ([]byte, error) {
+	if err := ConfineRepoFile(dir, path); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+
 // IgnoreRepoStoreSetting reports whether a leankg.yaml setting of the project
 // at dir that chooses the store is to be ignored: content other people control
 // never chooses it. It logs once per project and key, and never the value.

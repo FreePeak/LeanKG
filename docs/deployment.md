@@ -151,7 +151,8 @@ Nor does such a process write through a link out of the checkout: when `.leankg`
 or a file the index writes there, resolves outside it, the index refuses with a
 message that names the path, and a shared server refuses to open the project.
 The webhook then stops updating that checkout until someone removes the link
-there. A local run follows its user's own `.leankg` link.
+there. A `leankg.yaml` or `.leankg/leankg.yaml` that leads out of the checkout is
+neither read nor rewritten. A local run follows its user's own `.leankg` link.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked
