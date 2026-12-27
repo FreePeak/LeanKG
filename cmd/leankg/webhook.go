@@ -9,12 +9,17 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/projects"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/sources"
+	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/summarize"
 )
 
 const (
@@ -48,6 +53,11 @@ func registeredProject(router *projects.Router) func(string) (string, bool) {
 // process.
 func updateAndIndex(exe string, env func(dir string) []string) func(context.Context, string) (string, error) {
 	return func(ctx context.Context, dir string) (string, error) {
+		// The fetch runs without the index lock: a remote that hangs must
+		// not stop every other writer of this store.
+		if commit, err := sources.Fetch(ctx, dir); err != nil {
+			return commit, err
+		}
 		commit, err := fastForwardLocked(ctx, dir)
 		if err != nil {
 			return commit, err
@@ -56,7 +66,7 @@ func updateAndIndex(exe string, env func(dir string) []string) func(context.Cont
 		defer cancel()
 		cmd := exec.CommandContext(ictx, exe, "index", dir)
 		cmd.Dir = dir
-		cmd.Env = env(dir)
+		cmd.Env = webhookChildEnv(env(dir))
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 		cmd.WaitDelay = webhookStopDelay
 		out, err := cmd.CombinedOutput()
@@ -66,6 +76,48 @@ func updateAndIndex(exe string, env func(dir string) []string) func(context.Cont
 		}
 		return commit, nil
 	}
+}
+
+// webhookChildVars are the variables a child index gets besides LEANKG_*: what
+// a process and git need to run, and how the embed provider is reached.
+var webhookChildVars = []string{
+	"PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "LANG", "TZ", "SYSTEMROOT",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
+	"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+	"GOMAXPROCS", "GOMEMLIMIT", "GOGC", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
+}
+
+// webhookChildEnv reduces the server's environment to what indexing needs: the
+// content it indexes was pushed by someone else, so it gets no webhook secret,
+// token or key it has no use for, and it may run nothing that content names.
+func webhookChildEnv(server []string) []string {
+	set := map[string]string{}
+	for _, kv := range server {
+		name, value, _ := strings.Cut(kv, "=")
+		set[name] = value
+	}
+	postgres := set["LEANKG_DB_ENGINE"] == store.EnginePostgres
+	needed := func(name string) bool {
+		switch {
+		case name == setupcfg.WebhookSecretEnv, name == setupcfg.ServeSetupEnv, name == setupcfg.NoRepoExecEnv,
+			strings.HasPrefix(name, "LEANKG_TOKEN_"), strings.HasPrefix(name, "LEANKG_ADMIN_"):
+			return false
+		case strings.HasPrefix(name, "LEANKG_LLM_"):
+			return set[summarize.AfterIndexEnv] != ""
+		case name == "LEANKG_PG_URL", strings.HasPrefix(name, "PG"):
+			return postgres
+		}
+		return strings.HasPrefix(name, "LEANKG_") || strings.HasPrefix(name, "LC_") ||
+			strings.HasPrefix(name, "XDG_") || slices.Contains(webhookChildVars, name)
+	}
+	var out []string
+	for _, kv := range server {
+		if name, _, _ := strings.Cut(kv, "="); needed(name) {
+			out = append(out, kv)
+		}
+	}
+	return append(out, setupcfg.NoRepoExecEnv+"=1")
 }
 
 // fastForwardLocked moves the checkout under the index lock, so no index run

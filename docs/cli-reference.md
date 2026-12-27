@@ -138,13 +138,45 @@ starts with no deny-list, so writes are not masked until the file is fixed and
 ## Push and pull
 
 ```bash
-leankg push --remote URL --token TOKEN [--env local] [--project DIR]
+leankg push --remote URL --token TOKEN [--env local] [--project DIR] [--name NAME] [--allow-empty]
 leankg pull --remote URL --token TOKEN [--env production] [--project DIR]
 ```
 
 Both exit 0 on success, 1 when the remote cannot be reached or refuses the
 request (the reason goes to stderr), and 2 when `--remote` or `--token` is
 missing.
+
+`push` refuses (exit 1) a store with no indexed elements, or one whose last
+index did not finish: the remote would read the gap as deletions. Run
+`leankg index` again, or pass `--allow-empty` to remove every row of this source
+on purpose.
+
+**Source name.** The remote files a push's rows under a name: `--name`, else
+`federation.name` in `leankg.yaml`, else the directory name. The first write
+binds the name to the repository it came from (a hash of the `origin` URL's host
+and path plus the directory inside the checkout; the URL itself is not sent). A
+push of another repository under that name is refused (exit 1) before anything
+is written; give it its own name. A repository reached through another host name
+or path, or moved, counts as another one. A client from before identities, and a
+directory with no `origin`, send none and are not checked against it.
+
+**Ownership.** The first write also binds the name to the account that sent it,
+or to the token when it has no account (`LEANKG_TOKEN_*` tokens are one owner
+per role). Another Contributor gets 403; an Admin may write any source. After
+rotating a token that has no account, push with an admin token or under another
+name. A source pushed before this release is bound by its next write. The server
+also refuses (400) a `push_id` it cannot have issued: another format, or more
+than five minutes ahead of its clock.
+
+**Collisions.** Qualified names carry no source, so two repositories can both
+have `main.go::main`. A push writes only rows the server does not hold, or holds
+from this source. Rows from the server's own index or from another source are
+left unchanged, together with the edges of a skipped element, and the output
+counts them as not written.
+
+`pull` downloads first, then writes under the index lock
+([one index run per store](#one-index-run-per-store)); it gives up (exit 1)
+after two minutes of another run.
 
 `push` sends only the files the remote does not already hold, in requests under
 1 MiB, and then removes on the remote what you deleted locally. A query on the

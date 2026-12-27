@@ -12,22 +12,30 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/federation"
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/sources"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
+
+// pullLockWait bounds how long a pull waits for another index run of the store.
+// Tests set it to zero.
+var pullLockWait = index.LockWait
 
 // cmdPush ports `leankg push --remote URL --token TOKEN [--env local]`.
 //
 // Rust resolved the project root by walking up from cwd for .leankg or
 // leankg.yaml; no Go verb walks up, so this uses the shared
 // --project/$LEANKG_PROJECT/cwd convention. The store is opened read-write the
-// way Rust's init_db was: a missing one is created and migrated, and an empty
-// graph is pushed as 0/0.
+// way Rust's init_db was: a missing one is created and migrated. An empty or
+// half-indexed graph is refused (federation.Push), except with --allow-empty.
 func cmdPush(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("push", flag.ContinueOnError)
 	remote := fs.String("remote", "", "shared server base URL (required)")
 	token := fs.String("token", "", "team token, sent as X-LeanKG-Token and Authorization: Bearer (required)")
 	env := fs.String("env", "local", "environment label")
 	project := fs.String("project", "", "project directory (default cwd, or LEANKG_PROJECT)")
+	allowEmpty := fs.Bool("allow-empty", false, "push a store with no elements, removing every row the server holds from this source")
+	name := fs.String("name", "", "source name on the server (default federation.name in leankg.yaml, else the directory name)")
 	if _, err := parseInterspersed("push", fs, args, 0); err != nil {
 		return err
 	}
@@ -50,11 +58,20 @@ func cmdPush(ctx context.Context, args []string) error {
 		return verbFatal(err)
 	}
 
+	if *name == "" {
+		if *name, err = federation.ConfiguredName(abs); err != nil {
+			return verbFatal(err)
+		}
+	}
+
 	res, err := federation.Push(ctx, st, federation.Options{
+		Name:       *name,
+		Identity:   sources.RepositoryID(ctx, abs),
 		Remote:     *remote,
 		Token:      *token,
 		Env:        *env,
 		ProjectDir: abs,
+		AllowEmpty: *allowEmpty,
 	})
 	if err != nil {
 		return verbFatal(err) // Rust's `?`: a transport failure exits 1
@@ -85,13 +102,18 @@ func cmdPull(ctx context.Context, args []string) error {
 		return cliexit.Code(2)
 	}
 
-	st, _, err := openVerbStore(ctx, *project, store.RW)
+	st, dir, err := openVerbStore(ctx, *project, store.RW)
 	if err != nil {
 		return verbFatal(err)
 	}
 	defer st.Close()
 
 	res, err := federation.Pull(ctx, st, federation.Options{
+		Lock: func(ctx context.Context) (func(), error) {
+			ctx, cancel := context.WithTimeout(ctx, pullLockWait)
+			defer cancel()
+			return index.Lock(ctx, dir)
+		},
 		Remote: *remote,
 		Token:  *token,
 		Env:    *env,

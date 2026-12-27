@@ -504,9 +504,15 @@ func (w noteWriter) hide(t target, supersededBy string) ([]string, error) {
 // sync archives any vanished file. A Claude Code memory is hidden from recall.
 func Forget(ctx context.Context, mem *memory.Memory, req NoteRequest) (NoteResult, error) {
 	return locked(ctx, mem, req, func(w noteWriter) (NoteResult, error) {
+		if err := w.refuseExcluded(); err != nil {
+			return NoteResult{}, err
+		}
 		t, err := w.find(ctx, cmp.Or(req.ID, req.Name), req.Scope)
 		if err != nil {
 			return NoteResult{}, err
+		}
+		if w.isolated && !w.owns(t) {
+			return NoteResult{}, errors.New("ccmemory: an isolated project cannot forget a memory other repositories see")
 		}
 		res := NoteResult{Command: CommandForget, ID: t.id()}
 		if t.note == nil {

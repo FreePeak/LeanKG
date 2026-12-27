@@ -20,7 +20,9 @@
 // document never deletes a row, and each applied row records
 // MetaSource/MetaEnv/MetaPushedAt in its metadata. Provenance lives in metadata
 // rather than a column, so a graph merged from several services stays
-// separable with no schema change.
+// separable with no schema change. One difference: a receiver taking a push
+// writes only rows it does not hold or holds from that same source, and reports
+// the rest as skipped, because qualified names are not namespaced by source.
 //
 // A push is three steps, so that a graph of any size fits under the request
 // cap and a symbol deleted locally leaves the receiver (sync.go):
@@ -127,6 +129,16 @@ type Options struct {
 	// basename (Rust project_path.file_name()); empty, "." or ".." — paths
 	// whose Rust file_name() is None — send "unknown".
 	ProjectDir string
+	// Name overrides the service name taken from ProjectDir.
+	Name string
+	// Identity is the repository the push comes from (sources.RepositoryID);
+	// the receiver binds the service name to it.
+	Identity string
+	// Lock is held while a pull writes what it downloaded; nil takes none.
+	Lock func(context.Context) (func(), error)
+	// AllowEmpty pushes a store with no elements, which removes every row the
+	// receiver holds from this source.
+	AllowEmpty bool
 	// Client is the HTTP client; nil uses http.DefaultClient, which like
 	// reqwest::blocking::Client::new() applies no timeout (a large graph
 	// transfer must not be cut off mid-flight).
@@ -150,6 +162,9 @@ type PushResult struct {
 	// NoManifest reports a receiver without the manifest route: everything was
 	// sent and nothing could be removed there.
 	NoManifest bool
+	// SkippedElements and SkippedRelationships are rows the receiver left as
+	// they were, because its own index or another source holds them.
+	SkippedElements, SkippedRelationships int
 	// StatusCode and Status describe the last response. Status mirrors the Rust
 	// "{status}" formatting, which printed the code with its reason phrase.
 	StatusCode int
@@ -173,6 +188,10 @@ func (r PushResult) Message() string {
 	}
 	msg := fmt.Sprintf("Pushed %d elements and %d relationships to %s (env: %s)",
 		r.Elements, r.Relationships, r.remote, r.env)
+	if r.SkippedElements+r.SkippedRelationships > 0 {
+		msg += fmt.Sprintf("; %d elements and %d relationships not written: the server holds them from its own index or another source",
+			r.SkippedElements, r.SkippedRelationships)
+	}
 	if r.Unchanged > 0 {
 		msg += fmt.Sprintf("; %d unchanged files skipped", r.Unchanged)
 	}
@@ -258,6 +277,13 @@ type graphStore interface {
 	UpsertRelationships(ctx context.Context, rels []store.Relationship) error
 }
 
+// pushStore is what a push reads: the graph, and the marker of an unfinished
+// index.
+type pushStore interface {
+	graphStore
+	store.KV
+}
+
 // Pull fetches the shared server's graph via GET {remote}/api/v2/graph and
 // applies it locally with applyGraph — the same upsert policy a push's
 // receiver uses, so one rule defines "synced" in both directions.
@@ -297,13 +323,20 @@ func Pull(ctx context.Context, st graphStore, opts Options) (PullResult, error) 
 	if err := json.Unmarshal(text, &payload); err != nil {
 		return PullResult{}, fmt.Errorf("federation: decode graph from %s: %w", opts.Remote, err)
 	}
-	elements, relationships, err := applyGraph(ctx, st, payload, time.Now().UTC())
+	if opts.Lock != nil {
+		unlock, err := opts.Lock(ctx)
+		if err != nil {
+			return PullResult{}, fmt.Errorf("federation: not applying the pulled graph: another index of this store is running: %w", err)
+		}
+		defer unlock()
+	}
+	counts, err := applyGraph(ctx, st, payload, time.Now().UTC(), false)
 	if err != nil {
 		return PullResult{}, err
 	}
 	status.Applied = true
-	status.Elements = elements
-	status.Relationships = relationships
+	status.Elements = counts.Elements
+	status.Relationships = counts.Relationships
 	status.env = firstNonEmpty(payload.Env, opts.Env)
 	// The graph body stays out of the result: it is the whole document, and it
 	// is already in the store.
@@ -429,6 +462,7 @@ type pushPayload struct {
 	Env           string             `json:"env"`
 	Service       string             `json:"service"`
 	PushID        string             `json:"push_id,omitempty"`
+	Identity      string             `json:"identity,omitempty"`
 	Elements      []wireElement      `json:"elements"`
 	Relationships []wireRelationship `json:"relationships"`
 }

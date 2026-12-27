@@ -40,6 +40,32 @@ import (
 // ConfigName is the persisted file name under `<project>/.leankg`.
 const ConfigName = "config.json"
 
+// The settings that stop an index from running anything the indexed repository
+// names. A process that takes pushes over the git webhook, or clones on its own
+// (the serve setup), indexes content other people control.
+const (
+	// NoRepoExecEnv is the explicit switch.
+	NoRepoExecEnv = "LEANKG_NO_REPO_EXEC"
+	// WebhookSecretEnv turns the git webhook on (internal/webhook).
+	WebhookSecretEnv = "LEANKG_WEBHOOK_SECRET"
+	// ServeSetupEnv makes serve clone and index repositories after it binds.
+	ServeSetupEnv = "LEANKG_SETUP"
+)
+
+// RepoExecForbidden names the setting that forbids running executables the
+// indexed repository names, or "" when none does.
+func RepoExecForbidden() string {
+	for _, name := range []string{NoRepoExecEnv, WebhookSecretEnv} {
+		if os.Getenv(name) != "" {
+			return name
+		}
+	}
+	if v := os.Getenv(ServeSetupEnv); v != "" && v != "0" && !strings.EqualFold(v, "false") {
+		return ServeSetupEnv
+	}
+	return ""
+}
+
 // SetupMode is the chosen first-run setup mode.
 type SetupMode string
 

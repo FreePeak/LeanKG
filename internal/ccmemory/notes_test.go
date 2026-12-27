@@ -516,3 +516,28 @@ func TestRestoreWritesNoteRowsUnderNotes(t *testing.T) {
 		t.Error("note not restored")
 	}
 }
+
+func TestForgetHonoursExcludeAndIsolate(t *testing.T) {
+	projects, mem, cwd := noteSetup(t)
+	list := filepath.Join(t.TempDir(), "exclude")
+	t.Setenv(excludeFileEnv, list)
+	writeFile(t, list, "")
+	shared := remember(t, mem, NoteRequest{Projects: projects, Cwd: cwd, Name: "shared", Type: "user", Content: "mango"})
+
+	for content, want := range map[string]string{cwd + "\n": "exclude", "isolate " + cwd + "\n": "isolated"} {
+		writeFile(t, list, content)
+		_, err := Forget(context.Background(), mem, NoteRequest{Projects: projects, Cwd: cwd, ID: shared.ID})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("forget with %q listed: %v", want, err)
+		}
+	}
+	writeFile(t, list, "")
+	if got := names(t, mem, cwd, "mango"); got["shared"].ID != shared.ID {
+		t.Fatalf("the global memory is gone: %+v", got)
+	}
+	writeFile(t, list, "isolate "+cwd+"\n")
+	own := remember(t, mem, NoteRequest{Projects: projects, Cwd: cwd, Name: "secret", Type: "user", Content: "kumquat"})
+	if _, err := Forget(context.Background(), mem, NoteRequest{Projects: projects, Cwd: cwd, ID: own.ID}); err != nil {
+		t.Errorf("an isolated project forgetting its own memory: %v", err)
+	}
+}

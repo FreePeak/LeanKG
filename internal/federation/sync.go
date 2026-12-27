@@ -40,15 +40,32 @@ const (
 // pushIDLayout is fixed-width, so push ids order as strings.
 const pushIDLayout = "20060102T150405.000000000Z"
 
+// pushIDSkew is how far ahead of this server's clock a push id may be.
+const pushIDSkew = 5 * time.Minute
+
+// checkPushID refuses an id the server cannot have issued. A commit removes the
+// rows written before it, so "z" or a date next year would remove them all.
+func checkPushID(id string, now time.Time) error {
+	at, err := time.Parse(pushIDLayout, id)
+	if err != nil || at.Format(pushIDLayout) != id {
+		return fmt.Errorf("federation: push_id %q is not one the manifest issues", id)
+	}
+	if at.After(now.Add(pushIDSkew)) {
+		return fmt.Errorf("federation: push_id %q is in the future", id)
+	}
+	return nil
+}
+
 type manifestDocument struct {
 	PushID string            `json:"push_id"`
 	Files  map[string]string `json:"files"`
 }
 
 type commitRequest struct {
-	Service string   `json:"service"`
-	PushID  string   `json:"push_id"`
-	Files   []string `json:"files"`
+	Service  string   `json:"service"`
+	PushID   string   `json:"push_id"`
+	Identity string   `json:"identity,omitempty"`
+	Files    []string `json:"files"`
 }
 
 type commitResult struct {
@@ -170,16 +187,31 @@ func (f *fileRows) digest(env func(map[string]any) string) (string, error) {
 // Only a local read, request-build, transport or response-read failure is
 // returned as an error; a rejected request comes back as a PushResult with
 // Failed() set.
-func Push(ctx context.Context, st graphStore, opts Options) (PushResult, error) {
+func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 	els, err := st.Elements(ctx)
 	if err != nil {
 		return PushResult{}, fmt.Errorf("federation: read local elements: %w", err)
+	}
+	if len(els) == 0 && !opts.AllowEmpty {
+		return PushResult{}, errors.New("federation: not pushing: the local store has no indexed elements, " +
+			"so the server would delete every row it holds from this source; run `leankg index` first, " +
+			"or pass --allow-empty to remove them on purpose")
 	}
 	rels, err := readRelationships(ctx, st)
 	if err != nil {
 		return PushResult{}, err
 	}
-	res := PushResult{Service: serviceName(opts.ProjectDir), remote: opts.Remote, env: opts.Env}
+	// The commit removes what a push did not send, so a graph that is not whole
+	// deletes rows on the receiver.
+	incomplete, err := store.IndexIncomplete(ctx, st)
+	if err != nil {
+		return PushResult{}, fmt.Errorf("federation: read local index state: %w", err)
+	}
+	if incomplete {
+		return PushResult{}, errors.New("federation: not pushing: the last index of this store did not finish, " +
+			"so the server would lose the rows that are missing here; run `leankg index` again")
+	}
+	res := PushResult{Service: firstNonEmpty(strings.TrimSpace(opts.Name), serviceName(opts.ProjectDir)), remote: opts.Remote, env: opts.Env}
 	local := groupByFile(wireElements(els), wireRelationships(rels))
 
 	manifestURL := endpoint(opts.Remote, ManifestPath)
@@ -187,7 +219,11 @@ func Push(ctx context.Context, st graphStore, opts Options) (PushResult, error) 
 	if strings.Contains(manifestURL, "?") {
 		sep = "&"
 	}
-	text, err := res.call(ctx, opts, http.MethodGet, manifestURL+sep+url.Values{"service": {res.Service}}.Encode(), nil)
+	query := url.Values{"service": {res.Service}}
+	if opts.Identity != "" {
+		query.Set("identity", opts.Identity)
+	}
+	text, err := res.call(ctx, opts, http.MethodGet, manifestURL+sep+query.Encode(), nil)
 	if err != nil {
 		return PushResult{}, err
 	}
@@ -227,7 +263,7 @@ func Push(ctx context.Context, st graphStore, opts Options) (PushResult, error) 
 		}
 	}
 
-	head := pushPayload{Env: opts.Env, Service: res.Service, PushID: hub.PushID,
+	head := pushPayload{Env: opts.Env, Service: res.Service, PushID: hub.PushID, Identity: opts.Identity,
 		Elements: []wireElement{}, Relationships: []wireRelationship{}}
 	batches, oversize, err := batch(head, local, send)
 	if err != nil {
@@ -243,14 +279,22 @@ func Push(ctx context.Context, st graphStore, opts Options) (PushResult, error) 
 		if err != nil {
 			return PushResult{}, fmt.Errorf("federation: encode push payload: %w", err)
 		}
-		if _, err := res.call(ctx, opts, http.MethodPost, endpoint(opts.Remote, PushPath), body); err != nil {
+		text, err := res.call(ctx, opts, http.MethodPost, endpoint(opts.Remote, PushPath), body)
+		if err != nil {
 			return PushResult{}, err
 		}
 		if !ok2xx(res.StatusCode) {
 			return res, nil
 		}
-		res.Elements += len(payload.Elements)
-		res.Relationships += len(payload.Relationships)
+		// An older server answers with no skip counts, and need not answer JSON.
+		var done graphDocument
+		if json.Unmarshal(text, &done) != nil {
+			done = graphDocument{}
+		}
+		res.Elements += len(payload.Elements) - done.SkippedElements
+		res.Relationships += len(payload.Relationships) - done.SkippedRelationships
+		res.SkippedElements += done.SkippedElements
+		res.SkippedRelationships += done.SkippedRelationships
 	}
 
 	for _, o := range oversize {
@@ -261,7 +305,7 @@ func Push(ctx context.Context, st graphStore, opts Options) (PushResult, error) 
 	}
 	slices.Sort(stale)
 	for _, files := range chunk(stale) {
-		body, err := json.Marshal(commitRequest{Service: res.Service, PushID: hub.PushID, Files: files})
+		body, err := json.Marshal(commitRequest{Service: res.Service, PushID: hub.PushID, Identity: opts.Identity, Files: files})
 		if err != nil {
 			return PushResult{}, fmt.Errorf("federation: encode commit: %w", err)
 		}
@@ -385,7 +429,8 @@ func chunk(files []string) [][]string {
 // manifest answers a hash per file of the rows source last wrote here, computed
 // from the rows themselves, so it cannot disagree with what the store holds.
 func (h *receiver) manifest(w http.ResponseWriter, req *http.Request) {
-	if !h.writer(w, req) {
+	caller, ok := h.writer(w, req)
+	if !ok {
 		return
 	}
 	at := time.Now().UTC()
@@ -400,6 +445,10 @@ func (h *receiver) manifest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	source := sourceName(req.URL.Query().Get("service"))
+	// Refused here as well, so a push that would be refused sends nothing.
+	if !h.admit(w, req, caller, source, req.URL.Query().Get("identity"), false) {
+		return
+	}
 	doc := manifestDocument{PushID: at.Format(pushIDLayout), Files: map[string]string{}}
 	for file, rows := range groupByFile(wireElements(elements), wireRelationships(relationships)) {
 		mine := rows.from(source)
@@ -422,7 +471,8 @@ func (h *receiver) manifest(w http.ResponseWriter, req *http.Request) {
 // push did not write. A file the hub indexed itself (it has a file record) is
 // never touched, and neither is a shared row or a row from a newer push.
 func (h *receiver) commit(w http.ResponseWriter, req *http.Request) {
-	if !h.writer(w, req) {
+	caller, ok := h.writer(w, req)
+	if !ok {
 		return
 	}
 	var in commitRequest
@@ -439,6 +489,13 @@ func (h *receiver) commit(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer unlock()
+	if err := checkPushID(in.PushID, time.Now()); err != nil {
+		httpx.WriteMessage(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !h.admit(w, req, caller, sourceName(in.Service), in.Identity, true) {
+		return
+	}
 	done, err := prune(req.Context(), h.st, in)
 	if err != nil {
 		writeReadError(w, "commit", err)

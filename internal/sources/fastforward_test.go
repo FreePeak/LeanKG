@@ -7,6 +7,14 @@ import (
 	"testing"
 )
 
+// update is the webhook's two steps, fetch then fast-forward.
+func update(ctx context.Context, dir string) (string, error) {
+	if head, err := Fetch(ctx, dir); err != nil {
+		return head, err
+	}
+	return FastForward(ctx, dir)
+}
+
 // remoteAndClone is a bare remote, a writer checkout that feeds it, and the
 // checkout under test.
 func remoteAndClone(t *testing.T) (writer, checkout string) {
@@ -28,7 +36,7 @@ func TestFastForwardMovesACleanCheckoutToItsUpstream(t *testing.T) {
 	gitOut(t, writer, "push", "-q", "origin", "HEAD")
 	writeFile(t, checkout, "untracked.txt", "left alone")
 
-	got, err := FastForward(context.Background(), checkout)
+	got, err := update(context.Background(), checkout)
 	if err != nil || got != want {
 		t.Fatalf("FastForward = %q, %v; want %q", got, err, want)
 	}
@@ -48,7 +56,7 @@ func TestFastForwardLeavesACheckoutItCannotMove(t *testing.T) {
 			before := gitOut(t, checkout, "rev-parse", "HEAD")
 			status := gitOut(t, checkout, "status", "--porcelain")
 
-			got, err := FastForward(context.Background(), checkout)
+			got, err := update(context.Background(), checkout)
 			if err == nil || got != before {
 				t.Fatalf("FastForward = %q, %v; want an error and the unchanged %q", got, err, before)
 			}
@@ -66,5 +74,41 @@ func writeFile(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Neither the pushed content nor the checkout's own settings make the update
+// run a command: a server set up with core.hooksPath inside the tree would run
+// whatever was pushed there.
+func TestFastForwardRunsNothingTheRepositoryNames(t *testing.T) {
+	writer, checkout := remoteAndClone(t)
+	marker := filepath.Join(t.TempDir(), "ran")
+	for _, name := range []string{".githooks/post-merge", "a-filter.sh", "a-monitor.sh"} {
+		path := filepath.Join(writer, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho "+name+" >> '"+marker+"'\ncat\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitFile(t, writer, ".gitattributes", "*.txt filter=evil\n")
+	gitOut(t, writer, "push", "-q", "origin", "HEAD")
+	gitOut(t, checkout, "pull", "-q")
+	want := commitFile(t, writer, "z.txt", "data")
+	gitOut(t, writer, "push", "-q", "origin", "HEAD")
+	for key, value := range map[string]string{
+		"core.hooksPath": ".githooks", "core.fsmonitor": "./a-monitor.sh",
+		"filter.evil.smudge": "./a-filter.sh", "filter.evil.clean": "./a-filter.sh", "filter.evil.required": "true",
+	} {
+		gitOut(t, checkout, "config", key, value)
+	}
+
+	got, err := update(context.Background(), checkout)
+	if err != nil || got != want {
+		t.Fatalf("FastForward = %q, %v; want %q", got, err, want)
+	}
+	if ran, err := os.ReadFile(marker); err == nil {
+		t.Errorf("the update ran: %s", ran)
 	}
 }

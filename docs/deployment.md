@@ -63,10 +63,15 @@ leankg push --remote 'https://leankg.example.com?project=my-repo' --token "$LEAN
   named in the output and the push exits 1.
 - A symbol or file deleted locally is removed on the hub after every batch has
   arrived. A push that stops halfway removes nothing; run it again.
-- The hub removes only rows that came from a push by the same source, which is
-  the repository's directory name. It never removes rows from a file it indexed
-  itself, rows another source or its own index also wrote, or rows from a newer
-  push. Two repositories with the same directory name count as one source.
+- A push writes and removes only rows of its own source. Rows the hub indexed
+  itself, or holds from another source, are left as they are and counted as not
+  written; removal also spares rows from a newer push.
+- A source is named by `--name`, `federation.name` in `leankg.yaml` or the
+  directory name. It is bound to the repository and to the account or token that
+  wrote it first, so two repositories called `app` need two names
+  ([push and pull](cli-reference.md#push-and-pull)).
+- A push of an empty or half-indexed store is refused; `--allow-empty` removes
+  every row of the source on purpose.
 - A hosted server's routed projects, and any `serve --read-only` server, refuse
   a push.
 - An older server takes the whole graph in batches and cannot remove anything;
@@ -105,8 +110,11 @@ What a signal does:
 
 1. Answers `202` at once. One run per project at a time; signals that arrive
    during a run add one more run.
-2. Takes the index lock, runs `git fetch`, and fast-forwards the checkout's
-   current branch to its upstream. A dirty tree (untracked files aside), a
+2. Runs `git fetch`, then takes the index lock and fast-forwards the checkout's
+   current branch to its upstream. Git runs no hook, fsmonitor program,
+   submodule or filter driver of the checkout's own configuration (global filter
+   drivers, `core.sshCommand` and credential helpers are the operator's and
+   stay). A dirty tree (untracked files aside), a
    detached HEAD or a diverged branch changes nothing.
 3. Runs `leankg index <checkout>` as a child process.
 4. Logs one line with the project, the commit, and `ok` or the reason it failed:
@@ -118,6 +126,18 @@ raw body or GitLab's `X-Gitlab-Token`, both compared in constant time, and reads
 nothing else from the payload: no URL, ref, path or command. One secret covers
 every registered project, and whoever holds it can only ask for this update. The
 body is limited to 5 MiB.
+
+**Repository content runs nothing.** Anyone who can push to the tracked branch
+writes the checkout's `leankg.yaml`, so no language server it names
+(`lsp.servers.*.command`, and the default servers it would switch on) is started
+by the child index, nor by any index inside a process that has
+`LEANKG_WEBHOOK_SECRET`, `LEANKG_SETUP` or `LEANKG_NO_REPO_EXEC` set; the log
+says so. The child also gets a reduced environment: `LEANKG_*` settings without
+the webhook secret, tokens and admin credentials, database variables only for
+PostgreSQL, model keys only for the embed provider (and `LEANKG_LLM_*` with
+`LEANKG_SUMMARIZE_AFTER_INDEX`). Set `LEANKG_NO_REPO_EXEC=1` on every other
+process that indexes this checkout: a `leankg writer`, a cron job, and a
+`leankg serve` with no webhook secret whose checkout other people can push to.
 
 The hub's checkout needs its own read access to the remote (deploy key or
 credential helper; git never prompts). Keep it clean: if a tracked
@@ -142,7 +162,7 @@ such users, do not let a process that cannot write the project index it.
 missed delivery:
 
 ```cron
-*/10 * * * * cd /srv/repos/my-repo && git pull --ff-only --quiet && leankg index . >> /var/log/leankg-index.log 2>&1
+*/10 * * * * cd /srv/repos/my-repo && git pull --ff-only --quiet && LEANKG_NO_REPO_EXEC=1 leankg index . >> /var/log/leankg-index.log 2>&1
 ```
 
 ## Operations

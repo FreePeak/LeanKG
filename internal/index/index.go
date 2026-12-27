@@ -34,6 +34,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/lsp"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -151,8 +152,14 @@ func IndexDirWith(ctx context.Context, st Store, dir string, reg *langs.Registry
 	// is configured per project): a codebase without leankg.yaml lsp/indexer
 	// config indexes exactly as before, spawning nothing. With config present,
 	// servers merge their symbols and typed call edges into the store.
+	// The config is repository content and names the commands to run, so a
+	// process that indexes content other people control skips it whole.
 	if res.Files > 0 {
 		if _, _, configured := lsp.LoadProject(dir); configured {
+			if why := setupcfg.RepoExecForbidden(); why != "" {
+				log.Printf("index: %s: language servers configured in leankg.yaml not run: %s is set", dir, why)
+				return res, nil
+			}
 			er, err := lsp.Enrich(ctx, st, dir, activeLangTags(reg))
 			if err != nil {
 				return res, err
