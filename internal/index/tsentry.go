@@ -142,6 +142,7 @@ type entryPart struct {
 	Name string `json:"c,omitempty"` // a constant or an expression, as written
 	File string `json:"f,omitempty"`
 	Key  string `json:"k,omitempty"`
+	Lang string `json:"l,omitempty"` // the language the index parsed File with
 	Pre  string `json:"a,omitempty"` // before the value: "v" of a version
 	Suf  string `json:"z,omitempty"`
 }
@@ -374,13 +375,13 @@ func (e *entryReader) part(m *tsModule, a jsts.Arg) entryPart {
 				b.Name, member, dotted = strings.Cut(member, ".")
 			}
 			if target, name := e.declaring(m, b, a.Text); target != nil {
-				out.File, out.Key = target.rel, name
+				out.File, out.Key, out.Lang = target.rel, name, e.p.files[target.rel]
 				if dotted {
 					out.Key += "." + member
 				}
 			}
 		case a.Module:
-			out.File, out.Key = m.rel, a.Text
+			out.File, out.Key, out.Lang = m.rel, a.Text, e.p.files[m.rel]
 		}
 		return out
 	}

@@ -49,13 +49,35 @@ func (m *tsModule) surface() string {
 	}
 	// What another file takes an application from, or registers by calling.
 	for _, name := range slices.Sorted(maps.Keys(m.file.Made)) {
-		c := m.file.Made[name]
-		fmt.Fprintln(&b, name, c.Name, c.Root.Spec, c.Root.Name, len(c.Segs))
+		fmt.Fprint(&b, name)
+		shape(&b, m.file.Made[name])
+		fmt.Fprintln(&b)
 	}
 	for _, def := range slices.Sorted(maps.Keys(m.wraps)) {
 		fmt.Fprintln(&b, "registers", m.definition(def), m.wraps[def])
 	}
 	return sha256Hex([]byte(b.String()))
+}
+
+// shape writes what a file that takes the value of c reads from it (see
+// origin): what it starts at, its steps and the arguments that carry a prefix,
+// never a line.
+func shape(b *strings.Builder, c *jsts.Chain) {
+	if c == nil {
+		return
+	}
+	fmt.Fprintf(b, " %q %v %d %q %q", c.Name, c.New, c.Root.Kind, c.Root.Spec, c.Root.Name)
+	if c.Type != nil {
+		fmt.Fprintf(b, " %q %q", c.Type.Spec, c.Type.Name)
+	}
+	for _, s := range c.Segs {
+		fmt.Fprintf(b, " %q %v", s.Name, s.Call)
+		if (s.Name == "basePath" || s.Name == "route" || s.Name == "command") && len(s.Args) > 0 {
+			a := s.Args[0]
+			fmt.Fprintf(b, " %d %q %q %q", a.Kind, a.Text, a.Bind.Spec, a.Bind.Name)
+		}
+	}
+	shape(b, c.Made)
 }
 
 // probe reads a configuration file and records what it held, also when it was

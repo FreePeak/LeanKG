@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"path"
 	"slices"
 	"strings"
 
@@ -86,17 +85,17 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 	}
 	slices.Sort(out.NotRead)
 	constants := map[string]map[string]string{}
-	lookup := func(file, key string) (string, bool) {
-		of, ok := constants[file]
+	lookup := func(part entryPart) (string, bool) {
+		of, ok := constants[part.File]
 		if !ok {
 			of = map[string]string{}
-			if src, ok := read(file); ok {
-				ext := strings.TrimPrefix(path.Ext(file), ".")
-				of = jsts.Constants(src, ext != "ts", ext == "ts" || ext == "tsx")
+			if src, ok := read(part.File); ok {
+				jsx, typed := scriptFlags(part.Lang)
+				of = jsts.Constants(src, jsx, typed)
 			}
-			constants[file] = of
+			constants[part.File] = of
 		}
-		v, ok := of[key]
+		v, ok := of[part.Key]
 		return v, ok
 	}
 	for _, file := range keys {
@@ -107,7 +106,7 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 				v := part.Text
 				if part.Name != "" {
 					var ok bool
-					if v, ok = lookup(part.File, part.Key); !ok {
+					if v, ok = lookup(part); !ok {
 						v, p.Unresolved = "{"+part.Name+"}", true
 					}
 				}
@@ -119,7 +118,8 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 			if f.Endpoint != "" {
 				var match []handle
 				for _, h := range handles[f.Endpoint] {
-					if h.Group == f.Group || f.Group == "" || h.Group == "" {
+					// What a test gives handles nothing outside the tests.
+					if (h.Group == f.Group || f.Group == "" || h.Group == "") && (isTest(file) || !isTest(h.file)) {
 						match = append(match, h)
 					}
 				}

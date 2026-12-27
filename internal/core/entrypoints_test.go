@@ -292,14 +292,19 @@ func main() {}
 	}
 }
 
-// An updated index answers as a fresh one, also after a constant of another
-// file changed and after a file left.
-func TestEntryPointsUpdated(t *testing.T) {
+// liveRepo is a directory and its store: write puts a file there, run indexes
+// it again and answers with the rows.
+func liveRepo(t *testing.T) (dir string, write func(name, src string), run func() []string) {
+	t.Helper()
 	ctx := context.Background()
-	dir := t.TempDir()
-	write := func(name, src string) {
+	dir = t.TempDir()
+	write = func(name, src string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -311,7 +316,7 @@ func TestEntryPointsUpdated(t *testing.T) {
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	run := func() []string {
+	run = func() []string {
 		t.Helper()
 		if _, err := index.IndexDir(ctx, st, dir); err != nil {
 			t.Fatal(err)
@@ -321,6 +326,13 @@ func TestEntryPointsUpdated(t *testing.T) {
 		rows, _ := entryLines(t, e, "", nil)
 		return rows
 	}
+	return dir, write, run
+}
+
+// An updated index answers as a fresh one, also after a constant of another
+// file changed and after a file left.
+func TestEntryPointsUpdated(t *testing.T) {
+	dir, write, run := liveRepo(t)
 	write("path.ts", "export const P = '/old'\n")
 	write("a.ts", "import express from 'express'\nimport { P } from './path'\nimport { app } from './app'\nconst a = express()\na.get(P, () => {})\napp.get('/late', () => {})\n")
 	write("b.ts", "import express from 'express'\nconst a = express()\na.get('/b', () => {})\n")
@@ -332,4 +344,43 @@ func TestEntryPointsUpdated(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRows(t, run(), []string{"http GET /new/path a.ts:5 inline", "http GET /late a.ts:6 inline"})
+}
+
+// The prefix that an application of another directory was made with is part of
+// what that file shows: a change of it links its users again.
+func TestEntryPointsPrefixElsewhere(t *testing.T) {
+	_, write, run := liveRepo(t)
+	write("a/api.ts", "import { Hono } from 'hono'\nexport const api = new Hono().basePath('/v1')\n")
+	write("b/routes.ts", "import { api } from '../a/api'\napi.get('/x', () => {})\n")
+	wantRows(t, run(), []string{"http GET /v1/x b/routes.ts:2 inline"})
+	write("a/api.ts", "import { Hono } from 'hono'\nexport const api = new Hono().basePath('/v2')\n")
+	wantRows(t, run(), []string{"http GET /v2/x b/routes.ts:2 inline"})
+}
+
+// What a function of another directory registers is part of what it shows.
+func TestEntryPointsWrapperElsewhere(t *testing.T) {
+	_, write, run := liveRepo(t)
+	write("lib/register.ts", "import * as vscode from 'vscode'\nexport function register(name: string, fn: any) { return vscode.commands.registerCommand(name, fn) }\n")
+	write("app/x.ts", "import { register } from '../lib/register'\nregister('a.b', () => {})\n")
+	before := run()
+	if !slices.ContainsFunc(before, func(r string) bool { return strings.Contains(r, "command a.b app/x.ts:2") }) {
+		t.Fatalf("rows %q lack the call of the function", before)
+	}
+	write("lib/register.ts", "export function register(name: string, fn: any) { return [name, fn] }\n")
+	wantRows(t, run(), nil)
+}
+
+// A handler that only a test gives handles nothing in production.
+func TestEntryPointsHandlerOfTest(t *testing.T) {
+	e := engineOver(t, readMarked(`
+-- api.ts --
+import { HttpApiEndpoint } from 'effect/http-api'
+export const E = HttpApiEndpoint.get('one.list', '/one')
+-- api.spec.ts --
+import { HttpApiBuilder } from 'effect/http-api'
+import { Api } from './api'
+export const H = HttpApiBuilder.group(Api, 'one', (handlers) => handlers.handle('one.list', () => {}))
+`).files)
+	rows, _ := entryLines(t, e, "", nil)
+	wantRows(t, rows, []string{"http GET /one api.ts:2 unresolved: no handler found"})
 }

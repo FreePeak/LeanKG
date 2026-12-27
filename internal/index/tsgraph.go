@@ -50,12 +50,16 @@ func isScriptLang(lang string) bool {
 	return lang == "ts" || lang == "tsx" || lang == "js" || lang == "jsx"
 }
 
+// scriptFlags is how jsts reads a file of the script language lang.
+func scriptFlags(lang string) (jsx, typed bool) { return lang != "ts", lang == "ts" || lang == "tsx" }
+
 // scriptElements is the TypeScript and JavaScript definitions tier, the same in
 // every build. Without lines, a read for resolution only, no element has its
 // text.
 func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 	var unread []string
-	file := jsts.ParseSites(src, lang != "ts", lang == "ts" || lang == "tsx", entryWant(&unread))
+	jsx, typed := scriptFlags(lang)
+	file := jsts.ParseSites(src, jsx, typed, entryWant(&unread))
 	defs := make([]indexDef, len(file.Defs))
 	for i, d := range file.Defs {
 		defs[i] = indexDef{Kind: d.Kind, Name: d.Name, StartLine: d.Start, EndLine: d.End, Owner: d.Owner}

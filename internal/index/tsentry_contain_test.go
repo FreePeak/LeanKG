@@ -1,6 +1,7 @@
 package index
 
-// A fault in reading the entry points of one file costs that file alone.
+// Reading the records of entry points: a fault of one file, and the language of
+// the file that a constant is read from.
 
 import (
 	"context"
@@ -45,5 +46,31 @@ func TestEntryReadFaultIsContained(t *testing.T) {
 	}
 	if len(report.Points) != 1 || report.Points[0].File != "good.ts" || report.Failed != 1 {
 		t.Fatalf("points %+v, failed %d; want the route of good.ts and 1 failed file", report.Points, report.Failed)
+	}
+}
+
+// A constant is read with the flags of the language the index parsed its file
+// with, whatever the extension says: "<string>x" is a cast in TypeScript only.
+func TestEntryConstantReadsByLanguage(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.OpenBackend(ctx, store.OpenOptions{DBPath: filepath.Join(t.TempDir(), "s.db"), Mode: store.RW})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	record := entryRecord{Entries: []entryFact{{Kind: EntryHTTP, Verb: "GET", Line: 1, Parts: []entryPart{{Name: "PATH", File: "names.mts", Key: "PATH", Lang: "ts"}}}}}
+	if err := st.KVSet(ctx, entryKVNamespace, "a.ts", record.encode()); err != nil {
+		t.Fatal(err)
+	}
+	read := func(string) ([]byte, bool) { return []byte("const cast = <string>'x'\nexport const PATH = '/m'\n"), true }
+	report, err := ReadEntryPoints(ctx, st, map[string]bool{"a.ts": true}, read, func(string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Points) != 1 || report.Points[0].Label != "GET /m" {
+		t.Fatalf("points %+v, want GET /m", report.Points)
 	}
 }
