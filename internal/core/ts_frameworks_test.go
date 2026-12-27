@@ -72,7 +72,7 @@ type verdict struct {
 
 // saysComplete is what the compact answer's header says.
 func saysComplete(r core.Relations) bool {
-	return r.PossibleTotal == 0 && r.UncommittedTotal == 0 && !r.Unverified && !r.Partial
+	return r.PossibleTotal == 0 && r.UncommittedTotal == 0 && !r.Unverified && !r.Partial && !(r.ByFramework && r.Total == 0)
 }
 
 func judge(t *testing.T, e *core.Engine, p markedProject, ask string) verdict {

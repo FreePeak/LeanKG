@@ -658,6 +658,44 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 	return uses, true
 }
 
+// frameworkDecorators are the NestJS decorators that make it call the method
+// under them, lifecycleHooks the method names it calls by themselves.
+var (
+	frameworkDecorators = map[string]bool{"Cron": true, "Interval": true, "Timeout": true, "Get": true, "Post": true, "Put": true, "Patch": true, "Delete": true, "Options": true, "Head": true, "All": true, "Sse": true, "Process": true, "OnEvent": true, "OnWorkerEvent": true, "MessagePattern": true, "EventPattern": true, "SubscribeMessage": true}
+	lifecycleHooks      = map[string]bool{"onModuleInit": true, "onModuleDestroy": true, "onApplicationBootstrap": true, "onApplicationShutdown": true, "beforeApplicationShutdown": true, "afterInit": true, "handleConnection": true, "handleDisconnect": true}
+)
+
+// FrameworkCall is what in the code shows that a framework calls the method qn
+// of rel: a NestJS decorator, or a lifecycle hook of a file that uses NestJS.
+// "" when the code shows neither.
+func (s *TSScan) FrameworkCall(rel, qn string) string {
+	m := s.p.module(rel)
+	if m == nil {
+		return ""
+	}
+	i := slices.Index(m.qns, qn)
+	if i < 0 || i >= len(m.file.Defs) || m.file.Defs[i].Kind != "method" {
+		return ""
+	}
+	nest := func(b jsts.Binding) bool { return b.Kind == jsts.Imported && strings.HasPrefix(b.Spec, "@nestjs/") }
+	for _, d := range m.file.Decorated {
+		if d.Def != i {
+			continue
+		}
+		for _, r := range m.file.Refs {
+			if r.RecvKind == jsts.Bare && r.Name == d.Name && nest(r.Bind) && frameworkDecorators[r.Bind.Name] {
+				return "@" + r.Bind.Name + " of " + r.Bind.Spec
+			}
+		}
+	}
+	name := m.file.Defs[i].Name
+	if lifecycleHooks[name] && (slices.ContainsFunc(m.file.Refs, func(r jsts.Ref) bool { return nest(r.Bind) }) ||
+		slices.ContainsFunc(m.file.Implements[m.file.Defs[i].Owner], nest)) {
+		return "the " + name + " lifecycle hook of NestJS"
+	}
+	return ""
+}
+
 // Exported is what the objects that rel exports hold: property name and the
 // definition it is.
 func (s *TSScan) Exported(rel string) map[string]string {

@@ -66,6 +66,10 @@ type RowDeleter interface {
 // ElementReader reads indexed elements and their counts.
 type ElementReader interface {
 	FindExact(ctx context.Context, name string) ([]Element, error)
+	// FindQualified is the elements named name that a partly written qualified
+	// name can mean: its qualified name ends in suffix, or dir, when set, is
+	// the last part of its directory. It has no row cap and reads no content.
+	FindQualified(ctx context.Context, name, suffix, dir string) ([]Element, error)
 	ElementCount(ctx context.Context) (int, error)
 	RelationshipCount(ctx context.Context) (int, error)
 	ElementsByType(ctx context.Context) (map[string]int, error)

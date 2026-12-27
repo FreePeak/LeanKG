@@ -84,15 +84,23 @@ type Handed struct {
 	Prop      string
 }
 
+// Decorated is one decorator of the method Defs[Def].
+type Decorated struct {
+	Def  int
+	Name string
+}
+
 // File is what one source file declares and uses.
 type File struct {
-	Defs    []Def
-	Refs    []Ref
-	Stored  []Stored
-	Handed  []Handed           // only of uses that may be of a definition
-	Exports map[string]Binding // exported name -> what it is
-	Stars   []string           // "export * from" specifiers
-	Extends map[string]Binding // class -> its base class
+	Defs   []Def
+	Refs   []Ref
+	Stored []Stored
+	Handed []Handed // only of uses that may be of a definition
+	// Decorated is the decorators of the methods, by name as written.
+	Decorated []Decorated
+	Exports   map[string]Binding // exported name -> what it is
+	Stars     []string           // "export * from" specifiers
+	Extends   map[string]Binding // class -> its base class
 	// Implements is what a class names after "implements".
 	Implements map[string][]Binding
 	// Incomplete: text was not read, so anything above may be missing.

@@ -403,6 +403,19 @@ func (s *PGStore) FindExact(ctx context.Context, name string) ([]Element, error)
 	return scanElements(rows)
 }
 
+// FindQualified implements ElementReader.
+func (s *PGStore) FindQualified(ctx context.Context, name, suffix, dir string) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+` FROM code_elements ce
+		WHERE lower(ce.name) = lower($1) AND (right(ce.qualified_name, length($2)) = $2 OR
+			right('/' || regexp_replace(ce.file_path, '[^/]*$', ''), length($3) + 2) = '/' || $3 || '/')
+		ORDER BY ce.qualified_name COLLATE "C"`, name, suffix, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanElements(rows)
+}
+
 // nameTokenCounts is the rarity table the name arm gates on, on PostgreSQL.
 // Same query, same bound, same meaning as the SQLite one: a token must be rare
 // among symbol names to be worth a name search, and the bound is a fraction of

@@ -758,6 +758,25 @@ func (s *Store) ElementHeadsNamed(ctx context.Context, name string) ([]Element, 
 	return s.findExact(ctx, findExactHeadsSQL, name)
 }
 
+// The name index picks the rows, then the qualified part narrows them: a name
+// that many methods share would pass the cap of FindExact.
+var findQualifiedSQL = `SELECT ` + elementBareCols + ` FROM code_elements ce
+	WHERE ce.id IN (SELECT e.id FROM elem e CROSS JOIN sym s ON s.id = e.id CROSS JOIN str f ON f.id = e.file
+		WHERE e.name = ?1 COLLATE NOCASE AND (substr(s.local, -length(?2)) = ?2 OR
+			substr('/' || rtrim(f.text, replace(f.text, '/', '')), -length(?3) - 2) = '/' || ?3 || '/'))
+		AND +ce.project_id = ?4
+	ORDER BY ce.qualified_name`
+
+// FindQualified implements ElementReader.
+func (s *Store) FindQualified(ctx context.Context, name, suffix, dir string) ([]Element, error) {
+	rows, err := s.read(ctx, findQualifiedSQL, name, suffix, dir, s.project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanElements(rows)
+}
+
 func (s *Store) findExact(ctx context.Context, query, name string) ([]Element, error) {
 	// The name index and the symbols pick the rows. The unary plus keeps the
 	// planner off the project, which would read every element of it.
