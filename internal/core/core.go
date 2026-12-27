@@ -40,6 +40,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/orgknowledge"
 	"github.com/FreePeak/LeanKG/internal/pathguard"
 	"github.com/FreePeak/LeanKG/internal/session"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -1679,9 +1680,17 @@ func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternAr
 			return nil, fmt.Errorf("query pattern requires args.lang when multiple languages are active")
 		}
 	}
-	runner, err := astgrep.New()
-	if err != nil {
-		resp["retrieval"] = map[string]any{"rung": "L2", "reason": "ast-grep CLI not installed; degraded to keyword search"}
+	// The guard of the index run: ast-grep is a tool run over repository content.
+	var runner *astgrep.Runner
+	var err error
+	why := setupcfg.RepoExecForbidden()
+	if why != "" {
+		why += " forbids running tools on repository content"
+	} else if runner, err = astgrep.New(); err != nil {
+		why = "ast-grep CLI not installed"
+	}
+	if why != "" {
+		resp["retrieval"] = map[string]any{"rung": "L2", "reason": why + "; degraded to keyword search"}
 		return e.rungFuzzy(ctx, pattern, req.Limit, resp, false, searchKeep(a.IncludeGit), "")
 	}
 	root := e.projectDir
@@ -1726,6 +1735,12 @@ var lspCommands = map[string]lspCommandHandler{
 // or agent queries"). The server is spawned lazily for (lang, dir), pooled, and
 // idle-evicted by the pool; Close shuts the pool down.
 func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp map[string]any) (map[string]any, error) {
+	// The guard of the index run: a language server runs project code.
+	if why := setupcfg.RepoExecForbidden(); why != "" {
+		return nil, errs.NewError(errs.PermissionDenied,
+			"language servers are not started on repository content while "+why+" is set",
+			"query without the lsp action, or run it on the machine that holds the checkout")
+	}
 	if e.langsReg == nil {
 		return nil, fmt.Errorf("no language registry attached")
 	}
