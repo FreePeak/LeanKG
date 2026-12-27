@@ -1808,7 +1808,7 @@ const { mul } = require('./math')
 function sum() {
   return math.add(1, 2) + mul(2, 3) + math.neg(1) //@add,mul,neg
 }
-`, ask: []string{"math.js::add", "math.js::mul", "math.js::neg", "> use.js::sum math.js::add math.js::mul math.js::neg"}, open: []string{"> use.js::sum math.js::add math.js::mul math.js::neg"}},
+`, ask: []string{"math.js::add", "math.js::mul", "math.js::neg", "> use.js::sum math.js::add math.js::mul math.js::neg"}},
 
 	{name: "cjs/module-object", src: `
 -- logger.js --
@@ -1843,7 +1843,7 @@ module.exports.listen = listen //@?listen
 const make = require('./create')
 function main() {
   make({}) //@createServer
-  make.listen(1) //@listen
+  make.listen(1) //@listen,?createServer
 }
 `, ask: []string{"create.js::createServer", "create.js::listen"}},
 

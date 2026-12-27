@@ -437,7 +437,13 @@ func (p *parser) declare(i int) {
 			return
 		}
 		p.variables(i)
+	case "exports":
+		p.commonJS(i, i)
 	case "interface", "enum", "namespace", "module":
+		if t.text == "module" && p.is(i+1, ".") && p.is(i+2, "exports") {
+			p.commonJS(i, i+2)
+			return
+		}
 		// The name is on the keyword's line: "return namespace" ends there.
 		if p.ident(i+1) && (!p.t[i+1].nl || t.text == "interface" || t.text == "enum") {
 			p.typeBody(i)
@@ -475,6 +481,46 @@ func (p *parser) declare(i int) {
 				b = *from
 			}
 			p.add(p.body(i, i+2), t.text, b)
+		}
+	}
+}
+
+// commonJS defines the functions that "exports.x = …" and "module.exports = …",
+// starting at i with "exports" at token at, declare.
+func (p *parser) commonJS(i, at int) {
+	define := func(name, as string, from, value, end int) {
+		if p.fnValue(value, end) {
+			p.f.Exports[as] = Binding{Kind: Defined, Def: p.define("function", name, "", from, end)}
+		}
+	}
+	switch {
+	case p.is(at+1, ".") && p.ident(at+2) && p.is(at+3, "="):
+		define(p.t[at+2].text, p.t[at+2].text, i, at+4, p.exprEnd(at+4))
+	case at == i || !p.is(at+1, "="): // "exports = …" exports nothing
+	case p.is(at+2, "{"):
+		p.properties(at+2, func(from, name, after, end int) {
+			switch {
+			case !p.ident(name):
+			case p.is(after, "("):
+				p.f.Exports[p.t[name].text] = Binding{Kind: Defined, Def: p.define("function", p.t[name].text, "", from, end)}
+			case p.is(after, ":"):
+				define(p.t[name].text, p.t[name].text, from, after+1, end)
+			}
+		})
+	default:
+		// A named function expression is what "require" returns.
+		v := at + 2
+		for p.is(v, "async") {
+			v++
+		}
+		n := v + 1
+		if p.is(n, "*") {
+			n++
+		}
+		if p.is(v, "function") && p.ident(n) {
+			end := p.exprEnd(at + 2)
+			d := p.define("function", p.t[n].text, "", i, end)
+			p.add(p.module(), p.t[n].text, Binding{Kind: Defined, Def: d})
 		}
 	}
 }
@@ -1329,6 +1375,9 @@ func (p *parser) exportDecl(i int) {
 
 // exportValue records "export default X" and "module.exports = X".
 func (p *parser) exportValue(k int, as string) {
+	if p.f.Exports[as].Kind == Defined {
+		return // commonJS defined it
+	}
 	for p.is(k, "async") || p.is(k, "abstract") {
 		k++
 	}
