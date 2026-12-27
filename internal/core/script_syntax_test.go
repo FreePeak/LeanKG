@@ -92,3 +92,25 @@ func TestScriptNamespaceAndEnumBodies(t *testing.T) {
 		{"declared only", "lib.ts::brew", nil, map[string]string{"lib.ts": lib, "d.ts": "declare namespace D { function brew(): void }\ndeclare enum F { a }\n"}},
 	})
 }
+
+// A "/" is a division or the start of a regular expression by what is before
+// it; taking one for the other swallows the code that follows.
+func TestScriptSlashAfterAParenOrABang(t *testing.T) {
+	pot := "export function brew() {}\n"
+	head := "import { brew } from './pot'\n"
+	cases := map[string]string{
+		"regex after if":            "export function f(x, s) {\n  if (x) /`/.test(s)\n  brew()\n}\n",
+		"regex after while":         "export function f(x, s) {\n  while (x) /'/.test(s), x--\n  brew()\n}\n",
+		"regex after a prefix bang": "export function f(x, s) {\n  if (x) !/`/.test(s)\n  brew()\n}\n",
+		"division after non-null":   "export function f(x) {\n\n  return x! / brew() / 2\n}\n",
+		"division after increment":  "export function f(i) {\n\n  return i++ / brew() / 2\n}\n",
+		"division after a paren":    "export function f(i) {\n\n  return (i) / brew() / 2\n}\n",
+		"division after a property": "export function f(i) {\n\n  return i.return / brew() / 2\n}\n",
+		"namespace is a value here": "export function f(namespace) {\n  if (namespace) return namespace\n  brew()\n}\n",
+	}
+	var all []syntaxCase
+	for name, src := range cases {
+		all = append(all, syntaxCase{name, "pot.ts::brew", []string{"a.ts:4"}, map[string]string{"pot.ts": pot, "a.ts": head + src}})
+	}
+	checkUses(t, all)
+}

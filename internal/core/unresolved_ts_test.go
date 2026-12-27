@@ -104,7 +104,7 @@ func TestScriptUnreadCodeIsNotComplete(t *testing.T) {
 	cases := map[string]string{
 		"unterminated template": head + "const s = `abc\nbrew()\n",
 		"unterminated comment":  head + "/* abc\nbrew()\n",
-		"unterminated string":   head + "if (x) /'/.test(s), brew()\n",
+		"unterminated string":   head + "const s = 'abc\nbrew()\n",
 		"unbalanced brackets":   head + "function f() { g(( }\nbrew()\n",
 		"parser panic":          head + "export { brew as",
 		"JSX backtracking":      "x = " + strings.Repeat("<a>{", 40) + "brew()",
