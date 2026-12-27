@@ -199,7 +199,7 @@ func (c changes) add(dir, oldSurface, newSurface, oldDecls, newDecls string) {
 	for _, line := range slices.Concat(linesOnlyIn(oldDecls, newDecls), linesOnlyIn(newDecls, oldDecls)) {
 		f := strings.Split(line, "\t")
 		switch {
-		case len(f) == varLineFields && f[1] == "v":
+		case isVarLine(f):
 			c.keys[varKey(dir, f[0])] = true
 		case len(f) == 5 && f[1] == "r":
 			c.keys[funcKey(dir, f[0])] = true

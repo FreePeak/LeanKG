@@ -309,6 +309,7 @@ func newCrossIndex(ctx context.Context, st Store, named goElementsNamer, dirCand
 				surface = append(surface, e.name+"\t"+e.qn+facts+"\t"+e.etype)
 			}
 		}
+		found.dropUntyped()
 		cx.decls[d] = found
 		slices.Sort(surface)
 		surfaces[d], decls[d] = strings.Join(surface, "\n"), found.declLines()
@@ -585,7 +586,7 @@ func (cx *crossIndex) varType(file, dir string, t typeRef, depth int) (typ typeR
 		return typeRef{}, true, false
 	}
 	for i, v := range vars {
-		vt, known := cx.receiverType(v.file, vdir, v.ref, depth+1)
+		vt, known := cx.receiverType(v.file, vdir, decodeRef(v.ref), depth+1)
 		if !known || i > 0 && vt != typ {
 			return typeRef{}, true, false
 		}
@@ -981,13 +982,38 @@ func (d goDecls) declLines() string {
 	return strings.Join(lines, "\n")
 }
 
-// varLineFields is the number of fields of a variable's line: name, "v", file and
-// the ten parts of its ref.
-const varLineFields = 13
+// encodeRef writes a ref as tab-separated fields, "" for an unknown one.
+func encodeRef(r recvRef) string {
+	if r == (recvRef{}) {
+		return ""
+	}
+	mark := ""
+	if r.Var {
+		mark = "1"
+	}
+	return strings.Join([]string{r.Type.Path, r.Type.Name, mark, r.Field, r.Ctor, r.Qual, r.Method, strconv.Itoa(r.Index), r.Elem, r.Then}, "\t")
+}
 
-// varLines writes the variables another package can read: the exported ones and
-// those they are initialised from. A variable of unknown type has a line too, as
-// it keeps another build's declaration from being taken alone.
+// decodeRef reads a ref of encodeRef back.
+func decodeRef(v string) recvRef {
+	f := strings.Split(v, "\t")
+	if len(f) != 10 {
+		return recvRef{}
+	}
+	index, err := strconv.Atoi(f[7])
+	if err != nil {
+		return recvRef{}
+	}
+	return recvRef{
+		Type: typeRef{Path: f[0], Name: f[1]}, Var: f[2] != "", Field: f[3], Ctor: f[4],
+		Qual: f[5], Method: f[6], Index: index, Elem: f[8], Then: f[9],
+	}
+}
+
+// varLines writes, as "name\tv\tfile\tref", the variables another package can
+// read: the exported ones and those they are initialised from. One of unknown
+// type has a line too, as it keeps another build's declaration from being taken
+// alone.
 func (d goDecls) varLines() []string {
 	var lines []string
 	var todo []string
@@ -1005,19 +1031,17 @@ func (d goDecls) varLines() []string {
 		}
 		done[name] = true
 		for _, v := range d.vars[name] {
-			r := v.ref
-			mark := ""
-			if r.Var {
-				mark = "1"
-				if r.Type.Path == "" {
-					todo = append(todo, r.Type.Name)
-				}
+			if r := decodeRef(v.ref); r.Var && r.Type.Path == "" {
+				todo = append(todo, r.Type.Name)
 			}
-			lines = append(lines, strings.Join([]string{name, "v", v.file, r.Type.Path, r.Type.Name, mark, r.Field, r.Ctor, r.Qual, r.Method, strconv.Itoa(r.Index), r.Elem, r.Then}, "\t"))
+			lines = append(lines, strings.Join([]string{name, "v", v.file, v.ref}, "\t"))
 		}
 	}
 	return lines
 }
+
+// isVarLine reports a line of varLines.
+func isVarLine(f []string) bool { return len(f) >= 4 && f[1] == "v" }
 
 // parseDeclLines reads a directory's KV record back into its declarations.
 func parseDeclLines(v string) goDecls {
@@ -1027,6 +1051,12 @@ func parseDeclLines(v string) goDecls {
 	}
 	for _, line := range strings.Split(v, "\n") {
 		f := strings.Split(line, "\t")
+		if isVarLine(f) {
+			// name, "v", file and the ref, which holds tabs of its own
+			v := strings.SplitN(line, "\t", 4)
+			d.vars[v[0]] = append(d.vars[v[0]], goVar{file: v[2], ref: v[3]})
+			continue
+		}
 		if len(f) == 2 && (f[1] == "s" || f[1] == "x") {
 			if f[1] == "s" {
 				d.solo[f[0]] = true
@@ -1040,15 +1070,6 @@ func parseDeclLines(v string) goDecls {
 			continue
 		}
 		switch {
-		case len(f) == varLineFields && f[1] == "v":
-			index, err := strconv.Atoi(f[10])
-			if err != nil {
-				continue
-			}
-			d.vars[f[0]] = append(d.vars[f[0]], goVar{file: f[2], ref: recvRef{
-				Type: typeRef{Path: f[3], Name: f[4]}, Var: f[5] != "", Field: f[6], Ctor: f[7],
-				Qual: f[8], Method: f[9], Index: index, Elem: f[11], Then: f[12],
-			}})
 		case len(f) == 3 && f[1] == "m":
 			i := d.ifaces[f[0]]
 			i.methods = append(i.methods, f[2])

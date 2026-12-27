@@ -96,11 +96,11 @@ type goIface struct {
 }
 
 // goVar is one declaration of a package variable: the file that writes it and
-// what that file says of its type. A ref is kept unresolved, so that a lookup
-// through it is recorded by the directory that asks (relink.go).
+// what that file says of its type. The ref is kept unresolved, so that a lookup
+// through it is recorded by the directory that asks (relink.go), and encoded
+// (encodeRef), as the run holds every package's variables.
 type goVar struct {
-	file string
-	ref  recvRef
+	file, ref string
 }
 
 // goStruct is one struct type as receiver typing sees it.
@@ -111,6 +111,15 @@ type goStruct struct {
 
 func newGoDecls() goDecls {
 	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, vars: map[string][]goVar{}, builds: map[string]string{}, solo: map[string]bool{}, xtest: map[string]bool{}}
+}
+
+// dropUntyped forgets the variables that no declaration types: a lookup finds
+// nothing for them either way. One that only some builds type is kept, so that
+// their type is not taken for all.
+func (d goDecls) dropUntyped() {
+	maps.DeleteFunc(d.vars, func(_ string, vars []goVar) bool {
+		return !slices.ContainsFunc(vars, func(v goVar) bool { return v.ref != "" })
+	})
 }
 
 // declaredIn names the file that the variables of its declarations are written in.
@@ -249,7 +258,7 @@ func goWalk(src []byte, declsOnly bool) (defs []indexDef, seeds [][]goSeed, impo
 					for i, name := range vs.Names {
 						add(kind, name.Name, vs.Pos(), vs.End(), "", refs)
 						if d.Tok == token.VAR && name.Name != "_" {
-							decls.vars[name.Name] = append(decls.vars[name.Name], goVar{ref: w.specRef(vs, i)})
+							decls.vars[name.Name] = append(decls.vars[name.Name], goVar{ref: encodeRef(w.specRef(vs, i))})
 						}
 					}
 				}
