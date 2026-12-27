@@ -3,7 +3,6 @@ package index
 import (
 	"github.com/FreePeak/LeanKG/internal/store"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"maps"
 	"reflect"
@@ -120,8 +119,7 @@ func (d *goDecls) merge(o goDecls) {
 // (Spec), and an embedded interface is not an element; struct members are not
 // separate elements.
 func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
+	fset, f, err := parseGo(src)
 	if err != nil {
 		return nil, nil, nil, bareImports{}, goDecls{}, "", err
 	}
