@@ -32,8 +32,8 @@ import (
 //     target, and was dropped.
 //
 // A receiver's type comes from its declaration or binding (a parameter, a
-// receiver, a var, a composite literal, a type assertion), one struct-field
-// level, or the result of a call: a same-package function, or a function of an
+// receiver, a var, a composite literal, a type assertion), a package variable of
+// its own or of an imported package, a struct field, or the result of a call: a same-package function, or a function of an
 // imported package in the run (read from its declarations, or from the KV record
 // of an unchanged package). A result of a function of a package outside the run
 // is an external type and links to nothing.
@@ -181,6 +181,12 @@ type crossIndex struct {
 	mods    goModules           // module table; nil resolves imports by suffix (gomod.go)
 	dirSet  map[string]bool     // the run's package directories, for the module table
 
+	pkgs map[string]string // file -> its package clause (parsed files, and those of the variables followed)
+
+	// strict is set while a receiver that starts at a package variable is typed:
+	// a function or field that two files type differently then types nothing.
+	strict bool
+
 	// refsScanned counts the work of the name lookups: one per methodOf or
 	// qualifiedTargets call, one per method ref implementers visits (test seam).
 	refsScanned int
@@ -201,6 +207,7 @@ func newCrossIndex(ctx context.Context, st Store, named goElementsNamer, dirCand
 		relink:  map[string]bool{},
 		byName:  map[string][]symRef{},
 		decls:   map[string]goDecls{},
+		pkgs:    map[string]string{},
 		all:     map[string]nameHits{},
 		mods:    mods,
 		named:   named,
@@ -288,6 +295,8 @@ func newCrossIndex(ctx context.Context, st Store, named goElementsNamer, dirCand
 		}
 		solo := separatePrograms(files)
 		for _, fe := range files {
+			fe.decls.declaredIn(fe.rel, fe.pkg)
+			cx.pkgs[fe.rel] = fe.pkg
 			facts := ""
 			if isTestFile(fe.rel) && strings.HasSuffix(fe.pkg, "_test") {
 				found.xtest[fe.rel], facts = true, "\x01xtest"
@@ -308,6 +317,7 @@ func newCrossIndex(ctx context.Context, st Store, named goElementsNamer, dirCand
 				surface = append(surface, e.name+"\t"+e.qn+facts+"\t"+e.etype)
 			}
 		}
+		found.dropUntyped()
 		cx.decls[d] = found
 		slices.Sort(surface)
 		surfaces[d], decls[d] = strings.Join(surface, "\n"), found.declLines()
@@ -523,16 +533,40 @@ func (cx *crossIndex) methodTargets(file string, s goSeed) []methodTarget {
 		return nil
 	}
 	dir := cx.unit(file)
-	if t, ok := cx.receiverType(dir, s.Recv); ok {
-		return cx.typedTargets(file, dir, t, s.Name)
+	t, ok := cx.receiverType(file, dir, s.Recv, 0)
+	if !ok {
+		return nil
 	}
-	return nil
+	targets := cx.typedTargets(file, dir, t, s.Name)
+	if s.Recv.Var && len(cx.decls[cx.typeDir(s.Recv.Type, dir)].vars[s.Recv.Type.Name]) > 0 {
+		// A folder of programs has one method name in several package clauses:
+		// a variable's type is of its own.
+		targets = slices.DeleteFunc(targets, func(m methodTarget) bool {
+			to, _, _ := strings.Cut(m.qn, "::")
+			return dirOf(to) == dirOf(file) && cx.basePkg(to) != cx.basePkg(file)
+		})
+	}
+	return targets
 }
 
 // receiverType is the static type of a receiver, as far as the syntax and the
-// caller's package declare it. dir is the caller's directory.
-func (cx *crossIndex) receiverType(dir string, r recvRef) (typeRef, bool) {
-	t, ok := cx.baseType(dir, r)
+// run's declarations give it. file is the file that writes r, dir its
+// directory, and depth counts the package variables followed to get here.
+func (cx *crossIndex) receiverType(file, dir string, r recvRef, depth int) (typeRef, bool) {
+	var t typeRef
+	var isVar, ok bool
+	if r.Var {
+		t, isVar, ok = cx.varType(file, dir, r.Type, depth)
+	}
+	if isVar {
+		defer func(was bool) { cx.strict = was }(cx.strict)
+		cx.strict = true
+	} else {
+		if r.Var && r.Elem != "" {
+			return typeRef{}, false // a type is not indexed: T[x] instantiates it
+		}
+		t, ok = cx.baseType(dir, r)
+	}
 	if ok && r.Method != "" {
 		t, ok = cx.methodResult(dir, t, r.Method, r.Index)
 	}
@@ -553,6 +587,79 @@ func (cx *crossIndex) receiverType(dir string, r recvRef) (typeRef, bool) {
 		}
 	}
 	return t, ok
+}
+
+// basePkg is the package clause of file, that of an external test package as
+// the package it tests.
+func (cx *crossIndex) basePkg(file string) string {
+	return strings.TrimSuffix(cx.pkgs[file], "_test")
+}
+
+// varType is the type of the package variable that a file of dir names t (t.Path
+// set for an imported package's). isVar says the name is a variable there; ok
+// that every declaration the file can mean gives the same known type: builds
+// that declare it differently type nothing.
+func (cx *crossIndex) varType(file, dir string, t typeRef, depth int) (typ typeRef, isVar, ok bool) {
+	vdir := cx.typeDir(t, dir)
+	if vdir == "" {
+		return typeRef{}, false, false
+	}
+	cx.use(varKey(vdir, t.Name))
+	vars := cx.visibleVars(file, dir, vdir, t)
+	if len(vars) == 0 {
+		return typeRef{}, false, false
+	}
+	if depth > maxEmbedDepth {
+		return typeRef{}, true, false
+	}
+	defer func(was bool) { cx.strict = was }(cx.strict)
+	cx.strict = true
+	for i, v := range vars {
+		cx.pkgs[v.file] = v.pkg // not parsed when its directory is unchanged
+		vt, known := cx.receiverType(v.file, vdir, decodeRef(v.ref), depth+1)
+		if !known || i > 0 && vt != typ {
+			return typeRef{}, true, false
+		}
+		typ = vt
+	}
+	if typ.Path == "" {
+		typ.Path = t.Path
+	}
+	return typ, true, true
+}
+
+// visibleVars are the declarations in vdir of the variable t that a file of dir
+// can mean. An unqualified name is of the file's own package clause; an external test
+// package that declares none reads the exported one, as a dot import does. A
+// package cannot import another directory's test files.
+func (cx *crossIndex) visibleVars(file, dir, vdir string, t typeRef) []goVar {
+	decls := cx.decls[vdir]
+	all := decls.vars[t.Name]
+	if len(all) == 0 {
+		return nil
+	}
+	from := cx.pkgs[file]
+	tested, xtest := strings.CutSuffix(from, "_test")
+	var own, dotted []goVar
+	for _, v := range all {
+		if vdir != dir && isTestFile(v.file) || !cx.linkable(file, v.file) {
+			continue
+		}
+		switch {
+		case t.Path != "":
+			if !strings.HasSuffix(v.pkg, "_test") {
+				own = append(own, v)
+			}
+		case v.pkg == from:
+			own = append(own, v)
+		case xtest && v.pkg == tested && token.IsExported(t.Name):
+			dotted = append(dotted, v)
+		}
+	}
+	if len(own) == 0 {
+		return dotted
+	}
+	return own
 }
 
 // promoted looks for a member of type t, written in dir, on t and then on the
@@ -598,6 +705,9 @@ func (cx *crossIndex) promoted(dir string, t typeRef, look func(tdir, name strin
 func (cx *crossIndex) fieldType(dir string, t typeRef, name string) (typeRef, bool) {
 	return cx.promoted(dir, t, func(tdir, owner string) (typeRef, bool) {
 		out, ok := cx.decls[tdir].structs[owner].fields[name]
+		if cx.strict && cx.decls[tdir].split[owner+"."+name] {
+			out = typeRef{}
+		}
 		return out, ok
 	})
 }
@@ -678,7 +788,7 @@ func (cx *crossIndex) methodResult(dir string, t typeRef, name string, index int
 func (cx *crossIndex) resultOf(dir, fn string, index int) (typeRef, bool) {
 	cx.use(funcKey(dir, fn))
 	results := cx.decls[dir].ctors[fn]
-	if index >= len(results) || results[index].Name == "" {
+	if index >= len(results) || results[index].Name == "" || cx.strict && cx.decls[dir].split[fn] {
 		return typeRef{}, false
 	}
 	return results[index], true
@@ -714,7 +824,8 @@ func (cx *crossIndex) typedTargets(file, dir string, t typeRef, name string) []m
 	cx.promoted(dir, t, func(edir, owner string) (typeRef, bool) {
 		out := cx.methodsOf(file, edir, owner, name)
 		qns = append(qns, out...)
-		return typeRef{}, len(out) > 0
+		_, field := cx.decls[edir].structs[owner].fields[name] // it hides what is embedded deeper
+		return typeRef{}, len(out) > 0 || field
 	})
 	return byName(qns)
 }
@@ -892,6 +1003,10 @@ func (d goDecls) declLines() string {
 			}
 		}
 	}
+	lines = append(lines, d.varLines()...)
+	for name := range d.split {
+		lines = append(lines, name+"\tz")
+	}
 	for rel, build := range d.builds {
 		lines = append(lines, strings.Join([]string{rel, "b", build}, "\t"))
 	}
@@ -905,6 +1020,67 @@ func (d goDecls) declLines() string {
 	return strings.Join(lines, "\n")
 }
 
+// encodeRef writes a ref as tab-separated fields, "" for an unknown one.
+func encodeRef(r recvRef) string {
+	if r == (recvRef{}) {
+		return ""
+	}
+	mark := ""
+	if r.Var {
+		mark = "1"
+	}
+	return strings.Join([]string{r.Type.Path, r.Type.Name, mark, r.Field, r.Ctor, r.Qual, r.Method, strconv.Itoa(r.Index), r.Elem, r.Then}, "\t")
+}
+
+// decodeRef reads a ref of encodeRef back.
+func decodeRef(v string) recvRef {
+	f := strings.Split(v, "\t")
+	if len(f) != 10 {
+		return recvRef{}
+	}
+	index, err := strconv.Atoi(f[7])
+	if err != nil {
+		return recvRef{}
+	}
+	return recvRef{
+		Type: typeRef{Path: f[0], Name: f[1]}, Var: f[2] != "", Field: f[3], Ctor: f[4],
+		Qual: f[5], Method: f[6], Index: index, Elem: f[8], Then: f[9],
+	}
+}
+
+// varLines writes, as "name\tv\tfile\tpackage\tref", the variables another package can
+// read: the exported ones and those they are initialised from. One of unknown
+// type has a line too, as it keeps another build's declaration from being taken
+// alone.
+func (d goDecls) varLines() []string {
+	var lines []string
+	var todo []string
+	for name := range d.vars {
+		if token.IsExported(name) {
+			todo = append(todo, name)
+		}
+	}
+	done := map[string]bool{}
+	for len(todo) > 0 {
+		name := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if done[name] {
+			continue
+		}
+		done[name] = true
+		for _, v := range d.vars[name] {
+			if r := decodeRef(v.ref); r.Var && r.Type.Path == "" {
+				todo = append(todo, r.Type.Name)
+			}
+			lines = append(lines, strings.Join([]string{name, "v", v.file, v.pkg, v.ref}, "\t"))
+		}
+	}
+	return lines
+}
+
+// isVarLine reports a line of varLines.
+func isVarLine(f []string) bool { return len(f) >= 5 && f[1] == "v" }
+
 // parseDeclLines reads a directory's KV record back into its declarations.
 func parseDeclLines(v string) goDecls {
 	d := newGoDecls()
@@ -913,6 +1089,16 @@ func parseDeclLines(v string) goDecls {
 	}
 	for _, line := range strings.Split(v, "\n") {
 		f := strings.Split(line, "\t")
+		if isVarLine(f) {
+			// name, "v", file, package and the ref, which holds tabs of its own
+			v := strings.SplitN(line, "\t", 5)
+			d.vars[v[0]] = append(d.vars[v[0]], goVar{file: v[2], pkg: v[3], ref: v[4]})
+			continue
+		}
+		if len(f) == 2 && f[1] == "z" {
+			d.split[f[0]] = true
+			continue
+		}
 		if len(f) == 2 && (f[1] == "s" || f[1] == "x") {
 			if f[1] == "s" {
 				d.solo[f[0]] = true
