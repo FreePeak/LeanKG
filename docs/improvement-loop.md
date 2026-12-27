@@ -6,9 +6,9 @@ The working memory of the loop that improves LeanKG by building, testing and com
 
 | Goal | Target | Latest measurement (2026-12-27) | State |
 | --- | --- | --- | --- |
-| 1. Better answers | Mean score at least 0.05 above the rg arm on a hard question set | 1.00 in both arms: the set was too easy to tell | not shown |
-| 2. Fewer look-up turns, less time | Turns down 20%, wall time down 10% | turns 115 to 83 (-28%), wall 237 s to 230 s (-3%) | partly met |
-| 3. Fewer tokens | Relation questions down 20%; all others at most 5% up | all +9.5%; relation -23%, locate +26%, explain +16% | not met |
+| 1. Better answers | Mean score at least 0.05 above the rg arm on a hard question set | round 2: 0.957 against 0.954; round 1: 1.00 in both arms | not met |
+| 2. Fewer look-up turns, less time | Turns down 20%, wall time down 10% | round 2: turns 90 to 77 (-14%), wall 402 s to 335 s (-17%); round 1: -28%, -3% | partly met |
+| 3. Fewer tokens | Relation questions down 20%; all others at most 5% up | round 2 (CLI): relation -14%, others -15%, all -15%; round 1 (MCP): relation -23%, locate +26%, explain +16%, all +9.5% | partly met |
 | 4. One source of truth across harnesses | One source repository; `harness status` clean for Claude Code, opencode and Antigravity; a memory saved in one is recalled in the others | search over rules and skills built; distribution not built | not met |
 | Real use | LeanKG is called in at least 30% of sessions that ask relation questions, over 7 days | 1 MCP call in 30 days | not met |
 
@@ -31,8 +31,8 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 
 | Decision | Reason | Revisit when |
 | --- | --- | --- |
-| Do not install the code-search MCP server by default | Round 1: +9.5% tokens, equal quality | an A/B round passes |
-| Offer relation queries through the CLI, not MCP tools | Tool definitions and instructions cost 2,959 tokens in every model request | round 2 result |
+| Do not install the code-search MCP server by default | Round 1 (MCP): +9.5% tokens, equal quality. Round 2 (CLI): -15%, equal quality, but the relation target failed | an A/B round passes |
+| Offer relation queries through the CLI, not MCP tools | Tool definitions and instructions cost 2,959 tokens in every model request; round 2 through the CLI used 15% fewer tokens than rg, round 1 through MCP 9.5% more | round 3 result |
 | Memory: one markdown file per fact is the truth, indexes are derived | Survives a server outage; readable and easy to diff | - |
 | The source for rules, skills and setup is a git repository of files, not the database | Review by pull request, history, recovery | - |
 | No ontology or bounded-context injection on each prompt | The expected file was in the top 3 concepts for 2 of 40 Vietnamese and 4 of 40 English questions; 5 and 12 of 15 unrelated requests matched | a shadow run has precision of at least 70%, speaks on at least 30% of code requests and on at most 5% of unrelated ones |
@@ -56,13 +56,16 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 - Six servers on an existing home passed while six servers on an empty home lost five. Test concurrent starts on a fresh home as well.
 - A command that deletes what is missing must first prove that its own view is complete: a push from an empty store removed every row of that source.
 
+- Two of eight relation runs in round 2 never called LeanKG, and one of them held most of the saving: without them relation tokens fell 7%, not 14%. Count the calls per run and report the effect without the runs that made none.
+- A side-by-side list with rg showed a caller answer marked "complete" that missed 5 of 14 call sites, the main production caller among them. A token benchmark did not show it: check answers against an independent list, and never print "complete" beside unresolved call sites.
+
 ## Queue
 
 State on 2026-12-27: all fix branches are merged into `feat/lightweight-agent-hub`; gofmt and vet are clean; 76 packages pass on SQLite, and the parity test that failed there passes now. Nothing is on origin.
 
 1. Race tests of the packages touched by the security fixes (stopped before a result), and a second independent security review of hub and webhook. Blocks every release.
 2. `freshness` still says `fresh` beside `worktree.dirty: true`.
-3. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI (`leankg query --compress`). Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes). The set is kept outside the repository; whoever changes LeanKG does not open it.
+3. A/B round 3, after the missing callers and file impact are fixed: new frozen questions, at least 3 runs per arm, on 2 or 3 large legacy repositories that the owner names, with questions across repositories. Same pass rule as round 2, which failed on 2026-12-27 at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%).
 4. `harness status`, `apply` and `undo` are built. Show the owner the plan of a first `apply` before running it on a real machine.
 5. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
 6. Shadow router for bounded contexts, only if 3 to 5 leave goal 1 or 2 open.
