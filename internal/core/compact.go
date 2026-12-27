@@ -782,6 +782,14 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		if r.Changed {
 			row.WriteString(" (file changed)")
 		}
+		for i, line := range r.At {
+			if i == 0 {
+				row.WriteString(" @")
+			} else {
+				row.WriteString(",")
+			}
+			row.WriteString(strconv.Itoa(line))
+		}
 		if len(r.Source) > 0 && r.Source[0] != "" {
 			row.WriteString(" | " + r.Source[0])
 		}

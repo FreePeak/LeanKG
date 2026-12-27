@@ -49,7 +49,7 @@ func renderContract(t *testing.T) string {
 	b.WriteString("- An `impact` row that starts with `:line` is in the file of the row before it; no relation means `calls`, no `dN` means depth 1. Other rows are whole.\n")
 	b.WriteString("- State line: `complete`, `cut`, `possible=N` or `not verified`; `index fresh`, `behind` or `dirty`. A search says nothing when it is whole and fresh.\n")
 	b.WriteString("- A search of several words leaves weak matches out and says `N weaker hits left out`; no option returns them (a one-word search keeps every match).\n")
-	b.WriteString("- A callers line is a call site, a callees line is where the callee is declared (JSON `sites` hold the call lines). A symbol that calls itself is no caller of itself: `also calls itself at line N`, in JSON `self_calls`.\n")
+	b.WriteString("- A callers line is a call site. A callees line is where the callee is declared, and `@60,72` are the lines of the asked symbol that call it (JSON `sites`). A symbol that calls itself is no caller of itself: `also calls itself at line N`, in JSON `self_calls`.\n")
 	b.WriteString("- An unknown name is an answer, not an error: `not found`, up to 3 suggestions (JSON `did_you_mean`).\n")
 	b.WriteString("- Errors carry a code, the cause and a fix for that cause.\n\n")
 	b.WriteString("## Uncommitted changes (`worktree`)\n\n")

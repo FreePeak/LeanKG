@@ -71,6 +71,7 @@ type Relation struct {
 	Source  []string // callers: the source of each of Lines, "" when unknown
 	Symbol  string
 	Rel     string
+	At      []int // callees: the lines of the seed that call Symbol
 	Depth   int
 	Doubt   string // why the row is not certain, "" when it is
 	Changed bool   // File has uncommitted changes, so the lines may be off
@@ -602,6 +603,8 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 	}
 	best := map[use]graph.Site{}
 	rel := map[use]Relation{}
+	type group struct{ qn, rel, doubt string }
+	calls := map[group][]int{} // callees: the lines of each way of use
 	for _, s := range walk {
 		for _, site := range bySeed[s] {
 			r := Relation{Rel: site.RelType, Depth: 1}
@@ -621,6 +624,10 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 			k := use{site.QN, site.Line}
 			if !incoming {
 				k.line = 0 // a callee is listed once, whatever it is called from
+				if site.Line > 0 {
+					g := group{site.QN, r.Rel, r.Doubt}
+					calls[g] = append(calls[g], site.Line)
+				}
 			}
 			old, seen := rel[k]
 			if seen && byStrength(old, r) <= 0 {
@@ -629,7 +636,6 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 			best[k], rel[k] = site, r
 		}
 	}
-	type group struct{ qn, rel, doubt string }
 	rows := map[group]*Relation{}
 	// In order, so that the row a use starts does not change between runs.
 	for _, k := range slices.SortedFunc(maps.Keys(rel), func(a, b use) int {
@@ -653,6 +659,9 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 				if ok {
 					r.File, r.Lines = el.FilePath, []int{el.LineStart}
 				}
+			}
+			if !incoming {
+				r.At = slices.Compact(slices.Sorted(slices.Values(calls[g])))
 			}
 			row = &r
 			rows[g] = row

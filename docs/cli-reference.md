@@ -25,8 +25,9 @@ leankg doctor --deep                    # extended checks
 `leankg query <symbol> --action callers|callees|impact --compress` (or
 `leankg query "callers <symbol>"`) reads the store directly and prints one line
 per result, then one state line. Do not open a file for a line it shows. A
-callers line is a call site, a callees line is where the callee is declared
-(its JSON `sites` hold the call lines). Callers and callees list 50 lines,
+callers line is a call site. A callees line is where the callee is declared,
+and `@60,72` after it are the lines of the asked symbol that call it (JSON
+`sites`). Callers and callees list 50 lines,
 impact 200; `--limit` changes that.
 
 ```

@@ -40,3 +40,16 @@ func TestCompactImpactRowsAreShort(t *testing.T) {
 		}
 	}
 }
+
+// A callee row names where the callee is declared and the lines of the calls.
+func TestCompactCalleesGiveTheCallLines(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\nfunc One() {}\n\nfunc Two() {}\n\nfunc Use() {\n\tOne()\n\tTwo()\n\tOne()\n}\n",
+	})
+	want := "a/a.go:3 One calls d1 @8,10\na/a.go:5 Two calls d1 @9\n" +
+		"-- callees of a/a.go::Use: 2, complete; index fresh\n"
+	if text := compactText(t, e, core.QueryRequest{Action: "callees", Query: "a/a.go::Use"}); text != want {
+		t.Errorf("callees:\n%s", text)
+	}
+}
