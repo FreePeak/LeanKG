@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
+	"github.com/FreePeak/LeanKG/internal/envfile"
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/memory"
@@ -435,7 +436,7 @@ func readManifest(ctx context.Context, root string, banks scopeBanks) (manifest,
 	return m, nil
 }
 
-// writeManifest replaces the manifest of bank through a temp file.
+// writeManifest replaces the manifest of bank atomically.
 func writeManifest(root, bank string, m manifest) error {
 	path := manifestPath(root, bank)
 	data, err := json.Marshal(m)
@@ -445,36 +446,14 @@ func writeManifest(root, bank string, m manifest) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), bank+".tmp-*")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-	}
-	return err
+	return envfile.WriteAtomic(path, string(data), 0o600)
 }
 
 func takeLock(root string, wait bool) (func(), error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(root, lockFile)
-	if wait {
-		return flock.Lock(path)
-	}
-	release, err := flock.TryLock(path)
-	if errors.Is(err, flock.ErrHeld) {
-		return nil, ccmemory.ErrLockHeld
-	}
-	return release, err
+	return flock.Acquire(filepath.Join(root, lockFile), wait, ccmemory.ErrLockHeld)
 }
 
 // projectRoot is the project a directory belongs to: its worktree root, else

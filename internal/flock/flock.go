@@ -30,6 +30,19 @@ func Lock(path string) (func(), error) {
 	return lock(path, syscall.LOCK_EX)
 }
 
+// Acquire takes the lock on path. With wait it blocks like Lock; without, a held
+// lock returns busy, the caller's own name for that condition.
+func Acquire(path string, wait bool, busy error) (func(), error) {
+	if wait {
+		return Lock(path)
+	}
+	release, err := TryLock(path)
+	if errors.Is(err, ErrHeld) {
+		return nil, busy
+	}
+	return release, err
+}
+
 // pollInterval is how often LockContext retries a held lock.
 const pollInterval = 100 * time.Millisecond
 
