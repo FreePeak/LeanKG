@@ -6,7 +6,7 @@
     "via": "local"
   },
   "action": "path",
-  "depth": 2,
+  "depth": 32,
   "freshness": "possibly_stale",
   "indexed_at": "<AT>",
   "limit": 10,

@@ -22,7 +22,6 @@ func TestRelationStateLine(t *testing.T) {
 		"unverified":     {func(r *Relations) { r.Unverified = true }, "1, not verified; index fresh"},
 		"cut":            {func(r *Relations) { r.Total, r.LineTotal, r.Cut = 3, 4, true }, "3, cut to 1 (--limit 4 for all); index fresh"},
 		"budget":         {func(r *Relations) { r.Partial = true }, "at least 1, cut (traversal budget); index fresh"},
-		"name lookup":    {func(r *Relations) { r.SeedsCut = true }, "1, cut (name lookup); index fresh"},
 		"behind":         {func(r *Relations) { r.Head = store.HeadSyncStale }, "1, not verified; index behind, run: leankg index ."},
 		"possibly stale": {func(r *Relations) { r.Head = store.FreshnessPossiblyStale }, "1, not verified; index behind, run: leankg index ."},
 		"changed files":  {func(r *Relations) { r.Dirty = 2 }, "1, not verified; index dirty"},

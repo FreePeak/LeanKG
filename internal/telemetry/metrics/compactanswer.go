@@ -23,10 +23,12 @@ var (
 	compactUnlined = regexp.MustCompile(`^([^ :]+\.\w+) (?:.+ d\d+|[^ ]+(?: [a-z_\-]+)?(?: \?\w+)?(?: \(file changed\))?$)`)
 	// The lines of the asked symbol that call a callee, at the end of its row.
 	compactCalls  = regexp.MustCompile(` @(\d+(?:,\d+)*)$`)
-	compactFooter = regexp.MustCompile(`^-- (callers|callees|impact|context) of (.*?): (.*)$`)
+	compactFooter = regexp.MustCompile(`^-- (callers|callees|impact|implementers|context|path) of (.*?): (.*)$`)
 	compactTotal  = regexp.MustCompile(`^(?:at least )?(\d+)`)
 	compactForAll = regexp.MustCompile(`(?:limit=|--limit )(\d+) for all`)
-	compactMany   = regexp.MustCompile(`^ambiguous: (?:at least )?(\d+) symbols match `)
+	// The limit that lists all counts the possible sites too.
+	compactPossible = regexp.MustCompile(`possible>?=(\d+)`)
+	compactMany     = regexp.MustCompile(`^ambiguous: (?:at least )?(\d+) symbols match `)
 )
 
 // state reads a state line, "<words>[; detail]; index <state>".
@@ -95,6 +97,10 @@ func readCompact(a answer, action, body string) answer {
 			}
 			if n := compactForAll.FindStringSubmatch(said); n != nil {
 				count, _ := strconv.Atoi(n[1])
+				if p := compactPossible.FindStringSubmatch(said); p != nil {
+					open, _ := strconv.Atoi(p[1])
+					count -= open
+				}
 				allLines += count
 			}
 			out.state(said)

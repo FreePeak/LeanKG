@@ -24,7 +24,7 @@ import (
 var cliQueryActions = map[string]bool{
 	"search": true, "exact": true, "fuzzy": true, "semantic": true, "element": true,
 	"impact": true, "path": true, "callers": true, "callees": true, "context": true,
-	"explain": true, "entrypoints": true, "languages": true, "lsp": true, "pattern": true, "compress": true,
+	"explain": true, "entrypoints": true, "implementers": true, "languages": true, "lsp": true, "pattern": true, "compress": true,
 	"read":            true, // import{action:"read"}: the reader-mode compression path
 	"prd":             true, // prdindex traceability rows (no extra subsystems needed)
 	"incidents":       true, // orgknowledge reads
@@ -67,6 +67,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 	base := fs.String("base", "", "action findings: git ref the diff starts from (required)")
 	head := fs.String("head", "", "action findings: git ref the diff ends at (default HEAD)")
 	limit := fs.Int("limit", 0, "result limit (args.limit for --action)")
+	fs.Usage = func() { queryUsage(fs) }
 	// clap semantics: flags may appear before or after the query text, and a
 	// second positional is rejected rather than silently dropped (previously
 	// `query --kind impact foo` looked up the literal "--kind").
@@ -109,6 +110,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 	}
 
 	if *action != "" {
+		*action = core.CanonicalAction(*action)
 		if !cliQueryActions[*action] {
 			fmt.Fprintf(os.Stderr, "query: unknown --action %q\nvalid: %s\n", *action, queryActionList())
 			return cliexit.Code(2)
@@ -251,6 +253,24 @@ func cmdQuery(ctx context.Context, args []string) error {
 	return nil
 }
 
+// queryUsage is `query -h`: the question table, then the flags.
+func queryUsage(fs *flag.FlagSet) {
+	out := fs.Output()
+	fmt.Fprint(out, "Usage: query <text> [flags]\n\nQuestion, then the command that answers it:\n")
+	for _, q := range core.Questions {
+		command := "X --action " + q.Action
+		switch q.Action {
+		case "":
+			command = `"words"`
+		case "path":
+			command = "A --action path --to B"
+		}
+		fmt.Fprintf(out, "  %-35s leankg query %s --compress\n", q.Ask, command)
+	}
+	fmt.Fprintf(out, "X is a name, Type.Method or a qualified name. %s\n\nFlags:\n", core.ReadRule)
+	fs.PrintDefaults()
+}
+
 // queryActionList renders the sorted --action vocabulary for usage strings.
 func queryActionList() string {
 	out := make([]string, 0, len(cliQueryActions))
@@ -294,13 +314,7 @@ func compactRelations(ctx context.Context, dir string, req core.QueryRequest) er
 // printNotFound answers a name `--kind impact` does not hold: a result, not an
 // error. The JSON form stays a list, with the notice beside it.
 func printNotFound(ctx context.Context, engine *core.Engine, name string, unknown *core.UnknownSymbolError, compact bool) error {
-	var suggestions []string
-	if unknown == nil {
-		name += " is not in the index"
-	} else {
-		suggestions = unknown.Suggestions
-	}
-	notice, err := engine.Miss(ctx, name, suggestions, nil, core.CompactStyle{CLI: true})
+	notice, err := engine.MissName(ctx, name, unknown, nil, core.CompactStyle{CLI: true})
 	if err != nil {
 		return fatalJSON(err)
 	}

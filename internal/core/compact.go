@@ -33,7 +33,7 @@ const (
 
 // Compactable reports whether action has a compact form.
 func Compactable(action string) bool {
-	return isSearchAction(action) || IsRelationVerb(action) || action == "context" || action == actionEntrypoints
+	return isSearchAction(action) || IsRelationVerb(action) || action == "context" || action == "path" || action == actionEntrypoints
 }
 
 // isSearchAction reports whether action answers with a hit list.
@@ -122,12 +122,16 @@ func (a *answerText) line(format string, args ...any) {
 // Compact answers req in the compact form. raw is the structured answer behind
 // the text, for accounting.
 func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, raw map[string]any, err error) {
+	req.Action = CanonicalAction(req.Action)
 	switch {
 	case !Compactable(req.Action):
 		return "", nil, errs.NewError(errs.InvalidParam, fmt.Sprintf("action %q has no compact form", req.Action),
 			"drop format, or send format=json")
 	case IsRelationVerb(req.Action):
 		text, raw, err = e.compactRelations(ctx, req)
+		return text, raw, e.scrubPaths(err)
+	case req.Action == "path":
+		text, raw, err = e.compactPath(ctx, req)
 		return text, raw, e.scrubPaths(err)
 	}
 	if req.Action == actionEntrypoints {
@@ -155,16 +159,9 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	res, err := e.Relations(ctx, req.Action, req.Query, depth, req.Limit, a.Scope, a.RelType)
 	var unknown *UnknownSymbolError
 	if errors.As(err, &unknown) || errors.Is(err, ErrFileNotIndexed) {
-		var names []string
-		what := req.Query
-		if unknown != nil {
-			names = unknown.Suggestions
-		} else {
-			what += " is not in the index"
-		}
 		raw := map[string]any{"hits": []any{}}
 		e.stampAccess(ctx, raw, false)
-		text, err := e.Miss(ctx, what, names, nil, req.Style)
+		text, err := e.MissName(ctx, req.Query, unknown, nil, req.Style)
 		return text, raw, err
 	}
 	if err != nil {
@@ -197,7 +194,23 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 // holds the whole answer.
 func fitRelations(verb, symbol string, style CompactStyle, res Relations) string {
 	text := renderRelations(verb, symbol, style, res)
-	if style.maxBytes <= 0 || len(text) <= style.maxBytes {
+	if style.maxBytes <= 0 {
+		return text
+	}
+	// A list the limit cut and the budget could not hold either: the call that
+	// lists it all has to raise both.
+	need := len(text)
+	for _, g := range append([]Relations{res}, res.Groups...) {
+		need += g.possibleBytes
+	}
+	if need > style.maxBytes {
+		res.needBytes, res.Groups = need, slices.Clone(res.Groups)
+		for i := range res.Groups {
+			res.Groups[i].needBytes = need
+		}
+		text = renderRelations(verb, symbol, style, res)
+	}
+	if len(text) <= style.maxBytes {
 		return text
 	}
 	full := len(text)
@@ -226,12 +239,25 @@ func fitRelations(verb, symbol string, style CompactStyle, res Relations) string
 // full is what the answer takes uncut.
 func cutRows(verb, symbol string, style CompactStyle, res Relations, full int) Relations {
 	listed, limited := len(res.Rows), res.Cut
+	res.possibleListed = len(res.Possible)
 	for {
 		text := renderRelations(verb, symbol, style, res)
-		if len(text) <= style.maxBytes || len(res.Rows) == 0 {
+		if len(text) <= style.maxBytes || len(res.Rows)+len(res.Possible) == 0 {
 			return res
 		}
 		res.fullBytes, res.listed, res.limited = full, listed, limited
+		// Possible sites go first: a certain row outranks them.
+		if n := len(res.Possible); n > 0 {
+			if near := nearOnly(res.Possible, res.far, possibleNear); len(near) < n {
+				res.Possible = near
+				continue
+			}
+			for over := len(text) - style.maxBytes; over > 0 && n > 0; n-- {
+				over -= len(res.Possible[n-1])
+			}
+			res.Possible = res.Possible[:n]
+			continue
+		}
 		keep := len(res.Rows) * style.maxBytes / len(text)
 		res.Rows, res.Cut = res.Rows[:min(keep, len(res.Rows)-1)], true
 	}
@@ -397,7 +423,8 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	}
 	el, found := resp["element"].(store.Element)
 	if !found {
-		text, err := e.Miss(ctx, req.Query, Strings(resp["did_you_mean"]), resp, req.Style)
+		unknown := &UnknownSymbolError{Suggestions: Strings(resp["did_you_mean"])}
+		text, err := e.MissName(ctx, req.Query, unknown, resp, req.Style)
 		return text, resp, err
 	}
 	env, err := decodeKnownArgs[envelopeArgs](req.Args)
@@ -418,7 +445,7 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	if err != nil {
 		return "", resp, err
 	}
-	seeds, seedsCut, err := e.relationSeeds(ctx, req.Query)
+	seeds, err := e.relationSeeds(ctx, req.Query)
 	if err != nil {
 		return "", resp, err
 	}
@@ -467,8 +494,9 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	} else if guidance, _ := resp["guidance"].(string); guidance != "" {
 		lines = append(lines, listLine{head: "note: " + guidance})
 	}
-	if seedsCut {
-		cuts = append(cuts, "name lookup")
+	folded := otherSpelling(req.Query, seeds)
+	if folded && len(seeds) > 1 {
+		lines = append(lines, listLine{head: spellingNote(req.Query, el.QualifiedName)})
 	}
 	if in.ByFramework && in.Total == 0 {
 		lines = append(lines, listLine{head: "note: " + in.Note})
@@ -483,7 +511,7 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 		words = append(words, "cut ("+strings.Join(cuts, "; ")+")")
 	}
 	open := Relations{PossibleTotal: in.PossibleTotal + out.PossibleTotal, PossibleTests: in.PossibleTests + out.PossibleTests,
-		PossibleAtLeast: in.PossibleAtLeast || out.PossibleAtLeast, Unverified: in.unverified() || out.unverified()}
+		PossibleAtLeast: in.PossibleAtLeast || out.PossibleAtLeast, Unverified: folded || in.unverified() || out.unverified()}
 	words = append(words, open.openWords()...)
 	seed, detail := el.QualifiedName, ""
 	if scope != ScopeAll {
@@ -593,6 +621,7 @@ func Strings(v any) []string {
 // token_budget, else the action's cap.
 func compactBudget(action string, override int) int {
 	if override == 0 {
+		action = budgetAction(action)
 		if action == "" {
 			action = "search"
 		}
@@ -706,7 +735,7 @@ func atLeast(lower bool, word string) string {
 // unverified reports that the uses of the seed could not all be checked. A
 // framework that calls the seed is a caller no list holds, said in the note.
 func (res Relations) unverified() bool {
-	return res.Unverified || res.ByFramework && res.Total == 0
+	return res.Unverified || res.Asked != "" || res.ByFramework && res.Total == 0
 }
 
 // openWords is what the walk could not settle: the possible sites, which may
@@ -756,11 +785,14 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		return b.String()
 	}
 	if len(res.Candidates) > 0 {
+		if res.Asked != "" {
+			b.line("no symbol is spelled %s", res.Asked)
+		}
 		next := "pass one as query"
 		if style.CLI {
 			next = "run one"
 		}
-		b.line("ambiguous: %s%d symbols match %s; %s:", atLeast(res.SeedsCut, "at least "), len(res.Candidates), symbol, next)
+		b.line("ambiguous: %d symbols match %s; %s:", len(res.Candidates), symbol, next)
 		for _, qn := range res.Candidates[:min(len(res.Candidates), compactCandidates)] {
 			if style.CLI {
 				qn = "leankg query " + ShellQuote(qn) + style.Suffix
@@ -772,9 +804,6 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			b.line("(%d more: qualify the name)", n)
 			words = []string{"cut"}
 		}
-		if res.SeedsCut {
-			words = []string{"cut (name lookup)"}
-		}
 		// The question itself is not answered yet.
 		b.line("-- %s of %s: %s", verb, symbol, state(append(words, stateUnverified), "", res.indexState(), style))
 		return b.String()
@@ -783,6 +812,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	// with no line writes its own), the relation calls and depth 1. A cut drops
 	// rows from the end, so a short row keeps the row that names its path.
 	short, path, pathLeftOut := verb == "impact", "", false
+	if res.Asked != "" {
+		b.line("%s", spellingNote(res.Asked, res.Seed))
+	}
 	for _, r := range res.Rows {
 		var row strings.Builder
 		if !short || r.File != path || len(r.Lines) == 0 {
@@ -827,12 +859,38 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			}
 		}
 	}
+	previous := ""
 	for _, site := range res.Possible {
 		at, src, _ := strings.Cut(site, " | ")
+		if file, line := splitSite(at); file == previous {
+			at, pathLeftOut = ":"+strconv.Itoa(line), true
+		} else {
+			previous = file
+		}
 		b.line("%s possible | %s", at, src)
 	}
+	// every is the limit that lists all rows and all possible sites.
+	every := everyLimit(res.LineTotal, res.PossibleTotal)
 	if n := res.PossibleTotal - len(res.Possible); n > 0 {
-		b.line("(%d more possible sites not listed)", n)
+		call := style.limit(every)
+		switch budgetCut := res.fullBytes > 0 && len(res.Possible) < res.possibleListed; {
+		case budgetCut && res.possibleListed == res.PossibleTotal:
+			call = style.tokenBudget(res.fullBytes)
+		case style.maxBytes > 0 && (budgetCut || res.needBytes > 0):
+			call += " " + style.tokenBudget(max(res.needBytes, res.fullBytes))
+		}
+		b.line("%s", sitesLeft(n, res.far, res.Possible, call))
+	}
+	if n := res.Implementers; n > 0 {
+		ask := "action=" + verbImplementers
+		if style.CLI {
+			ask = "--action " + verbImplementers
+		}
+		unsure := ""
+		if res.ImplementersUnsure > 0 {
+			unsure = fmt.Sprintf(" (%d uncertain)", res.ImplementersUnsure)
+		}
+		b.line("%s not listed here: %s", plural(n, "implementer")+unsure+" "+map[bool]string{true: "is", false: "are"}[n == 1], ask)
 	}
 	if res.Note != "" {
 		for note := range strings.SplitSeq(res.Note, "\n") {
@@ -875,7 +933,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	var words []string
 	switch {
 	case len(res.Rows) < res.Total || res.Cut:
-		next := style.limit(res.LineTotal) + " for all"
+		next := style.limit(every) + " for all"
 		switch {
 		case res.fullBytes > 0 && res.limited:
 			next = fmt.Sprintf("%s for %d, %s", style.tokenBudget(res.fullBytes), res.listed, next)
@@ -885,10 +943,11 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		words = append(words, fmt.Sprintf("cut to %d (%s)", len(res.Rows), next))
 	case res.Partial:
 		words = append(words, "cut (traversal budget)")
-	case res.SeedsCut:
-		words = append(words, "cut (name lookup)")
 	}
 	words = append(words, res.openWords()...)
+	if res.Every {
+		counted = fmt.Sprintf("-- %s of %s: every type (none listed), ", verb, seed)
+	}
 	index := res.indexState()
 	uncertain := ""
 	if res.Uncertain > 0 {

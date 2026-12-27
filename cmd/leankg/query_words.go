@@ -12,7 +12,7 @@ import (
 // rather than a search, each with the action that answers it.
 var relationWords = map[string]string{
 	"callers": "callers", "callees": "callees", "impact": "impact",
-	"implementers": "callers", "path": "path",
+	"implementers": "implementers", "implements": "implementers", "path": "path",
 }
 
 // relationQuery reads "callers Name", "path A B" and the like. ok is false when

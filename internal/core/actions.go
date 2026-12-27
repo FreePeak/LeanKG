@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -131,6 +132,7 @@ func init() {
 		"path":            graphQuery((*Engine).graphPath),
 		"callers":         graphFanQuery((*Engine).graphCallers),
 		"callees":         graphFanQuery((*Engine).graphCallees),
+		"implementers":    graphFanQuery((*Engine).graphImplementers),
 		"context":         graphQuery((*Engine).graphContext),
 		"explain":         graphQuery((*Engine).graphExplain),
 		"memory":          queryMemoryAction,
@@ -428,6 +430,9 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 			return out, err
 		}
 		var notes []string
+		if otherSpelling(req.Query, seeds) {
+			notes = append(notes, spellingNote(req.Query, strings.Join(seeds[:min(len(seeds), graphSeedLead)], ", "))+".")
+		}
 		if len(seeds) >= 2 {
 			notes = append(notes, fmt.Sprintf("%d different symbols are named %q and their answers are merged here (%s); pass one qualified name for one of them.", len(seeds), req.Query, strings.Join(seeds[:min(len(seeds), graphSeedLead)], ", ")))
 		}
@@ -441,7 +446,8 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 }
 
 // addPossible reports the unresolved sites of an answer, when there are any.
-func addPossible(resp map[string]any, key string, missed unresolvedSites) {
+// lines is the lines its rows hold, listed or not.
+func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedSites, limit, lines int) {
 	if missed.Note != "" {
 		resp["external"] = missed.Note
 	}
@@ -451,11 +457,16 @@ func addPossible(resp map[string]any, key string, missed unresolvedSites) {
 	if missed.Total == 0 {
 		return
 	}
-	resp[key], resp["possible_total"] = missed.lines(), missed.Total
+	sites := e.listed(&missed, limit, min(limit, lines), false)
+	resp[key], resp["possible_total"] = sites, missed.Total
+	note := missed.note()
+	if left := missed.Total - len(sites); left > 0 {
+		note += " " + sitesLeft(left, missed.far, sites, fmt.Sprintf("limit=%d", everyLimit(lines, missed.Total)))
+	}
 	if missed.AtLeast {
 		resp["truncated"] = true // possible_total is a lower bound
 	}
-	withGuidance(resp, []string{missed.note()})
+	withGuidance(resp, []string{note})
 }
 
 // graphDone stamps the verb name on a finished graph answer.
@@ -484,6 +495,13 @@ func (e *Engine) graphUnresolved(ctx context.Context, resp map[string]any, req Q
 	resp["guidance"] = fmt.Sprintf(
 		"No indexed element matches the %s %q; resolve it with query (action empty) to a qualified_name, then retry %s with that exact QN.",
 		what, value, req.Action)
+	truth, err := e.whatExists(ctx, value)
+	if err != nil {
+		return nil, err
+	}
+	if truth != "" {
+		resp["guidance"] = truth + "."
+	}
 	return graphDone(resp, req)
 }
 
@@ -505,6 +523,11 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(req.Query) {
 		resp["hits"], resp["resolved"], resp["reachable"] = []any{}, false, false
 		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", ErrFileNotIndexed, req.Query)
+		if truth, err := e.whatExists(ctx, req.Query); err != nil {
+			return nil, err
+		} else if truth != "" {
+			resp["guidance"] = truth + "."
+		}
 		return graphDone(resp, req)
 	}
 	if errors.Is(err, graph.ErrUnknownNode) && e.answeredFromChanges(ctx, resp, seed, "impact") {
@@ -543,7 +566,10 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 		}
 		uncommittedAnswer(resp, p, have, keep, stale)
 	}
-	addPossible(resp, "possible_callers", missed)
+	rows := req.Limit
+	if rows <= 0 {
+		rows = graphCallerLimit
+	}
 	if file != "" {
 		// The count stands for the seeds: listing them would spend the budget
 		// on the file the caller already named.
@@ -560,6 +586,14 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	resp["scope_applied"] = true
 	resp["filtered_out"] = len(hits) - len(kept)
 	hits = kept
+	// The rows are the dependents: a seed is none.
+	lines := 0
+	for _, h := range hits {
+		if h.Depth > 0 {
+			lines++
+		}
+	}
+	e.addPossible(resp, "possible_callers", missed, rows, lines)
 	// The result carries the VERB's name, like every other graph verb:
 	// impact under `hits` was the same key the search ladder uses, and
 	// these are different shapes (qualified_name + depth, not elements),
@@ -572,10 +606,12 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	return graphDone(resp, req)
 }
 
+var errPathNeedsTo = missing("query path requires args.to (target qualified name)", "send args.to: the symbol the path ends at")
+
 func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	toRaw := a.To
 	if toRaw == "" {
-		return nil, missing("query path requires args.to (target qualified name)", "send args.to: the symbol the path ends at")
+		return nil, errPathNeedsTo
 	}
 	tos, _, _, err := e.resolveGraphSeeds(ctx, toRaw)
 	if err != nil {
@@ -584,6 +620,9 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 	to := tos[0]
 	if to != toRaw {
 		resp["resolved_to"] = to
+	}
+	if otherSpelling(toRaw, tos[:1]) {
+		defer func() { withGuidance(resp, []string{spellingNote(toRaw, to) + "."}) }()
 	}
 	// maxDepth comes from args.depth (default 2) — Limit is a result
 	// count, not a traversal bound; paths are a single answer anyway.
@@ -619,7 +658,7 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 		// The walk stopped at the node budget: the answer is unknown, so
 		// reachable is left out rather than reported as false.
 		resp["path"] = []string{}
-		resp["guidance"] = "Search stopped at the node budget before reaching the target; the answer is unknown, not unreachable. Narrow the question or lower args.depth."
+		resp["guidance"] = "Search stopped at the node budget before the two ends met; the answer is unknown, not unreachable. Name a symbol between them and ask both halves."
 	default:
 		resp["path"] = []string{}
 		resp["reachable"] = false
@@ -642,6 +681,71 @@ func (e *Engine) graphCallers(ctx context.Context, req QueryRequest, a graphArgs
 
 func (e *Engine) graphCallees(ctx context.Context, req QueryRequest, a graphArgs, seeds []string, resp map[string]any) (map[string]any, error) {
 	return e.graphCallSites(ctx, req, a, seeds, false, "callees", resp)
+}
+
+// graphImplementers is the implements rows of the callers answer on their own.
+func (e *Engine) graphImplementers(ctx context.Context, req QueryRequest, a graphArgs, seeds []string, resp map[string]any) (map[string]any, error) {
+	resolved, err := e.seedsResolved(ctx, seeds)
+	if err != nil {
+		return nil, err
+	}
+	if !resolved {
+		return e.graphUnknownSeed(ctx, req, seeds, verbImplementers, resp)
+	}
+	keep, scope, err := graphScope(a.Scope)
+	if err != nil {
+		return nil, err
+	}
+	limit := graphSiteLimit
+	if req.Limit > 0 {
+		limit = req.Limit
+	}
+	reads := e.graphReads()
+	names, sites, notes := []string{}, []string{}, []string{}
+	total := 0
+	for _, qn := range seeds {
+		seed, _, err := elementByQN(ctx, reads, qn)
+		if err != nil {
+			return nil, err
+		}
+		rows, impls, truncated, err := e.implementerRows(ctx, reads, seed, qn)
+		if err != nil {
+			return nil, err
+		}
+		note, _, err := e.implementersNote(ctx, reads, seed, impls)
+		if err != nil {
+			return nil, err
+		}
+		if note != "" {
+			notes = append(notes, note+".")
+		}
+		if truncated {
+			resp["truncated"] = true
+		}
+		for _, r := range rows {
+			if !keep(r.File) || slices.Contains(names, r.Symbol) {
+				continue
+			}
+			if total++; total > limit {
+				resp["truncated"] = true
+				continue
+			}
+			site := r.Symbol
+			if len(r.Lines) > 0 {
+				src, err := reads.lineAt(ctx, r.File, r.Lines[0])
+				if err != nil {
+					return nil, err
+				}
+				site = fmt.Sprintf("%s:%d %s | %s", r.File, r.Lines[0], r.Symbol, src)
+			}
+			names, sites = append(names, r.Symbol), append(sites, site)
+		}
+	}
+	resp["seeds"], resp["resolved"] = seeds, true
+	resp["scope"], resp["scope_applied"] = scope, true
+	resp[verbImplementers], resp["sites"], resp["total"] = names, sites, total
+	withGuidance(resp, notes)
+	return graphDone(resp, req)
 }
 
 // graphSiteLimit is the default cap on the sites a caller or callee answer
@@ -716,16 +820,22 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 			specSites = bySeed[seeds[0]]
 		}
 		if ok && incoming {
-			impls, _, err := e.implementers(ctx, el)
+			impls, err := e.implementers(ctx, el)
 			if err != nil {
 				return nil, err
 			}
-			if len(impls) > 0 {
-				names := make([]string, len(impls))
-				for i, m := range impls {
+			if len(impls.list) > 0 {
+				names := make([]string, len(impls.list))
+				for i, m := range impls.list {
 					names[i] = m.QualifiedName
 				}
 				resp["implementers"] = names
+			}
+			if len(impls.unsure) > 0 {
+				resp["implementers_uncertain"] = slices.Sorted(maps.Keys(impls.unsure))
+			}
+			if impls.note != "" {
+				resp["implementers_note"] = impls.note
 			}
 		}
 	}
@@ -867,7 +977,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		}
 		uncommittedAnswer(resp, p, have, keep, stale)
 	}
-	addPossible(resp, "possible_"+key, missed)
+	e.addPossible(resp, "possible_"+key, missed, limit, len(lined))
 	return graphDone(resp, req)
 }
 
@@ -933,6 +1043,13 @@ func (e *Engine) graphUnknownSeed(ctx context.Context, req QueryRequest, seeds [
 		guidance += fmt.Sprintf(" Did you mean %s? Retry %s with one of those qualified names.", strings.Join(candidates, ", "), req.Action)
 	} else {
 		guidance += fmt.Sprintf(" Resolve it with query (action empty) to a qualified_name, then retry %s with that exact QN.", req.Action)
+	}
+	truth, err := e.whatExists(ctx, seeds[0])
+	if err != nil {
+		return nil, err
+	}
+	if truth != "" {
+		guidance = truth + "."
 	}
 	resp["guidance"] = guidance
 	return graphDone(resp, req)

@@ -2,7 +2,8 @@
 // (Rust graph/query.rs parity): blast radius, shortest path, callers/callees,
 // focused context, and explain. All traversal is in-process BFS — no SQL
 // recursion — deterministic by qualified name, cycle-safe via visited sets,
-// and depth-bounded (DefaultDepth 2, hard MaxDepth 5).
+// and depth-bounded (DefaultDepth 2, hard MaxDepth 5; a path search has its own
+// PathDepth).
 package graph
 
 import (
@@ -60,6 +61,7 @@ func clampDepth(depth int) int {
 // one-hop edges in each direction. The composed store satisfies it.
 type graphStore interface {
 	FindExact(ctx context.Context, name string) ([]store.Element, error)
+	FindCapped(ctx context.Context, name string) (store.Matches, error)
 	Elements(ctx context.Context) ([]store.Element, error)
 	Outgoing(ctx context.Context, source string) ([]store.Relationship, error)
 	Incoming(ctx context.Context, target string) ([]store.Relationship, error)
@@ -165,98 +167,11 @@ func ImpactFrom(ctx context.Context, st graphStore, seeds []string, depth int, v
 	return hits, bounds, nil
 }
 
-// ShortestPath finds the shortest chain of edges from from to to, followed in
-// their direction, inclusive of both endpoints. Returns nil (no error) when
-// unreachable. maxDepth is clamped like every traversal depth.
-func ShortestPath(ctx context.Context, st graphStore, from, to string, maxDepth int) ([]string, Bounds, error) {
-	maxDepth = clampDepth(maxDepth)
-	bounds := Bounds{Depth: maxDepth}
-	for _, seed := range []string{from, to} {
-		ok, err := Known(ctx, st, seed)
-		if err != nil {
-			return nil, Bounds{}, err
-		}
-		if !ok {
-			return nil, Bounds{}, ErrUnknownNode
-		}
-	}
-	if from == to {
-		return []string{from}, bounds, nil
-	}
-
-	parent := map[string]string{from: ""}
-	frontier := []string{from}
-	for d := 0; d < maxDepth && len(frontier) > 0; d++ {
-		var next []string
-		for _, node := range frontier {
-			if err := ctx.Err(); err != nil {
-				return nil, Bounds{}, err
-			}
-			neighbors, err := successors(ctx, st, node)
-			if err != nil {
-				return nil, Bounds{}, err
-			}
-			for _, nb := range neighbors {
-				if _, seen := parent[nb]; seen {
-					continue
-				}
-				parent[nb] = node
-				if nb == to {
-					return reconstruct(parent, to), bounds, nil
-				}
-				next = append(next, nb)
-				// Past the budget the target may still lie beyond what was read,
-				// so the answer is unknown: report truncation, not unreachable.
-				if len(parent) > NodeBudget {
-					return nil, Bounds{Depth: maxDepth, Truncated: true}, nil
-				}
-			}
-		}
-		slices.Sort(next)
-		frontier = next
-	}
-	return nil, bounds, nil
-}
-
 // notDependencies are the edge types that record history or knowledge, not one
 // element reaching another.
 var notDependencies = map[string]bool{
 	"authored_by": true, "co_changed_with": true, "decided_about": true,
 	"modified_in": true, "tested_by": true,
-}
-
-// successors is the targets of node's outgoing edges, deduplicated and sorted.
-func successors(ctx context.Context, st graphStore, node string) ([]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	out, err := st.Outgoing(ctx, node)
-	if err != nil {
-		return nil, err
-	}
-	var next []string
-	for _, r := range out {
-		if !notDependencies[r.RelType] {
-			next = append(next, r.Target)
-		}
-	}
-	slices.Sort(next)
-	return slices.Compact(next), nil
-}
-
-// reconstruct walks the parent chain back to the seed and reverses it.
-func reconstruct(parent map[string]string, to string) []string {
-	var path []string
-	for n := to; ; n = parent[n] {
-		path = append(path, n)
-		if parent[n] == "" {
-			break
-		}
-	}
-	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
-		path[i], path[j] = path[j], path[i]
-	}
-	return path
 }
 
 // Relationship types a site query can read. A use of a non-callable element is

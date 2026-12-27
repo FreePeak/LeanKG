@@ -29,6 +29,14 @@ func (f findExactFails) FindExact(context.Context, string) ([]store.Element, err
 	return nil, f.cause
 }
 
+func (f findExactFails) FindNamed(context.Context, string) ([]store.Element, error) {
+	return nil, f.cause
+}
+
+func (f findExactFails) FindCapped(context.Context, string) (store.Matches, error) {
+	return store.Matches{}, f.cause
+}
+
 type lastEmbedRunFails struct {
 	store.Backend
 	cause error

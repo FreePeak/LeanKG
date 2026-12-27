@@ -476,6 +476,11 @@ func (cx *crossIndex) importDirs(imports map[string]string) map[string]string {
 // the import path ends with (the fallback for a run no go.mod covers).
 func (cx *crossIndex) dirForImport(imp string) string {
 	cx.use(importKey(baseOf(imp)))
+	return cx.lookupDir(imp)
+}
+
+// lookupDir is dirForImport without the record of what was asked.
+func (cx *crossIndex) lookupDir(imp string) string {
 	if cx.mods != nil {
 		return cx.mods.resolve(imp, cx.dirSet)
 	}

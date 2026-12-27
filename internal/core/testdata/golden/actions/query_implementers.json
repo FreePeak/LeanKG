@@ -1,0 +1,28 @@
+{
+  "access": {
+    "project": "proj",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
+  "action": "implementers",
+  "freshness": "possibly_stale",
+  "guidance": "Alpha is a function, not an interface or a method of one: nothing implements it.",
+  "implementers": [],
+  "indexed_at": "<AT>",
+  "limit": 10,
+  "query": "src/alpha.go::Alpha",
+  "resolved": true,
+  "retrieval": {
+    "reason": "implementers from seed src/alpha.go::Alpha",
+    "rung": "graph",
+    "scope": "all"
+  },
+  "scope": "all",
+  "scope_applied": true,
+  "seeds": [
+    "src/alpha.go::Alpha"
+  ],
+  "sites": [],
+  "total": 0
+}

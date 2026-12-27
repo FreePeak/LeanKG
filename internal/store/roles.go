@@ -65,7 +65,15 @@ type RowDeleter interface {
 
 // ElementReader reads indexed elements and their counts.
 type ElementReader interface {
+	// FindExact is the first FindExactCap elements whose name or qualified name
+	// is name, and does not say whether there are more: it is for a lookup by
+	// exact qualified name, which sorts first. Use FindNamed or FindCapped for
+	// a lookup by name.
 	FindExact(ctx context.Context, name string) ([]Element, error)
+	// FindNamed is all of them, without content.
+	FindNamed(ctx context.Context, name string) ([]Element, error)
+	// FindCapped is FindExact that says whether it was cut.
+	FindCapped(ctx context.Context, name string) (Matches, error)
 	// FindQualified is the elements named name that a partly written qualified
 	// name can mean: its qualified name ends in suffix, or dir, when set, is
 	// the last part of its directory. It has no row cap and reads no content.

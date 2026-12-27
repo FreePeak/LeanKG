@@ -27,7 +27,7 @@ _None. The Go registry's tool count shrank from 76 Rust tools to 3, which is a r
 `status` and the `query` schema (`x-contract`) state the version.
 
 - `query` takes the top-level keys `action`, `query`, `limit`, `format`, `args` and `project`; any other is refused and the error names the right place (`depth` is `args.depth`). `args.limit` is an alias of `limit`, `args.cmd` of `args.command`.
-- Over MCP, search, callers, callees, impact and context answer one line per result; `format: "json"` gives the full structure. REST, RPC and web answer JSON unless asked for `format: "compact"`, which is `{"text": ...}`.
+- Over MCP, search, callers, callees, implementers, impact and context answer one line per result, and path one line per call; `format: "json"` gives the full structure. REST, RPC and web answer JSON unless asked for `format: "compact"`, which is `{"text": ...}`.
 - An `impact` row that starts with `:line` is in the file of the row before it; no relation means `calls`, no `dN` means depth 1. Other rows are whole.
 - State line: `complete`, `cut`, `possible=N` or `not verified`; `index fresh`, `behind` or `dirty`. A search says nothing when it is whole and fresh.
 - `entrypoints` answers one line per registered handler, compact over MCP ([entry points](cli-reference.md#entry-points)); its state line says `complete for known forms` at most.
@@ -61,5 +61,5 @@ Name it with the absolute path of the repository you are working in (a path insi
 |---|---|---|
 | `authenticate` | Site-admin login; returns a 24h bearer token for the Authorization header. | password, username |
 | `import` | Index a repository or directory (action=repo|dir, path), docs, a PRD, git history or an ontology, or write agent memory (action=memory). To save a fact agent_recall returns later: command=remember; correct with supersede, drop with forget. create overwrites a file. Store: ~/.leankg/leankg.db, or LEANKG_DB_PATH, db.standalone_db_path, or <project>/.leankg/leankg.db (LEANKG_STORE_LAYOUT=project); status shows it. Query before grep. | action, args, bank, command, content, cwd, description, document_id, file, id, insert_line, name, new, new_path, node_id, old, path, payload, project, scope, session_id, summary, tags, text, type |
-| `query` | Search code, walk the graph or read memory (agent_recall). Empty action: exact, then keyword, then semantic. One line per result; format=json: full. callers/callees/impact take a qualified name or Type.Method. Query before grep. | action, args, format, limit, project, query |
+| `query` | Code search, graph and memory (agent_recall). Actions: empty=find by words, callers=who calls X, implementers=who implements X, callees=what X calls, impact=what breaks if X or a file changes, path=how A reaches B. A shown line needs no reopening, `complete` no check. Query before grep. | action, args, format, limit, project, query |
 | `status` | Index health: inventory, freshness, backend, embeddings, uncommitted changes. Query before grep. | project |

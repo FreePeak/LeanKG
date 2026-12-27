@@ -216,9 +216,14 @@ func TestPathFollowsCallsAndSaysWhenOnlyTheReverseExists(t *testing.T) {
 // An agent types the relation word first; that is the relation, not a search.
 func TestQueryReadsALeadingRelationWord(t *testing.T) {
 	dir := answerFixture(t)
-	for _, q := range []string{"callers round", "Callers cart.round", "implementers round"} {
+	for _, q := range []string{"callers round", "Callers cart.round"} {
 		out := queryOK(t, dir, q, "--compress")
 		if !strings.HasPrefix(out, "cart/cart.go:7 Total calls d1 | sum += round(p)\n") {
+			t.Fatalf("%q = %q", q, out)
+		}
+	}
+	for _, q := range []string{"implementers round", "implements round"} {
+		if out := queryOK(t, dir, q, "--compress"); !strings.Contains(out, "-- implementers of cart/cart.go::round: 0, ") {
 			t.Fatalf("%q = %q", q, out)
 		}
 	}

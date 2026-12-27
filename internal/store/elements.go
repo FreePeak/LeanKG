@@ -736,13 +736,45 @@ const goElementsNamedSQL = `SELECT qualified_name, element_type, file_path FROM 
 
 // A walk looks thousands of names up, so both halves need an index: the name of
 // an element, and the prefix of a symbol without regard to case.
-var findExactSQL = `SELECT ` + elementCols + ` FROM code_elements ce
+var findNamedSQL = `SELECT ` + elementHeadCols + ` FROM code_elements ce
 	WHERE ce.id IN (SELECT id FROM elem WHERE name = ? COLLATE NOCASE
 		UNION ALL SELECT s.id FROM str p JOIN sym s ON s.pre = p.id
 			WHERE p.text = ? COLLATE NOCASE AND s.local = ? COLLATE NOCASE)
 		AND +ce.project_id = ?
 	ORDER BY (ce.name = ? OR ce.qualified_name = ?) DESC, length(ce.qualified_name) ASC,
-		ce.file_path ASC, ce.qualified_name ASC LIMIT 200`
+		ce.file_path ASC, ce.qualified_name ASC`
+
+// FindExactCap is the rows of FindExact and FindCapped.
+const FindExactCap = 200
+
+// Matches is what a capped name lookup found: Cut says that more elements match
+// than Elements holds.
+type Matches struct {
+	Elements []Element
+	Cut      bool
+}
+
+func capped(els []Element) Matches {
+	return Matches{Elements: els[:min(len(els), FindExactCap)], Cut: len(els) > FindExactCap}
+}
+
+var (
+	findExactSQL  = strings.Replace(findNamedSQL, elementHeadCols, elementCols, 1) + " LIMIT " + strconv.Itoa(FindExactCap)
+	findCappedSQL = strings.Replace(findNamedSQL, elementHeadCols, elementCols, 1) + " LIMIT " + strconv.Itoa(FindExactCap+1)
+)
+
+// FindNamed is every element FindExact matches, in its order, with no row cap
+// and the columns of ElementHeadsNamed. An answer that claims to be whole reads
+// this one.
+func (s *Store) FindNamed(ctx context.Context, name string) ([]Element, error) {
+	return s.findExact(ctx, findNamedSQL, name)
+}
+
+// FindCapped is FindExact that says whether it was cut.
+func (s *Store) FindCapped(ctx context.Context, name string) (Matches, error) {
+	els, err := s.findExact(ctx, findCappedSQL, name)
+	return capped(els), err
+}
 
 // FindExact implements the L1 rung: exact (case-insensitive) match on element
 // name or qualified name. An exact-case match ranks first, then the shorter
@@ -791,7 +823,7 @@ func (s *Store) findExact(ctx context.Context, query, name string) ([]Element, e
 
 const elementCols = `ce.qualified_name, ce.element_type, ce.name, ce.file_path, ce.line_start, ce.line_end, ce.language, COALESCE(ce.parent_qualified,''), ce.content, COALESCE(ce.metadata,'{}')`
 
-var findExactHeadsSQL = strings.Replace(findExactSQL, elementCols, elementHeadCols, 1)
+var findExactHeadsSQL = findNamedSQL + " LIMIT " + strconv.Itoa(FindExactCap)
 
 // elementBareCols are elementCols without the content; elementHeadCols keep the
 // metadata of an interface method only, too.
@@ -998,4 +1030,72 @@ func unpackValue(v any) (string, error) {
 	}
 	s, _ := v.(string)
 	return s, nil
+}
+
+// The base tables, not the view: a type read needs no qualified name, and each
+// file's text is inflated once for all of its types.
+const goTypeSpansSQL = `SELECT e.file, f.text, e.name, e.off, e.len
+	FROM elem e JOIN elem_kind k ON k.id = e.kind JOIN graph_project g ON g.id = e.pj JOIN str f ON f.id = e.file
+	WHERE g.project_id = ? AND k.element_type = 'type' AND k.language = 'go' AND e.len > 0
+	ORDER BY e.file, e.off`
+
+// GoTypeSources is the file, name and source of every Go type, nothing else of
+// GoTypes, several times faster on a large index.
+func (s *Store) GoTypeSources(ctx context.Context) ([]Element, error) {
+	rows, err := s.read(ctx, goTypeSpansSQL, s.project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type span struct {
+		file, off, n int64
+		el           Element
+	}
+	var spans []span
+	for rows.Next() {
+		v := span{el: Element{ElementType: "type", Language: "go"}}
+		if err := rows.Scan(&v.file, &v.el.FilePath, &v.el.Name, &v.off, &v.n); err != nil {
+			return nil, err
+		}
+		spans = append(spans, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	out := make([]Element, 0, len(spans))
+	var text []byte
+	for i, v := range spans {
+		if i == 0 || v.file != spans[i-1].file {
+			if text, err = s.fileData(ctx, v.file); err != nil {
+				return nil, err
+			}
+		}
+		if v.off >= 0 && v.off+v.n <= int64(len(text)) {
+			v.el.Content = string(text[v.off : v.off+v.n])
+			out = append(out, v.el)
+		}
+	}
+	return out, nil
+}
+
+// fileData is the text of the file with id file.
+func (s *Store) fileData(ctx context.Context, file int64) ([]byte, error) {
+	rows, err := s.read(ctx, `SELECT data FROM source_text WHERE file = ?`, file)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var data []byte
+	if rows.Next() {
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return inflate(data)
 }

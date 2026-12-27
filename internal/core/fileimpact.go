@@ -76,7 +76,7 @@ func (e *Engine) impactPossible(ctx context.Context, hits []graph.Hit, bounds gr
 		}
 	}
 	checked := min(len(targets), max(possibleTargets, seeds))
-	out, err := e.possibleCallers(ctx, targets[:checked], keep)
+	out, err := e.possibleCallers(ctx, targets[:checked], keep, targets[:seeds]...)
 	out.AtLeast = bounds.Truncated || checked < len(targets)
 	// None found among the checked ones says nothing about the rest.
 	out.Unverified = out.Unverified || out.AtLeast && out.Total == 0
