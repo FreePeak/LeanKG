@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
 
 	"github.com/FreePeak/LeanKG/internal/errs"
 )
@@ -62,20 +61,11 @@ func originalName(name string) string {
 	}
 }
 
-// placeholder reports whether the last word of stem marks a template, a schema,
-// scanner settings or a translation (a two-letter language, with or without a
-// region).
+// placeholder reports whether the last word of stem marks a template, a schema
+// or scanner settings. A language code is no such mark: secrets.de.yaml may as
+// well hold the secrets of a region.
 func placeholder(stem string) bool {
-	word := strings.TrimPrefix(filepath.Ext(stem), ".")
-	if slices.Contains(placeholderWords, word) {
-		return true
-	}
-	lang, region, _ := strings.Cut(strings.ReplaceAll(word, "_", "-"), "-")
-	if len(lang) != 2 || (region != "" && len(region) != 2) {
-		return false
-	}
-	_, err := language.ParseBase(lang)
-	return err == nil
+	return slices.Contains(placeholderWords, strings.TrimPrefix(filepath.Ext(stem), "."))
 }
 
 // SecretPath reports whether the root-relative path rel names a secret-bearing
