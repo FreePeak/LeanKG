@@ -187,3 +187,24 @@ func TestCompareNeedsTheSameOrigin(t *testing.T) {
 		}
 	}
 }
+
+// A look-up that cannot be compared says so on the session page, in the words
+// the comparison would answer with, so the page does not ask.
+func TestSessionPageSaysWhatCannotBeCompared(t *testing.T) {
+	srv := compareServer(t)
+	page := getJSON(t, srv, "/api/dashboard/v1/sessions/claude-code:s1").(map[string]any)
+	seen := 0
+	for _, l := range page["lookups"].([]any) {
+		m := l.(map[string]any)
+		id := m["id"].(string)
+		why, _ := m["no_compare"].(string)
+		rec := do(t, srv.Handler(), http.MethodGet, "/api/dashboard/v1/calls/"+id+"/compare", nil, "")
+		if (why == "") != (rec.Code == http.StatusOK) || why != "" && !strings.Contains(rec.Body.String(), why) {
+			t.Errorf("%s: no_compare %q, compare answers %d %s", id, why, rec.Code, rec.Body.String())
+		}
+		seen++
+	}
+	if seen != 4 {
+		t.Errorf("%d look-ups, want the 4 of the session", seen)
+	}
+}

@@ -275,6 +275,10 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	v.NoCompare = func(c telemetry.CallEvent) string {
+		_, why := s.cannotCompare(c)
+		return why
+	}
 	out, found, err := metrics.Page(r.Context(), rc.st, v, r.PathValue("id"))
 	if err == nil && !found {
 		httpx.WriteMessage(w, http.StatusNotFound, "session not found")

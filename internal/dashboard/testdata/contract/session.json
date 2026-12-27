@@ -40,7 +40,8 @@
       },
       "latency_ms": 42,
       "tokens": 310,
-      "freshness": "fresh"
+      "freshness": "fresh",
+      "no_compare": ""
     }
   ],
   "answer": "ParseOrder is called from three handlers.",

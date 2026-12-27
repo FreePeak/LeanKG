@@ -97,22 +97,11 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteMessage(w, http.StatusNotFound, "look-up not found")
 		return
 	}
+	if status, why := s.cannotCompare(c); why != "" {
+		httpx.WriteMessage(w, status, why)
+		return
+	}
 	action, query := metrics.CallArgs(c)
-	switch {
-	case query == "":
-		httpx.WriteMessage(w, http.StatusUnprocessableEntity, "the question was not recorded; capture level bodies records it")
-		return
-	case action == "callees":
-		httpx.WriteMessage(w, http.StatusUnprocessableEntity, "a plain search by name cannot answer what a function calls, so there is nothing to compare")
-		return
-	case len(query) > maxQuestion:
-		httpx.WriteMessage(w, http.StatusUnprocessableEntity, "this question is too long to compare")
-		return
-	}
-	if s.opts.Open == nil || s.opts.Dirs == nil || !slices.Contains(s.opts.Dirs(), c.Project) {
-		httpx.WriteMessage(w, http.StatusConflict, "the code of this look-up's project is not served here")
-		return
-	}
 	code, release, err := s.opts.Open(ctx, c.Project)
 	if err != nil {
 		s.respond(w, nil, err)
@@ -120,10 +109,6 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	out, err := compareCall(ctx, code, c, action, query)
-	if errors.Is(err, errNothingToSearch) {
-		httpx.WriteMessage(w, http.StatusUnprocessableEntity, "there is no name in this question that a plain search can look for")
-		return
-	}
 	if errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil {
 		httpx.WriteMessage(w, http.StatusServiceUnavailable, "the comparison took too long, try again")
 		return
@@ -133,6 +118,28 @@ func (s *Server) compare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondJSON(w, http.StatusOK, out)
+}
+
+// cannotCompare says why a look-up has no comparison with a plain search, and
+// the status that goes with it; "" when it has one. The session page carries
+// the same words, so that it asks only for comparisons that can be made.
+func (s *Server) cannotCompare(c telemetry.CallEvent) (int, string) {
+	action, query := metrics.CallArgs(c)
+	switch {
+	case query == "":
+		return http.StatusUnprocessableEntity, "the question was not recorded; capture level bodies records it"
+	case action == "callees":
+		return http.StatusUnprocessableEntity, "a plain search by name cannot answer what a function calls, so there is nothing to compare"
+	case len(query) > maxQuestion:
+		return http.StatusUnprocessableEntity, "this question is too long to compare"
+	}
+	if _, _, _, err := plainPattern(query); err != nil {
+		return http.StatusUnprocessableEntity, "there is no name in this question that a plain search can look for"
+	}
+	if s.opts.Open == nil || s.opts.Dirs == nil || !slices.Contains(s.opts.Dirs(), c.Project) {
+		return http.StatusConflict, "the code of this look-up's project is not served here"
+	}
+	return 0, ""
 }
 
 // foreignPage reports a browser request made for a page of another origin. A

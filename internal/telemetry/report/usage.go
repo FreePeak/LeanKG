@@ -211,6 +211,8 @@ type Lookup struct {
 	LatencyMS    int64     `json:"latency_ms"`
 	Tokens       int64     `json:"tokens"`
 	Freshness    string    `json:"freshness"`
+	// NoCompare says why there is no comparison with a plain search to ask for.
+	NoCompare string `json:"no_compare"`
 }
 
 // SessionPage is GET /sessions/{id}.

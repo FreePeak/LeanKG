@@ -23,6 +23,9 @@ type View struct {
 	Project string
 	Now     time.Time
 	Granted func(client string) bool // transcript grant; nil grants nobody
+	// NoCompare says why a look-up of a session page cannot be compared, ""
+	// when it can; nil says nothing.
+	NoCompare func(telemetry.CallEvent) string
 }
 
 // WindowStart is the start of a window of days calendar days ending today.
@@ -198,6 +201,9 @@ func Page(ctx context.Context, st telemetry.Store, v View, id string) (report.Se
 	js := all[0]
 	p := report.SessionPage{Session: js.card(), Insight: js.insight(), Prompts: []report.Prompt{}, Lookups: []report.Lookup{}}
 	for _, l := range js.lookups {
+		if v.NoCompare != nil {
+			l.lookup.NoCompare = v.NoCompare(l.call)
+		}
 		p.Lookups = append(p.Lookups, l.lookup)
 	}
 	seen := map[string]bool{}
