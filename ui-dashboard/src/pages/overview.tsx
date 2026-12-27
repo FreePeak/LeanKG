@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { apiGet, codeGet } from '@/api/client';
 import type { Failures, GraphMap, Overview, SearchHit, SessionRow } from '@/api/types';
 import { useLoad } from '@/api/use-load';
-import { ChangeChart, DayChart } from '@/components/charts';
+import { ChangeChart, DayChart, dayTotal } from '@/components/charts';
 import { Consent, saveConsent } from '@/components/consent';
 import { TrackMap } from '@/components/track';
 import { HBars, Icon, Loading, Seg, verdictIcon } from '@/components/ui';
@@ -15,7 +15,8 @@ import { MetricGroups } from './metric-groups';
 const FIGURES = ['full', 'searched_again', 'p95_ms', 'out_tokens', 'sessions'];
 
 export function WindowFilters({ view, clients }: { view: View; clients: string[] }) {
-  const all = [...new Set([...clients, ...Object.keys(view.caps?.transcripts ?? {}), ...(view.url.client ? [view.url.client] : [])])];
+  // Only clients with look-ups in the range, and the one selected.
+  const all = [...new Set([...clients, ...(view.url.client ? [view.url.client] : [])])];
   return (
     <>
       <Seg label="Period" value={view.url.days} options={[[7, '7 days'], [30, '30 days'], [90, '90 days']]} onPick={(days) => view.go({ days, day: undefined })} />
@@ -34,8 +35,8 @@ function DayPanel({ view, data, day }: { view: View; data: Overview; day: string
   const asked = (sessions.data ?? []).filter((s) => on(s.started_at)).slice(0, 7 - failed.length);
   return (
     <section className="plate" aria-live="polite">
-      <h2>{fmtDay(day)}: {plural(d.first_time + d.second_search + d.failed, 'look-up')}</h2>
-      <div className="muted">{d.failed} failed, {d.second_search} needed a second search</div>
+      <h2>{fmtDay(day)}: {plural(dayTotal(d), 'look-up')}</h2>
+      <div className="muted">{d.failed} failed, {d.second_search} needed a second search{d.unknown ? `, ${d.unknown} not checked` : ''}</div>
       <ul className="daylist">
         {failed.map((c) => (
           <li key={c.id}><Icon kind="miss" /><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{c.question}</a><span className="muted">Failed</span></li>
@@ -91,7 +92,7 @@ export function OverviewPage({ view }: { view: View }) {
     <Loading state={state} what="the overview">
       {(data) => {
         if (view.caps?.recording === 'off' && !data.totals.lookups) return <FirstRun view={view} />;
-        const busy = [...data.daily].reverse().find((d) => d.first_time + d.second_search + d.failed > 0) ?? data.daily[data.daily.length - 1];
+        const busy = [...data.daily].reverse().find((d) => dayTotal(d) > 0) ?? data.daily[data.daily.length - 1];
         const day = data.daily.some((d) => d.date === view.url.day) ? view.url.day! : (busy?.date ?? '');
         const metrics = data.metrics ?? [];
         const title = (key: string) => failures.data?.causes.find((c) => c.key === key)?.title ?? key.replace(/_/g, ' ');
@@ -114,14 +115,14 @@ export function OverviewPage({ view }: { view: View }) {
             <div className="row over">
               <section className="plate">
                 <h2>Look-ups per day</h2>
-                <DayChart days={data.daily} selected={day} firstLabel={data.totals.unknown === 0 ? 'Answered first time' : 'Answered'} onPick={(d) => view.go({ day: d })} />
+                <DayChart days={data.daily} selected={day} onPick={(d) => view.go({ day: d })} />
               </section>
               <DayPanel view={view} data={data} day={day} />
             </div>
             <div className="row trio">
               <section>
                 <h2>Compared with plain search</h2>
-                {data.benchmark ? (<><div className="muted">Benchmark{data.benchmark.date ? ` of ${fmtDay(data.benchmark.date)}` : ''}, {data.benchmark.runs} runs</div><ChangeChart bench={data.benchmark} /></>) : <p className="muted">No benchmark imported. The command is under <a href={view.href({ section: 'benchmark' })}>Benchmark</a>.</p>}
+                {data.benchmark ? (<><div className="muted">Benchmark{data.benchmark.date ? ` of ${fmtDay(data.benchmark.date)}` : ''}, {plural(data.benchmark.questions, 'question')}, {plural(data.benchmark.runs, 'run')}</div>{data.benchmark.enough_runs ? null : <p className="warn">Too few runs to conclude anything.</p>}<ChangeChart bench={data.benchmark} /></>) : <p className="muted">No benchmark imported. The command is under <a href={view.href({ section: 'benchmark' })}>Benchmark</a>.</p>}
               </section>
               <section>
                 <h2>Why look-ups failed</h2>

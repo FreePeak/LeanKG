@@ -1,3 +1,4 @@
+import { projectName } from '@/lib/projects';
 import { useState } from 'react';
 import { apiGet } from '@/api/client';
 import type { Knowledge, Memory, SyncState } from '@/api/types';
@@ -22,7 +23,7 @@ export function KnowledgePage({ view }: { view: View }) {
         return (
           <>
             <h1>{knowledgeHeadline(k)}</h1>
-            <p className="sub">{k.sources.length ? `From ${k.sources.map((s) => s.name).join(', ')}. ` : ''}Nothing changes on this computer until you approve a preview.</p>
+            <p className="sub">{k.sources.length ? `From ${k.sources.map((s) => projectName(view.caps?.projects ?? [], s.name, !!view.url.hide)).join(', ')}. ` : ''}Nothing changes on this computer until you approve a preview.</p>
             {!k.sources.length ? <p className="plate">{k.hint || 'Add a harness source to compare your rules and skills across agents.'}</p> : null}
             <div className="cards">
               {k.harnesses.map((h) => (

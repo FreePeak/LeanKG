@@ -64,7 +64,7 @@ test('knowledge says only what differs', async ({ page }) => {
 });
 
 test('first run offers recording and the code map', async ({ page }) => {
-  await serve(page, { capabilities: { ...contract('capabilities'), recording: 'off' }, overview: { ...contract('overview'), totals: { lookups: 0, first_time: 0, second_search: 0, failed: 0 } } });
+  await serve(page, { capabilities: { ...contract('capabilities'), recording: 'off' }, overview: { ...contract('overview'), totals: { lookups: 0, first_time: 0, second_search: 0, failed: 0, unknown: 0 } } });
   await page.goto('/');
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Recording is off');
   await expect(page.getByRole('button', { name: 'Start recording' })).toBeVisible();

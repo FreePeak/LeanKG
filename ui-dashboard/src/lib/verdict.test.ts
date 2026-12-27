@@ -33,7 +33,7 @@ describe('verdict text', () => {
       .toBe('Agents looked things up 1,000 times. 77% were answered.');
     expect(overviewHeadline({ lookups: 1000, first_time: 770, second_search: 130, failed: 100, unknown: 0 }))
       .toBe('Agents looked things up 1,000 times. 77% were answered the first time.');
-    expect(overviewHeadline({ lookups: 10, first_time: 8, second_search: 1, failed: 1, unknown: 3 }))
+    expect(overviewHeadline({ lookups: 10, first_time: 5, second_search: 1, failed: 1, unknown: 3 }))
       .toBe('Agents looked things up 10 times. 50% were answered the first time, 3 were not checked.');
     expect(overviewHeadline({ lookups: 1, first_time: 1, second_search: 0, failed: 0, unknown: 0 }))
       .toBe('Agents looked things up 1 time. 100% were answered the first time.');

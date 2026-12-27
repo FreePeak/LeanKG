@@ -61,7 +61,7 @@ export function Copy({ text, label = 'Copy command', show = true, primary }: { t
   );
 }
 
-export interface HBar { key: string; label: string; value: number; shown?: string; tone?: string; href?: string }
+export interface HBar { key: string; label: string; value: number; shown?: string; tone?: string; href?: string; title?: string }
 export function HBars({ rows, empty = 'No data yet' }: { rows: HBar[]; empty?: string }) {
   if (!rows.length) return <p className="muted">{empty}</p>;
   const max = Math.max(1, ...rows.map((r) => r.value));
@@ -69,19 +69,19 @@ export function HBars({ rows, empty = 'No data yet' }: { rows: HBar[]; empty?: s
     <ul className="hbars">
       {rows.map((r) => {
         const body = (<><span>{r.label}</span><span className="track"><i className={r.tone} style={{ width: `${(r.value / max) * 100}%` }} /></span><span className="n">{r.shown ?? compact(r.value)}</span></>);
-        return <li key={r.key}>{r.href ? <a className="hbrow" href={r.href}>{body}</a> : <div className="hbrow">{body}</div>}</li>;
+        return <li key={r.key} title={r.title}>{r.href ? <a className="hbrow" href={r.href}>{body}</a> : <div className="hbrow">{body}</div>}</li>;
       })}
     </ul>
   );
 }
 
-export function Pair({ title, a, b, note }: { title: string; a: number; b: number; note?: string }) {
+export function Pair({ title, a, b, note, show = compact }: { title: string; a: number; b: number; note?: string; show?: (v: number) => string }) {
   const max = Math.max(1, a, b);
   return (
     <div>
       <div className="strong">{title}</div>
       {([['LeanKG', a, ''], ['Plain search', b, 'plain']] as const).map(([name, v, tone]) => (
-        <div className="pr" key={name}><span>{name}</span><span className="track"><i className={tone} style={{ width: `${Math.max(1, (v / max) * 100)}%` }} /></span><b>{compact(v)}</b></div>
+        <div className="pr" key={name}><span>{name}</span><span className="track"><i className={tone} style={{ width: `${Math.max(1, (v / max) * 100)}%` }} /></span><b>{show(v)}</b></div>
       ))}
       {note ? <div className="muted">{note}</div> : null}
     </div>

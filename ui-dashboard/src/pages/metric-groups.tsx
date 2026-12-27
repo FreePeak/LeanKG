@@ -1,10 +1,11 @@
 // Every metric LeanKG measures, below the approved Overview (spec, amendment 1).
 import { useEffect, useState } from 'react';
-import type { ActionRow, Metric, Overview } from '@/api/types';
-import { BenchPairs, LineChart } from '@/components/charts';
+import type { ActionRow, Metric, Overview, Share } from '@/api/types';
+import { BenchPairs, BenchVerdict, LineChart } from '@/components/charts';
 import { Consent } from '@/components/consent';
 import { HBars } from '@/components/ui';
 import { clientName, compact, fmtInt, fmtWhen, plural } from '@/lib/format';
+import { indexRows, projectName } from '@/lib/projects';
 import { BENCH_COMMAND, fmtValue, GROUPS, linkState, notMeasuredHint } from '@/lib/metrics';
 import type { View } from '@/view';
 
@@ -67,6 +68,26 @@ const BREAKDOWNS: Record<string, [string, string][]> = {
   recording: [['transcripts', 'Sessions read per client']],
 };
 
+const ROWS = 8;
+function IndexTable({ view }: { view: View }) {
+  const [all, setAll] = useState(false);
+  const projects = view.caps?.projects ?? [];
+  const rows = indexRows(projects);
+  const hide = !!view.url.hide;
+  if (!rows.length) return <p className="muted">No project has an index or a recorded look-up.</p>;
+  return (
+    <>
+      <table className="stack">
+        <thead><tr><th scope="col">Project</th><th scope="col">State</th><th scope="col">Last indexed</th><th scope="col">Files changed since</th></tr></thead>
+        <tbody>{(all ? rows : rows.slice(0, ROWS)).map((p) => (
+          <tr key={p.id}><td title={hide ? undefined : p.path_label}>{projectName(projects, p.name, hide)}</td><td data-label="State">{p.index.state.replace('_', ' ')}</td><td data-label="Last indexed">{p.index.indexed_at ? fmtWhen(p.index.indexed_at) : 'Not measured'}</td><td data-label="Files changed">{p.index.files_changed ?? 'Not measured'}</td></tr>
+        ))}</tbody>
+      </table>
+      {!all && rows.length > ROWS ? <button type="button" className="quiet" onClick={() => setAll(true)}>Show all {rows.length}</button> : null}
+    </>
+  );
+}
+
 export function MetricGroups({ view, data }: { view: View; data: Overview }) {
   const metrics = data.metrics ?? [];
   const extra = [...new Set(metrics.map((m) => m.group))].filter((g) => !GROUPS.some(([k]) => k === g)).map((g): [string, string] => [g, g]);
@@ -99,25 +120,29 @@ export function MetricGroups({ view, data }: { view: View; data: Overview }) {
             {key === 'speed' && data.actions?.length ? <Actions rows={data.actions} /> : null}
             {BREAKDOWNS[key] ? (
               <div className="cols">
-                {BREAKDOWNS[key].map(([b, t]) => (
-                  <div key={b}>
-                    <h3>{t}</h3>
-                    <HBars empty="No data yet" rows={(data.breakdowns?.[b] ?? []).map((s) => ({ key: s.key, label: b === 'by_client' || b === 'transcripts' ? clientName(s.key) : s.label, value: s.count, shown: `${fmtInt(s.count)} (${Math.round(s.share * 100)}%)` }))} />
-                  </div>
-                ))}
+                {BREAKDOWNS[key].map(([b, t]) => {
+                  const shares = data.breakdowns?.[b] ?? [];
+                  const label = (x: Share) => {
+                    if (b === 'by_client' || b === 'transcripts') return clientName(x.key);
+                    return b === 'by_project' ? projectName(view.caps?.projects ?? [], x.label, !!view.url.hide) : x.label;
+                  };
+                  return (
+                    <div key={b}>
+                      <h3>{t}</h3>
+                      <HBars empty="No data yet" rows={shares.map((x) => ({ key: x.key, label: label(x), title: b === 'by_project' && !view.url.hide ? x.detail : undefined, value: x.count, shown: `${fmtInt(x.count)} (${Math.round(x.share * 100)}%)` }))} />
+                      {b === 'outcome_reason' && shares.some((x) => x.detail && x.detail !== x.label) ? (
+                        <details className="astable"><summary>Show the full texts</summary>{shares.map((x) => <p key={x.key}><b>{x.label}:</b> <code>{x.detail}</code></p>)}</details>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
-            {key === 'index' && view.caps ? (
-              <table className="stack">
-                <thead><tr><th scope="col">Project</th><th scope="col">State</th><th scope="col">Last indexed</th><th scope="col">Files changed since</th></tr></thead>
-                <tbody>{view.caps.projects.map((p) => (
-                  <tr key={p.id}><td>{p.name}</td><td data-label="State">{p.index.state.replace('_', ' ')}</td><td data-label="Last indexed">{p.index.indexed_at ? fmtWhen(p.index.indexed_at) : 'Not measured'}</td><td data-label="Files changed">{p.index.files_changed ?? 'Not measured'}</td></tr>
-                ))}</tbody>
-              </table>
-            ) : null}
+            {key === 'index' && view.caps ? <IndexTable view={view} /> : null}
             {key === 'benchmark' ? (data.benchmark ? (
               <>
-                <p className="muted">{data.benchmark.date ? `Latest run ${fmtWhen(data.benchmark.date)}, ` : ''}{data.benchmark.runs} runs{data.benchmark.passed === undefined ? '' : data.benchmark.passed ? ', passed' : ', failed'}. {data.benchmark.note}</p>
+                <p className="muted">{data.benchmark.date ? `Latest import ${fmtWhen(data.benchmark.date)}.` : ''}</p>
+                <BenchVerdict bench={data.benchmark} />
                 <BenchPairs bench={data.benchmark} />
               </>
             ) : <p>No benchmark imported. <code>{BENCH_COMMAND}</code></p>) : null}

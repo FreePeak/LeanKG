@@ -4,6 +4,7 @@ import type { Capabilities } from '@/api/types';
 import { useLoad } from '@/api/use-load';
 import { Search } from '@/components/search';
 import { Problem } from '@/components/ui';
+import { projectName } from '@/lib/projects';
 import { parseHash, patch, toHash, type Page, type UrlState } from '@/lib/url';
 import { FailuresPage } from '@/pages/failures';
 import { KnowledgePage } from '@/pages/knowledge';
@@ -49,7 +50,7 @@ export default function App() {
       else await apiGet('sessions', { project: id, limit: 1 });
       go({ project: id });
     } catch (e) {
-      setSwitchError({ name: projects.find((p) => p.id === id)?.name ?? id, error: e as Error });
+      setSwitchError({ name: projectName(projects, projects.find((p) => p.id === id)?.name ?? id, !!url.hide), error: e as Error });
     } finally {
       setWanted(null);
     }
@@ -70,9 +71,10 @@ export default function App() {
         <span className="brand">LeanKG</span>
         <select aria-label="Project" aria-busy={wanted !== null} value={url.project ?? projects[0]?.id ?? ''} onChange={(e) => open(e.target.value)} disabled={!projects.length}>
           {url.project && !projects.some((p) => p.id === url.project) ? <option value={url.project}>{url.project} (not found)</option> : null}
-          {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {projects.map((p) => <option key={p.id} value={p.id} title={url.hide ? undefined : p.path_label}>{projectName(projects, p.name, !!url.hide)}</option>)}
         </select>
         <Search view={view} />
+        <button type="button" className="hide" aria-pressed={!!url.hide} onClick={() => go({ hide: url.hide ? undefined : '1' })}>Hide names</button>
         <nav className="main" aria-label="Pages">
           {NAV.map(([p, t]) => <a key={p} href={href({ page: p })} aria-current={url.page === p ? 'page' : undefined}>{t}</a>)}
         </nav>

@@ -4,7 +4,7 @@ import type { Compare, Lookup, Overview, SessionDetail, SessionRow, Transcript }
 import { useLoad } from '@/api/use-load';
 import { BenchPairs } from '@/components/charts';
 import { Icon, Loading, Pair, Seg, verdictIcon } from '@/components/ui';
-import { compareView, type RowFilter } from '@/lib/compare';
+import { compareView, noCompare, type RowFilter } from '@/lib/compare';
 import { clientName, fmtDay, fmtInt, fmtWhen, plural } from '@/lib/format';
 import { insightSentence } from '@/lib/insight';
 import { basisText, sessionHeadline, sessionSummary, verdictKind, verdictLabel } from '@/lib/verdict';
@@ -17,6 +17,8 @@ function CompareBlock({ view, id }: { view: View; id: string }) {
   const [filter, setFilter] = useState<RowFilter>('all');
   const [all, setAll] = useState(false);
   const state = useLoad(`compare ${id}`, scopeOf(view), (signal) => apiGet<Compare>(`calls/${encodeURIComponent(id)}/compare`, { project: view.url.project }, signal));
+  const why = state.error ? noCompare(state.error) : null;
+  if (why) return <p className="muted">{why} <a href={view.href({ page: 'overview', section: 'recording' })}>Recording</a></p>;
   return (
     <Loading state={state} what="the comparison with a plain search">
       {(c) => {
@@ -123,7 +125,7 @@ export function SessionsPage({ view }: { view: View }) {
   const id = view.url.session ?? shown[0]?.id;
   const detail = useLoad(id ? `session ${id}` : null, scope, (signal) => apiGet<SessionDetail>(`sessions/${encodeURIComponent(id!)}`, { project: view.url.project }, signal));
   const bench = useLoad(`bench ${windowKey(view)}`, scope, (signal) => apiGet<Overview>('overview', windowParams(view), signal)).data?.benchmark;
-  const clients = [...new Set([...Object.keys(view.caps?.transcripts ?? {}), ...(list.data ?? []).map((s) => s.client), ...(view.url.client ? [view.url.client] : [])])];
+  const clients = [...new Set([...(list.data ?? []).map((s) => s.client), ...(view.url.client ? [view.url.client] : [])])];
   const filtered = verdict || again || day;
   const matches = verdict ? shown.reduce((a, s) => a + s.lookups.filter((v) => v === verdict).length, 0) : again ? shown.reduce((a, s) => a + s.searched_again, 0) : 0;
   return (

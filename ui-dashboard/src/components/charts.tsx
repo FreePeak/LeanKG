@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { Benchmark, Daily } from '@/api/types';
-import { compact, fmtDay, fmtInt } from '@/lib/format';
+import { compact, fmtDay, fmtInt, plural } from '@/lib/format';
+import { benchValue, metricName } from '@/lib/bench';
 import { DataTable, Pair, useTip } from './ui';
+
+export const dayTotal = (d: Daily) => d.first_time + d.second_search + d.failed + d.unknown;
 
 export function useNarrow() {
   const query = () => window.matchMedia?.('(max-width: 900px)');
@@ -23,36 +26,35 @@ function ticks(max: number) {
   return Array.from({ length: Math.round(top / step) + 1 }, (_, i) => i * step);
 }
 
-const SERIES = [['first_time', 'Answered', 'first'], ['second_search', 'Needed a second search', 'again'], ['failed', 'Failed', 'failed']] as const;
+const SERIES = [['first_time', 'Answered first time', 'first'], ['second_search', 'Needed a second search', 'again'], ['failed', 'Failed', 'failed'], ['unknown', 'Not checked', 'unknown']] as const;
 
-export function DayChart({ days, selected, onPick, firstLabel }: { days: Daily[]; selected: string; onPick: (d: string) => void; firstLabel: string }) {
+export function DayChart({ days, selected, onPick }: { days: Daily[]; selected: string; onPick: (d: string) => void }) {
   const tip = useTip();
   const narrow = useNarrow();
   const [W, H, L, B, T] = narrow ? [360, 240, 30, 26, 8] : [860, 335, 36, 30, 8];
-  const marks = ticks(Math.max(0, ...days.map((d) => d.first_time + d.second_search + d.failed)));
+  const marks = ticks(Math.max(0, ...days.map((d) => dayTotal(d))));
   const max = marks[marks.length - 1];
   const y = (v: number) => T + (H - T - B) * (1 - v / max);
   const step = (W - L) / Math.max(1, days.length);
   const bw = Math.min(step - Math.min(4, step * 0.3), 44);
   const every = Math.max(1, Math.ceil(days.length / (narrow ? 4 : 7)));
-  const label = (k: string, t: string) => (k === 'first_time' ? firstLabel : t);
   return (
     <>
-      <div className="legend">{SERIES.map(([k, t, c]) => <span key={k} className={c}>{label(k, t)}</span>)}</div>
+      <div className="legend">{SERIES.map(([k, t, c]) => <span key={k} className={c}>{t}</span>)}</div>
       <svg viewBox={`0 0 ${W} ${H}`} role="group" aria-label="Look-ups per day by result">
         {marks.map((v) => (
           <g key={v}><line x1={L} x2={W} y1={y(v)} y2={y(v)} className={v ? 'gridline' : 'base'} /><text className="ax" x={L - 8} y={y(v) + 4} textAnchor="end" fontSize="13">{fmtInt(v)}</text></g>
         ))}
         {days.map((d, i) => {
-          const total = d.first_time + d.second_search + d.failed;
+          const total = dayTotal(d);
           const sel = d.date === selected;
           const cx = L + step * i + step / 2;
           let base = 0;
           return (
             <g key={d.date} className="day" tabIndex={0} role="button" aria-pressed={sel}
-              aria-label={`${fmtDay(d.date)}, ${total} look-ups, ${d.failed} failed, ${d.second_search} needed a second search`}
+              aria-label={`${fmtDay(d.date)}, ${total} look-ups, ${d.failed} failed, ${d.second_search} needed a second search, ${d.unknown} not checked`}
               onClick={() => onPick(d.date)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(d.date); } }}
-              {...tip.bind([`${total} look-ups on ${fmtDay(d.date)}`, ...SERIES.map(([k, t]) => `${d[k]} ${label(k, t).toLowerCase()}`)])}>
+              {...tip.bind([`${total} look-ups on ${fmtDay(d.date)}`, ...SERIES.map(([k, t]) => `${d[k]} ${t.toLowerCase()}`)])}>
               <rect x={L + step * i} y={T} width={step} height={H - T} rx="3" className={sel ? 'hit sel' : 'hit'} />
               {SERIES.map(([k, , c], j) => {
                 if (!d[k]) return null;
@@ -69,7 +71,7 @@ export function DayChart({ days, selected, onPick, firstLabel }: { days: Daily[]
         })}
       </svg>
       {tip.node}
-      <DataTable caption="Look-ups per day" head={['Day', firstLabel, 'Second search', 'Failed']} rows={days.map((d) => [fmtDay(d.date), d.first_time, d.second_search, d.failed])} />
+      <DataTable caption="Look-ups per day" head={['Day', ...SERIES.map(([, t]) => t)]} rows={days.map((d) => [fmtDay(d.date), ...SERIES.map(([k]) => d[k])])} />
     </>
   );
 }
@@ -104,9 +106,6 @@ export function LineChart({ title, unit, points }: { title: string; unit: string
   );
 }
 
-const METRIC: Record<string, string> = { score: 'Score', turns: 'Agent steps', tokens: 'Tokens', seconds: 'Seconds', cost: 'Cost', cost_usd: 'Cost in dollars', duration_s: 'Seconds' };
-export const metricName = (m: string) => METRIC[m] ?? m;
-
 /** How far LeanKG is from plain search, per measure. */
 export function ChangeChart({ bench }: { bench: Benchmark }) {
   const rows = bench.metrics.filter((m) => m.metric !== 'score' && m.without.median).map((m) => ({ name: metricName(m.metric), v: Math.round((100 * (m.with.median - m.without.median)) / m.without.median) }));
@@ -136,7 +135,30 @@ export function ChangeChart({ bench }: { bench: Benchmark }) {
 export function BenchPairs({ bench }: { bench: Benchmark }) {
   return (
     <div className="pairs four">
-      {bench.metrics.map((m) => <Pair key={m.metric} title={metricName(m.metric)} a={m.with.median} b={m.without.median} note={`Median of ${m.with.n} and ${m.without.n} runs`} />)}
+      {bench.metrics.map((m) => <Pair key={m.metric} title={metricName(m.metric)} a={m.with.median} b={m.without.median} show={(v) => benchValue(m.metric, v)} note={`Median over ${plural(m.with.n, 'question')}`} />)}
     </div>
   );
 }
+
+/** What the runs can and cannot say, and the imported pass rule results. */
+export function BenchVerdict({ bench }: { bench: Benchmark }) {
+  return (
+    <>
+      <p className="muted">{plural(bench.questions, 'question')}, {plural(bench.runs, 'run')}.</p>
+      {bench.enough_runs ? null : <p className="warn">Too few runs to conclude anything: {bench.note}. The figures are shown as they are.</p>}
+      {bench.rules?.length ? (
+        <table className="stack">
+          <thead><tr>{['Question group', 'Token change', 'Target', 'Score', 'Pass rule'].map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
+          <tbody>{bench.rules.map((r) => (
+            <tr key={r.group}>
+              <td>{r.group}</td><td data-label="Token change">{signed(r.token_change_pct)}</td><td data-label="Target">{signed(r.target_pct)}</td>
+              <td data-label="Score">{r.score === null ? 'Not scored' : `${r.score}${r.score_target === null ? '' : ` of ${r.score_target} needed`}`}</td>
+              <td data-label="Pass rule"><b>{r.met ? 'met' : 'not met'}</b></td>
+            </tr>
+          ))}</tbody>
+        </table>
+      ) : <p className="muted">No pass rule result was imported, so this page does not say whether LeanKG passed.</p>}
+    </>
+  );
+}
+const signed = (v: number) => `${v > 0 ? '+' : ''}${Math.round(v * 10) / 10}%`;

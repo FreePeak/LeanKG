@@ -5,6 +5,7 @@ export interface Project {
   path_label: string;
   /** Present only when the server says the path is on this machine. */
   local_root?: string;
+  lookups: number;
   index: { state: 'fresh' | 'stale' | 'not_indexed' | 'unknown'; indexed_at: string | null; files_changed: number | null };
 }
 export interface Capabilities {
@@ -18,12 +19,15 @@ export interface Capabilities {
 export interface Quartiles { n: number; median: number; p25: number; p75: number }
 export interface Benchmark {
   date?: string;
-  passed?: boolean;
+  /** Enough runs to conclude anything; not a statement that LeanKG won. */
+  enough_runs: boolean;
   runs: number;
+  questions: number;
+  rules: { group: string; token_change_pct: number; target_pct: number; score: number | null; score_target: number | null; met: boolean }[];
   note: string;
   metrics: { metric: string; unit: string; with: Quartiles; without: Quartiles }[];
 }
-export interface Daily { date: string; first_time: number; second_search: number; failed: number; by_client: Record<string, number> }
+export interface Daily { date: string; first_time: number; second_search: number; failed: number; unknown: number; by_client: Record<string, number> }
 export interface Overview {
   totals: { lookups: number; first_time: number; second_search: number; failed: number; unknown?: number };
   daily: Daily[];
@@ -151,7 +155,7 @@ export interface Metric {
   method: string;
   link: string;
 }
-export interface Share { key: string; label: string; count: number; share: number }
+export interface Share { key: string; label: string; count: number; share: number; detail?: string }
 export interface ActionRow {
   action: string; lookups: number; full: number; partial: number; none: number; unknown: number;
   p50_ms: number | null; p95_ms: number | null; out_tokens: number; tokens_saved: number;

@@ -26,5 +26,5 @@ export function fmtDuration(s: number): string {
   return s < 5400 ? `${Math.round(s / 60)} minutes` : `${(s / 3600).toFixed(1)} hours`;
 }
 
-const CLIENTS: Record<string, string> = { 'claude-code': 'Claude Code', claude: 'Claude Code', opencode: 'opencode', agy: 'agy', antigravity: 'agy', codex: 'Codex' };
+const CLIENTS: Record<string, string> = { 'claude-code': 'Claude Code', claude: 'Claude Code', opencode: 'opencode', agy: 'agy', antigravity: 'agy', codex: 'Codex', scripts: 'Scripts' };
 export const clientName = (id: string) => CLIENTS[id] ?? (id || 'Unknown agent');

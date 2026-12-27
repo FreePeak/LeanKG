@@ -48,7 +48,7 @@ export interface Totals {
 export function overviewHeadline(t: Totals): string {
   if (!t.lookups) return 'No data yet: no look-ups in this period';
   const known = t.unknown !== undefined;
-  const pct = Math.round((100 * (t.first_time - (t.unknown ?? 0))) / t.lookups);
+  const pct = Math.round((100 * t.first_time) / t.lookups);
   const tail = t.unknown ? `, ${fmtInt(t.unknown)} ${t.unknown === 1 ? 'was' : 'were'} not checked` : '';
   return `Agents looked things up ${plural(t.lookups, 'time')}. ${pct}% were answered${known ? ' the first time' : ''}${tail}.`;
 }

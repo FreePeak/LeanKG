@@ -9,7 +9,7 @@ function full() {
   o.daily = Array.from({ length: 30 }, (_, i) => {
     const d = new Date(Date.UTC(2025, 11, 17 + i)), we = [0, 6].includes(d.getUTCDay());
     const n = (we ? 9 : 40) + ((i * 7) % 13), failed = i === 17 ? 17 : 1 + (i % 4), again = 2 + (i % 5);
-    return { date: d.toISOString().slice(0, 10), first_time: Math.max(0, n - failed - again), second_search: again, failed, by_client: {} };
+    return { date: d.toISOString().slice(0, 10), first_time: Math.max(0, n - failed - again), second_search: again, failed, unknown: 0, by_client: {} };
   });
   o.totals = { lookups: 968, first_time: 745, second_search: 135, failed: 88, unknown: 0 };
   o.causes = [['stale', 37], ['not_found', 25], ['no_project', 16], ['truncated', 10]].map(([key, count]) => ({ key, count }));
@@ -44,7 +44,7 @@ for (const [mode, m] of Object.entries(MODES)) {
     await page.emulateMedia({ colorScheme: m.colorScheme, reducedMotion: 'reduce' });
     for (const [name, hash] of Object.entries(PAGES)) {
       await page.unrouteAll();
-      await serve(page, name === 'empty' ? { capabilities: { ...contract('capabilities'), recording: 'off' }, overview: { ...contract('overview'), totals: { lookups: 0, first_time: 0, second_search: 0, failed: 0 } } } : full());
+      await serve(page, name === 'empty' ? { capabilities: { ...contract('capabilities'), recording: 'off' }, overview: { ...contract('overview'), totals: { lookups: 0, first_time: 0, second_search: 0, failed: 0, unknown: 0 } } } : full());
       await page.goto('about:blank');
       await page.goto(`/#/${hash}`);
       await page.waitForLoadState('networkidle');
