@@ -846,6 +846,9 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 		}
 	}
 	out, err := e.query(ctx, req)
+	if req.Format != FormatCompact {
+		delete(out, weakLeftOut)
+	}
 	if err == nil && out != nil {
 		e.stampAccess(ctx, out, spansRepositories(req))
 		if r, ok := out["retrieval"].(map[string]any); ok && r != nil && scopeName != "" {
@@ -1050,7 +1053,10 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 	}
 	matches = admit(matches, matchElement, keep, limit)
 	if arm == store.ArmFTS5 && len(strings.Fields(q)) > 1 {
-		matches = strongHits(matches)
+		all := len(matches)
+		if matches = strongHits(matches); len(matches) < all {
+			resp[weakLeftOut] = all - len(matches)
+		}
 	}
 	if note != "" {
 		resp["guidance"] = note

@@ -29,6 +29,7 @@ _None. The Go registry's tool count shrank from 76 Rust tools to 3, which is a r
 - `query` takes the top-level keys `action`, `query`, `limit`, `format`, `args` and `project`; any other is refused and the error names the right place (`depth` is `args.depth`). `args.limit` is an alias of `limit`, `args.cmd` of `args.command`.
 - Over MCP, search, callers, callees, impact and context answer one line per result; `format: "json"` gives the full structure. REST, RPC and web answer JSON unless asked for `format: "compact"`, which is `{"text": ...}`.
 - State line: `complete`, `cut`, `possible=N` or `not verified`; `index fresh`, `behind` or `dirty`. A search says nothing when it is whole and fresh.
+- A search of several words leaves weak matches out and says `N weaker hits left out`; no option returns them (a one-word search keeps every match).
 - A callers line is a call site, a callees line is where the callee is declared (JSON `sites` hold the call lines). A symbol that calls itself is no caller of itself: `also calls itself at line N`, in JSON `self_calls`.
 - An unknown name is an answer, not an error: `not found`, up to 3 suggestions (JSON `did_you_mean`).
 - Errors carry a code, the cause and a fix for that cause.

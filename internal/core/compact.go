@@ -236,6 +236,7 @@ func shares(sizes []int, room int) []int {
 // SearchElements is the whole elements behind a search's hits, and the line
 // that says what else there is to know: not found, cut, or a stale index.
 func (e *Engine) SearchElements(ctx context.Context, req QueryRequest) ([]store.Element, string, error) {
+	req.Format = FormatCompact // the notice is the compact state line
 	resp, err := e.Query(ctx, req)
 	if err != nil {
 		return nil, "", err
@@ -270,6 +271,7 @@ func hitLines(els []store.Element, hits []map[string]any) []string {
 
 // compactSearch is one line per hit of the search ladder.
 func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, map[string]any, error) {
+	req.Format = FormatCompact
 	resp, err := e.Query(ctx, req)
 	if err != nil {
 		return "", resp, err
@@ -657,6 +659,9 @@ func searchState(resp map[string]any, style CompactStyle, advice string) string 
 	var words []string
 	if resp["truncated"] == true {
 		words = append(words, "cut"+advice)
+	}
+	if n, _ := resp[weakLeftOut].(int); n > 0 {
+		words = append(words, plural(n, "weaker hit")+" left out")
 	}
 	index := answerIndex(resp)
 	if len(words) == 0 && index == indexFresh {

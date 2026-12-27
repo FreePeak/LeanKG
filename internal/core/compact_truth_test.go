@@ -247,3 +247,35 @@ func TestCompactCallersTakesRelTypeAsJSONDoes(t *testing.T) {
 		}
 	}
 }
+
+// A search of several words leaves weak hits out and says how many; the JSON
+// answer keeps its keys.
+func TestCompactSearchSaysWeakHitsWereLeftOut(t *testing.T) {
+	src := "package p\n"
+	for _, n := range []string{"", "File", "Dir", "Env", "Flag", "Text"} {
+		src += "\nfunc ParseConfig" + n + "() {}\n"
+	}
+	for i := range 8 {
+		src += fmt.Sprintf("\n// helper%d reads one line of a long description that mentions a config once among many other words of no interest.\nfunc helper%d() {}\n", i, i)
+	}
+	for i := range 40 {
+		src += fmt.Sprintf("\nfunc unrelated%d() {}\n", i)
+	}
+	e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.24\n", "p/p.go": src})
+	for _, limit := range []int{0, 40} {
+		req := core.QueryRequest{Query: "parse config", Limit: limit}
+		text := compactText(t, e, req)
+		if !regexp.MustCompile(`\n-- [1-9]\d* weaker hits? left out; index fresh\n$`).MatchString(text) || strings.Contains(text, "helper") {
+			t.Errorf("limit %d:\n%s", limit, text)
+		}
+		full, err := e.Query(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key := range full {
+			if strings.Contains(key, "weak") {
+				t.Errorf("limit %d: JSON key %q", limit, key)
+			}
+		}
+	}
+}

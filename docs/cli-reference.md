@@ -48,6 +48,9 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   `complete` when something was cut, possible or out of date. A search says
   nothing when it is whole and fresh. Go, TypeScript and JavaScript are
   checked for unresolved call sites; other code says `not verified`.
+- A search of several words leaves weak matches out and says
+  `-- N weaker hits left out`. No option returns them (`--limit` does not); a
+  one-word search keeps every match.
 - A symbol that calls itself is in no list and no total; the state line says
   `also calls itself at line N` (Go, TypeScript, JavaScript; JSON
   `self_calls`).
