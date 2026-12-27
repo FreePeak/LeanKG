@@ -102,3 +102,46 @@ func TestCompactBudgetCutNamesTheBudget(t *testing.T) {
 		}
 	}
 }
+
+// A context over the budget still names as many as fit, says how many there are,
+// and the settings it names give all of them.
+func TestCompactContextKeepsNamesUnderTheBudget(t *testing.T) {
+	src := "package p\n\nfunc Target() {}\n"
+	for i := range 300 {
+		src += fmt.Sprintf("\nfunc caller%03d() { Target() }\n", i)
+	}
+	e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.24\n", "p/p.go": src})
+	for _, c := range []struct {
+		limit  int
+		budget any
+		cut    string
+	}{
+		{0, 200, "cut (token_budget="},
+		{5, nil, "cut (limit=300 for all)"},
+		{5, 200, "cut (limit=300 and token_budget="},
+	} {
+		req := core.QueryRequest{Action: "context", Query: "p/p.go::Target", Limit: c.limit}
+		if c.budget != nil {
+			req.Args = map[string]any{"token_budget": c.budget}
+		}
+		small := compactText(t, e, req)
+		if !strings.Contains(small, "<- calls: p/p.go::caller000, p/p.go::caller001") || !strings.Contains(small, " of 300)\n") ||
+			!strings.Contains(small, "-- context of p/p.go::Target: "+c.cut) {
+			t.Errorf("limit %d budget %v:\n%s", c.limit, c.budget, small)
+			continue
+		}
+		if c.budget != nil && len(small) > 200*4 {
+			t.Errorf("limit %d budget %v: %d bytes", c.limit, c.budget, len(small))
+		}
+		if c.limit > 0 {
+			req.Limit = 300
+		}
+		if found := namedBudget.FindStringSubmatch(small); found != nil {
+			req.Args = map[string]any{"token_budget": found[1]}
+		}
+		whole := compactText(t, e, req)
+		if !strings.Contains(whole, "p/p.go::caller299\n") || !strings.Contains(whole, "p/p.go::Target: complete; index fresh\n") {
+			t.Errorf("limit %d budget %v, asked for all:\n%s", c.limit, c.budget, whole)
+		}
+	}
+}

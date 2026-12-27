@@ -376,40 +376,105 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 	if src := SourceLine(el, el.LineStart); src != "" {
 		head += " | " + src
 	}
-	var lines []string
-	add := func(line string) { lines = append(lines, OneLine(line)+"\n") }
-	add(head)
-	cut := false
+	lines := []listLine{{head: head}}
 	for _, dir := range []struct{ key, arrow string }{{"incoming", "<-"}, {"outgoing", "->"}} {
 		edges, _ := resp[dir.key].(map[string]any)
 		for _, rel := range slices.Sorted(maps.Keys(edges)) {
-			names := Strings(edges[rel])
-			if req.Limit > 0 && len(names) > req.Limit {
-				names, cut = names[:req.Limit], true
-			}
-			if len(names) > 0 {
-				add(fmt.Sprintf("%s %s: %s", dir.arrow, rel, strings.Join(names, ", ")))
+			if names := Strings(edges[rel]); len(names) > 0 {
+				lines = append(lines, listLine{head: dir.arrow + " " + rel + ":", open: " ", names: names, total: len(names)})
 			}
 		}
 	}
 	if split, ok := resp["incoming_imports_summary"].(map[string]int); ok {
-		line := fmt.Sprintf("importers: %d non-test, %d test only", split["non_test"], split["test_only"])
-		if only := Strings(resp["incoming_imports_test_only"]); len(only) > 0 {
-			line += " (" + strings.Join(only, ", ") + ")"
-		}
-		add(line)
+		only := Strings(resp["incoming_imports_test_only"])
+		lines = append(lines, listLine{head: fmt.Sprintf("importers: %d non-test, %d test only", split["non_test"], split["test_only"]),
+			open: " (", names: only, close: ")", total: len(only)})
 	}
 	if guidance, _ := resp["guidance"].(string); guidance != "" {
-		add("note: " + guidance)
+		lines = append(lines, listLine{head: "note: " + guidance})
 	}
-	kept, dropped := fitLines(lines, stateRoom+len(el.QualifiedName), req.Style.maxBytes)
+	text, cutBy := fitList(lines, stateRoom+len(el.QualifiedName), req.Limit, req.Style)
 	var words []string
-	if cut || dropped {
-		words = append(words, "cut")
+	if cutBy != "" {
+		words = append(words, "cut ("+cutBy+" for all)")
 	}
 	var foot answerText
 	foot.line("-- context of %s: %s", el.QualifiedName, state(words, "", answerIndex(resp), req.Style))
-	return strings.Join(kept, "") + foot.String(), resp, nil
+	return text + foot.String(), resp, nil
+}
+
+// listLine is a line of an answer that lists names: head, then as many of the
+// names as there is room for between open and close, and the total when that is
+// not all of them.
+type listLine struct {
+	head, open, close string
+	names             []string
+	total             int
+}
+
+// render is the line with its first n names.
+func (l listLine) render(n int) string {
+	line := l.head
+	if n > 0 {
+		line += l.open + strings.Join(l.names[:n], ", ") + l.close
+	}
+	if n < l.total {
+		line += fmt.Sprintf(" (%d of %d)", n, l.total)
+	}
+	return OneLine(line) + "\n"
+}
+
+// fit is the line with as many names as room bytes hold.
+func (l listLine) fit(room int) (string, int) {
+	// What the names take beside the rest, at the widest the count can be.
+	rest := len(l.head) + len(l.open) + len(l.close) + len(fmt.Sprintf(" (%d of %d)\n", l.total, l.total))
+	n := 0
+	for size := rest; n < len(l.names); n++ {
+		if size += len(l.names[n]) + len(", "); size-len(", ") > room {
+			break
+		}
+	}
+	return l.render(n), n
+}
+
+// fitList renders lines with at most limit names each, sharing the style's
+// budget beside reserved bytes, and names the settings that would give all of
+// them, "" when nothing is left out.
+func fitList(lines []listLine, reserved, limit int, style CompactStyle) (text, cutBy string) {
+	whole, fixed, most := reserved, reserved, 0
+	sizes := make([]int, len(lines))
+	for i, l := range lines {
+		whole += len(l.render(len(l.names)))
+		if limit > 0 && len(l.names) > limit {
+			most = max(most, len(l.names))
+			lines[i].names = l.names[:limit]
+		}
+		sizes[i] = len(lines[i].render(len(lines[i].names)))
+		if len(l.names) == 0 {
+			fixed, sizes[i] = fixed+sizes[i], 0
+		}
+	}
+	room := shares(sizes, style.maxBytes-fixed)
+	var b strings.Builder
+	overBudget := false
+	for i, l := range lines {
+		n := len(l.names)
+		line := l.render(n)
+		if style.maxBytes > 0 && len(line) > room[i] && n > 0 {
+			var kept int
+			line, kept = l.fit(room[i])
+			overBudget = overBudget || kept < n
+		}
+		b.WriteString(line)
+	}
+	var settings []string
+	if most > 0 {
+		settings = append(settings, style.limit(most))
+	}
+	if overBudget || most > 0 && style.maxBytes > 0 && whole > style.maxBytes {
+		settings = append(settings, style.tokenBudget(whole))
+	}
+	return b.String(), strings.Join(settings, " and ")
 }
 
 // Strings reads a string list from a []string or a []any.
