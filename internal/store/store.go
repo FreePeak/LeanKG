@@ -50,6 +50,10 @@ type Store struct {
 // Project returns the tenant key this handle reads and writes.
 func (s *Store) Project() string { return s.project }
 
+// sqliteDriver is the database/sql driver every store opens with. The query
+// plan test swaps in one that records each statement.
+var sqliteDriver = "sqlite"
+
 // openSQLite opens the store at path for the standalone tenant. It is the
 // direct-open entry tests and tools use when no project directory is involved.
 func openSQLite(ctx context.Context, path string, mode Mode) (*Store, error) {
@@ -84,7 +88,7 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		// between, which two projects indexing into the shared store do.
 		dsn += "&_txlock=immediate"
 	}
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open(sqliteDriver, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}
