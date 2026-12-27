@@ -68,13 +68,15 @@ ignored files are not indexed.
 Useful variants:
 
 ```bash
-leankg index . --no-embed          # index only; skip the incremental embed
+leankg index . --embed             # also embed (off by default)
 leankg index <dir> --hook          # session-start mode, with a time budget
 leankg writer --project <dir>      # index once, then re-index on each new commit
 ```
 
-`leankg index` embeds incrementally after indexing when an embedding provider
-is configured. An embedding failure is reported and does not fail the index.
+Indexing builds no embeddings and starts no model server unless you ask: pass
+`--embed`, or set `LEANKG_EMBED_PROVIDER` or `LEANKG_EMBED_BASE_URL`.
+`--no-embed` wins over both. An embedding failure is reported and does not fail
+the index.
 
 ## Wire an AI client
 
@@ -124,7 +126,7 @@ configured. See [Deployment and security](deployment.md) and the
 ## Enable semantic search
 
 Exact and keyword matches work with no extra setup. Semantic search (L3) needs
-embeddings:
+embeddings, which are off by default:
 
 ```bash
 export LEANKG_EMBED_PROVIDER=local      # local llama.cpp sidecar (default)

@@ -112,8 +112,7 @@ func (c cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool
 }
 
 func (s cliStages) EmbedOne(ctx context.Context, dir string) error {
-	start, policy := embedFromEnv()
-	policy.Requested = s.embedRequested
+	start, policy := embedFromEnv(s.embedRequested)
 	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy})
 	if err != nil {
 		return err

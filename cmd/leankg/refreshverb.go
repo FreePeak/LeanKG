@@ -22,6 +22,7 @@ func cmdRefresh(ctx context.Context, args []string) error {
 	source := fs.String("source", "", "remote source URI: git+<url>, gs://bucket/prefix, or a local path")
 	refName := fs.String("ref-name", "", "git ref for --source git+... (default: main)")
 	authFlag := fs.String("auth", "", "credential for --source (git token or GCS access token)")
+	embed := fs.Bool("embed", false, "embed; without it, only a provider named by LEANKG_EMBED_PROVIDER or LEANKG_EMBED_BASE_URL embeds")
 	full := fs.Bool("full", false, "accepted for Rust CLI parity; refresh always embeds incrementally")
 	positional, err := parseInterspersed("refresh", fs, args, 1)
 	if err != nil {
@@ -31,7 +32,7 @@ func cmdRefresh(ctx context.Context, args []string) error {
 	if len(positional) == 1 {
 		path = positional[0]
 	}
-	start, policy := embedFromEnv()
+	start, policy := embedFromEnv(*embed)
 	res, err := refresh.Run(ctx, refresh.Options{
 		Project: *project,
 		Path:    path,
