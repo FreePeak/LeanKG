@@ -28,6 +28,9 @@ type parser struct {
 	fields []field // class field types
 	f      *File
 	pend   []pending // names read before every declaration is known
+	// nsEnd is where the namespaces opened so far end: what is exported before
+	// it is a namespace's member and no export of the file.
+	nsEnd int
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	budget
@@ -378,7 +381,9 @@ func (p *parser) declare(i int) {
 			p.importDecl(i)
 		}
 	case "export":
-		p.exportDecl(i)
+		if i >= p.nsEnd {
+			p.exportDecl(i)
+		}
 	case "function":
 		p.function(i)
 	case "class":
@@ -388,20 +393,10 @@ func (p *parser) declare(i int) {
 			return
 		}
 		p.variables(i)
-	case "interface", "enum", "namespace":
-		if p.ident(i + 1) {
-			j := i + 2
-			for j < len(p.t) && !p.is(j, "{") {
-				j++
-			}
-			// The body is not walked. Where it can hold a call (a namespace or an
-			// enum that is not only declared), that code is not read.
-			if end := p.end(j); t.text != "interface" && !p.is(p.stmtStart(i), "declare") && !p.is(i-1, "declare") {
-				for k := j; k <= end && k < len(p.t); k++ {
-					p.f.Incomplete = p.f.Incomplete || p.is(k, "(")
-				}
-			}
-			p.mark(i, p.end(j))
+	case "interface", "enum", "namespace", "module":
+		// The name is on the keyword's line: "return namespace" ends there.
+		if p.ident(i+1) && (!p.t[i+1].nl || t.text == "interface" || t.text == "enum") {
+			p.typeBody(i)
 		}
 	case "type":
 		j := i + 2
@@ -429,6 +424,38 @@ func (p *parser) declare(i int) {
 			p.skip[i] = true
 			p.add(p.body(i, i+2), t.text, Binding{Kind: Local})
 		}
+	}
+}
+
+// typeBody reads the interface, enum or namespace at i. The body of an enum or
+// a namespace runs unless it is only declared, so it is walked like any code.
+func (p *parser) typeBody(i int) {
+	j := i + 2
+	for j < len(p.t) && !p.is(j, "{") {
+		j++
+	}
+	end := p.end(j)
+	switch {
+	case p.t[i].text == "interface" || p.is(i-1, "declare") || p.is(i-2, "declare") || p.is(p.stmtStart(i), "declare"):
+		p.mark(i, p.end(j))
+	case p.t[i].text == "enum":
+		p.mark(i, j)
+		// A member's name is no use, and it hides the name in the other members.
+		for k := j + 1; k < end; k++ {
+			if p.t[k].kind == tIdent || p.t[k].kind == tString {
+				p.skip[k] = true
+				p.add(span{j, end}, p.t[k].text, Binding{Kind: Local})
+			}
+			for k < end && !p.is(k, ",") {
+				if p.is(k, "(") || p.is(k, "[") || p.is(k, "{") {
+					k = p.end(k)
+				}
+				k++
+			}
+		}
+	default:
+		p.mark(i, j)
+		p.nsEnd = max(p.nsEnd, end)
 	}
 }
 
@@ -807,7 +834,7 @@ func (p *parser) source(i, end int) (spec, name string, ok bool) {
 }
 
 func (p *parser) variables(i int) {
-	exported := p.is(i-1, "export")
+	exported := p.is(i-1, "export") && i >= p.nsEnd
 	from := p.stmtStart(i)
 	scope := p.block(i)
 	p.skip[i] = true

@@ -73,3 +73,22 @@ func TestScriptFunctionNamedLikeAKeyword(t *testing.T) {
 		}},
 	})
 }
+
+// The code in the body of a namespace or an enum runs: it is read, and what a
+// namespace exports is not what the file exports.
+func TestScriptNamespaceAndEnumBodies(t *testing.T) {
+	lib := "export function brew() {}\n"
+	ns := "import { brew } from './lib'\nexport namespace Tea {\n  export function go() { brew() }\n  export const cup = () => brew()\n}\nenum Kind { Hot = brew(), Cold = Hot + 1 }\nexport const enum Size { Small = brew() }\n"
+	two := "export function go() {}\nexport namespace N {\n  export function go() {}\n  export class K {}\n  export const c = () => 1\n}\n"
+	checkUses(t, []syntaxCase{
+		{"calls in the bodies", "lib.ts::brew", []string{"ns.ts:3", "ns.ts:4", "ns.ts:6", "ns.ts:7"}, map[string]string{"lib.ts": lib, "ns.ts": ns}},
+		{"a member of an enum is no use", "lib.ts::brew", nil, map[string]string{"lib.ts": lib, "e.ts": "enum E { brew = 1, b = brew << 1 }\n"}},
+		{"a namespace member from another file", "ns.ts::go", []string{"use.ts:2"}, map[string]string{
+			"lib.ts": lib, "ns.ts": ns, "use.ts": "import { Tea } from './ns'\nexport function use() { Tea.go() }\n",
+		}},
+		{"the file's own export", "two.ts::go", []string{"use.ts:2"}, map[string]string{
+			"two.ts": two, "use.ts": "import { go } from './two'\nexport function use() { go() }\n",
+		}},
+		{"declared only", "lib.ts::brew", nil, map[string]string{"lib.ts": lib, "d.ts": "declare namespace D { function brew(): void }\ndeclare enum F { a }\n"}},
+	})
+}
