@@ -87,6 +87,8 @@ func readAnswer(c telemetry.CallEvent) answer {
 	}
 	a.stale = m["head_sync"] == "stale" || m["freshness"] == "possibly_stale"
 	a.relation = m["sites"] != nil || m["impact"] != nil
+	// Files that hold the name and were not searched may hold more.
+	a.open = m["not_searched"] != nil && m["not_searched"] != ""
 	for k, v := range m {
 		switch {
 		case strings.HasPrefix(k, "possible"):

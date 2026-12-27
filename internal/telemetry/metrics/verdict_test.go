@@ -29,6 +29,7 @@ func TestVerdictComesFromTheRecord(t *testing.T) {
 	}{
 		"complete relation answer": {call("callers", clean), moved, report.VerdictFull, report.BasisAnswer},
 		"open sites":               {call("callers", with(`"possible_callers":["c.go:4 | x.F()"],"possible_total":1`)), moved, report.VerdictPartial, report.BasisAnswer},
+		"files not searched":       {call("callers", with(`"not_searched":"big.go holds the name and is not indexed"`)), moved, report.VerdictPartial, report.BasisAnswer},
 		"cut":                      {call("callers", with(`"truncated":true`)), moved, report.VerdictPartial, report.BasisAnswer},
 		"trimmed to the budget":    {trimmed, moved, report.VerdictPartial, report.BasisAnswer},
 		"stale":                    {stale, moved, report.VerdictPartial, report.BasisAnswer},
