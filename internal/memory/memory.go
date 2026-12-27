@@ -67,6 +67,7 @@ type Memory struct {
 	repo    string // the project a repository tree belongs to; "" for the user's own
 	fts     *sql.DB
 	ftsPath string
+	reads   *sql.DB     // recall's own connection to index.db (readDB)
 	index   os.FileInfo // the index.db of a repository tree, as opened
 
 	// bankMu serializes bank JSONL writes inside this process: appends and
@@ -135,7 +136,7 @@ func openPrepared(ctx context.Context, root, repo string) (*Memory, error) {
 		return nil, err
 	}
 	if err := m.prepare(ctx); err != nil {
-		m.fts.Close()
+		m.closeIndex()
 		return nil, err
 	}
 	return m, nil
@@ -162,10 +163,14 @@ func openTree(ctx context.Context, root, repo string) (*Memory, error) {
 	if m.fts, err = openDB(m.ftsPath); err != nil {
 		return nil, err
 	}
-	// openDB leaves index.db in place; SQLite connects in prepare.
+	if m.reads, err = openDB(m.ftsPath); err != nil {
+		m.fts.Close()
+		return nil, err
+	}
+	// openDB leaves index.db in place; SQLite connects on first use.
 	if m.repo != "" {
 		if m.index, err = m.statFile("index.db"); err != nil {
-			m.fts.Close()
+			m.closeIndex()
 			return nil, fmt.Errorf("memory: %w", err)
 		}
 	}
@@ -220,7 +225,22 @@ func (m *Memory) Close() error {
 		<-m.prepared
 	}
 	m.dense.stop()
-	return m.fts.Close()
+	return m.closeIndex()
+}
+
+func (m *Memory) closeIndex() error {
+	return errors.Join(m.reads.Close(), m.fts.Close())
+}
+
+// readDB is the connection recall reads on. It is not the writer's, so a recall
+// does not wait for a write transaction: WAL shows it the last committed rows.
+// A tree confined to its repository keeps to the one connection checkIndex
+// vouches for.
+func (m *Memory) readDB() *sql.DB {
+	if m.confinedToRepo() {
+		return m.fts
+	}
+	return m.reads
 }
 
 // resolve validates rel against the path rules and returns the tree-relative

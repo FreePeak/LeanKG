@@ -238,7 +238,7 @@ func (m *Memory) recallIndexed(ctx context.Context, banks []string, query string
 		dense = m.denseWithin(ctx, v, banks, query)
 	}
 	// One snapshot, so a write between two passes cannot mix two indexes.
-	tx, err := m.fts.BeginTx(ctx, nil)
+	tx, err := m.readDB().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("memory: recall: %w", err)
 	}
