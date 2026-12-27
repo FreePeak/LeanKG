@@ -457,8 +457,14 @@ func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedS
 	sites := e.listed(&missed, limit, rows)
 	resp[key], resp["possible_total"] = sites, missed.Total
 	note := missed.note()
-	if len(sites) < missed.Total {
-		note += fmt.Sprintf(" %d listed; limit=%d lists all.", len(sites), rows+missed.Total)
+	if left := missed.Total - len(sites); left > 0 {
+		far := len(missed.far)
+		for _, site := range sites {
+			if at, _, _ := strings.Cut(site, " | "); missed.far[at] {
+				far--
+			}
+		}
+		note += " " + sitesLeft(left, far, missed.farFiles(), fmt.Sprintf("limit=%d", rows+missed.Total))
 	}
 	if missed.AtLeast {
 		resp["truncated"] = true // possible_total is a lower bound

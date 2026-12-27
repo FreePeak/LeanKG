@@ -28,60 +28,99 @@ func farEngine(t *testing.T) *core.Engine {
 	return indexed(t, files)
 }
 
-// Every possible site is listed under the row limit, certain rows first, the
-// nearest files before the others, a repeated path left out.
-func TestPossibleSitesAreListedInFull(t *testing.T) {
-	e := farEngine(t)
-	req := core.QueryRequest{Action: "callers", Query: "z/a.go::Engine.Answer"}
-	text := compactText(t, e, req)
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	var possible []string
-	for _, l := range lines {
+// possibleAt is the "file:line" column of the possible sites of an answer.
+func possibleAt(text string) string {
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
 		if at, _, ok := strings.Cut(l, " possible | "); ok {
-			possible = append(possible, at)
+			out = append(out, at)
 		}
 	}
-	want := []string{"z/b.go:5", ":6", "y/y.go:9", ":10", "c0/c.go:5", ":6"}
-	if len(possible) != 16 || strings.Join(possible[:6], " ") != strings.Join(want, " ") {
-		t.Errorf("possible sites = %v, want 16 starting %v\n%s", possible, want, text)
-	}
-	if !strings.HasPrefix(lines[0], "z/a.go:7 direct calls") {
-		t.Errorf("certain row is not first:\n%s", text)
-	}
-	if strings.Contains(text, "not listed") || !strings.Contains(text, `":n" = file above`) {
-		t.Errorf("want a whole list and the legend:\n%s", text)
+	return strings.Join(out, " ")
+}
+
+// A list that fits names every possible site; one that does not names the near
+// ones and counts the far ones, which share only the name.
+func TestPossibleSitesThatDoNotFitAreTheNearOnes(t *testing.T) {
+	e := farEngine(t)
+	const near = "z/b.go:5 :6 y/y.go:9 :10"
+	req := core.QueryRequest{Action: "callers", Query: "z/a.go::Engine.Answer"}
+	text := compactText(t, e, req)
+	if at := possibleAt(text); !strings.HasPrefix(at, near+" c0/c.go:5 :6 ") || len(strings.Fields(at)) != 16 ||
+		!strings.HasPrefix(text, "z/a.go:7 direct calls") || strings.Contains(text, "not listed") || !strings.Contains(text, `":n" = file above`) {
+		t.Errorf("a list that fits:\n%s", text)
 	}
 
-	// Cut by the limit, the answer names the limit that lists all of it, and
-	// that limit does.
-	req.Limit = 12
-	text = compactText(t, e, req)
-	if !strings.Contains(text, "(5 more possible sites not listed; limit=17 lists all)\n") {
-		t.Errorf("cut list does not say how to list all:\n%s", text)
+	const far = "(12 far sites, in 6 files, share only the name; limit=17 lists all)\n"
+	for _, action := range []string{"callers", "impact"} {
+		for _, limit := range []int{1, 12} {
+			text = compactText(t, e, core.QueryRequest{Action: action, Query: req.Query, Limit: limit})
+			if possibleAt(text) != near || !strings.Contains(text, far) || !strings.Contains(text, "possible=16") || strings.Contains(text, "complete") {
+				t.Errorf("%s limit=%d:\n%s", action, limit, text)
+			}
+		}
 	}
 	req.Limit = 17
-	if text = compactText(t, e, req); strings.Contains(text, "not listed") || strings.Count(text, " possible | ") != 16 {
+	if text = compactText(t, e, req); len(strings.Fields(possibleAt(text))) != 16 || strings.Contains(text, "not listed") {
 		t.Errorf("limit=17 does not list all:\n%s", text)
 	}
 
-	// Past the limit, the first ten are listed still.
-	req.Limit = 1
-	if text = compactText(t, e, req); strings.Count(text, " possible | ") != 10 {
-		t.Errorf("want the floor of 10:\n%s", text)
-	}
-
-	// The token budget cuts possible sites before certain rows.
-	req.Limit, req.Args = 0, map[string]any{"token_budget": 120}
+	// The token budget drops the far sites first, then near ones, then rows.
+	req.Limit, req.Args = 0, map[string]any{"token_budget": 100}
 	text = compactText(t, e, req)
-	if !strings.Contains(text, "z/a.go:7 direct") || !strings.Contains(text, "possible sites not listed; token_budget=") {
-		t.Errorf("budget cut:\n%s", text)
+	if possibleAt(text) != near || !strings.Contains(text, "(12 far sites, in 6 files, share only the name; token_budget=") {
+		t.Errorf("budget of 100:\n%s", text)
+	}
+	req.Args = map[string]any{"token_budget": 70}
+	if text = compactText(t, e, req); !strings.Contains(text, "z/a.go:7 direct") || possibleAt(text) == near {
+		t.Errorf("budget of 70:\n%s", text)
+	}
+	// Cut by the limit and too big for the budget, the call names both.
+	req.Limit, req.Args = 12, map[string]any{"token_budget": 100}
+	if text = compactText(t, e, req); !strings.Contains(text, "limit=17 token_budget=") {
+		t.Errorf("limit and budget:\n%s", text)
 	}
 
-	out, err := e.Query(context.Background(), core.QueryRequest{Action: "callers", Query: "z/a.go::Engine.Answer"})
-	if err != nil {
-		t.Fatal(err)
+	for limit, want := range map[int]int{0: 16, 12: 4} {
+		out, err := e.Query(context.Background(), core.QueryRequest{Action: "callers", Query: req.Query, Limit: limit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, _ := out["guidance"].(string)
+		if got := out["possible_callers"].([]string); len(got) != want || out["possible_total"] != 16 ||
+			strings.Contains(g, "12 far sites, in 6 files") != (want == 4) {
+			t.Errorf("json limit=%d: %d of %v, %q", limit, len(got), out["possible_total"], g)
+		}
 	}
-	if got := out["possible_callers"].([]string); len(got) != 16 || out["possible_total"] != 16 {
-		t.Errorf("json possible_callers = %d of %v", len(got), out["possible_total"])
+}
+
+// At most 30 near sites are listed, and a language whose imports the index does
+// not hold counts only its own directory as near.
+func TestNearSitesAreCappedAndScriptNearIsTheDirectory(t *testing.T) {
+	calls := func(n int) string { return strings.Repeat("\t\tv.Answer()\n", n) }
+	open := func(pkg string, n int) string {
+		return "package " + pkg + "\n\nfunc one(m map[string]any) {\n\tfor _, v := range wrap(m) {\n" + calls(n) + "\t}\n}\n"
+	}
+	files := map[string]string{
+		"go.mod":         "module ex\n\ngo 1.24\n",
+		"z/a.go":         "package z\n\ntype Engine struct{}\n\nfunc (e *Engine) Answer() int { return 1 }\n\nfunc direct(e *Engine) { e.Answer() }\n",
+		"z/b.go":         open("z", 40),
+		"web/a/x.ts":     "export class Bar { pour() {} }\n",
+		"web/a/y.ts":     "export function near(x: any) { x.pour() }\n",
+		"web/b/imp.ts":   "import { Bar } from '../a/x'\nexport function far(x: any) { x.pour() }\n",
+		"web/c/other.ts": "export function more(x: any) {\n" + strings.Repeat("  x.pour()\n", 12) + "}\n",
+	}
+	for i := range 6 {
+		files[fmt.Sprintf("c%d/c.go", i)] = open(fmt.Sprintf("c%d", i), 2)
+	}
+	e := indexed(t, files)
+	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "z/a.go::Engine.Answer"})
+	if len(strings.Fields(possibleAt(text))) != 30 ||
+		!strings.Contains(text, "(22 more possible sites not listed, 12 of them far, in 6 files, sharing only the name; limit=53 lists all)\n") {
+		t.Errorf("cap:\n%s", text)
+	}
+	text = compactText(t, e, core.QueryRequest{Action: "callers", Query: "web/a/x.ts::Bar.pour", Limit: 1})
+	if possibleAt(text) != "web/a/y.ts:1" || !strings.Contains(text, "(13 far sites, in 2 files, share only the name; limit=14 lists all)") {
+		t.Errorf("script:\n%s", text)
 	}
 }

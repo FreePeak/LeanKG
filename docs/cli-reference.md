@@ -68,9 +68,13 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - `?iface`, `?name`: the call may reach something else. `implements` rows are
   implementers (by method name); `calls-impl` calls one directly.
 - Possible sites are listed after the certain rows, in the lines of `--limit`
-  that those leave (at least 10), production files first, then the target's own
-  directory, then the directories that import it. A site of the file above is
-  `:line possible | source`. A cut list says which limit lists all of it.
+  that those leave (at least 10) and in the token budget. When all of them fit,
+  all are listed, production files first, then near ones first. When they do
+  not, only the near ones are, at most 30, and one line says how many far ones
+  share only the name, in how many files, and which call lists them all. Near
+  is the asked symbol's directory, then the directories that import it; only Go
+  imports are indexed, so for every other language near is the directory alone.
+  A site of the file above is `:line possible | source`.
 - A name that no symbol spells is answered for the one that differs in case:
   the first line says `no symbol is spelled X: answered for ...`, and the answer
   is `not verified`.

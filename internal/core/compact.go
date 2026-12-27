@@ -191,7 +191,23 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 // holds the whole answer.
 func fitRelations(verb, symbol string, style CompactStyle, res Relations) string {
 	text := renderRelations(verb, symbol, style, res)
-	if style.maxBytes <= 0 || len(text) <= style.maxBytes {
+	if style.maxBytes <= 0 {
+		return text
+	}
+	// A list the limit cut and the budget could not hold either: the call that
+	// lists it all has to raise both.
+	need := len(text)
+	for _, g := range append([]Relations{res}, res.Groups...) {
+		need += g.possibleBytes
+	}
+	if need > style.maxBytes {
+		res.needBytes, res.Groups = need, slices.Clone(res.Groups)
+		for i := range res.Groups {
+			res.Groups[i].needBytes = need
+		}
+		text = renderRelations(verb, symbol, style, res)
+	}
+	if len(text) <= style.maxBytes {
 		return text
 	}
 	full := len(text)
@@ -229,6 +245,10 @@ func cutRows(verb, symbol string, style CompactStyle, res Relations, full int) R
 		res.fullBytes, res.listed, res.limited = full, listed, limited
 		// Possible sites go first: a certain row outranks them.
 		if n := len(res.Possible); n > 0 {
+			if near := nearOnly(res.Possible, res.far, possibleNear); len(near) < n {
+				res.Possible = near
+				continue
+			}
 			for over := len(text) - style.maxBytes; over > 0 && n > 0; n-- {
 				over -= len(res.Possible[n-1])
 			}
@@ -855,15 +875,20 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	// every is the limit that lists all rows and all possible sites.
 	every := res.LineTotal + res.PossibleTotal
 	if n := res.PossibleTotal - len(res.Possible); n > 0 {
-		how := style.limit(every) + " lists all"
-		switch {
-		case res.fullBytes == 0 || len(res.Possible) == res.possibleListed:
-		case res.possibleListed < res.PossibleTotal:
-			how = fmt.Sprintf("%s lists %d, %s all", style.tokenBudget(res.fullBytes), res.possibleListed, style.limit(every))
-		default:
-			how = style.tokenBudget(res.fullBytes) + " lists all"
+		far := res.PossibleFar
+		for _, site := range res.Possible {
+			if at, _, _ := strings.Cut(site, " | "); res.far[at] {
+				far--
+			}
 		}
-		b.line("(%d more possible sites not listed; %s)", n, how)
+		call := style.limit(every)
+		switch budgetCut := res.fullBytes > 0 && len(res.Possible) < res.possibleListed; {
+		case budgetCut && res.possibleListed == res.PossibleTotal:
+			call = style.tokenBudget(res.fullBytes)
+		case style.maxBytes > 0 && (budgetCut || res.needBytes > 0):
+			call += " " + style.tokenBudget(max(res.needBytes, res.fullBytes))
+		}
+		b.line("%s", sitesLeft(n, far, res.PossibleFarFiles, call))
 	}
 	if n := res.Implementers; n > 0 {
 		ask := "action=" + verbImplementers

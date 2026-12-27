@@ -24,9 +24,13 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// possibleFloor is the unresolved sites an answer lists even when its rows fill
-// the limit; below that they take the lines the rows leave.
-const possibleFloor = 10
+// The possible sites take the lines of the limit that the rows leave, and at
+// least possibleFloor. A list that does not fit names only the sites near a
+// target, at most possibleNear: the others share no more than the name.
+const (
+	possibleFloor = 10
+	possibleNear  = 30
+)
 
 // unresolvedSites are the Go use sites that may belong to a relation answer but
 // that no edge attributes, because the receiver or package was not resolved.
@@ -35,6 +39,7 @@ const possibleFloor = 10
 type unresolvedSites struct {
 	Sites      []string          // "<file>:<line>", all, in the order they are listed
 	found      map[string]string // the source line of a site, "" until it is read
+	far        map[string]bool   // the sites of Sites that are near no target
 	Total      int
 	AtLeast    bool // not every target was checked: Total is a lower bound
 	InTests    int  // sites of Total in test files
@@ -75,21 +80,27 @@ type useKey struct {
 }
 
 // possibleCallers is the sites that may call one of targets, production files
-// first and, within them, those nearest a target: its own package, then the
-// packages and files that import it.
-func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
+// first and, within them, the near ones: in the directory of an asked symbol,
+// then in what imports it. asked is the symbols of the question, all of targets
+// when not said. Only Go imports are indexed, so elsewhere near is the
+// directory.
+func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep func(string) bool, asked ...string) (unresolvedSites, error) {
 	out, err := e.findCallers(ctx, targets, keep)
+	if len(asked) == 0 {
+		asked = targets
+	}
 	if err == nil {
-		err = e.nearestFirst(ctx, targets, out.Sites)
+		out.far, err = e.nearestFirst(ctx, asked, out.Sites)
 	}
 	return out, err
 }
 
 // nearestFirst moves the sites near a target ahead of the rest, keeping each
-// file's sites together: a call of a shared name is likeliest there.
-func (e *Engine) nearestFirst(ctx context.Context, targets []string, sites []string) error {
-	if len(sites) < 2 {
-		return nil
+// file's sites together, and returns the rest: a call of a shared name is
+// likeliest near.
+func (e *Engine) nearestFirst(ctx context.Context, targets []string, sites []string) (map[string]bool, error) {
+	if len(sites) == 0 {
+		return nil, nil
 	}
 	own, importers := map[string]bool{}, map[string]bool{}
 	seen := map[string]bool{}
@@ -103,7 +114,7 @@ func (e *Engine) nearestFirst(ctx context.Context, targets []string, sites []str
 			seen[end] = true
 			rels, err := e.st.Incoming(ctx, end)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			for _, r := range rels {
 				if r.RelType == "imports" {
@@ -122,12 +133,18 @@ func (e *Engine) nearestFirst(ctx context.Context, targets []string, sites []str
 		}
 		return 2
 	}
+	far := map[string]bool{}
+	for _, site := range sites {
+		if tier(site) == 2 {
+			far[site] = true
+		}
+	}
 	slices.SortStableFunc(sites, func(a, b string) int {
 		x, _ := splitSite(a)
 		y, _ := splitSite(b)
 		return cmp.Or(boolCompare(isTestPath(x), isTestPath(y)), cmp.Compare(tier(a), tier(b)))
 	})
-	return nil
+	return far, nil
 }
 
 // findCallers is possibleCallers in no order but that of the files.
@@ -492,14 +509,51 @@ func (e *Engine) listSites(out unresolvedSites, found map[string]string) unresol
 	return out
 }
 
+// nearOnly is the rule for a list that does not fit: the near sites of sites,
+// each "<file>:<line>" with or without its source, at most most of them.
+func nearOnly(sites []string, far map[string]bool, most int) []string {
+	out := []string{}
+	for _, site := range sites {
+		if at, _, _ := strings.Cut(site, " | "); !far[at] && len(out) < min(most, possibleNear) {
+			out = append(out, site)
+		}
+	}
+	return out
+}
+
+// farFiles is how many files hold the far sites.
+func (u unresolvedSites) farFiles() int {
+	files := map[string]bool{}
+	for site := range u.far {
+		file, _ := splitSite(site)
+		files[file] = true
+	}
+	return len(files)
+}
+
+// sitesLeft says on one line what a list left out, and the call that lists all.
+// far of the left ones are near no target, in files files.
+func sitesLeft(left, far, files int, call string) string {
+	switch {
+	case far == 0:
+		return fmt.Sprintf("(%d more possible sites not listed; %s lists all)", left, call)
+	case far == left:
+		return fmt.Sprintf("(%d far sites, in %d files, share only the name; %s lists all)", far, files, call)
+	}
+	return fmt.Sprintf("(%d more possible sites not listed, %d of them far, in %d files, sharing only the name; %s lists all)", left, far, files, call)
+}
+
 // listed is the sites an answer of limit lines names beside rows lines of rows,
-// each with its source line. A site whose file cannot be read leaves u
-// unverified.
+// each with its source line: all of them when they fit, else the near ones. A
+// site whose file cannot be read leaves u unverified.
 func (e *Engine) listed(u *unresolvedSites, limit, rows int) []string {
-	n := min(u.Total, max(limit-rows, possibleFloor))
-	out := make([]string, 0, n)
+	sites := u.Sites
+	if room := max(limit-rows, possibleFloor); u.Total > room {
+		sites = nearOnly(sites, u.far, room)
+	}
+	out := make([]string, 0, len(sites))
 	text := e.sourceLines()
-	for _, site := range u.Sites[:n] {
+	for _, site := range sites {
 		src := u.found[site]
 		if src == "" {
 			file, line := splitSite(site)

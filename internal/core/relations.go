@@ -37,8 +37,10 @@ type Relations struct {
 
 	Possible      []string // "<file>:<line> | <source>" sites no edge explains, to the limit
 	PossibleTotal int
-	PossibleTests int  // sites of PossibleTotal in test files
-	Unverified    bool // unresolved sites could not be checked
+	PossibleTests int // sites of PossibleTotal in test files
+	// Of PossibleTotal, the sites near no asked symbol and their files.
+	PossibleFar, PossibleFarFiles int
+	Unverified                    bool // unresolved sites could not be checked
 	// PossibleAtLeast says PossibleTotal is a lower bound; Partial says the
 	// same of Total.
 	PossibleAtLeast bool
@@ -60,8 +62,11 @@ type Relations struct {
 	// limit had cut already.
 	fullBytes, listed int
 	limited           bool
-	// possibleListed is the sites listed before the budget dropped some.
-	possibleListed int
+	// possibleListed is the sites listed before the budget dropped some, far
+	// those that are near no asked symbol, possibleBytes what all of them take
+	// at most and needBytes what the whole answer then does.
+	possibleListed, possibleBytes, needBytes int
+	far                                      map[string]bool
 	// doubt is why each symbol that no certain row names is doubtful, over all
 	// rows, listed or not.
 	doubt   map[string]string
@@ -358,6 +363,10 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	}
 	rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
 	out.PossibleTotal = missed.Total
+	out.PossibleFar, out.PossibleFarFiles, out.far = len(missed.far), missed.farFiles(), missed.far
+	for _, site := range missed.Sites {
+		out.possibleBytes += len(site) + len(" possible | \n") + sourceWidth + len("...")
+	}
 	out.PossibleTests, out.PossibleAtLeast = missed.InTests, missed.AtLeast
 	out.Note = missed.Note
 	// Only callers and impact are questions about uses of the name.
