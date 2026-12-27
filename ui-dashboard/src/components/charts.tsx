@@ -108,7 +108,7 @@ export function LineChart({ title, unit, points }: { title: string; unit: string
 
 /** How far LeanKG is from plain search, per measure. */
 export function ChangeChart({ bench }: { bench: Benchmark }) {
-  const rows = costs(bench.metrics).filter((m) => m.without.median).map((m) => ({ name: metricName(m.metric), v: Math.round((100 * (m.with.median - m.without.median)) / m.without.median) }));
+  const rows = costs(bench.metrics).filter((m) => m.without.mean).map((m) => ({ name: metricName(m.metric), v: Math.round((100 * (m.with.mean - m.without.mean)) / m.without.mean) }));
   if (!rows.length) return <p className="muted">The imported runs carry no cost figure.</p>;
   const W = 440, mid = 230, k = Math.min(5, 130 / Math.max(1, ...rows.map((r) => Math.abs(r.v)))), h = rows.length * 36;
   return (
@@ -135,7 +135,7 @@ export function ChangeChart({ bench }: { bench: Benchmark }) {
 export function BenchPairs({ bench }: { bench: Benchmark }) {
   return (
     <div className="pairs four">
-      {measured(bench.metrics).map((m) => <Pair key={m.metric} title={metricName(m.metric)} a={m.with.median} b={m.without.median} show={(v) => benchValue(m.metric, v)} note={`Median over ${plural(m.with.n, 'question')}`} />)}
+      {measured(bench.metrics).map((m) => <Pair key={m.metric} title={metricName(m.metric)} a={m.with.mean} b={m.without.mean} show={(v) => benchValue(m.metric, v)} note={`Average over ${plural(m.with.n, 'question')}`} />)}
     </div>
   );
 }
