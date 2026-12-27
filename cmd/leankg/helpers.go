@@ -228,7 +228,7 @@ func openEngine(ctx context.Context, dir string, mode store.Mode) (*core.Engine,
 	// `leankg query --action semantic` could never reach L3 even with a
 	// provider running — found dogfooding the real repo.
 	var embedder embed.Provider
-	if cfg, cerr := embedConfigFromEnv(); (cfg.Provider != "" || cfg.BaseURL != "") && !queryEmbedOff(dir) {
+	if cfg, cerr := embedConfigFromEnv(); embedenv.Asked(cfg, false) && !queryEmbedOff(dir) {
 		if cerr == nil {
 			p, _, perr := embed.Attach(cfg)
 			if cerr = perr; perr == nil {
@@ -303,11 +303,18 @@ func embedConfigFromEnv() (embed.Config, error) {
 	return embedenv.Load(os.Getenv)
 }
 
+// errEmbedNotAsked is the skip reason of a verb that embeds nobody asked for.
+var errEmbedNotAsked = errors.New("not asked for: pass --embed or set LEANKG_EMBED_PROVIDER or LEANKG_EMBED_BASE_URL")
+
 // embedStart is the start function for the configuration cfg names (a spawning
-// start for a manual run). A malformed configuration is returned by the function
+// start for a manual run). It starts nothing unless embedding was asked for
+// (embedenv.Asked; requested is the verb's --embed). A malformed configuration is returned by the function
 // rather than by the caller, so it degrades the embed stage with its reason.
-func embedStart(cfg embed.Config, cfgErr error) func(context.Context) (embed.Provider, func(), error) {
+func embedStart(cfg embed.Config, cfgErr error, requested bool) func(context.Context) (embed.Provider, func(), error) {
 	return func(ctx context.Context) (embed.Provider, func(), error) {
+		if !embedenv.Asked(cfg, requested) {
+			return nil, func() {}, errEmbedNotAsked
+		}
 		if cfgErr != nil {
 			return nil, func() {}, cfgErr
 		}
@@ -331,10 +338,10 @@ func embedStart(cfg embed.Config, cfgErr error) func(context.Context) (embed.Pro
 // pointed at a port a previous sidecar still held).
 func startQueryEmbedder(ctx context.Context, dir string, cfg embed.Config, cfgErr error) (embed.Provider, func()) {
 	noop := func() {}
-	if cfg.Provider == "" || queryEmbedOff(dir) {
+	if !embedenv.Asked(cfg, false) || queryEmbedOff(dir) {
 		return nil, noop
 	}
-	p, release, err := embedStart(cfg, cfgErr)(ctx)
+	p, release, err := embedStart(cfg, cfgErr, false)(ctx)
 	if err != nil {
 		log.Printf("embed provider unavailable — serving without L3 semantic: %v", err)
 		return nil, noop
@@ -353,10 +360,12 @@ func queryEmbedOff(dir string) bool {
 }
 
 // embedFromEnv is embedStart and its policy over the environment, for verbs
-// that refresh the index and embed in one pass.
-func embedFromEnv() (func(context.Context) (embed.Provider, func(), error), refresh.EmbedPolicy) {
+// that refresh the index and embed in one pass. requested is the verb's --embed.
+func embedFromEnv(requested bool) (func(context.Context) (embed.Provider, func(), error), refresh.EmbedPolicy) {
 	cfg, err := embedConfigFromEnv()
-	return embedStart(cfg, err), embedPolicy(cfg, err)
+	policy := embedPolicy(cfg, err)
+	policy.Requested = requested
+	return embedStart(cfg, err, requested), policy
 }
 
 // embedPolicy lets the embed stage skip a sidecar with nothing to do; a
@@ -562,17 +571,22 @@ func summarizeAfterIndex(ctx context.Context, out io.Writer, dir string) {
 // indexEmbed runs the incremental embed that follows a successful index, on the
 // project store at storeDir. A manual run may spawn the provider; the hook only
 // attaches (embed.AttachHookProvider) and only within LEANKG_HOOK_MAX_EMBED
-// (hookEmbedStart). It never fails the command: a skip or a failed embed prints
+// (hookEmbedStart). Unasked (embedenv.Asked; requested is --embed) it does
+// nothing, silently: vectors already stored stay as they are. It never fails the command: a skip or a failed embed prints
 // one `embed skipped:` line and returns.
-func indexEmbed(ctx context.Context, storeDir string, hook bool) {
+func indexEmbed(ctx context.Context, storeDir string, hook, requested bool) {
+	cfg, cfgErr := embedConfigFromEnv()
+	if !embedenv.Asked(cfg, requested) {
+		return
+	}
 	st, err := openStore(ctx, storeDir, "", store.RW)
 	if err != nil {
 		fmt.Printf("embed skipped: open store: %v\n", err)
 		return
 	}
 	defer st.Close()
-	cfg, cfgErr := embedConfigFromEnv()
-	start, policy := embedStart(cfg, cfgErr), embedPolicy(cfg, cfgErr)
+	start, policy := embedStart(cfg, cfgErr, requested), embedPolicy(cfg, cfgErr)
+	policy.Requested = requested
 	if hook {
 		start = hookEmbedStart(st, storeDir, cfg, cfgErr)
 	}
@@ -622,4 +636,10 @@ func sameIndexRoot(a, b string) (bool, error) {
 		return false, err
 	}
 	return na == nb, nil
+}
+
+// embedAsked reports whether the environment alone asks for embeddings.
+func embedAsked() bool {
+	cfg, _ := embedConfigFromEnv()
+	return embedenv.Asked(cfg, false)
 }

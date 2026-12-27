@@ -116,7 +116,7 @@ func maybeRunServeSetup(ctx context.Context, dir string) {
 	case <-time.After(2 * time.Second):
 	}
 	res, err := setup.RunSetup(ctx, setup.Options{
-		Clone: true, Index: true, Embed: true, Status: false,
+		Clone: true, Index: true, Embed: embedAsked(), Status: false,
 		Stages: cliStages{out: log.Writer()}, Logf: log.Printf,
 	})
 	if err != nil {

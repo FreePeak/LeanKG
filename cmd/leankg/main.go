@@ -205,7 +205,7 @@ Usage:
   leankg tunnels [--path DIR] [--limit N]
   leankg quality [--path DIR] [--min-lines N] [--lang L]
   leankg reflect <question> <outcome> [--nodes a,b] [--note TEXT]
-  leankg refresh [PATH] [--project DIR] [--docs DIR] [--source URI] [--ref-name REF] [--auth TOKEN] [--full]
+  leankg refresh [PATH] [--project DIR] [--docs DIR] [--source URI] [--ref-name REF] [--auth TOKEN] [--full] [--embed]
   leankg register <name> | unregister <name> | list | status-repo <name>
   leankg register-project <dir> [--name N] [--project DIR] [--engine sqlite|postgres]
   leankg projects [--json] [--forget DIR] [--project DIR] [--engine sqlite|postgres]
@@ -229,7 +229,7 @@ Usage:
   leankg team-map [--env production] [--project DIR]
   leankg serve  [--project DIR] [--stdio] [--http ADDR] [--rest ADDR] [--read-only] [--memory] [--embed-provider P]
   leankg setup [--reset] [--clone] [--index] [--embed] [--status]
-  leankg index <dir> [--hook] [--no-embed] [--source URI] [--ref-name REF] [--auth TOKEN] [--rebase-root]
+  leankg index <dir> [--hook] [--embed] [--no-embed] [--source URI] [--ref-name REF] [--auth TOKEN] [--rebase-root]
   leankg prd [--source docs/prd.md] [--environment local] [--project DIR]
   leankg prd-trace [FEATURE_ID] [--project DIR]
   leankg push --remote URL --token TOKEN [--env local] [--project DIR]
@@ -245,6 +245,8 @@ search|exact|fuzzy|semantic|element|impact|languages|prd|incidents|env_conflicts
 service_context|portfolio|findings (portfolio = #376 fleet read via the registry;
 queried through the same core wiring the MCP transports use; findings = review
 points for --base..--head, which needs an index built from the head commit).
+Embeddings are off unless asked for: --embed, or LEANKG_EMBED_PROVIDER or
+LEANKG_EMBED_BASE_URL (index, refresh, serve); --no-embed wins.
 Time filters (audit --since/--until): RFC3339 | epoch seconds | 90s|30m|24h|7d.
 
 Defaults: --http 127.0.0.1:9699 (MCP streamable HTTP, loopback) when neither
@@ -825,7 +827,7 @@ afterSidecars:
 		// except /api/v1/mcp/auto-config. Auto-config is the one write route on
 		// this listener, so it alone is gated (CX-02).
 		autoConfig := restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
-			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr), embedPolicy(embedCfg, embedCfgErr)))
+			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr, false), embedPolicy(embedCfg, embedCfgErr)))
 		h = gateAutoConfig(st, h, autoConfig)
 		eps = append(eps, endpoint{addr: addr, h: h, open: openGate(st)})
 	}
@@ -840,7 +842,7 @@ afterSidecars:
 			return rest.Handler(p.Engine, p.Memory, restOpts...)
 		})
 		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
-			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr), embedPolicy(embedCfg, embedCfgErr)))
+			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr, false), embedPolicy(embedCfg, embedCfgErr)))
 		cap := rest.NewCaptureHandler(rec, telemetry.TransportREST)
 		h = cap.Wrap(h)
 		// /api/v1/auth/* is public by design: register/login/token are the
@@ -1136,7 +1138,8 @@ func cmdIndex(ctx context.Context, args []string) error {
 	rebase := fs.Bool("rebase-root", false, "adopt this directory as the store's index root (after moving a checkout); without it a store built from another root refuses the walk")
 	hook := fs.Bool("hook", false, "SessionStart hook mode: exit 0 without indexing when HEAD exceeds LEANKG_HOOK_MAX_FILES or another index of the store is running; the embed is skipped when the backlog exceeds LEANKG_HOOK_MAX_EMBED")
 	hookBudgetFlag := fs.Duration("hook-budget", 0, "with --hook: time budget for the index and embed (default LEANKG_HOOK_BUDGET, else 10s); once spent, the index stops before its next directory (a started directory always finishes) and the embed stops; prints one line and exits 0")
-	noEmbed := fs.Bool("no-embed", false, "index only: skip the incremental embed that follows a successful index")
+	embedFlag := fs.Bool("embed", false, "embed after the index; without it, only a provider named by LEANKG_EMBED_PROVIDER or LEANKG_EMBED_BASE_URL embeds")
+	noEmbed := fs.Bool("no-embed", false, "index only; wins over --embed and the environment")
 	positional, err := parseInterspersed("index", fs, args, 1)
 	if err != nil {
 		return err
@@ -1266,7 +1269,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 	unlock()
 	summarizeAfterIndex(indexCtx, os.Stdout, storeDir)
 	if !*noEmbed {
-		indexEmbed(hardCtx, storeDir, *hook)
+		indexEmbed(hardCtx, storeDir, *hook, *embedFlag)
 	}
 	return nil
 }
