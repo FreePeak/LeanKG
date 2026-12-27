@@ -635,7 +635,7 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 
 | ID | Title | Status | Evidence |
 |----|-------|--------|----------|
-| FR-STORE-MODE-01 | New store files are `0600` in `0700` directories; existing ones are tightened only in LeanKG's own home, never by a reader | **DONE** (unmerged) | `internal/store/filemode.go`. Test `internal/store/filemode_test.go`. |
+| FR-STORE-MODE-01 | New databases are `0600` in `0700` directories; existing ones are tightened only in LeanKG's own home, never by a reader; a new telemetry ledger survives concurrent first opens | **DONE** (unmerged) | `internal/leankghome/database.go`. Tests `filemode_test.go` per package, `internal/index/lockmode_test.go`, `internal/leankghome/database_test.go`. |
 
 ## Repo hygiene (non-PRD)
 

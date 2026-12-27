@@ -150,6 +150,17 @@ run makes `status` say `possibly_stale` and the next auto-index resume it. A sto
 written before this mark existed reads as finished.
 Under `--stdio` the index summary goes to stderr; stdout carries MCP frames only.
 
+A first start on a project that has a `.leankg` directory and no index builds it.
+Start-up auto-index is switched off by `mcp.auto_index_on_start: false` in
+`leankg.yaml`, by `mcp.require_git_for_auto_index` for a project without git
+(true by default; the `.leankg/leankg.yaml` that `setup` writes sets it to
+false), by `LEANKG_SKIP_FRESHNESS_CHECK=1` and by `--read-only`. The stored
+auto/manual setup choice does not switch it off. It builds the graph only and
+embeds nothing. `index`, `refresh`, `setup` and the `LEANKG_SETUP=1` pipeline do
+embed unless `"embed": false` is set (see
+[Turning embedding off](#turning-embedding-off)), and with the default local
+provider that may start a model server and download a model.
+
 At startup `serve` loads the deny-list `<central root>/scrub.txt` (see
 [Memory](#memory)) once and applies it to every memory write it accepts. A
 missing file is a no-op. `serve --hosted` loads no deny-list at all.

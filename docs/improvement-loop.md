@@ -61,9 +61,9 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 State on 2026-12-27: all fix branches are merged into `feat/lightweight-agent-hub`; gofmt and vet are clean; 76 packages pass on SQLite, and the parity test that failed there passes now. Nothing is on origin.
 
 1. Race tests of the packages touched by the security fixes (stopped before a result), and a second independent security review of hub and webhook. Blocks every release.
-2. A pushed `leankg.yaml` can still choose where the store is created (`db.standalone_db_path`) when a webhook indexes. It writes a database and runs nothing; close it before a release.
-3. `freshness` still says `fresh` beside `worktree.dirty: true`.
-4. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI (`leankg query --compress`). Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes). The set is kept outside the repository; whoever changes LeanKG does not open it.
-5. `harness status`, `apply` and `undo` are built. Show the owner the plan of a first `apply` before running it on a real machine.
-6. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
-7. Shadow router for bounded contexts, only if 4 to 6 leave goal 1 or 2 open.
+2. `freshness` still says `fresh` beside `worktree.dirty: true`.
+3. A/B round 2 on a frozen hard set: 8 relation questions, 4 others, one run per arm, LeanKG through its CLI (`leankg query --compress`). Pass: relation questions use at least 20% fewer tokens and score no lower than rg; the others use at most 5% more tokens. Frozen before the fixes were merged: questions `a8567c39ca53`, truth `9be4c8dba78d`, scorer `c9f2d3dbdb15` (sha256 prefixes). The set is kept outside the repository; whoever changes LeanKG does not open it.
+4. `harness status`, `apply` and `undo` are built. Show the owner the plan of a first `apply` before running it on a real machine.
+5. Set up one real machine: memory and harness hooks, then measure real use for 7 days.
+6. Shadow router for bounded contexts, only if 3 to 5 leave goal 1 or 2 open.
+7. PostgreSQL migrations have the same first-start race by reading (`internal/store/pgmigrate.go`): waits for the owner's permission to work on PostgreSQL.
