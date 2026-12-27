@@ -45,6 +45,14 @@ What we do not take: telling the agent to stop using grep, 9,000 characters adde
 
 Where LeanKG can be better: call sites it could not resolve are listed instead of hidden; memory and rules are shared between harnesses; look-ups are compared with a plain search in the dashboard.
 
+## bgrep instead of ripgrep: not inside LeanKG
+
+[bgrep](https://blood-lang.org/bgrep) is a search tool with ripgrep's flags, written in Blood by the OpenCode team (MIT). LeanKG starts no `rg` or `grep` process, so there is nothing to replace. Linking it is not an option either: its [language](https://github.com/anomalyco/blood) calls itself early pre-alpha and advises against production use, and LeanKG ships as one Go binary without C. OpenCode itself still bundles ripgrep 16.0.0 (its changelog, source at `597073a7`).
+
+Measured on 2026-12-27, macOS arm64, bgrep 0.1.9 against ripgrep 14.1.1, 4 searches on 3 repositories, median of 9 runs, machine busy: same output in 12 of 12 cases. Without its cache between 0.8 and 1.9 times the speed of ripgrep. With `--cache` 1.5 to 7.8 times on 9 selective searches, 1.0 to 1.4 times when listing many files.
+
+An agent waits seconds for the model and 40 to 580 ms for a search here, so a faster grep changes neither turns nor tokens. What we take: the search hook must recognise `bgrep` next to `rg` and `grep` in shell commands. A user may install it for the harness; LeanKG does not depend on it.
+
 ## Decision
 
 LeanKG does not try to replace grep. It makes the agent's own search better and answers what text search cannot: who calls this, what breaks, is this list complete.
