@@ -28,8 +28,7 @@ func (f *File) own() {
 		r := &f.Refs[i]
 		str(&r.Name)
 		str(&r.Via)
-		str(&r.Class)
-		r.Recv, r.Bind = binding(r.Recv), binding(r.Bind)
+		r.Bind = binding(r.Bind)
 	}
 	for i := range f.Stored {
 		str(&f.Stored[i].Name)

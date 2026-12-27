@@ -12,6 +12,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 )
 
 type span struct{ from, to int }
@@ -66,6 +67,48 @@ type pending struct {
 	recvName string
 }
 
+// scratch is the storage of one parse that is one entry per token. It is reused
+// from file to file: allocated anew, it and File.Refs were most of what a run
+// over a large project threw away. A File holds none of it.
+type scratch struct {
+	toks      []token
+	match, at []int
+	skip      []bool
+	blocks    []span
+	pend      []pending
+}
+
+var scratches = sync.Pool{New: func() any { return new(scratch) }}
+
+// refBuffers holds the Refs of released files.
+var refBuffers sync.Pool
+
+// Storage of more entries than this is not kept for the next file: one huge file
+// would leave it in every later one.
+const (
+	keptTokens = 1 << 16
+	keptRefs   = 1 << 13
+)
+
+// Release drops the uses of f, for a run that has read them: their storage goes
+// to a later Parse.
+func (f *File) Release() {
+	if n := cap(f.Refs); n > 0 && n <= keptRefs {
+		clear(f.Refs)
+		refs := f.Refs[:0]
+		refBuffers.Put(&refs)
+	}
+	f.Refs, f.Stored, f.Handed = nil, nil, nil
+}
+
+// sized is buf as a slice of n entries of any content, or a new one.
+func sized[T any](buf []T, n int) []T {
+	if cap(buf) < n {
+		return make([]T, n)
+	}
+	return buf[:n]
+}
+
 // Parse reads one file. jsx is set for tsx, jsx and js sources, typed for ts and
 // tsx ones.
 func Parse(src []byte, jsx, typed bool) (f *File) {
@@ -77,11 +120,27 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 			f.Incomplete = true
 		}
 	}()
-	toks, attrs, lost := lex(string(src), jsx)
+	sc := scratches.Get().(*scratch)
+	defer func() {
+		if cap(sc.toks) <= keptTokens {
+			scratches.Put(sc)
+		}
+	}()
+	toks, attrs, lost := lex(string(src), jsx, sc.toks)
+	sc.toks = toks
 	n := len(toks)
 	p := &parser{t: toks, typed: typed, f: empty(), budget: budget{baseSteps + parseStepsPerWord*n}}
 	p.f.Incomplete = lost
-	p.match, p.skip = make([]int, n), make([]bool, n)
+	sc.match, sc.skip, sc.blocks, sc.at = sized(sc.match, n), sized(sc.skip, n), sized(sc.blocks, n), sized(sc.at, n+1)
+	clear(sc.skip)
+	p.match, p.skip, p.blocks = sc.match, sc.skip, sc.blocks
+	p.pend = sc.pend[:0]
+	if n > keptTokens {
+		// A huge file is given its room at once: a list that grows is held twice.
+		p.f.Refs, p.pend = make([]Ref, 0, n/4), make([]pending, 0, n/4)
+	} else if refs, ok := refBuffers.Get().(*[]Ref); ok {
+		p.f.Refs = *refs
+	}
 	p.brackets()
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
@@ -89,7 +148,7 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
-	p.defs = nest(p.spans, n)
+	p.defs = nest(p.spans, sc.at)
 	for _, a := range attrs {
 		from := a.group + 1
 		if a.name == "..." {
@@ -101,6 +160,7 @@ func Parse(src []byte, jsx, typed bool) (f *File) {
 		p.use(i)
 	}
 	p.bind()
+	sc.pend = p.pend
 	p.f.own()
 	return p.f
 }
@@ -133,7 +193,6 @@ func (p *parser) brackets() {
 			p.f.Incomplete = true
 		}
 	}
-	p.blocks = make([]span, len(p.t))
 	stack := []span{{0, len(p.t)}}
 	for i, t := range p.t {
 		for len(stack) > 1 && stack[len(stack)-1].to < i {
@@ -359,8 +418,9 @@ type nesting struct {
 	parent []int
 }
 
-func nest(spans []span, tokens int) nesting {
-	n := nesting{spans: spans, at: make([]int, tokens+1), parent: make([]int, len(spans))}
+// at has one entry per token and one more, and is filled.
+func nest(spans []span, at []int) nesting {
+	n := nesting{spans: spans, at: at, parent: make([]int, len(spans))}
 	order := make([]int, len(spans))
 	for i := range order {
 		order[i] = i
@@ -1708,7 +1768,7 @@ func (p *parser) member(i int) {
 	}
 	switch {
 	case p.is(o, "this") || p.is(o, "super"):
-		r.RecvKind, r.Class, r.Super = This, p.classAt(i), p.is(o, "super")
+		r.RecvKind, r.Via, r.Super = This, p.classAt(i), p.is(o, "super")
 	case p.ident(o) && !p.is(o-1, ".") && !p.is(o-1, "?."):
 		r.RecvKind, recv = Named, p.t[o].text
 	case p.ident(o) && p.ident(o-2) && !p.is(o-2, "this") && !p.is(o-3, ".") && !p.is(o-3, "?."):
@@ -1722,7 +1782,7 @@ func (p *parser) member(i int) {
 			}
 		}
 	case p.is(o, ")") && p.is(o-3, "require") && p.is(o-2, "(") && p.t[o-1].kind == tString:
-		r.RecvKind, r.Recv = Named, Binding{Kind: Imported, Spec: p.t[o-1].text, Name: "*"}
+		r.RecvKind, r.Bind = Named, Binding{Kind: Imported, Spec: p.t[o-1].text, Name: "*"}
 	case p.is(o, ")"):
 		if k := p.match[o]; k >= 2 && p.is(k-2, "new") && p.ident(k-1) {
 			r.RecvKind, recv = Typed, p.t[k-1].text
@@ -1761,7 +1821,7 @@ func (p *parser) lookup(at int, name string) Binding {
 }
 
 func (p *parser) bind() {
-	p.nest = nest(slices.Collect(maps.Keys(p.scopes)), len(p.t))
+	p.nest = nest(slices.Collect(maps.Keys(p.scopes)), make([]int, len(p.t)+1))
 	slices.SortStableFunc(p.pend, func(a, b pending) int { return a.at - b.at })
 	for _, q := range p.pend {
 		switch {
@@ -1770,14 +1830,14 @@ func (p *parser) bind() {
 			if r.RecvKind == Bare {
 				r.Bind = p.lookup(q.at, q.name)
 			} else if q.recvName != "" {
-				r.Recv = p.lookup(q.at, q.recvName)
+				r.Bind = p.lookup(q.at, q.recvName)
 				if r.RecvKind == Field || r.RecvKind == Typed {
-					r.Recv.Type = q.recvName
+					r.Bind.Type = q.recvName
 				}
-				if r.Recv.Type != "" {
-					t := p.lookup(q.at, r.Recv.Type)
-					t.Type = r.Recv.Type
-					r.Recv = t
+				if r.Bind.Type != "" {
+					t := p.lookup(q.at, r.Bind.Type)
+					t.Type = r.Bind.Type
+					r.Bind = t
 				}
 			}
 		case q.export != "":

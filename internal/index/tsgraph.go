@@ -62,7 +62,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 	top := 0
 	for _, r := range file.Refs {
 		if r.Def < 0 && (r.RecvKind == jsts.Bare && (r.Bind.Kind == jsts.Imported || r.Bind.Kind == jsts.Defined) ||
-			r.RecvKind == jsts.Named && r.Recv.Kind != jsts.Unbound) {
+			r.RecvKind == jsts.Named && r.Bind.Kind != jsts.Unbound) {
 			top = r.Line
 			break
 		}
@@ -249,7 +249,7 @@ func (p *tsProject) keep(s ParsedScript) *tsModule {
 		return nil
 	}
 	if !p.keepUses {
-		s.fe.script.Refs, s.fe.script.Stored, s.fe.script.Handed = nil, nil, nil
+		s.fe.script.Release()
 	}
 	return p.add(s.rel, s.fe)
 }
@@ -385,28 +385,28 @@ func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	case jsts.Bare:
 		return p.value(m, r.Bind, 0), tsConf
 	case jsts.This:
-		if i, ok := m.own(r.Class, m.holder(r.Class, r.Line), r.Name); ok && !r.Super {
+		if i, ok := m.own(r.Via, m.holder(r.Via, r.Line), r.Name); ok && !r.Super {
 			return tsValue{mod: m, def: i}, tsConf
 		}
-		if base, ok := m.file.Extends[r.Class]; ok {
+		if base, ok := m.file.Extends[r.Via]; ok {
 			return p.member(p.value(m, base, 0), r.Name, 0), tsConf
 		}
 		return tsOpen, 0
 	case jsts.Named, jsts.Field, jsts.Typed:
 		conf := tsConf
-		if r.Recv.Type != "" {
+		if r.Bind.Type != "" {
 			conf = tsTypedConf
 		}
-		switch r.Recv.Kind {
+		switch r.Bind.Kind {
 		case jsts.Unbound:
-			if wellKnown[r.Recv.Name] {
+			if wellKnown[r.Bind.Name] {
 				return tsNothing, 0
 			}
 			return tsOpen, 0
 		case jsts.Local:
 			return tsOpen, 0
 		}
-		v := p.value(m, r.Recv, 0)
+		v := p.value(m, r.Bind, 0)
 		if r.Via != "" && (v.isDef() || v.isModule()) {
 			if v = p.member(v, r.Via, 0); !v.isDef() && !v.isModule() {
 				return tsOpen, 0
@@ -417,8 +417,8 @@ func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
 		}
 		// An imported name that is no definition: an external package is not the
 		// project's; anything else of the project (a type, a created value) is open.
-		if r.Recv.Kind == jsts.Imported {
-			if target, internal := p.resolve(m.rel, r.Recv.Spec); target == nil && !internal {
+		if r.Bind.Kind == jsts.Imported {
+			if target, internal := p.resolve(m.rel, r.Bind.Spec); target == nil && !internal {
 				return tsNothing, 0
 			}
 		}
@@ -444,10 +444,10 @@ func (p *tsProject) receiver(m *tsModule, r jsts.Ref) string {
 	v := tsNothing
 	switch r.RecvKind {
 	case jsts.This:
-		v, _ = m.classDef(r.Class)
+		v, _ = m.classDef(r.Via)
 	case jsts.Named, jsts.Field, jsts.Typed:
-		if r.Recv.Kind == jsts.Imported || r.Recv.Kind == jsts.Defined {
-			v = p.value(m, r.Recv, 0)
+		if r.Bind.Kind == jsts.Imported || r.Bind.Kind == jsts.Defined {
+			v = p.value(m, r.Bind, 0)
 			if r.Via != "" && (v.isDef() || v.isModule()) {
 				v = p.member(v, r.Via, 0)
 			}
@@ -518,9 +518,9 @@ func (p *tsProject) link(fe *fileElements) {
 		if r.Call && kind != "class" {
 			rel = "calls"
 		}
-		set.add(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf, Metadata: map[string]any{"line": r.Line}})
+		set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
 	}
-	m.file.Refs, m.file.Stored, m.file.Handed = nil, nil, nil
+	m.file.Release()
 	fe.rels = set.rels()
 }
 
@@ -643,10 +643,10 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 			switch {
 			case r.RecvKind == jsts.Bare && r.Bind.Kind == jsts.Imported:
 				u.External = s.p.external(m.rel, r.Bind.Spec)
-			case r.RecvKind == jsts.Named && r.Recv.Kind == jsts.Imported:
-				u.External = s.p.external(m.rel, r.Recv.Spec)
-			case r.RecvKind == jsts.Named && r.Recv.Kind == jsts.Unbound:
-				u.Builtin = wellKnown[r.Recv.Name]
+			case r.RecvKind == jsts.Named && r.Bind.Kind == jsts.Imported:
+				u.External = s.p.external(m.rel, r.Bind.Spec)
+			case r.RecvKind == jsts.Named && r.Bind.Kind == jsts.Unbound:
+				u.Builtin = wellKnown[r.Bind.Name]
 			case r.RecvKind == jsts.Bare:
 				u.Value = r.Bind.Kind == jsts.Local
 			}

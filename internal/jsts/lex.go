@@ -48,9 +48,15 @@ type attr struct {
 
 // lex returns the tokens of src and the JSX attributes of its components; lost
 // reports text it could not account for.
-func lex(src string, jsx bool) (out []token, attrs []attr, lost bool) {
+// The tokens are written into buf when it is large enough.
+func lex(src string, jsx bool, buf []token) (out []token, attrs []attr, lost bool) {
 	l := &lexer{src: src, line: 1, jsx: jsx, budget: budget{baseSteps + lexStepsPerByte*len(src)}}
-	l.out = make([]token, 0, len(src)/6) // about a token each six bytes: grow once
+	// About a token each six bytes, two in minified text: grow once.
+	size := len(src) / 6
+	if len(src) > 1<<16 && strings.Count(src, "\n") < len(src)/200 {
+		size = len(src) * 3 / 5
+	}
+	l.out = sized(buf, min(size, maxTokens))[:0]
 	for l.pos < len(l.src) {
 		l.code(false)
 		if l.pos < len(l.src) {
