@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1688,7 +1689,13 @@ func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternAr
 	if err != nil {
 		return nil, err
 	}
-	resp["hits"] = matches
+	resp["hits"] = slices.DeleteFunc(matches, func(m astgrep.Match) bool {
+		abs := m.File
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(root, abs)
+		}
+		return index.SecretFile(root, m.File, abs)
+	})
 	resp["retrieval"] = map[string]any{"rung": "ast-grep", "reason": fmt.Sprintf("structural pattern match (%s)", lang)}
 	return resp, nil
 }
@@ -2248,9 +2255,14 @@ func stampDriftForLog(stored, want store.ModelStamp) string {
 // (RS-01). Relative paths are taken from the root; absolute paths, `..`
 // climbs and symlinks leaving the root are refused with
 // LEANKG_ERROR_PATH_OUTSIDE_PROJECT. rel is root-relative, for responses
-// that must not leak the server's filesystem layout.
+// that must not leak the server's filesystem layout. A secret-bearing file
+// (index.SecretFile) is refused too: what is read or imported here is served.
 func (e *Engine) projectPath(p string) (abs, rel string, err error) {
-	return pathguard.Resolve(e.projectDir, p)
+	abs, rel, err = pathguard.Resolve(e.projectDir, p)
+	if err == nil && index.SecretFile(e.projectRoot(), rel, abs) {
+		return "", "", index.SecretRefusal(rel)
+	}
+	return abs, rel, err
 }
 
 // projectRoot is the symlink-resolved project directory (cwd when the engine
