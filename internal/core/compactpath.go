@@ -52,7 +52,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	var named [2]string
 	var several []string
 	for i, name := range []string{req.Query, a.To} {
-		seeds, _, err := e.relationSeeds(ctx, name)
+		seeds, cut, err := e.relationSeeds(ctx, name)
 		if err != nil {
 			return "", nil, err
 		}
@@ -76,7 +76,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 			named[i] = ends[i][0]
 		default:
 			named[i] = name
-			several = append(several, fmt.Sprintf("%s is %d symbols, all searched", name, len(ends[i])))
+			several = append(several, fmt.Sprintf("%s is %s%d symbols, all searched", name, atLeast(cut, "at least "), len(ends[i])))
 		}
 	}
 	depth := 0

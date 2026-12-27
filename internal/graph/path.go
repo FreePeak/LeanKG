@@ -46,9 +46,12 @@ type side struct {
 }
 
 func newSide(seeds []string, next func(context.Context, graphStore, string) ([]string, error)) *side {
-	s := &side{from: map[string]string{}, frontier: slices.Compact(slices.Sorted(slices.Values(seeds))), next: next}
-	for _, qn := range s.frontier {
-		s.from[qn] = ""
+	// In the order given: among paths of one length, the first seeds win.
+	s := &side{from: map[string]string{}, next: next}
+	for _, qn := range seeds {
+		if _, ok := s.from[qn]; !ok {
+			s.from[qn], s.frontier = "", append(s.frontier, qn)
+		}
 	}
 	return s
 }
