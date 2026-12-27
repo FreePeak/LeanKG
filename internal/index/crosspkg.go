@@ -824,7 +824,8 @@ func (cx *crossIndex) typedTargets(file, dir string, t typeRef, name string) []m
 	cx.promoted(dir, t, func(edir, owner string) (typeRef, bool) {
 		out := cx.methodsOf(file, edir, owner, name)
 		qns = append(qns, out...)
-		return typeRef{}, len(out) > 0
+		_, field := cx.decls[edir].structs[owner].fields[name] // it hides what is embedded deeper
+		return typeRef{}, len(out) > 0 || field
 	})
 	return byName(qns)
 }

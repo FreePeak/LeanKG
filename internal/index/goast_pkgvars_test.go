@@ -296,3 +296,19 @@ func TestGoPackageVariableStaysInItsPackageClause(t *testing.T) {
 		}
 	}
 }
+
+// TestGoFieldHidesPromotedMethod: a field named like a method of an embedded
+// type is what x.Name reads.
+func TestGoFieldHidesPromotedMethod(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, pkgVarTree)
+	putFiles(t, dir, map[string]string{
+		"app/hide.go": "package app\n\ntype Hiding struct {\n\tWrap\n\tPromoted S\n}\n\nvar hiding Hiding\n\n" +
+			"func keep(S) {}\n\nfunc useHidden() { keep(hiding.Promoted) }\n",
+	})
+	indexTree(t, st, dir)
+
+	if got := targetsFrom(t, st, "app/hide.go::useHidden", "references"); slices.Contains(got, "app/types.go::Base.Promoted") {
+		t.Errorf("useHidden reads the field, yet references %v", got)
+	}
+}
