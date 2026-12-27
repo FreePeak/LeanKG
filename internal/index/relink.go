@@ -199,6 +199,10 @@ func (c changes) add(dir, oldSurface, newSurface, oldDecls, newDecls string) {
 	for _, line := range slices.Concat(linesOnlyIn(oldDecls, newDecls), linesOnlyIn(newDecls, oldDecls)) {
 		f := strings.Split(line, "\t")
 		switch {
+		case len(f) == 2 && f[1] == "z": // a function or field that files type differently
+			owner, _, _ := strings.Cut(f[0], ".")
+			c.keys[funcKey(dir, f[0])] = true
+			c.keys[typeKey(dir, owner)] = true
 		case isVarLine(f):
 			c.keys[varKey(dir, f[0])] = true
 		case len(f) == 5 && f[1] == "r":

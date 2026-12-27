@@ -82,6 +82,7 @@ type goDecls struct {
 	ctors   map[string][]typeRef // function name -> the type of each result (zero when not a type name)
 	methods map[string][]string  // type name -> the method names declared on it (all its files)
 	vars    map[string][]goVar   // package variable name -> its declarations, one a build
+	split   map[string]bool      // functions ("f", "T.m") and fields ("T.f") that files type differently
 	builds  map[string]string    // file -> its //go:build expression
 	solo    map[string]bool      // files that are programs of their own (programs.go)
 	xtest   map[string]bool      // files of an external test package (p_test)
@@ -110,7 +111,7 @@ type goStruct struct {
 }
 
 func newGoDecls() goDecls {
-	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, vars: map[string][]goVar{}, builds: map[string]string{}, solo: map[string]bool{}, xtest: map[string]bool{}}
+	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, vars: map[string][]goVar{}, split: map[string]bool{}, builds: map[string]string{}, solo: map[string]bool{}, xtest: map[string]bool{}}
 }
 
 // dropUntyped forgets the variables that no declaration types: a lookup finds
@@ -132,35 +133,30 @@ func (d goDecls) declaredIn(file string) {
 }
 
 // merge adds the declarations of another file of the same package. Files of two
-// builds may declare a function or a struct field twice: where their types
-// differ, neither is taken.
+// builds may declare a function or a struct field twice: the last one counts,
+// and split keeps the ones whose types differ, which a package variable does not
+// take (crosspkg.go strict).
 func (d *goDecls) merge(o goDecls) {
-	maps.Copy(d.ifaces, o.ifaces)
 	for fn, results := range o.ctors {
 		if was, seen := d.ctors[fn]; seen && !slices.Equal(was, results) {
-			results = nil
+			d.split[fn] = true
 		}
-		d.ctors[fn] = results
 	}
 	for name, s := range o.structs {
-		if was, seen := d.structs[name]; seen {
-			fields := map[string]typeRef{}
-			maps.Copy(fields, was.fields)
-			for f, t := range s.fields {
-				if old, both := fields[f]; both && old != t {
-					t = typeRef{}
-				}
-				fields[f] = t
+		for field, t := range s.fields {
+			if was, seen := d.structs[name].fields[field]; seen && was != t {
+				d.split[name+"."+field] = true
 			}
-			s.fields = fields
 		}
-		d.structs[name] = s
+	}
+	maps.Copy(d.structs, o.structs)
+	maps.Copy(d.ifaces, o.ifaces)
+	maps.Copy(d.ctors, o.ctors)
+	for t, names := range o.methods {
+		d.methods[t] = append(d.methods[t], names...)
 	}
 	for name, vars := range o.vars {
 		d.vars[name] = append(d.vars[name], vars...)
-	}
-	for t, names := range o.methods {
-		d.methods[t] = append(d.methods[t], names...)
 	}
 }
 

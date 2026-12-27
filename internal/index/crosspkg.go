@@ -181,6 +181,10 @@ type crossIndex struct {
 	mods    goModules           // module table; nil resolves imports by suffix (gomod.go)
 	dirSet  map[string]bool     // the run's package directories, for the module table
 
+	// strict is set while a receiver that starts at a package variable is typed:
+	// a function or field that two files type differently then types nothing.
+	strict bool
+
 	// refsScanned counts the work of the name lookups: one per methodOf or
 	// qualifiedTargets call, one per method ref implementers visits (test seam).
 	refsScanned int
@@ -540,7 +544,10 @@ func (cx *crossIndex) receiverType(file, dir string, r recvRef, depth int) (type
 	if r.Var {
 		t, isVar, ok = cx.varType(file, dir, r.Type, depth)
 	}
-	if !isVar {
+	if isVar {
+		defer func(was bool) { cx.strict = was }(cx.strict)
+		cx.strict = true
+	} else {
 		if r.Var && r.Elem != "" {
 			return typeRef{}, false // a type is not indexed: T[x] instantiates it
 		}
@@ -585,6 +592,8 @@ func (cx *crossIndex) varType(file, dir string, t typeRef, depth int) (typ typeR
 	if depth > maxEmbedDepth {
 		return typeRef{}, true, false
 	}
+	defer func(was bool) { cx.strict = was }(cx.strict)
+	cx.strict = true
 	for i, v := range vars {
 		vt, known := cx.receiverType(v.file, vdir, decodeRef(v.ref), depth+1)
 		if !known || i > 0 && vt != typ {
@@ -674,6 +683,9 @@ func (cx *crossIndex) promoted(dir string, t typeRef, look func(tdir, name strin
 func (cx *crossIndex) fieldType(dir string, t typeRef, name string) (typeRef, bool) {
 	return cx.promoted(dir, t, func(tdir, owner string) (typeRef, bool) {
 		out, ok := cx.decls[tdir].structs[owner].fields[name]
+		if cx.strict && cx.decls[tdir].split[owner+"."+name] {
+			out = typeRef{}
+		}
 		return out, ok
 	})
 }
@@ -754,7 +766,7 @@ func (cx *crossIndex) methodResult(dir string, t typeRef, name string, index int
 func (cx *crossIndex) resultOf(dir, fn string, index int) (typeRef, bool) {
 	cx.use(funcKey(dir, fn))
 	results := cx.decls[dir].ctors[fn]
-	if index >= len(results) || results[index].Name == "" {
+	if index >= len(results) || results[index].Name == "" || cx.strict && cx.decls[dir].split[fn] {
 		return typeRef{}, false
 	}
 	return results[index], true
@@ -969,6 +981,9 @@ func (d goDecls) declLines() string {
 		}
 	}
 	lines = append(lines, d.varLines()...)
+	for name := range d.split {
+		lines = append(lines, name+"\tz")
+	}
 	for rel, build := range d.builds {
 		lines = append(lines, strings.Join([]string{rel, "b", build}, "\t"))
 	}
@@ -1055,6 +1070,10 @@ func parseDeclLines(v string) goDecls {
 			// name, "v", file and the ref, which holds tabs of its own
 			v := strings.SplitN(line, "\t", 4)
 			d.vars[v[0]] = append(d.vars[v[0]], goVar{file: v[2], ref: v[3]})
+			continue
+		}
+		if len(f) == 2 && f[1] == "z" {
+			d.split[f[0]] = true
 			continue
 		}
 		if len(f) == 2 && (f[1] == "s" || f[1] == "x") {

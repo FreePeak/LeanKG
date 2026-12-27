@@ -214,7 +214,7 @@ func TestGoPackageVariableOfTwoBuildsIsNotGuessed(t *testing.T) {
 	putFiles(t, dir, map[string]string{
 		"app/v_linux.go":   "package app\n\nvar variant S\nvar same S\nvar picked = pick()\n\nfunc pick() *S { return nil }\n\ntype held struct{ in S }\n\nvar holder held\n\nfunc onLinux() { variant.Local() }\n",
 		"app/v_windows.go": "package app\n\nvar variant O\nvar same S\nvar picked = pick()\n\nfunc pick() *O { return nil }\n\ntype held struct{ in O }\n\nvar holder held\n",
-		"app/anywhere.go":  "package app\n\nfunc useVariant() { variant.Local() }\nfunc useSame() { same.Local() }\nfunc usePicked() { picked.Local() }\nfunc useHeld() { holder.in.Local() }\n",
+		"app/anywhere.go":  "package app\n\nfunc useVariant() { variant.Local() }\nfunc useSame() { same.Local() }\nfunc usePicked() { picked.Local() }\nfunc useHeld() { holder.in.Local() }\nfunc useLocal() { v := pick(); v.Local() }\n",
 	})
 	indexTree(t, st, dir)
 
@@ -224,6 +224,8 @@ func TestGoPackageVariableOfTwoBuildsIsNotGuessed(t *testing.T) {
 		"app/anywhere.go::useSame":    {local},
 		"app/anywhere.go::usePicked":  nil,
 		"app/anywhere.go::useHeld":    nil,
+		// A local keeps what it had: only a package variable refuses to choose.
+		"app/anywhere.go::useLocal": {other, "app/v_linux.go::pick", "app/v_windows.go::pick"},
 	} {
 		if got := targetsFrom(t, st, src, "calls"); !slices.Equal(got, want) {
 			t.Errorf("%s: calls %v, want %v (not %s)", src, got, want, other)
