@@ -10,6 +10,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 )
@@ -45,7 +47,7 @@ func applyCompactGraph(ctx context.Context, q migrationConn) error {
 	if old {
 		drop = `ALTER TABLE code_elements RENAME TO old_elements; ALTER TABLE relationships RENAME TO old_relationships`
 	}
-	if err := exec(drop, `DROP TABLE IF EXISTS elements_fts`, graphDDL); err != nil {
+	if err := exec(drop, `DROP TABLE IF EXISTS elements_fts`, graphDDL, relationsDDL); err != nil {
 		return err
 	}
 	if !old {
@@ -133,16 +135,28 @@ func convertKept(ctx context.Context, tx *sql.Tx) error {
 				return err
 			}
 		}
+		if err := w.flush(ctx); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// reclaimUpgrade gives the pages of the dropped tables back before the store is
-// indexed again: little is live then, so VACUUM costs little. A process that
-// holds the store open keeps it large until a later start.
+// reclaimDue, in the database header's user_version, says the tables an upgrade
+// dropped are still to be given back. It is set with the conversion and cleared
+// once that is done, so a run cut in between leaves it to a later open.
+const reclaimDue = 1
+
+// reclaimUpgrade gives the pages of the dropped tables back after an upgrade,
+// or before the store is indexed again: little is live then, so VACUUM costs
+// little. A store another process is using is left for a later start.
 func (s *Store) reclaimUpgrade(ctx context.Context) error {
+	var due int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&due); err != nil {
+		return err
+	}
 	rebuilding, err := IndexRebuilding(ctx, s)
-	if err != nil || !rebuilding {
+	if err != nil || !rebuilding && due != reclaimDue {
 		if isNoSuchTable(err) { // a partial (synthetic upgrade-test) schema
 			return nil
 		}
@@ -155,11 +169,187 @@ func (s *Store) reclaimUpgrade(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err != nil {
 		return err
 	}
-	if free*2 < pages {
-		return nil
+	if free*4 >= pages {
+		err = vacuumSQLite(ctx, s.db)
 	}
-	if err := vacuumSQLite(ctx, s.db); err != nil && !leankghome.IsBusy(err) {
+	if err == nil && due == reclaimDue {
+		_, err = s.db.ExecContext(ctx, `PRAGMA user_version = 0`)
+	}
+	if err != nil && !leankghome.IsBusy(err) {
 		return fmt.Errorf("store: reclaim the upgraded store: %w", err)
 	}
 	return nil
+}
+
+// relationsVersion is the migration that packs the relations and the Go uses.
+const relationsVersion = 26
+
+// applyRelationsPerFile moves the edge rows and the Go use rows of a store into
+// the packed tables (relations.go). A store migrated from before the compact
+// graph has no edge table: migration 25 wrote its kept edges packed.
+func applyRelationsPerFile(ctx context.Context, q migrationConn) error {
+	tx, ok := q.(*sql.Tx)
+	if !ok {
+		return errors.New("store: packing the relations needs a transaction")
+	}
+	if _, err := tx.ExecContext(ctx, relationsDDL); err != nil {
+		return err
+	}
+	var edges, uses, names int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE name = 'edge'), COUNT(*) FILTER (WHERE name = 'go_uses'),
+		COUNT(*) FILTER (WHERE name = 'str') FROM sqlite_master WHERE type = 'table'`).Scan(&edges, &uses, &names); err != nil {
+		return err
+	}
+	if names == 0 { // a partial (synthetic upgrade-test) schema
+		return nil
+	}
+	w := newWriter(tx)
+	if edges > 0 {
+		if err := packEdgeRows(ctx, w); err != nil {
+			return err
+		}
+	}
+	if uses > 0 {
+		if err := packUseRows(ctx, w); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, reclaimDue))
+	return err
+}
+
+func packEdgeRows(ctx context.Context, w *graphWriter) error {
+	if _, err := w.tx.ExecContext(ctx, `DROP VIEW IF EXISTS relationships`); err != nil {
+		return err
+	}
+	var pre, pj int64
+	var list []packedEdge
+	write := func() error {
+		if len(list) == 0 {
+			return nil
+		}
+		slices.SortFunc(list, compareEdges)
+		if _, err := w.ExecContext(ctx, `INSERT INTO rel_file (id, pj, n, edges) VALUES (?,?,?,?)`, pre, pj, len(list), encodeEdges(list)); err != nil {
+			return err
+		}
+		targets := map[int64]bool{}
+		for _, e := range list {
+			if !targets[e.dst] {
+				targets[e.dst] = true
+				if _, err := w.ExecContext(ctx, `INSERT OR IGNORE INTO rel_new (dst, file) VALUES (?,?)`, e.dst, pre); err != nil {
+					return err
+				}
+			}
+		}
+		list = list[:0]
+		return nil
+	}
+	err := eachRow(ctx, w.tx.QueryContext, func(rows *sql.Rows) error {
+		var e packedEdge
+		var of, project int64
+		if err := rows.Scan(&of, &project, &e.src, &e.dst, &e.rel, &e.attr, &e.lines); err != nil {
+			return err
+		}
+		if of != pre {
+			if err := write(); err != nil {
+				return err
+			}
+			pre, pj = of, project
+		}
+		list = append(list, e)
+		return nil
+	}, `SELECT s.pre, e.pj, e.src, e.dst, e.rel, e.attr, e.lines FROM edge e JOIN sym s ON s.id = e.src ORDER BY s.pre`)
+	if err != nil {
+		return err
+	}
+	if err := write(); err != nil {
+		return err
+	}
+	if err := foldRelations(ctx, w); err != nil {
+		return err
+	}
+	_, err = w.tx.ExecContext(ctx, `DROP TABLE edge`)
+	return err
+}
+
+// packUseRows rewrites go_uses, whose files are numbers of their paths: the row
+// of the empty name holds a file's content hash and path.
+func packUseRows(ctx context.Context, w *graphWriter) error {
+	type owner struct {
+		project string
+		file    int64
+	}
+	files := map[owner]int64{} // the old number -> str.id of the path
+	writers := map[string]*graphWriter{}
+	var marks []struct {
+		owner
+		hash, path string
+	}
+	err := eachRow(ctx, w.tx.QueryContext, func(rows *sql.Rows) error {
+		var o owner
+		var mark []byte
+		if err := rows.Scan(&o.project, &o.file, &mark); err != nil {
+			return err
+		}
+		hash, rest, _ := strings.Cut(string(mark), "\n")
+		path, _, _ := strings.Cut(rest, "\n")
+		marks = append(marks, struct {
+			owner
+			hash, path string
+		}{o, hash, path})
+		return nil
+	}, `SELECT project_id, file, data FROM go_uses WHERE name = ''`)
+	if err != nil {
+		return err
+	}
+	for _, m := range marks {
+		of := writers[m.project]
+		if of == nil {
+			if of, err = newGraphWriter(ctx, w.tx, m.project); err != nil {
+				return err
+			}
+			writers[m.project] = of
+		}
+		file, err := of.str(ctx, m.path)
+		if err != nil {
+			return err
+		}
+		files[m.owner] = file
+		if _, err := w.ExecContext(ctx, `INSERT INTO rel_file (id, pj, hash) VALUES (?,?,?)
+			ON CONFLICT(id) DO UPDATE SET hash = excluded.hash`, file, of.pj, m.hash); err != nil {
+			return err
+		}
+	}
+	byName := map[int64]map[string][]byte{}
+	projects := map[int64]int64{}
+	err = eachRow(ctx, w.tx.QueryContext, func(rows *sql.Rows) error {
+		var o owner
+		var name string
+		var data []byte
+		if err := rows.Scan(&o.project, &name, &o.file, &data); err != nil {
+			return err
+		}
+		file, ok := files[o]
+		if !ok {
+			return nil
+		}
+		if byName[file] == nil {
+			byName[file], projects[file] = map[string][]byte{}, writers[o.project].pj
+		}
+		byName[file][name] = data
+		return nil
+	}, `SELECT project_id, name, file, data FROM go_uses WHERE name != ''`)
+	if err != nil {
+		return err
+	}
+	for file, uses := range byName {
+		if _, err := w.ExecContext(ctx, `INSERT INTO use_new (file, pj, data) VALUES (?,?,?)`, file, projects[file], encodeByName(uses)); err != nil {
+			return err
+		}
+	}
+	if err := foldUses(ctx, w); err != nil {
+		return err
+	}
+	_, err = w.tx.ExecContext(ctx, `DROP TABLE go_uses`)
+	return err
 }

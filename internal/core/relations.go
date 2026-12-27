@@ -81,60 +81,66 @@ func IsRelationVerb(verb string) bool {
 
 // qnReads answers a qualified-name lookup from the file's elements, one indexed
 // read per file. FindExact scans every element of the project, and a site query
-// does one lookup per caller.
+// does one lookup per caller. A lookup reads names and places only; the source
+// text of a file is read for the lines an answer shows (withText).
 type qnReads struct {
 	store.ElementReader
 	store.GraphReader
-	files map[string][]store.Element
-	bare  bool // cached elements keep no content
+	heads, texts map[string][]store.Element
 }
 
-// headReader is a store that reads a file's elements without their content.
+// headReader is a store that reads elements without their content.
 type headReader interface {
 	ElementHeadsInFile(ctx context.Context, path string) ([]store.Element, error)
-}
-
-// lean is r for a walk over many files that reads no source: what it keeps
-// stays small.
-func (r qnReads) lean() qnReads {
-	r.files, r.bare = map[string][]store.Element{}, true
-	return r
+	ElementHeadsNamed(ctx context.Context, name string) ([]store.Element, error)
 }
 
 func (e *Engine) graphReads() qnReads {
-	return qnReads{ElementReader: e.st, GraphReader: e.st, files: map[string][]store.Element{}}
+	return qnReads{ElementReader: e.st, GraphReader: e.st,
+		heads: map[string][]store.Element{}, texts: map[string][]store.Element{}}
+}
+
+// inFile is read once per file and kept in cache.
+func inFile(ctx context.Context, cache map[string][]store.Element, file string,
+	read func(context.Context, string) ([]store.Element, error)) ([]store.Element, error) {
+	els, ok := cache[file]
+	if !ok {
+		var err error
+		if els, err = read(ctx, file); err != nil {
+			return nil, err
+		}
+		cache[file] = els
+	}
+	return els, nil
+}
+
+// withText is the elements of one file with their content.
+func (r qnReads) withText(ctx context.Context, file string) ([]store.Element, error) {
+	return inFile(ctx, r.texts, file, r.ElementsInFile)
 }
 
 func (r qnReads) FindExact(ctx context.Context, name string) ([]store.Element, error) {
+	inOneFile, named := r.ElementsInFile, r.ElementReader.FindExact
+	if heads, ok := r.ElementReader.(headReader); ok {
+		inOneFile, named = heads.ElementHeadsInFile, heads.ElementHeadsNamed
+	}
 	if file, _, ok := strings.Cut(name, "::"); ok {
-		els, read := r.files[file]
-		if !read {
-			var err error
-			read := r.ElementsInFile
-			if heads, ok := r.ElementReader.(headReader); ok && r.bare {
-				read = heads.ElementHeadsInFile
-			}
-			if els, err = read(ctx, file); err != nil {
-				return nil, err
-			}
-			r.files[file] = els
+		els, err := inFile(ctx, r.heads, file, inOneFile)
+		if err != nil {
+			return nil, err
 		}
 		if el, ok := graph.ExactQN(els, name); ok {
 			return []store.Element{el}, nil
 		}
 	}
-	return r.ElementReader.FindExact(ctx, name)
+	return named(ctx, name)
 }
 
 // lineAt is the source at file:line, from the smallest element covering it.
 func (r qnReads) lineAt(ctx context.Context, file string, line int) (string, error) {
-	els, read := r.files[file]
-	if !read {
-		var err error
-		if els, err = r.ElementsInFile(ctx, file); err != nil {
-			return "", err
-		}
-		r.files[file] = els
+	els, err := r.withText(ctx, file)
+	if err != nil {
+		return "", err
 	}
 	var best store.Element
 	for _, el := range els {
@@ -197,7 +203,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	var missed unresolvedSites
 	if file != "" {
 		out.Seed, out.SeedsUsed = file, len(fileSet)
-		if rows, missed, out.Partial, err = e.impactRows(ctx, reads.lean(), fileSet, depth, limit, keep); err != nil {
+		if rows, missed, out.Partial, err = e.impactRows(ctx, reads, fileSet, depth, limit, keep); err != nil {
 			return out, err
 		}
 	} else {
@@ -248,7 +254,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 		switch verb {
 		case "impact":
-			rows, missed, out.Partial, err = e.impactRows(ctx, reads.lean(), []string{out.Seed}, depth, limit, keep)
+			rows, missed, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
 		case "callers":
 			if rows, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true); err == nil {
 				rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
@@ -276,7 +282,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	out.PossibleTests, out.PossibleAtLeast = missed.InTests, missed.AtLeast
 	out.Note = missed.Note
 	if verb != "callees" && file == "" {
-		if out.Note, err = e.outsideNote(ctx, reads, out.Seed); err != nil {
+		if out.Note, err = e.seedNote(ctx, reads, out.Seed); err != nil {
 			return out, err
 		}
 	}

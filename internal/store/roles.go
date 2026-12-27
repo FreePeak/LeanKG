@@ -36,6 +36,21 @@ type IndexWriter interface {
 	DeleteFileRecord(ctx context.Context, path string) error
 }
 
+// FileWrite is all one indexed file says.
+type FileWrite struct {
+	Record        FileRecord
+	Elements      []Element
+	Relationships []Relationship
+	Uses          *GoFileUses // the Go uses to keep, nil for none
+}
+
+// FileReplacer is a store that writes a file in one transaction: what
+// DeleteByFile, the upserts and ReplaceGoUses do one by one. SQLite only: a
+// backend without it is written step by step.
+type FileReplacer interface {
+	ReplaceFile(ctx context.Context, f FileWrite) error
+}
+
 // RowDeleter removes single graph rows by identity in one transaction: the
 // elements named by qualified name (with their keyword index rows) and the
 // edges matching (source, target, rel_type). A row that is not there is not an

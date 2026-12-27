@@ -26,12 +26,14 @@ func TestGoDotImportKeepsImportsEdge(t *testing.T) {
 	}
 }
 
-// TestGoDotImportCallIsACeiling pins the documented ceiling: an unqualified call
-// through a dot import makes no call edge (crosspkg.go ceilings).
-func TestGoDotImportCallIsACeiling(t *testing.T) {
+// TestGoDotImportCallResolves: an unqualified call of a dot-imported function
+// is a call of it.
+func TestGoDotImportCallResolves(t *testing.T) {
 	st := precisionTree(t, map[string]string{
 		"internal/dot/dot.go": "package dot\n\nfunc Open() {}\n",
 		"cmd/dot/main.go":     "package main\n\nimport . \"" + modPath + "/internal/dot\"\n\nfunc run() {\n\tOpen()\n}\n",
 	})
-	noEdgeTo(t, st, "cmd/dot/main.go::run", "internal/dot/dot.go::Open")
+	if _, ok := edgeTo(t, st, "cmd/dot/main.go::run", "internal/dot/dot.go::Open", "calls"); !ok {
+		t.Fatal("run has no calls edge to the dot-imported Open")
+	}
 }

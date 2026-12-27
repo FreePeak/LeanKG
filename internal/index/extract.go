@@ -132,8 +132,10 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 			fe, err := finishDefinitions(ctx, rel, src, lines, lang, defs, imports, seeds)
 			fe.uses = uses
 			fe.bareImports = bare
+			fe.addDotNames(bare.dot)
 			fe.decls = decls
 			fe.setPackage(pkg)
+			fe.build = buildLine(src)
 			return fe, err
 		}
 		fallbackErr = fmt.Errorf("Go parser rejected the file, read in part: %w", err)
@@ -263,6 +265,8 @@ type fileElements struct {
 	// pkg is the Go package clause ("" for other languages and for a Go file the
 	// parser rejects). Same-directory name lookups are keyed by it (nameTableOf).
 	pkg string
+	// build is the file's //go:build expression.
+	build string
 	// script is the parsed TypeScript or JavaScript file (tsgraph.go).
 	script *jsts.File
 }

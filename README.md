@@ -167,6 +167,36 @@ Read the detailed component map, indexer tiers and trust boundaries in
 [Architecture](docs/architecture.md), and the request and data flows in
 [Flow diagrams](docs/architecture-flow.md).
 
+## Compared with other code graphs (2026-12-27)
+
+One run each on golang/go (72 MB of source), measured by us, with the development version of LeanKG. Callers found: `io.ReadAll` / `(*Server).Serve` / `strings.TrimSpace`.
+
+| Tool | Store | First index, CPU / wall | Peak memory | One edited file, CPU / wall | Callers found |
+| --- | --- | --- | --- | --- | --- |
+| **LeanKG** | 150.6 MiB | 56.7 / 54.6 s | 0.52 GiB | 1.45 / 1.24 s | 310 / 21 / 270 |
+| [CodeGraph](https://github.com/colbymchenry/codegraph) 1.6.7 | 606 MiB | 176 / 58 s | 3.7 GiB | 16 / 14 s | 0 / 20 / 1 |
+| [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) 0.13.0 | 1,267 MiB | 106 / 26 s | 1.8 GiB | 104 / 31 s | 310 / 20 / 257 |
+| [GitNexus](https://github.com/abhigyanpatwari/GitNexus) 1.6.12 | 1,903 MiB (graph file 666) | 856 / 378 s | 5.6 GiB | 272 / 185 s | 0 / 2 / 0 |
+| [Graphify](https://github.com/Graphify-Labs/graphify) 0.9.134 | did not finish | - / - s | 2.2 GiB | - | - |
+
+- **Smaller and cheaper to keep fresh:** a quarter of the next smallest store, and about 1.5 s of CPU for an edited file.
+- **Not the fastest first index:** codebase-memory-mcp takes half the wall time, with almost twice the CPU.
+- **Correctness:** CodeGraph finds fewer callers, but an estimated 96% of its call pairs are right. LeanKG's answers are 91.8% confirmed by the Go type checker in a different test, and it finds 422 of 500 direct callers.
+
+Store size of LeanKG after a first index, without embeddings:
+
+| Repository | Languages | Source | Store before | Store after indexing | Store / source |
+| --- | --- | --- | --- | --- | --- |
+| golang/go | Go | 72 MiB | 870 MiB | **151 MiB** | 2.1 |
+| opencode | TypeScript, Rust | 112 MiB | 674 MiB | **120 MiB** | 1.1 |
+| vscode | TypeScript | 241 MiB | 626 MiB | **192 MiB** | 0.8 |
+| novu (NestJS) | TypeScript | 49 MiB | 134 MiB | **46 MiB** | 0.9 |
+| flutter | Dart | 122 MiB | 1,391 MiB | **175 MiB** | 1.4 |
+| Signal-Android | Java, Kotlin | 38 MiB | 342 MiB | **58 MiB** | 1.5 |
+| WordPress-iOS | Swift, Objective-C | 20 MiB | 158 MiB | **26 MiB** | 1.3 |
+
+Method, all figures and limits: [benchmark/code-graphs.md](benchmark/code-graphs.md).
+
 ## Comparison with context-mode (2026-11-24)
 
 Source: the public README of [context-mode](https://github.com/mksglu/context-mode), read as of 2026-11-24. This is not a code audit of context-mode. "Not documented" means that README is silent on the point.
@@ -177,7 +207,7 @@ Source: the public README of [context-mode](https://github.com/mksglu/context-mo
 | Per-answer freshness | `freshness` (`cold`, `fresh`, `possibly_stale`), `indexed_at` and `head_sync` (`match`, `stale`) on index-backed answers; the key is omitted from an answer when the head state is unknown, and `status` reports `unknown` | Not documented for indexed content |
 | Role/ACL on reads | Viewer, Contributor and Admin roles per route; `project:<name>` grants enforced on the routed surfaces; RPC has no grant check of its own and refuses a token that lacks the default project | Not documented. The README mentions a PreToolUse deny list, not read roles |
 | Multi-project from one server | `LEANKG_PROJECT_DIRS` serves several repositories from one process; each request selects one | One `context.db` per project under `~/.context-mode`; serving several projects from one server is not documented |
-| Measured answer quality | No quality figure published yet; the [benchmark](benchmark/README.md) has not passed yet | Not documented. It reports bytes-based reduction (`ctx_bytes` against `raw_bytes`) |
+| Measured answer quality | Call graph on golang/go: [figures](benchmark/code-graphs.md). The agent [benchmark](benchmark/README.md) has not passed yet | Not documented. It reports bytes-based reduction (`ctx_bytes` against `raw_bytes`) |
 
 ## At a glance
 

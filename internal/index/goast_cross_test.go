@@ -790,7 +790,7 @@ func TestImplementersStopsAtTheDispatchCap(t *testing.T) {
 		cx.decls[dir] = newGoDecls()
 		cx.decls[dir].methods["T"] = []string{"Refresh", "Refresh2"}
 	}
-	cx.all["Refresh"] = newNameHits(refs, false)
+	cx.all["Refresh"] = newNameHits(refs, false, dirOf)
 	if got := cx.implementers("Refresh", "use/use.go", "iface", "R"); got != nil {
 		t.Fatalf("implementers = %v, want none (more than the cap)", got)
 	}
@@ -809,10 +809,10 @@ func TestMethodOfLooksUpItsOwnerDirectly(t *testing.T) {
 		dir := fmt.Sprintf("pkg%d", i)
 		refs = append(refs, symRef{rel: dir + "/a.go", qn: dir + "/a.go::T.Refresh", etype: "method"})
 	}
-	cx.all["Refresh"] = newNameHits(refs, false)
-	qn, ok := cx.methodOf("pkg49", "T", "Refresh")
-	if !ok || qn != "pkg49/a.go::T.Refresh" {
-		t.Fatalf("methodOf = %q, %v; want pkg49/a.go::T.Refresh", qn, ok)
+	cx.all["Refresh"] = newNameHits(refs, false, dirOf)
+	qns := cx.methodsOf("pkg49/f.go", "pkg49", "T", "Refresh")
+	if !slices.Equal(qns, []string{"pkg49/a.go::T.Refresh"}) {
+		t.Fatalf("methodsOf = %v; want pkg49/a.go::T.Refresh", qns)
 	}
 	if cx.refsScanned > 1 {
 		t.Fatalf("methodOf scanned %d refs, want 1", cx.refsScanned)
