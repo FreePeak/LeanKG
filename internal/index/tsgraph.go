@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -50,11 +51,26 @@ func isScriptLang(lang string) bool {
 	return lang == "ts" || lang == "tsx" || lang == "js" || lang == "jsx"
 }
 
+// scriptFlags is how jsts reads a file of the script language lang.
+func scriptFlags(lang string) (jsx, typed bool) { return lang != "ts", lang == "ts" || lang == "tsx" }
+
+// minified reports a generated bundle: nobody writes lines of this length
+// throughout a file.
+func minified(src []byte) bool { return len(src) > 500*(1+bytes.Count(src, []byte{'\n'})) }
+
 // scriptElements is the TypeScript and JavaScript definitions tier, the same in
 // every build. Without lines, a read for resolution only, no element has its
 // text.
 func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
-	file := jsts.Parse(src, lang != "ts", lang == "ts" || lang == "tsx")
+	var unread []string
+	jsx, typed := scriptFlags(lang)
+	var cli bool
+	onProcess := bytes.Contains(src, []byte("process.on(")) || bytes.Contains(src, []byte("process.once("))
+	want := entryWant(&unread, src, &cli)
+	if minified(src) {
+		want = nil // a bundle registers nothing of the repository's own
+	}
+	file := jsts.ParseSites(src, jsx, typed, want)
 	defs := make([]indexDef, len(file.Defs))
 	for i, d := range file.Defs {
 		defs[i] = indexDef{Kind: d.Kind, Name: d.Name, StartLine: d.Start, EndLine: d.End, Owner: d.Owner}
@@ -84,7 +100,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 			}
 		}
 	}
-	fe.script = file
+	fe.script, fe.unread, fe.cli, fe.onProcess = file, unread, cli, onProcess
 	if file.Incomplete {
 		fe.fallbackErr = errors.New("not parsed to its end, so no answer about a name in it is complete")
 	}
@@ -101,6 +117,10 @@ type tsModule struct {
 	// name in order of their first line.
 	members map[tsMember]int
 	named   map[string][]int
+	wraps   map[int]registrar // see wrappers
+	cli     bool              // imports a command line library
+	// onProcess: the text calls process.on or process.once.
+	onProcess bool
 }
 
 // A member is told apart by its owner's definition, at: two objects of one
@@ -130,12 +150,14 @@ func (m *tsModule) own(owner string, at int, name string) (int, bool) {
 }
 
 type tsProject struct {
-	read  func(rel string) ([]byte, bool)
-	files map[string]string // script file -> language
-	mods  map[string]*tsModule
-	confs map[string][]tsConfig      // directory -> its tsconfig and jsconfig files
-	pkgs  map[string]tsPackage       // package.json name -> package
-	deps  map[string]map[string]bool // directory -> what its package.json depends on
+	// records is the entry points of each linked file (tsentry.go), encoded.
+	records map[string]string
+	read    func(rel string) ([]byte, bool)
+	files   map[string]string // script file -> language
+	mods    map[string]*tsModule
+	confs   map[string][]tsConfig      // directory -> its tsconfig and jsconfig files
+	pkgs    map[string]tsPackage       // package.json name -> package
+	deps    map[string]map[string]bool // directory -> what its package.json depends on
 	// found holds finished export lookups, asked the ones of the lookup now
 	// running: re-export cycles are walked once, not once per path.
 	found, asked map[tsKey]tsValue
@@ -146,7 +168,7 @@ type tsProject struct {
 }
 
 func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
-	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, confs: map[string][]tsConfig{}, found: map[tsKey]tsValue{}, probed: map[string]string{}}
+	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, records: map[string]string{}, confs: map[string][]tsConfig{}, found: map[tsKey]tsValue{}, probed: map[string]string{}}
 }
 
 // repoReader reads any repo file the way the run reads its candidates.
@@ -164,6 +186,9 @@ func repoReader(root string, blobs []gitobj.Blob, rd *gitobj.Reader) func(string
 	}
 }
 
+// RepoReader reads a file of the repository at root, by its relative path.
+func RepoReader(root string) func(string) ([]byte, bool) { return repoReader(root, nil, nil) }
+
 // scriptFiles is the script candidates of a run.
 func scriptFiles(dirCands map[string][]candidate) map[string]string {
 	out := map[string]string{}
@@ -178,7 +203,7 @@ func scriptFiles(dirCands map[string][]candidate) map[string]string {
 }
 
 func (p *tsProject) add(rel string, fe fileElements) *tsModule {
-	m := &tsModule{rel: rel, file: fe.script}
+	m := &tsModule{rel: rel, file: fe.script, cli: fe.cli, onProcess: fe.onProcess}
 	for i := range fe.elements {
 		if fe.elements[i].etype == tsModuleKind {
 			m.top = fe.elements[i].qn
@@ -251,7 +276,9 @@ func (p *tsProject) keep(s ParsedScript) *tsModule {
 	if !p.keepUses {
 		s.fe.script.Release()
 	}
-	return p.add(s.rel, s.fe)
+	m := p.add(s.rel, s.fe)
+	m.shed()
+	return m
 }
 
 // tsValue is what a name resolves to: a definition, a whole module, a value the
@@ -495,6 +522,48 @@ func (m *tsModule) source(r jsts.Ref) (qn, kind string) {
 	return m.top, tsModuleKind
 }
 
+// shed drops what no other file asks of m: of its sites all but those that can
+// make a function a registrar (see findWrappers), and of the values it exports
+// every argument that origin does not read. A run keeps each module to its end.
+func (m *tsModule) shed() {
+	f := m.file
+	f.Supers = nil
+	var keep []jsts.Site
+	for _, s := range f.Sites {
+		if s.Decorator || !m.isFunction(s.Def) {
+			continue
+		}
+		if args := s.Chain.Segs[s.Seg].Args; len(args) > 0 && (args[0].Param > 0 || strings.HasPrefix(args[0].Text, "this.")) {
+			keep = append(keep, s)
+		}
+	}
+	if f.Sites = keep; len(keep) == 0 {
+		f.Props = nil
+	}
+	for name, c := range f.Made {
+		f.Made[name] = lean(c)
+	}
+}
+
+// lean is a copy of c with the arguments of the steps that carry a prefix.
+func lean(c *jsts.Chain) *jsts.Chain {
+	if c == nil {
+		return nil
+	}
+	out := *c
+	out.Made, out.Segs = lean(c.Made), slices.Clone(c.Segs)
+	for i, s := range out.Segs {
+		if !carriesPrefix(s.Name) {
+			out.Segs[i].Args = nil
+		}
+	}
+	return &out
+}
+
+func carriesPrefix(member string) bool {
+	return member == "basePath" || member == "route" || member == "command"
+}
+
 // link computes the edges of a script file as soon as it is read, so that a
 // run holds the uses of one file at a time and not of a whole directory.
 func (p *tsProject) link(fe *fileElements) {
@@ -508,9 +577,19 @@ func (p *tsProject) link(fe *fileElements) {
 			set.add(store.Relationship{Source: fe.elements[e.parent].qn, Target: e.qn, RelType: "contains", Confidence: 1})
 		}
 	}
+	var made []madeCall
+	var seen []string
 	for _, r := range m.file.Refs {
 		v, conf := p.ref(m, r)
 		src, kind := m.source(r)
+		if r.Call && v.isDef() {
+			if reg, ok := p.wrappers(v.mod)[v.def]; ok {
+				made = append(made, madeCall{r.Line, r.Name, v.qn(), reg})
+			}
+		}
+		if form := p.seenForm(m, r, v); form != "" && !slices.Contains(seen, form) {
+			seen = append(seen, form)
+		}
 		if !v.isDef() || src == "" {
 			continue
 		}
@@ -520,6 +599,12 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 		set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
 	}
+	p.records[m.rel] = p.entries(m, fe.unread, made, seen)
+	// What other files still ask of m is its wrappers and its Made: the sites,
+	// which hold every argument, are dropped with the uses.
+	p.wrappers(m)
+	m.file.Sites = nil
+	m.shed()
 	m.file.Release()
 	fe.rels = set.rels()
 }
@@ -658,13 +743,6 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 	return uses, true
 }
 
-// frameworkDecorators are the NestJS decorators that make it call the method
-// under them, lifecycleHooks the method names it calls by themselves.
-var (
-	frameworkDecorators = map[string]bool{"Cron": true, "Interval": true, "Timeout": true, "Get": true, "Post": true, "Put": true, "Patch": true, "Delete": true, "Options": true, "Head": true, "All": true, "Sse": true, "Process": true, "OnEvent": true, "OnWorkerEvent": true, "MessagePattern": true, "EventPattern": true, "SubscribeMessage": true}
-	lifecycleHooks      = map[string]bool{"onModuleInit": true, "onModuleDestroy": true, "onApplicationBootstrap": true, "onApplicationShutdown": true, "beforeApplicationShutdown": true, "afterInit": true, "handleConnection": true, "handleDisconnect": true}
-)
-
 // FrameworkCall is what in the code shows that a framework calls the method qn
 // of rel: a NestJS decorator, or a lifecycle hook of a file that uses NestJS.
 // "" when the code shows neither.
@@ -683,8 +761,10 @@ func (s *TSScan) FrameworkCall(rel, qn string) string {
 			continue
 		}
 		for _, r := range m.file.Refs {
-			if r.RecvKind == jsts.Bare && r.Name == d.Name && nest(r.Bind) && frameworkDecorators[r.Bind.Name] {
-				return "@" + r.Bind.Name + " of " + r.Bind.Spec
+			if r.RecvKind == jsts.Bare && r.Name == d.Name && nest(r.Bind) {
+				if _, ok := nestMethods[r.Bind.Name]; ok {
+					return "@" + r.Bind.Name + " of " + r.Bind.Spec
+				}
 			}
 		}
 	}

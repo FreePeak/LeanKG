@@ -23,6 +23,7 @@ const (
 	tsSurfaceKVNamespace = "ts-surface" // script file -> hash of its surface
 	tsConfigKVKey        = "ts_configs" // "path\thash" of each configuration read
 	tsAliasKVKey         = "ts_aliases" // "file\talias\tqualified name": exported under another name
+	tsEntryKVKey         = "ts_entries" // "file\tentryRecord": its entry points
 )
 
 // surface is a hash of what other files can take from m: its exports, its
@@ -47,7 +48,37 @@ func (m *tsModule) surface() string {
 			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind)
 		}
 	}
+	// What another file takes an application from, or registers by calling.
+	for _, name := range slices.Sorted(maps.Keys(m.file.Made)) {
+		fmt.Fprint(&b, name)
+		shape(&b, m.file.Made[name])
+		fmt.Fprintln(&b)
+	}
+	for _, def := range slices.Sorted(maps.Keys(m.wraps)) {
+		fmt.Fprintln(&b, "registers", m.definition(def), m.wraps[def])
+	}
 	return sha256Hex([]byte(b.String()))
+}
+
+// shape writes what a file that takes the value of c reads from it (see
+// origin): what it starts at, its steps and the arguments that carry a prefix,
+// never a line.
+func shape(b *strings.Builder, c *jsts.Chain) {
+	if c == nil {
+		return
+	}
+	fmt.Fprintf(b, " %q %v %d %q %q", c.Name, c.New, c.Root.Kind, c.Root.Spec, c.Root.Name)
+	if c.Type != nil {
+		fmt.Fprintf(b, " %q %q", c.Type.Spec, c.Type.Name)
+	}
+	for _, s := range c.Segs {
+		fmt.Fprintf(b, " %q %v", s.Name, s.Call)
+		if carriesPrefix(s.Name) && len(s.Args) > 0 {
+			a := s.Args[0]
+			fmt.Fprintf(b, " %d %q %q %q", a.Kind, a.Text, a.Bind.Spec, a.Bind.Name)
+		}
+	}
+	shape(b, c.Made)
 }
 
 // probe reads a configuration file and records what it held, also when it was
@@ -68,6 +99,7 @@ func scriptsStale(ctx context.Context, st Store, p *tsProject, changed []string)
 	for _, rel := range changed {
 		now := ""
 		if m := p.module(rel); m != nil {
+			p.wrappers(m)
 			now = m.surface()
 		}
 		old, ok, err := st.KVGet(ctx, tsSurfaceKVNamespace, rel)
@@ -150,6 +182,7 @@ func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string,
 	aliases := map[string][]string{}
 	for _, rel := range slices.Sorted(maps.Keys(p.mods)) {
 		if m := p.mods[rel]; m != nil {
+			p.wrappers(m)
 			if err := putChanged(ctx, st, tsSurfaceKVNamespace, rel, m.surface()); err != nil {
 				return err
 			}
@@ -163,6 +196,20 @@ func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string,
 			}
 			aliases[rel] = nil
 		}
+	}
+	// One row for all files: a row each would be a write of its own.
+	entries := map[string][]string{}
+	for rel, record := range p.records {
+		entries[rel] = nil
+		if record != "" {
+			entries[rel] = []string{record}
+		}
+	}
+	for _, rel := range gone {
+		entries[rel] = nil
+	}
+	if err := putRecords(ctx, st, tsEntryKVKey, entries, all); err != nil {
+		return err
 	}
 	if err := putRecords(ctx, st, tsAliasKVKey, aliases, all); err != nil {
 		return err

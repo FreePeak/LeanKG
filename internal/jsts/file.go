@@ -103,6 +103,16 @@ type File struct {
 	Extends   map[string]Binding // class -> its base class
 	// Implements is what a class names after "implements".
 	Implements map[string][]Binding
+	// Sites and Made are filled by ParseSites only (site.go). Made is what gave
+	// each exported variable its value.
+	Sites []Site
+	Made  map[string]*Chain
+	// SitesLost: not every site was recorded.
+	SitesLost bool
+	// Props is the place of each parameter that a constructor keeps as a field,
+	// by "Class.field"; Supers the calls of a base constructor with a constant.
+	Props  map[string]int
+	Supers []Super
 	// Incomplete: text was not read, so anything above may be missing.
 	Incomplete bool
 }

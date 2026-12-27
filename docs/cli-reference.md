@@ -130,6 +130,26 @@ With embedding on, an `index` or `refresh` with nothing to embed does not spawn
 the sidecar. It still does when the configured model, dimensions, sidecar
 command line or a model file it names changed since the last embed.
 
+## Entry points
+
+`leankg query [filter] --action entrypoints [--kind k] [--scope all] [--limit N] --compress` (MCP: `query {action: "entrypoints", query, limit, args: {kind, scope}}`). One line an entry, `kind label file:line handler`, 50 by default; without `--compress` the CLI prints JSON.
+
+- An entry point is a registration that tells a framework to call code of the repository, in TypeScript or JavaScript. Fields: kind (`http`, `schedule`, `message`, `event`, `websocket`, `queue`, `command`), label (`GET /v2/x/:id`, topic, queue, cron expression, command), file and line of the registration, handler (qualified name, `inline`, or `unresolved: why`).
+- A framework is proven through imports, never by a name alone. Read:
+  - NestJS decorators (controller and method paths joined, a version written in a decorator, `Cron`, `Interval`, `Timeout`, events, messages, `SubscribeMessage`, `Processor`) and `handleConnection`, `handleDisconnect`, `afterInit` of a `@WebSocketGateway`.
+  - Routes by call in Express, Hono and Fastify (and `.route`, `.on`, mounts of routers of the same file, also mounts of mounts).
+  - BullMQ `new Worker`; commander, yargs and `vscode.commands.registerCommand`; Effect `HttpApiEndpoint` with the `.handle` of the value that `HttpApiBuilder.group` passes to its callback, `Command.make`, `Effect.repeat` and `Effect.schedule` with a `Schedule` call that does not end (no `until`, `while`, `times`, `recurs`, `upTo` and their like).
+  - A function or method that registers under a name it is given (a parameter, a member of one, or a field or parameter of a constructor): its calls, `new` calls and `super(CONSTANT, …)` calls of subclasses are the entries. It stays one `{name}` row only when none is proven.
+  - Commands as nested objects of `() => import(…)` passed to a function of a module that imports a command line library: the key path is the command; a declaration without a handler that the map covers is its repeat and is left out, as is a declaration that only groups others.
+  - MCP SDK servers (`setRequestHandler`, `tool`, `registerTool`, `prompt`, `resource`); `on` and `once` of `ws` and `socket.io` objects and of the client a `connection` hands over; `on`, `once`, `addListener`, `subscribe`, `listen` of an object made or typed as an `events`, `eventemitter2`, `eventemitter3` or `mitt` emitter.
+  - `setInterval` at the top of a file that calls no `clearInterval`.
+- A listener on an emitter or a client socket made inside a function is left out (a server that a function starts stays), and so is all of a minified file.
+- A commander entry whose action is on another line than its command shows both (`file:line … at :line`). A command that only groups subcommands is left out.
+- A `const` in a label is read when asked, from the file that declares it; a `let`, a `var` and a value built by a call or an operator are not constants. A value that the repository does not hold stays as written, `{Name}` or `${expr}` in a template, and the line ends with `(unresolved)`.
+- Not found: mount prefixes across files, global prefixes and default versions set at start-up; a function that only passes its own parameter on to a registering function stays one row; an emitter that is a project class or comes from another module; `net` and `http` raw servers, `process.on`; route tables built in a loop; file-based routes; lifecycle hooks other than the gateway ones.
+- The list is `complete for known forms` at most. It is `not verified` when nothing is indexed, the repository imports a framework that is not read, has a route-like call on an unproven receiver, a mount prefix that is not joined, a script file not read whole, code in another language, or a form that is seen and not read, named as `seen, not read: net/http servers, process.on, project event buses`. An interval not proven to last is counted apart (`N timers not judged`). Test files, and handlers that only tests give, are left out unless `scope` is `all`.
+- The store holds one row, a line for each file that registers something; no migration. PostgreSQL uses the same key-value rows and was not run.
+
 ## Query actions
 
 An empty action tries L1 exact identifier, L2 keyword, then L3 semantic. For

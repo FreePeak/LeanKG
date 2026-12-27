@@ -1,0 +1,28 @@
+{
+  "access": {
+    "project": "proj",
+    "restricted": false,
+    "role": "admin",
+    "via": "local"
+  },
+  "entrypoints": [],
+  "files_not_parsed": 0,
+  "files_not_read": 0,
+  "forms_not_read": [],
+  "freshness": "possibly_stale",
+  "indexed_at": "<AT>",
+  "mounts_not_joined": false,
+  "not_read": [],
+  "other_languages": false,
+  "retrieval": {
+    "reason": "registrations read at index time",
+    "rung": "graph",
+    "scope": "all"
+  },
+  "tests_left_out": 0,
+  "timers_not_judged": 0,
+  "total": 0,
+  "truncated": false,
+  "unproven_receivers": 0,
+  "unresolved": 0
+}

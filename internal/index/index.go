@@ -391,8 +391,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // parameter keeps its type, and a decorator ends the value written before it.
 // 35: a Go receiver that is a package variable has the type its declaration
 // gives; a name bound in an ended block no longer types a later use of it.
+// 36: the entry points of each TypeScript and JavaScript file are stored
+// (tsentry.go).
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "35" + extractorTier
+const extractorVersion = "36" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

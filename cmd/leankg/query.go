@@ -14,6 +14,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -23,7 +24,7 @@ import (
 var cliQueryActions = map[string]bool{
 	"search": true, "exact": true, "fuzzy": true, "semantic": true, "element": true,
 	"impact": true, "path": true, "callers": true, "callees": true, "context": true,
-	"explain": true, "languages": true, "lsp": true, "pattern": true, "compress": true,
+	"explain": true, "entrypoints": true, "languages": true, "lsp": true, "pattern": true, "compress": true,
 	"read":            true, // import{action:"read"}: the reader-mode compression path
 	"prd":             true, // prdindex traceability rows (no extra subsystems needed)
 	"incidents":       true, // orgknowledge reads
@@ -46,7 +47,7 @@ var cliQueryActions = map[string]bool{
 // pattern/lsp/compress/read without a server. --kind is untouched.
 func cmdQuery(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("query", flag.ContinueOnError)
-	kind := fs.String("kind", "name", "query type: name (the search ladder) | impact")
+	kind := fs.String("kind", "name", "query type: name (the search ladder) | impact; with --action entrypoints: "+strings.Join(index.EntryKinds, "|"))
 	action := fs.String("action", "", "envelope action: "+queryActionList())
 	depth := fs.Int("depth", 2, "traversal depth: --kind impact and --action impact (default 2), --action callers (default 1, transitive above)")
 	scope := fs.String("scope", "", "action callers|callees|impact and search: all (default) | code | prod; prod leaves tests out")
@@ -153,6 +154,9 @@ func cmdQuery(ctx context.Context, args []string) error {
 		}
 		if provided["depth"] {
 			argMap["depth"] = *depth
+		}
+		if provided["kind"] && *action == "entrypoints" {
+			argMap["kind"] = *kind
 		}
 		if *fresh {
 			argMap["fresh"] = "true"
