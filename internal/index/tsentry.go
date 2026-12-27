@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 
@@ -244,12 +245,16 @@ type entryRecord struct {
 	Failed bool `json:"x,omitempty"`
 	// Timers counts intervals not proven to last as long as the process,
 	// Unheard listeners on objects that no import proves.
-	Timers  int `json:"t,omitempty"`
-	Unheard int `json:"l,omitempty"`
+	// Classes are the classes that register by a name given to their
+	// constructor, Supers the constants passed to a base class.
+	Classes []classFact `json:"c,omitempty"`
+	Supers  []superFact `json:"p,omitempty"`
+	Timers  int         `json:"t,omitempty"`
+	Unheard int         `json:"l,omitempty"`
 }
 
 func (r entryRecord) encode() string {
-	if len(r.Entries)+len(r.Handles)+len(r.Unread)+r.Unproven+r.Timers+r.Unheard == 0 && !r.Mounted && !r.Failed {
+	if len(r.Entries)+len(r.Handles)+len(r.Unread)+r.Unproven+r.Timers+r.Unheard+len(r.Classes)+len(r.Supers) == 0 && !r.Mounted && !r.Failed {
 		return ""
 	}
 	b, err := json.Marshal(r)
@@ -535,7 +540,11 @@ func (e *entryReader) add(f entryFact) { e.rec.Entries = append(e.rec.Entries, f
 func (e *entryReader) registration(f entryFact, name jsts.Arg, def int) {
 	// Also a second registration that a registrar makes of what it was given,
 	// as of each alias.
-	if _, ok := e.p.wrappers(e.m)[def]; ok && name.Kind != jsts.ArgString {
+	wraps := e.p.wrappers(e.m)
+	if class := e.m.classOf(def); class >= 0 && wraps[class].Class && (name.Param > 0 || e.m.fieldPlace(name, def) > 0) {
+		def = class
+	}
+	if _, ok := wraps[def]; ok && name.Kind != jsts.ArgString {
 		f.Registrar = e.m.definition(def)
 	}
 	e.add(f)
@@ -837,7 +846,7 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			// Waiting once for an event with a value from elsewhere, as for a
 			// promise, registers no code of the repository.
 			if f = e.handled(f, at(1), s.Def); seg.Name != "once" || f.Open == "" {
-				e.add(f)
+				e.registration(f, at(0), s.Def)
 			}
 		case o.obj == objMCP && len(args) > 1:
 			f.Kind = EntryMessage
@@ -845,10 +854,9 @@ func (e *entryReader) calls(sites []jsts.Site) {
 			case "setRequestHandler", "setNotificationHandler":
 				f.Parts = []entryPart{text(at(0).Text)}
 			default:
-				kind := strings.ToLower(strings.TrimPrefix(seg.Name, "register"))
-				f.Parts = []entryPart{text(kind), e.part(e.m, at(0))}
+				f.Parts = []entryPart{text(mcpKind(seg.Name)), e.part(e.m, at(0))}
 			}
-			e.add(e.handled(f, last, s.Def))
+			e.registration(e.handled(f, last, s.Def), at(0), s.Def)
 		case o.obj == "" && heard && (seg.Name == "on" || seg.Name == "once") && len(args) > 1 && at(0).Kind == jsts.ArgString && (last.Kind == jsts.ArgFunc || last.Kind == jsts.ArgName):
 			e.rec.Unheard++
 		case e.lazy(s, args):
@@ -1159,10 +1167,47 @@ func firstWord(p entryPart) entryPart {
 // given: its calls are the entries.
 type registrar struct {
 	Kind    string
-	Name    int // the place of the parameter that is the name
-	Handler int // of the one that is the handler; 0: given inside
+	Name    int    // the place of the parameter that is the name
+	Prop    string // or that has the name as this member
+	Handler int    // of the one that is the handler; 0: given inside
+	HProp   string // and the member of it
+	Class   bool   // a class: the parameters are its constructor's
 	Open    string
 	Prefix  []entryPart // the commands that the name is under
+}
+
+type classFact struct {
+	QN     string      `json:"q"`
+	Kind   string      `json:"k"`
+	Place  int         `json:"n"`
+	Prefix []entryPart `json:"p,omitempty"`
+}
+
+type superFact struct {
+	Base  string      `json:"b"`
+	Class string      `json:"c"`
+	Line  int         `json:"n"`
+	Args  []entryPart `json:"a"`
+}
+
+// classOf is the class that declares the method at def, -1 for none.
+func (m *tsModule) classOf(def int) int {
+	if def >= 0 && def < len(m.file.Defs) && m.file.Defs[def].Owner != "" {
+		if v, ok := m.classDef(m.file.Defs[def].Owner); ok {
+			return v.def
+		}
+	}
+	return -1
+}
+
+// fieldPlace is the place of the constructor parameter that the class of the
+// method at def keeps as the field that a names, 0 for none.
+func (m *tsModule) fieldPlace(a jsts.Arg, def int) int {
+	field, ok := strings.CutPrefix(a.Text, "this.")
+	if !ok || a.Kind != jsts.ArgName || def < 0 || def >= len(m.file.Defs) {
+		return 0
+	}
+	return m.file.Props[m.file.Defs[def].Owner+"."+field]
 }
 
 // madeCall is a call of a registrar.
@@ -1199,7 +1244,24 @@ func (p *tsProject) findWrappers(m *tsModule) {
 			continue
 		}
 		seg := s.Chain.Segs[s.Seg]
-		if len(seg.Args) == 0 || seg.Args[0].Param == 0 {
+		if len(seg.Args) == 0 {
+			continue
+		}
+		// The name is a parameter or a member of one; in a constructor, or kept
+		// by it as a field, it makes the class the registrar.
+		name, def := seg.Args[0], s.Def
+		r := registrar{Name: name.Param}
+		if name.Kind == jsts.ArgName && name.Param > 0 {
+			r.Prop = name.First
+		}
+		if class := m.classOf(s.Def); class >= 0 {
+			if field := m.fieldPlace(name, s.Def); r.Name == 0 && field > 0 {
+				r.Name, r.Class, def = field, true, class
+			} else if m.file.Defs[s.Def].Name == "constructor" {
+				r.Class, def = true, class
+			}
+		}
+		if r.Name == 0 {
 			continue
 		}
 		var kind string
@@ -1225,19 +1287,58 @@ func (p *tsProject) findWrappers(m *tsModule) {
 		case o.obj == objYargs && seg.Name == "command":
 			kind = EntryCommand
 			at(3)
+		case o.obj == objMCP && len(seg.Args) > 1 && seg.Name != "setRequestHandler" && seg.Name != "setNotificationHandler":
+			kind, prefix = EntryMessage, []entryPart{text(mcpKind(seg.Name))}
+			at(len(seg.Args) - 1)
+		case (o.obj == objEmitter || o.obj == objSocket) && seg.Name != "":
+			if kind = EntryEvent; o.obj == objSocket {
+				kind = EntryWebsocket
+			}
+			at(1)
 		default:
 			continue
 		}
-		r := registrar{Kind: kind, Name: seg.Args[0].Param, Handler: handler.Param, Prefix: prefix}
+		r.Kind, r.Prefix = kind, prefix
+		// The parameters of a method are not those of the constructor.
+		if !r.Class || m.file.Defs[s.Def].Name == "constructor" {
+			if r.Handler = handler.Param; handler.Param > 0 && handler.Kind == jsts.ArgName {
+				r.HProp = handler.First
+			}
+		}
 		switch {
-		case handler.Param > 0 || handler.Kind == jsts.ArgFunc:
+		case r.Handler > 0 || handler.Kind == jsts.ArgFunc:
+		case handler.Kind == jsts.ArgName && handler.Bind.Kind == jsts.Defined: // a function of this file
 		case handler.Kind == jsts.ArgName:
 			r.Open = handler.Text
 		default:
-			r.Open = "no handler found"
+			r.Open = noHandler
 		}
-		m.wraps[s.Def] = r
+		m.wraps[def] = r
 	}
+}
+
+func mcpKind(member string) string { return strings.ToLower(strings.TrimPrefix(member, "register")) }
+
+// named is the label part of the name that a caller gives: the argument, or a
+// member of it.
+func (e *entryReader) named(a jsts.Arg, prop string) entryPart {
+	if prop == "" {
+		return e.part(e.m, a)
+	}
+	if a.Kind == jsts.ArgObject {
+		if v, ok := property(a, prop); ok {
+			return e.part(e.m, v)
+		}
+	}
+	part := entryPart{Name: a.Text + "." + prop}
+	if a.Kind == jsts.ArgName {
+		if part = e.part(e.m, a); part.Key != "" {
+			part.Name, part.Key = part.Name+"."+prop, part.Key+"."+prop
+			return part
+		}
+		part.Name += "." + prop
+	}
+	return part
 }
 
 // action is the argument of the "action" that follows the command at seg.
@@ -1272,6 +1373,9 @@ func (e *entryReader) registered(made []madeCall) {
 	for _, c := range made {
 		calls[at{c.line, c.name}] = c
 		names = append(names, c.name)
+		if c.Class {
+			names = append(names, "new")
+		}
 	}
 	jsx, typed := scriptFlags(e.p.files[e.m.rel])
 	// A command declared inside the call that declares another is under it.
@@ -1295,14 +1399,20 @@ func (e *entryReader) registered(made []madeCall) {
 		if !ok || len(seg.Args) < c.Name {
 			continue
 		}
-		part := e.part(e.m, seg.Args[c.Name-1])
+		part := e.named(seg.Args[c.Name-1], c.Prop)
 		if c.Kind == EntryCommand {
 			part = firstWord(part)
 		}
 		f := entryFact{Kind: c.Kind, Line: seg.Line, Parts: append(slices.Clip(c.Prefix), part), Via: c.qn}
 		switch then := action(s.Chain, s.Seg); {
 		case c.Handler > 0 && c.Handler <= len(seg.Args):
-			f = e.handled(f, seg.Args[c.Handler-1], s.Def)
+			a := seg.Args[c.Handler-1]
+			if v, ok := property(a, c.HProp); c.HProp != "" && ok {
+				a = v
+			} else if c.HProp != "" {
+				a = jsts.Arg{Ref: -1, Text: a.Text + "." + c.HProp}
+			}
+			f = e.handled(f, a, s.Def)
 		case then.Kind != jsts.ArgOther:
 			f = e.handled(f, then, s.Def)
 		case c.Open == "":
@@ -1313,6 +1423,13 @@ func (e *entryReader) registered(made []madeCall) {
 		if c.Kind == EntryCommand {
 			k := seg.Args[c.Name-1].Kind
 			declared = append(declared, declaration{seg.From, seg.To, len(e.rec.Entries), part, k == jsts.ArgOther || k == jsts.ArgCall})
+		}
+		// A caller that passes its own field on leaves the name to the class.
+		if place := e.m.fieldPlace(seg.Args[c.Name-1], s.Def); place > 0 && c.Prop == "" {
+			if class := e.m.classOf(s.Def); class >= 0 {
+				f.Registrar = e.m.definition(class)
+				e.rec.Classes = append(e.rec.Classes, classFact{f.Registrar, c.Kind, place, c.Prefix})
+			}
 		}
 		e.add(f)
 	}
@@ -1359,5 +1476,31 @@ func (e *entryReader) read() {
 	if len(e.m.file.Sites) > 0 {
 		e.nest(e.m.file.Sites)
 		e.calls(e.m.file.Sites)
+		wraps := e.p.wrappers(e.m)
+		for _, def := range slices.Sorted(maps.Keys(wraps)) {
+			if r := wraps[def]; r.Class && r.Prop == "" {
+				e.rec.Classes = append(e.rec.Classes, classFact{e.m.definition(def), r.Kind, r.Name, r.Prefix})
+			}
+		}
+	}
+	for _, s := range e.m.file.Supers {
+		b, ok := e.m.file.Extends[s.Class]
+		if !ok {
+			continue
+		}
+		base := e.p.value(e.m, b, 0)
+		class, here := e.m.classDef(s.Class)
+		if !base.isClass() || !here {
+			continue
+		}
+		f := superFact{Base: base.qn(), Class: class.qn(), Line: s.Line}
+		for _, a := range s.Args {
+			part := entryPart{}
+			if a.Kind == jsts.ArgString || a.Kind == jsts.ArgName || a.Kind == jsts.ArgTemplate {
+				part = e.part(e.m, a)
+			}
+			f.Args = append(f.Args, part)
+		}
+		e.rec.Supers = append(e.rec.Supers, f)
 	}
 }

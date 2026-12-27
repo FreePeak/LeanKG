@@ -725,6 +725,12 @@ func (p *parser) params(open, close int, s span, class string) {
 			}
 			if property && class != "" {
 				p.fields = append(p.fields, field{class, n, typ})
+				if p.sites.want != nil {
+					if p.f.Props == nil {
+						p.f.Props = map[string]int{}
+					}
+					p.f.Props[strings.Clone(class+"."+n)] = place
+				}
 			}
 		}
 		for i < close && !p.is(i, ",") {

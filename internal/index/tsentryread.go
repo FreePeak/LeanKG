@@ -101,6 +101,25 @@ func ReadEntryPoints(ctx context.Context, kv store.KVLister, have map[string]boo
 		v, ok := of[part.Key]
 		return v, ok
 	}
+	// What a subclass passes to a class that registers by it is an entry.
+	classes := map[string][]classFact{}
+	for _, r := range records {
+		for _, c := range r.Classes {
+			classes[c.QN] = append(classes[c.QN], c)
+		}
+	}
+	for file, r := range records {
+		for _, s := range r.Supers {
+			for _, c := range classes[s.Base] {
+				if c.Place > len(s.Args) || s.Args[c.Place-1].Text+s.Args[c.Place-1].Name == "" && s.Args[c.Place-1].Sub == nil {
+					continue
+				}
+				r.Entries = append(r.Entries, entryFact{Kind: c.Kind, Line: s.Line, Handler: s.Class, Via: s.Base,
+					Parts: append(slices.Clip(c.Prefix), s.Args[c.Place-1])})
+			}
+		}
+		records[file] = r
+	}
 	// A registrar that is called somewhere has its calls as its entries.
 	called := map[string]bool{}
 	for file, r := range records {

@@ -109,6 +109,10 @@ type File struct {
 	Made  map[string]*Chain
 	// SitesLost: not every site was recorded.
 	SitesLost bool
+	// Props is the place of each parameter that a constructor keeps as a field,
+	// by "Class.field"; Supers the calls of a base constructor with a constant.
+	Props  map[string]int
+	Supers []Super
 	// Incomplete: text was not read, so anything above may be missing.
 	Incomplete bool
 }

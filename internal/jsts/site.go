@@ -67,7 +67,7 @@ type Arg struct {
 	Bind   Binding // ArgName: what its first name is
 	Module bool    // ArgName: the first name is declared at module level
 	Scope  int     // ArgName: as Chain.Scope
-	First  string  // ArgFunc: the first parameter; ArgCall: the member names in it
+	First  string  // ArgFunc: the first parameter; ArgCall: the member names in it; ArgName of a parameter: its members
 	Lazy   string  // ArgFunc: the module that "() => import(…)" imports
 	Ref    int     // ArgName: the use of its last name in File.Refs, -1
 	Param  int     // ArgName: its place, from 1, among the parameters of the definition around
@@ -82,7 +82,33 @@ type Prop struct {
 	Value Arg
 }
 
+// Super is a call "super(…)" in the constructor of Class.
+type Super struct {
+	Class string
+	Line  int
+	Args  []Arg
+}
+
 type siteAt struct{ at, def int }
+
+// supers records the calls of a base constructor that pass a constant first:
+// the base may register by it.
+func (p *parser) supers() {
+	for i := range p.t {
+		if p.t[i].text != "super" || !p.is(i+1, "(") {
+			continue
+		}
+		a := i + 2
+		if a >= len(p.t) || p.t[a].kind != tString && !(p.ident(a) && (p.is(a+1, ".") || p.t[a].text == strings.ToUpper(p.t[a].text))) {
+			continue
+		}
+		s := Super{Class: strings.Clone(p.classAt(i)), Line: p.line(i), Args: p.args(i+1, 0)}
+		for j := range s.Args {
+			s.Args[j].own()
+		}
+		p.f.Supers = append(p.f.Supers, s)
+	}
+}
 
 type initKey struct {
 	scope span
@@ -471,8 +497,10 @@ func (p *parser) arg(from, to, depth int) Arg {
 		a.Bind, a.Scope = p.lookup(from, p.t[from].text), -1
 		if scope, ok := p.scopeOf(from, p.t[from].text); ok {
 			a.Module, a.Scope = scope == p.module(), scope.from
-			if d := p.enclosing(from); d >= 0 && from == end && p.spans[d].to == scope.to && p.spans[d].from <= scope.from {
-				a.Param = p.sites.params[initKey{scope, a.Text}]
+			if d := p.enclosing(from); d >= 0 && p.spans[d].to == scope.to && p.spans[d].from <= scope.from {
+				if a.Param = p.sites.params[initKey{scope, p.t[from].text}]; a.Param > 0 && from != end {
+					a.First = strings.ReplaceAll(p.membersUsed(from, end), " ", ".")
+				}
 			}
 		}
 		a.Ref = p.refAt(end)
@@ -662,6 +690,9 @@ func (p *parser) collect() {
 				s.calls = append(s.calls, i)
 			}
 		}
+	}
+	if len(p.f.Extends) > 0 {
+		p.supers()
 	}
 	for _, i := range s.calls {
 		start := p.root(i)
