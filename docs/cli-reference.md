@@ -39,6 +39,8 @@ Earlier releases wrote `"embed": false` next to `"setup"` without being asked,
 so that pair is ignored unless the file also has `"config_version": 2`, which
 LeanKG adds to every file it writes (the next `index` removes the unasked key
 from the project file and says so).
+Every process that would embed because of this (`index`, `refresh`, `serve`, `setup`)
+says so once on stderr.
 
 With embedding on, an `index` or `refresh` with nothing to embed does not spawn
 the sidecar. It still does when the configured model, dimensions, sidecar

@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,6 +179,30 @@ func noProvider(context.Context) (embed.Provider, func(), error) {
 	return nil, func() {}, errors.New("no embedding provider configured")
 }
 
+var ignoredEmbedWarning sync.Once
+
+// WarnIgnoredEmbed logs, once per process, that the `"embed": false` in the
+// setup config at path is ignored.
+func WarnIgnoredEmbed(path string) {
+	ignoredEmbedWarning.Do(func() {
+		log.Printf(`setup: ignoring "embed": false in %s: an earlier release wrote it unasked; add "config_version": 2 to that file to turn embedding off`, path)
+	})
+}
+
+// warnUnversionedEmbed reports the config whose ignored `"embed": false` is why
+// this project is embedded: the project's file, else the home file.
+func warnUnversionedEmbed(storeDir string) {
+	project, _ := setupcfg.Load(storeDir)
+	switch {
+	case project.InventedEmbed:
+		WarnIgnoredEmbed(setupcfg.PathFor(storeDir))
+	case project.Embed == nil:
+		if home, _ := setupcfg.LoadHome(); home.InventedEmbed {
+			WarnIgnoredEmbed(setupcfg.HomePath())
+		}
+	}
+}
+
 // EmbedStage is the embed stage shared by refresh and `leankg index`: one embed
 // run over st, serialized with leankg-embed through <storeDir>/embed.lock.
 // start resolves the provider and the release that stops it: embed.Start for a
@@ -197,6 +222,7 @@ func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func
 		if path := setupcfg.EmbedOffBy(storeDir); path != "" {
 			return embed.Report{}, "turned off by " + path, nil
 		}
+		warnUnversionedEmbed(storeDir)
 	}
 	lockDir := filepath.Dir(store.SQLitePath(storeDir))
 	if lockDir == "" || lockDir == "." {

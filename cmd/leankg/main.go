@@ -47,6 +47,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/portfolioreg"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/projects"
+	"github.com/FreePeak/LeanKG/internal/refresh"
 	"github.com/FreePeak/LeanKG/internal/rest"
 	restauto "github.com/FreePeak/LeanKG/internal/rest/auto"
 	"github.com/FreePeak/LeanKG/internal/rpc"
@@ -1205,7 +1206,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 	if stored.InventedEmbed {
 		log.Printf(`setup: removed "embed": false from %s: an earlier release wrote it unasked; add it again to turn embedding off`, setupcfg.PathFor(root))
 	} else if home, _ := setupcfg.LoadHome(); home.InventedEmbed && !*hook {
-		log.Printf(`setup: ignoring "embed": false in %s: an earlier release wrote it unasked; add "config_version": 2 to that file to turn embedding off`, setupcfg.HomePath())
+		refresh.WarnIgnoredEmbed(setupcfg.HomePath())
 	}
 	decision := setupcfg.ResolveMode(flagMode, envPtr, stored.Setup, setupcfg.Interactive(), promptSetupMode)
 	if decision.Source == setupcfg.SourcePrompt {
