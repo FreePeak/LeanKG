@@ -73,11 +73,11 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 	if graph.IsInterfaceSpec(el) {
 		name = el.Name
 	}
-	all, err := e.st.Elements(ctx)
+	types, err := e.st.GoTypes(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	embedders := typeEmbedders(all)
+	embedders := typeEmbedders(types)
 	// receivers holds, per receiver ("dir owner"), the method named name it
 	// declares or gets by embedding. A spec counts for a struct that embeds its
 	// interface.
@@ -98,7 +98,7 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 			}
 		}
 		for i := 0; i < len(queue); i++ {
-			for _, t := range embedders[queue[i]] {
+			for _, t := range embedders(queue[i]) {
 				if _, own := got[t]; !own {
 					got[t] = got[queue[i]]
 					queue = append(queue, t)
@@ -151,40 +151,50 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (out []stor
 	return out, len(need) == 1 || embedsInterface(iface.Content), nil
 }
 
-// typeEmbedders maps a type ("dir name") to the types whose struct embeds it,
-// read from the stored Go type declarations. A qualified embedded type matches
-// every directory named like its qualifier.
-func typeEmbedders(all []store.Element) map[string][]string {
+// typeEmbedders answers, for a type ("dir name"), which types have a struct
+// that embeds it, read from the Go type declarations in types. A qualified
+// embedded type matches every directory named like its qualifier. A
+// declaration is parsed only when it spells a name that is asked for.
+func typeEmbedders(types []store.Element) func(key string) []string {
 	dirsNamed := map[string][]string{}
-	var types []store.Element
 	seen := map[string]bool{}
-	for _, el := range all {
-		if el.Language != "go" || el.ElementType != "type" {
-			continue
-		}
-		types = append(types, el)
+	for _, el := range types {
 		if d := path.Dir(el.FilePath); !seen[d] {
 			seen[d] = true
 			dirsNamed[path.Base(d)] = append(dirsNamed[path.Base(d)], d)
 		}
 	}
-	out := map[string][]string{}
-	for _, el := range types {
-		if !strings.Contains(el.Content, "struct") {
-			continue
+	parsed := map[int][]string{}
+	answers := map[string][]string{}
+	return func(key string) []string {
+		if out, ok := answers[key]; ok {
+			return out
 		}
-		dir := path.Dir(el.FilePath)
-		for _, emb := range embeddedTypes(el.Content) {
-			dirs, name := []string{dir}, emb
-			if pkg, n, ok := strings.Cut(emb, "."); ok {
-				dirs, name = dirsNamed[pkg], n
+		wantDir, want, _ := strings.Cut(key, " ")
+		var out []string
+		for i, el := range types {
+			if !strings.Contains(el.Content, want) || !strings.Contains(el.Content, "struct") {
+				continue
 			}
-			for _, d := range dirs {
-				out[d+" "+name] = append(out[d+" "+name], dir+" "+el.Name)
+			embedded, ok := parsed[i]
+			if !ok {
+				embedded = embeddedTypes(el.Content)
+				parsed[i] = embedded
+			}
+			dir := path.Dir(el.FilePath)
+			for _, emb := range embedded {
+				dirs, name := []string{dir}, emb
+				if pkg, n, ok := strings.Cut(emb, "."); ok {
+					dirs, name = dirsNamed[pkg], n
+				}
+				if name == want && slices.Contains(dirs, wantDir) {
+					out = append(out, dir+" "+el.Name)
+				}
 			}
 		}
+		answers[key] = out
+		return out
 	}
-	return out
 }
 
 // embeddedTypes is the types a struct declaration embeds, as "T" or "pkg.T".

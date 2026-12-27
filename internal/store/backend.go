@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // Engine names the storage backends.
@@ -66,6 +68,63 @@ func (s *Store) Elements(ctx context.Context) ([]Element, error) {
 	}
 	defer rows.Close()
 	return scanElements(rows)
+}
+
+// ElementPresence is 1 when the project holds an element and 0 when it holds
+// none, which is all that freshness and the cold rung ask.
+func (s *Store) ElementPresence(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM code_elements WHERE project_id = ? LIMIT 1)`, s.project).Scan(&n)
+	return n, err
+}
+
+// GoTypes returns the Go type declarations, ordered by qualified_name, with
+// only the identity, the file and the content set.
+func (s *Store) GoTypes(ctx context.Context) ([]Element, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT qualified_name, name, file_path, content FROM code_elements
+		WHERE project_id = ? AND element_type = 'type' AND language = 'go'`, s.project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Element
+	for rows.Next() {
+		e := Element{ElementType: "type", Language: "go"}
+		if err := rows.Scan(&e.QualifiedName, &e.Name, &e.FilePath, &e.Content); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(a, b Element) int { return strings.Compare(a.QualifiedName, b.QualifiedName) })
+	return out, rows.Err()
+}
+
+// HasMethod reports whether a method is named exactly name.
+func (s *Store) HasMethod(ctx context.Context, name string) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM code_elements
+		WHERE name = ? COLLATE NOCASE AND name = ? AND element_type = 'method' AND +project_id = ?)`,
+		name, name, s.project).Scan(&found)
+	return found, err
+}
+
+// ElementNames returns every element with only Name and QualifiedName set, in
+// no particular order.
+func (s *Store) ElementNames(ctx context.Context) ([]Element, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name, qualified_name FROM code_elements WHERE project_id = ?`, s.project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Element
+	for rows.Next() {
+		var e Element
+		if err := rows.Scan(&e.Name, &e.QualifiedName); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // ElementsInFile returns the elements of one file, ordered by line_start.

@@ -580,10 +580,14 @@ func (s *Store) FindByNameToken(ctx context.Context, query string, limit int, f 
 // qualified name, then path and qualified name ascending, so the order never
 // depends on the order the rows were written.
 func (s *Store) FindExact(ctx context.Context, name string) ([]Element, error) {
+	// The two name indexes pick the rows. The unary plus keeps the planner off
+	// the project index, which reads every element of the project.
 	rows, err := s.db.QueryContext(ctx, `SELECT `+elementCols+` FROM code_elements ce
-		WHERE ce.project_id = ? AND (ce.name = ? COLLATE NOCASE OR ce.qualified_name = ? COLLATE NOCASE)
+		WHERE ce.id IN (SELECT id FROM code_elements WHERE name = ? COLLATE NOCASE
+			UNION ALL SELECT id FROM code_elements WHERE qualified_name = ? COLLATE NOCASE)
+			AND +ce.project_id = ?
 		ORDER BY (ce.name = ? OR ce.qualified_name = ?) DESC, length(ce.qualified_name) ASC,
-			ce.file_path ASC, ce.qualified_name ASC LIMIT 200`, s.project, name, name, name, name)
+			ce.file_path ASC, ce.qualified_name ASC LIMIT 200`, name, name, s.project, name, name)
 	if err != nil {
 		return nil, err
 	}
