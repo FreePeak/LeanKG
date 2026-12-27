@@ -377,8 +377,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 29: the files a grammar refuses are listed as not parsed, and the files an
 // edge cap cut; Java, Kotlin and Swift overloads, Swift initializers and
 // protocol functions are elements. (A tree-sitter build also called this 28.)
+// 30: Go names link only inside one program and one build; tracked source under
+// build and dist is indexed.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "29" + extractorTier
+const extractorVersion = "30" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
@@ -783,6 +785,12 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		}
 		// Names are collected in candidate order, as a full index collects them,
 		// so the per-element edge ceilings pick the same targets.
+		markPrograms(len(pending)+len(siblings), func(i int) *fileElements {
+			if i < len(pending) {
+				return &pending[i].fe
+			}
+			return &siblings[i-len(pending)]
+		})
 		extracted := make(map[string][]indexedElem, len(pending)+len(siblings))
 		for _, p := range pending {
 			extracted[p.rel] = p.fe.elements
