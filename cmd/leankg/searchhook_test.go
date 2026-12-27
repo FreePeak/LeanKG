@@ -29,7 +29,7 @@ func searchFixture(t *testing.T) string {
 		"go.mod":    "module ex\n",
 		"a/a.go":    "package a\n\ntype Engine struct{}\n\nfunc Spread() {}\n\nfunc Lonely() {}\n\nfunc (e *Engine) Missed() {}\n\nfunc Twin() {}\n\nfunc one() { Spread(); Lonely() }\n",
 		"a/b.go":    "package a\n\nfunc two() { Spread() }\n",
-		"a/c.go":    "package a\n\nfunc three() { Spread(); Spread() }\n\nfunc typed(e *Engine) { e.Missed() }\n\nfunc untyped(m []*Engine) {\n\tfor _, v := range m {\n\t\tv.Missed()\n\t}\n}\n",
+		"a/c.go":    "package a\n\nfunc three() { Spread(); Spread() }\n\nfunc typed(e *Engine) { e.Missed() }\n\nfunc untyped(m []*Engine) {\n\tfor _, v := range wrap(m) {\n\t\tv.Missed()\n\t}\n}\n",
 		"b/twin.go": "package b\n\nfunc Twin() {}\n",
 	} {
 		gittest.WriteFile(t, dir, name, src)

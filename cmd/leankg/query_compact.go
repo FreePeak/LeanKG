@@ -92,6 +92,9 @@ func renderRelations(verb, symbol, suffix string, res core.Relations) string {
 	if n := res.PossibleTotal - len(res.Possible); n > 0 {
 		fmt.Fprintf(&b, "(%d more possible sites not listed)\n", n)
 	}
+	if res.Note != "" {
+		b.WriteString(res.Note + "\n")
+	}
 	seed := res.Seed
 	if res.SeedsUsed > 0 {
 		seed += fmt.Sprintf(" (%d seeds)", res.SeedsUsed)

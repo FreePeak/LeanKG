@@ -18,12 +18,6 @@ import (
 
 const truthModule = "example.org/depot"
 
-// truthMisses are true callers LeanKG does not report yet: it does not type the
-// variable of a range over a slice parameter.
-var truthMisses = map[string][]string{
-	"depot/depot.go::Parcel.Heavy": {"dock/dock.go::Sort"},
-}
-
 // truthChecker type-checks the sample module of testdata/callers with
 // go/types. The sample imports no standard library package.
 type truthChecker struct {
@@ -188,7 +182,6 @@ func TestCallersMatchTypeChecker(t *testing.T) {
 		if len(want) == 0 {
 			t.Fatalf("%s: the type checker finds no caller, so the case checks nothing", seed)
 		}
-		want = slices.DeleteFunc(want, func(q string) bool { return slices.Contains(truthMisses[seed], q) })
 		got := slices.Clone(callerAnswer(t, e, seed)["callers"].([]string))
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
