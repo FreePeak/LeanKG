@@ -373,13 +373,13 @@ func TestServeSurvivesUnusableEmbedProvider(t *testing.T) {
 	}
 }
 
-// TestUIV2LegacyRoutesServeData is the FR-GO-DASH acceptance criterion: every
-// one of the 11 legacy /api/* routes the ui-v2 SPA calls must answer REAL DATA
+// TestLegacyAPIRoutesServeData is the FR-GO-DASH acceptance criterion: every
+// each of the legacy /api/* routes must answer REAL DATA
 // on the --ui listener, not the SPA fallback's index.html. The tracker row has
 // said "TODO — the SPA fallback answers those calls with index.html" since
 // 2026-09-11; measured live on 2026-10-11 all 11 return data, so this guard
 // turns a stale claim into either a passing fact or a build failure.
-func TestUIV2LegacyRoutesServeData(t *testing.T) {
+func TestLegacyAPIRoutesServeData(t *testing.T) {
 	bin := buildLeanKG(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
@@ -467,7 +467,7 @@ func TestUIV2LegacyRoutesServeData(t *testing.T) {
 
 	// The shell and its assets still come from the embedded build.
 	if code, ctype, body := get("/"); code != 200 || !strings.Contains(ctype, "text/html") || !strings.Contains(body, `id="root"`) {
-		t.Errorf("GET /: %d %s (embedded ui-v2 shell not served)", code, ctype)
+		t.Errorf("GET /: %d %s (embedded dashboard shell not served)", code, ctype)
 	}
 	if code, ctype, _ := get("/favicon.svg"); code != 200 || !strings.Contains(ctype, "svg") {
 		t.Errorf("GET /favicon.svg: %d %s", code, ctype)
