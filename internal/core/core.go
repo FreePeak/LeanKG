@@ -1683,9 +1683,9 @@ func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternAr
 	// The guard of the index run: ast-grep is a tool run over repository content.
 	var runner *astgrep.Runner
 	var err error
-	why := setupcfg.RepoExecForbidden()
+	why := setupcfg.Distrust(e.projectRoot())
 	if why != "" {
-		why += " forbids running tools on repository content"
+		why = "no tool runs on this repository's content: " + why
 	} else if runner, err = astgrep.New(); err != nil {
 		why = "ast-grep CLI not installed"
 	}
@@ -1736,9 +1736,9 @@ var lspCommands = map[string]lspCommandHandler{
 // idle-evicted by the pool; Close shuts the pool down.
 func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp map[string]any) (map[string]any, error) {
 	// The guard of the index run: a language server runs project code.
-	if why := setupcfg.RepoExecForbidden(); why != "" {
+	if why := setupcfg.Distrust(e.projectRoot()); why != "" {
 		return nil, errs.NewError(errs.PermissionDenied,
-			"language servers are not started on repository content while "+why+" is set",
+			"language servers are not started on this repository's content: "+why,
 			"query without the lsp action, or run it on the machine that holds the checkout")
 	}
 	if e.langsReg == nil {
