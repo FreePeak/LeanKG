@@ -63,14 +63,17 @@ Limits: local tests run on SQLite only; PostgreSQL is checked by CI, and until C
 
 State on 2026-12-27: work is merged into `feat/lightweight-agent-hub`; nothing is on origin.
 
-1. A server with accounts on loopback still takes its store from the repository settings: a pusher can swap the store, skip the login and get a command run (found by the third review, 2026-12-27). Blocks every release.
+1. A server with accounts on loopback still takes its store from the repository settings: a pusher can swap the store, skip the login and get a command run (found by the third review, 2026-12-27). The same way moves the project root (`project.project_path`) and lets a viewer read outside it. Fix: a listening server refuses to start when repository files name a store or an outside root, unless `LEANKG_TRUST_REPO=1`. Blocks every release.
 2. Callers through a differently named receiver or interface are missed while the answer says "complete", and impact does not accept a file path (`fix/relation-gaps`). Measure precision and recall against the Go type checker.
-3. `freshness` still says `fresh` beside `worktree.dirty: true`.
-4. A short commit id made only of letters is not recognised as a commit (`internal/core/core.go`, `commitRef`: 7 to 12 characters must hold a digit, so that a word such as "defaced" is not read as one). `TestShortAndFullSHAFindTheCommit` fails when HEAD gets such an id, about 1 run in 1000.
-5. `TestSuiteIsGreenUnderAnExportedEmbedEnv` (`no_sidecar_binary`) failed once in a full run and passed twice after it; cause unknown.
-6. Race tests and the full suite again after the last merge; then one more short security review.
-7. One dashboard instead of two: every measured metric on the first page, session insight, side-by-side with a plain search (`feat/dashboard-one`).
-8. A/B round 3, after the missing callers and file impact are fixed: new frozen questions, at least 3 runs per arm, on this repository and on golang/go (owner decision 2026-12-27). It does not test calls between repositories. Same pass rule as round 2, which failed on 2026-12-27 at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%).
-9. The shared rules are applied to agy on one real machine since 2026-12-27. Next: memory and harness hooks there, then measure real use for 7 days.
-10. Shadow router for bounded contexts, only if 3 to 5 leave goal 1 or 2 open.
-11. PostgreSQL migrations have the same first-start race by reading (`internal/store/pgmigrate.go`): waits for the owner's permission to work on PostgreSQL.
+3. Memory recall over HTTP failed in 240 of 572 real calls (42%, 2026-11-25 to 2026-12-25): the client leaves after about 3 seconds. Find the cause and answer without embeddings (`fix/recall-timeouts`).
+4. Search without embeddings, the owner's default since 2026-12-27 (`feat/word-hints`): the agent sends likely identifiers in one query, LeanKG says which words exist in the code. Then one at a time, each kept only if held-out questions improve: weights per field before saturation (Sourcegraph BM25F), a second retrieval for definitions and paths (Google Code Search), whole-file scoring. Basis: arXiv 2611.20455, where identifiers written by a model let BM25 match dense retrieval on the Python pools, and prose synonyms did not help.
+5. After that, still without embeddings: commit messages as search text that leads to the files they changed, and one step along the call graph from the best matches.
+6. `freshness` still says `fresh` beside `worktree.dirty: true`.
+7. A short commit id made only of letters is not recognised as a commit (`internal/core/core.go`, `commitRef`: 7 to 12 characters must hold a digit, so that a word such as "defaced" is not read as one). `TestShortAndFullSHAFindTheCommit` fails when HEAD gets such an id, about 1 run in 1000.
+8. `TestSuiteIsGreenUnderAnExportedEmbedEnv` (`no_sidecar_binary`) failed once in a full run and passed twice after it; cause unknown.
+9. Race tests and the full suite again after the last merge; then one more short security review.
+10. One dashboard instead of two: every measured metric on the first page, session insight, side-by-side with a plain search (`feat/dashboard-one`).
+11. A/B round 3, after the missing callers and file impact are fixed: new frozen questions, at least 3 runs per arm, on this repository and on golang/go (owner decision 2026-12-27). It does not test calls between repositories. Same pass rule as round 2, which failed on 2026-12-27 at commit 5376ff4 (relation -14% against the required -20%; others passed at -15%).
+12. The shared rules are applied to agy on one real machine since 2026-12-27. Next: memory and harness hooks there, then measure real use for 7 days.
+13. Shadow router for bounded contexts, only if the A/B round and real use leave goal 1 or 2 open.
+14. PostgreSQL migrations have the same first-start race by reading (`internal/store/pgmigrate.go`): waits for the owner's permission to work on PostgreSQL.
