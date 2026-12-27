@@ -10,12 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/sessionlink"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 // seedUsage writes one session of four synthetic look-ups: answered and asked
 // again, unknown symbol, error, and a repeat that nothing can judge.
-func seedUsage(t *testing.T) *Server {
+func seedUsage(t *testing.T, granted bool) *Server {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
@@ -44,6 +45,21 @@ func seedUsage(t *testing.T) *Server {
 	if err := st.InsertCalls(context.Background(), calls); err != nil {
 		t.Fatal(err)
 	}
+	if granted {
+		cfg := telemetry.Config{Capture: telemetry.Bodies, Sessions: telemetry.SessionsConfig{Enabled: true, Clients: []string{"claude-code"}},
+			Consent: telemetry.Consent{GrantedAt: now, GrantedBy: "cli", Version: telemetry.ConsentVersion}}
+		if err := telemetry.SaveConfig(home, cfg); err != nil {
+			t.Fatal(err)
+		}
+		win, err := json.Marshal(sessionlink.Window{Prompt: "Who calls Parse?", Matched: &sessionlink.ToolCall{ID: "t1", IsLeanKG: true, TS: calls[0].TS},
+			FollowUps: []sessionlink.ToolCall{{ID: "t2", Norm: "grep", Args: `{"pattern":"Parse"}`, Result: "12345678"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertLinks(context.Background(), []telemetry.SessionLink{{CallID: "call-1", SessionID: "claude-code:s1", Window: string(win), LinkedAt: now}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_ = st.Close()
 	srv, err := New(Options{Home: home, Adapters: nil, UserHome: t.TempDir()})
 	if err != nil {
@@ -67,7 +83,7 @@ func getJSON(t *testing.T, srv *Server, path string) any {
 }
 
 // dynamicKeys are objects whose keys are data.
-var dynamicKeys = map[string]bool{"by_client": true, "transcripts": true, "state": true}
+var dynamicKeys = map[string]bool{"by_client": true, "transcripts": true, "state": true, "text_values": true}
 
 // sameShape fails when got has not the keys and types of want; null matches
 // anything and lists are compared by their first element.
@@ -125,7 +141,7 @@ func num(v any, keys ...string) int {
 }
 
 func TestCountsAgreeAcrossRoutes(t *testing.T) {
-	srv := seedUsage(t)
+	srv := seedUsage(t, false)
 	const api, win = "/api/dashboard/v1/", "?days=7"
 	over := getJSON(t, srv, api+"overview"+win).(map[string]any)
 	fail := getJSON(t, srv, api+"failures"+win)
@@ -167,6 +183,47 @@ func TestCountsAgreeAcrossRoutes(t *testing.T) {
 	for _, bad := range []string{"overview?days=8", "overview?project=nope"} {
 		if rec := do(t, srv.Handler(), http.MethodGet, api+bad, nil, ""); rec.Code < 400 {
 			t.Errorf("%s: %d, want an error", bad, rec.Code)
+		}
+	}
+}
+
+func TestSessionInsight(t *testing.T) {
+	for _, granted := range []bool{true, false} {
+		page := getJSON(t, seedUsage(t, granted), "/api/dashboard/v1/sessions/claude-code:s1").(map[string]any)
+		sameShape(t, "session", contract(t, "session"), page)
+		byKey := map[string]map[string]any{}
+		keys := []string{}
+		for _, v := range page["insight"].([]any) {
+			m := v.(map[string]any)
+			keys = append(keys, m["key"].(string))
+			byKey[m["key"].(string)] = m
+		}
+		want, source := []string{"result", "cost"}, "none"
+		if granted {
+			want, source = []string{"result", "effect", "cost", "action"}, "prompt"
+		}
+		if !reflect.DeepEqual(keys, want) {
+			t.Fatalf("granted=%v: insight %v, want %v", granted, keys, want)
+		}
+		if got := page["session"].(map[string]any)["title_source"]; got != source {
+			t.Errorf("granted=%v: title_source %v", granted, got)
+		}
+		ids := func(k string) int { return len(byKey[k]["lookup_ids"].([]any)) }
+		sum := func(k string, fields ...string) (n int) {
+			for _, f := range fields {
+				n += num(byKey[k], "text_values", f)
+			}
+			return n
+		}
+		if sum("result", "full", "partial", "none", "unknown") != ids("result") {
+			t.Errorf("result counts disagree: %v", byKey["result"])
+		}
+		_, plain := byKey["cost"]["text_values"].(map[string]any)["plain_tokens"]
+		if plain != granted {
+			t.Errorf("granted=%v: plain_tokens present %v", granted, plain)
+		}
+		if granted && (sum("effect", "used", "searched_again", "searched_elsewhere") != ids("effect") || sum("action", "count") != ids("action")) {
+			t.Errorf("counts disagree: %v %v", byKey["effect"], byKey["action"])
 		}
 	}
 }

@@ -177,7 +177,7 @@ func Page(ctx context.Context, st telemetry.Store, v View, id string) (report.Se
 		return report.SessionPage{}, false, err
 	}
 	js := all[0]
-	p := report.SessionPage{Session: js.card(), Prompts: []report.Prompt{}, Lookups: []report.Lookup{}}
+	p := report.SessionPage{Session: js.card(), Insight: js.insight(), Prompts: []report.Prompt{}, Lookups: []report.Lookup{}}
 	for _, l := range js.lookups {
 		p.Lookups = append(p.Lookups, l.lookup)
 	}

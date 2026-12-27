@@ -123,6 +123,15 @@ type SessionPage struct {
 	Prompts []Prompt    `json:"prompts"`
 	Lookups []Lookup    `json:"lookups"`
 	Answer  *string     `json:"answer"`
+	Insight []Insight   `json:"insight"`
+}
+
+// Insight is one sentence of "what happened in this session": the numbers and
+// the look-ups they count. The wording is the app's.
+type Insight struct {
+	Key        string         `json:"key"` // result | effect | cost | action
+	TextValues map[string]any `json:"text_values"`
+	LookupIDs  []string       `json:"lookup_ids"`
 }
 
 // Fix is what to do about a cause, with the command to copy.
