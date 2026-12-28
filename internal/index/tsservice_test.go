@@ -536,6 +536,24 @@ func TestScriptLayerHandsOnItsMembers(t *testing.T) {
 	}
 }
 
+// Members written on one line hold each other by no line: a constant given to
+// a tag hands them on, and none of them another.
+func TestScriptMembersOnOneLineHandNothingOn(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"push.ts": "import { Context } from 'effect'\nexport class Extra extends Context.Tag('e')<Extra, {}>() {}\nexport function make() {\n  const impl = { set: () => 1, other: () => 2 }\n  return Context.make(Extra, impl)\n}\n",
+	})
+	indexTree(t, st, dir)
+	for _, from := range []string{"push.ts::impl.set", "push.ts::impl.other"} {
+		if got := targetsFrom(t, st, from, "references"); len(got) != 0 {
+			t.Fatalf("references from %s = %v, want none", from, got)
+		}
+	}
+	if got := targetsFrom(t, st, "push.ts::make.impl", "references"); !slices.Contains(got, "push.ts::impl.set") {
+		t.Fatalf("references from the constant = %v", got)
+	}
+}
+
 // An object that holds an instance gives the instance, not its class.
 func TestScriptReturnedInstanceIsNotItsClass(t *testing.T) {
 	st, dir := newCrossTree(t)

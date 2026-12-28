@@ -394,7 +394,9 @@ func (m *tsModule) returnedEdges(set *edgeSet) {
 func (m *tsModule) around(at int) int {
 	d, best := m.file.Defs[at], -1
 	for i, x := range m.file.Defs {
-		if i != at && !x.Returned && x.Start <= d.Start && x.End >= d.End && (best < 0 || x.Start >= m.file.Defs[best].Start) {
+		// Another member of the same object is beside it, also on one line.
+		sibling := d.Owner != "" && x.Owner == d.Owner
+		if i != at && !sibling && !x.Returned && x.Start <= d.Start && x.End >= d.End && (best < 0 || x.Start >= m.file.Defs[best].Start) {
 			best = i
 		}
 	}
