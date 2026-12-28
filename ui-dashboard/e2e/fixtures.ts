@@ -11,9 +11,10 @@ export async function serve(page: Page, override: Override = {}) {
     const path = url.pathname.replace('/api/dashboard/v1/', '').replace('/api/', '');
     const name = /^sessions\/[^/]+\/transcript$/.test(path) ? 'transcript' : path.startsWith('sessions/') ? 'session' : path.startsWith('calls/') ? 'compare' : path === 'graph/map' ? 'graph_map' : path;
     if (name in override) return route.fulfill({ json: override[name] as object });
+    if (name === 'index') return route.fulfill({ json: { actions: false, running: false, jobs: [] } });
     if (name === 'file') return route.fulfill({ json: ok({ content: Array.from({ length: 40 }, (_, i) => `// line ${i + 1} of the example file`).join('\n') }) });
     if (name === 'graph/file') return route.fulfill({ json: ok({ impact: [{ qualified_name: 'orders/handler.go::Create', depth: 1 }, { qualified_name: 'cmd/shop/main.go::main', depth: 2 }] }) });
-    if (name === 'index/status') return url.searchParams.get('project') === 'demo-lib' ? route.fulfill({ status: 503, json: { success: false, data: null, error: 'the index of this project cannot be read' } }) : route.fulfill({ json: ok({}) });
+    if (name === 'index/status') return url.searchParams.get('project')?.endsWith('demo-lib') ? route.fulfill({ status: 503, json: { success: false, data: null, error: 'the index of this project cannot be read' } }) : route.fulfill({ json: ok({}) });
     return route.fulfill({ json: contract(name) });
   });
 }

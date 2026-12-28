@@ -6,7 +6,7 @@ import type { View } from '@/view';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-const view: View = { url: { page: 'sessions', days: 7 } as View['url'], go: () => {}, href: () => '#/overview', reloadCaps: () => {} };
+const view: View = { url: { page: 'sessions', days: 7 } as View['url'], go: () => {}, href: () => '#/overview', runs: { error: '', post: async () => undefined }, addProject: () => {}, reloadCaps: () => {} };
 
 describe('the comparison of a look-up', () => {
   it.each([

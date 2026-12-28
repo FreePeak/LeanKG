@@ -5,12 +5,13 @@ import { MapFrame, TrackMap } from '@/components/track';
 import { Box, Command, Copy, Loading, Seg } from '@/components/ui';
 import { plural } from '@/lib/format';
 import { mapHeadline } from '@/lib/map-layout';
+import { codeSelector } from '@/lib/projects';
 import { scopeOf, type View } from '@/view';
 
 const SOURCE_LINES = 12;
 
 function Source({ view, path, line }: { view: View; path: string; line: number }) {
-  const state = useLoad(`file ${path}`, scopeOf(view), (signal) => codeGet<{ content: string }>('file', { path, project: view.url.project }, signal));
+  const state = useLoad(`file ${path}`, scopeOf(view), (signal) => codeGet<{ content: string }>('file', { path, project: codeSelector(view.project) }, signal));
   return (
     <Loading state={state} what={`the source of ${path}`}>
       {(f) => (
@@ -23,18 +24,18 @@ function Source({ view, path, line }: { view: View; path: string; line: number }
 }
 
 function IndexNote({ view }: { view: View }) {
-  const p = view.caps?.projects.find((x) => x.id === view.url.project) ?? view.caps?.projects[0];
+  const p = view.project;
   if (!p) return null;
   const { state, indexed_at, files_changed } = p.index;
-  if (state === 'stale' || state === 'not_indexed') {
-    return <><p>{state === 'stale' ? `${plural(files_changed ?? 0, 'file')} changed since the index, so lines may have moved.` : 'This project is not indexed yet.'}</p><Command text="leankg index" /></>;
+  if (state === 'stale' || state === 'not_indexed' || state === 'incomplete') {
+    return <><p>{state === 'stale' ? `${plural(files_changed ?? 0, 'file')} changed since the index, so lines may have moved.` : 'The index of this project is not complete.'}</p><Command text="leankg index" /></>;
   }
   return state === 'fresh' && indexed_at ? null : <p className="dim">Index state unknown.</p>;
 }
 
 function FileView({ view, file }: { view: View; file: string }) {
   const state = useLoad(`impact ${file}`, scopeOf(view), (signal) =>
-    codeGet<FileImpact>('graph/file', { path: file, project: view.url.project }, signal));
+    codeGet<FileImpact>('graph/file', { path: file, project: codeSelector(view.project) }, signal));
   return (
     <Loading state={state} what={`the impact of ${file}`}>
       {(r) => {
@@ -56,7 +57,7 @@ function FileView({ view, file }: { view: View; file: string }) {
 }
 
 function Start({ view }: { view: View }) {
-  const state = useLoad('start', scopeOf(view), (signal) => codeGet<SearchHit[]>('search', { q: 'main', project: view.url.project }, signal));
+  const state = useLoad('start', scopeOf(view), (signal) => codeGet<SearchHit[]>('search', { q: 'main', project: codeSelector(view.project) }, signal));
   return (
     <>
       <h1>Find a function to see who calls it</h1>
@@ -72,12 +73,13 @@ function Start({ view }: { view: View }) {
 }
 
 export function MapPage({ view }: { view: View }) {
-  const { symbol, depth, file, tests, project } = view.url;
+  const { symbol, depth, file, tests } = view.url;
+  const project = codeSelector(view.project);
   const state = useLoad(symbol ? `map ${symbol} ${depth} ${tests}` : null, scopeOf(view), (signal) => codeGet<GraphMap>('graph/map', { symbol, depth, tests: tests ? 1 : undefined, project }, signal));
   if (view.caps && !view.caps.code) return <><h1>This server has no code index to read.</h1><p>Run this inside an indexed project.</p><Command text="leankg dashboard" /></>;
   if (file) return <FileView view={view} file={file} />;
   if (!symbol) return <Start view={view} />;
-  const root = view.caps?.projects.find((p) => p.id === project) ?? view.caps?.projects[0];
+  const root = view.project;
   return (
     <Loading state={state} what={`the call map of ${symbol}`} frame={<Box title="Calls"><MapFrame reading={`the callers and calls of ${symbol.split('::').pop()} from the code index`} /></Box>}>
       {(map) => {

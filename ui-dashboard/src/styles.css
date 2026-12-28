@@ -236,3 +236,16 @@ pre b{background:var(--mute)}
   .box>.act{position:static;padding:0;margin:-8px 0 14px}
   .box:has(>.act .seg)>h2{max-width:calc(100% - 32px)}
 }
+/* Projects panel, folder chooser and the empty start */
+.start{margin:0 20px;display:grid;gap:8px;justify-items:start}
+.projects,.folders{list-style:none;margin:0;padding:0}
+.projects li{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;padding:9px 0;border-bottom:1px solid var(--rule);overflow-wrap:anywhere}
+.projects .do{display:flex;gap:14px;margin-left:auto}
+.projects .ask{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;flex-basis:100%}
+.projects [role=status]{flex-basis:100%}
+.path{display:flex;gap:8px}
+.path input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--rule);padding:6px 8px}
+.folders{max-height:340px;overflow:auto}
+.folders button{display:flex;justify-content:space-between;gap:14px;width:100%;padding:5px 6px;overflow-wrap:anywhere}
+.folders button:hover{background:var(--fill)}
+.facts p{overflow-wrap:anywhere}

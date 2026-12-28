@@ -1,0 +1,191 @@
+// The Projects panel, the folder chooser, and the index runs both start.
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { apiGet, apiPost } from '@/api/client';
+import type { FolderFacts, FolderListing, IndexJob, IndexStatus, Project } from '@/api/types';
+import { fmtInt, fmtWhen, plural } from '@/lib/format';
+import { indexRows, keepProject, projectName } from '@/lib/projects';
+import { jobText, safeReason } from '@/lib/runs';
+import type { View } from '@/view';
+import { Box } from './ui';
+
+export interface Runs {
+  status?: IndexStatus;
+  error: string;
+  /** Starts, stops or asks: a POST of the index API with the page's token. */
+  post: <T>(path: string, body: unknown) => Promise<T | undefined>;
+}
+
+/** The state of the index runs, asked every second while one runs. */
+export function useRuns(onFinished: () => void): Runs {
+  const [status, setStatus] = useState<IndexStatus>();
+  const [error, setError] = useState('');
+  const seen = useRef<string>(undefined);
+  const load = useCallback(() => apiGet<IndexStatus>('index').then(setStatus, () => {}), []);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!status?.running) return;
+    const timer = window.setInterval(() => void load(), 1000);
+    return () => window.clearInterval(timer);
+  }, [status?.running, load]);
+  useEffect(() => {
+    if (!status) return;
+    const ended = (status.jobs ?? []).filter((j) => j.state !== 'waiting' && j.state !== 'running').map((j) => `${j.root} ${j.state}`).join('\n');
+    if (seen.current !== undefined && ended && ended !== seen.current) onFinished();
+    seen.current = ended;
+  });
+  const post = useCallback(async <T,>(path: string, body: unknown) => {
+    setError('');
+    try {
+      if (path === 'index') seen.current = '';
+      const out = await apiPost<T>(path, body, status?.csrf_token ?? '');
+      if (path === 'index' || path === 'index/stop') await load();
+      return out;
+    } catch (e) {
+      setError((e as Error).message);
+      return undefined;
+    }
+  }, [status?.csrf_token, load]);
+  return { status, error, post };
+}
+
+const jobOf = (runs: Runs, p: Project) => runs.status?.jobs.find((j) => (j.root && j.root === p.local_root) || j.project === p.id);
+const Stop = ({ runs }: { runs: Runs }) => (runs.status?.running ? <button type="button" className="t" onClick={() => void runs.post('index/stop', {})}>Stop</button> : null);
+
+function Job({ job, hide }: { job: IndexJob; hide: boolean }) {
+  return <span role="status" className={job.state === 'failed' ? 'problem' : 'dim'}>{jobText(job)}{job.reason ? `: ${safeReason(job.reason, hide)}` : ''}</span>;
+}
+
+export function ProjectsPanel({ view }: { view: View }) {
+  const projects = view.caps?.projects ?? [];
+  const { runs } = view;
+  const hide = !!view.url.hide;
+  const actions = !!runs.status?.actions;
+  const [confirm, setConfirm] = useState('');
+  const added = (runs.status?.jobs ?? []).filter((j) => !projects.some((p) => jobOf(runs, p) === j));
+  const state = (p: Project) => (p.index.state === 'stale' ? `behind by ${plural(p.index.files_changed ?? 0, 'file')}` : p.index.state === 'fresh' ? 'up to date' : p.index.state.replace('_', ' '));
+  return (
+    <Box title="Projects" id="projects" act={actions ? (
+      <>
+        {projects.length ? <button type="button" className="t" onClick={() => void runs.post('index', { all: true })}>Update all</button> : null}{' '}
+        <button type="button" className="t" onClick={view.addProject}>Add project</button>{' '}
+        <Stop runs={runs} />
+      </>
+    ) : undefined}>
+      {runs.error ? <p className="problem" role="alert">{runs.error}</p> : null}
+      {!actions ? <p className="s dim">Index runs start from a dashboard on the computer that has the code, or with <code>leankg index</code>.</p> : null}
+      {!projects.length && !added.length ? <p className="dim">No project is indexed yet.</p> : (
+        <ul className="projects">
+          {indexRows(projects).map((p) => {
+            const job = jobOf(runs, p);
+            const name = projectName(projects, p.name, hide);
+            return (
+              <li key={p.id} data-project={p.id}>
+                <b>{name}</b>
+                <span className="dim">{hide ? '' : p.path_label}</span>
+                <span>{state(p)}{p.index.indexed_at ? `, indexed ${fmtWhen(p.index.indexed_at)}` : ''}</span>
+                {actions ? (
+                  <span className="do">
+                    <button type="button" className="t" aria-label={`Update index of ${name}`} onClick={() => void runs.post('index', { project: p.id })}>Update index</button>
+                    <button type="button" className="t" aria-label={`Rebuild index of ${name}`} onClick={() => setConfirm(p.id)}>Rebuild index</button>
+                  </span>
+                ) : null}
+                {confirm === p.id ? (
+                  <span className="ask">
+                    Extract every file again? Memory, documents and history stay. Code questions wait until it ends.
+                    <button type="button" className="btn k" autoFocus onClick={() => { setConfirm(''); void runs.post('index', { project: p.id, rebuild: true }); }}>Rebuild</button>
+                    <button type="button" className="t" onClick={() => setConfirm('')}>Cancel</button>
+                  </span>
+                ) : null}
+                {job ? <Job job={job} hide={hide} /> : null}
+              </li>
+            );
+          })}
+          {added.map((j) => <li key={j.root}><b>{hide ? 'A new project' : j.name}</b><Job job={j} hide={hide} /></li>)}
+        </ul>
+      )}
+    </Box>
+  );
+}
+
+/** Add project: walk to a folder, see what would be read, index it. */
+export function Chooser({ view, onClose }: { view: View; onClose: () => void }) {
+  const { runs } = view;
+  const hide = !!view.url.hide;
+  const [typed, setTyped] = useState('');
+  const [list, setList] = useState<FolderListing>();
+  const [facts, setFacts] = useState<FolderFacts>();
+  const [started, setStarted] = useState('');
+  const open = async (path: string) => {
+    const out = await runs.post<FolderListing>('index/folders', { path });
+    if (out) {
+      setList(out);
+      setTyped(out.path);
+    }
+  };
+  const choose = async (path: string) => setFacts(await runs.post<FolderFacts>('index/folder', { path }));
+  const ready = !!runs.status?.csrf_token;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ready) void open(''); }, [ready]);
+  const job = runs.status?.jobs.find((j) => j.root === started);
+  const made = view.caps?.projects.find((p) => p.local_root === started);
+  useEffect(() => {
+    if (job?.state !== 'done' || !made) return;
+    keepProject(made.id);
+    view.go({ project: made.id });
+    onClose();
+  });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    setFacts(undefined);
+    void open(typed).then(() => choose(typed));
+  };
+  const start = async (f: FolderFacts) => {
+    setStarted(f.path);
+    await runs.post('index', { path: f.path, confirm: !f.git });
+  };
+  const files = facts ? `${facts.more ? 'more than ' : ''}${fmtInt(facts.files)}` : '';
+  return (
+    <Box title="Add project" id="add" act={<button type="button" className="t" onClick={onClose}>Close</button>}>
+      <form onSubmit={submit} className="path">
+        <input aria-label="Folder path" type={hide ? 'password' : 'text'} value={typed} autoComplete="off" spellCheck={false} autoFocus onChange={(e) => setTyped(e.target.value)} />
+        <button type="submit" className="btn">Open</button>
+      </form>
+      {runs.error ? <p className="problem" role="alert">{runs.error}</p> : null}
+      {facts ? (
+        <div className="facts">
+          <p><b>{hide ? 'Chosen folder' : facts.path}</b></p>
+          {facts.refusal ? <p role="alert">{facts.refusal}</p> : job ? (
+            <p><Job job={job} hide={hide} /> <Stop runs={runs} /></p>
+          ) : (
+            <>
+              <p>{facts.git ? `A git repository with ${files} tracked files.` : `This folder is not a git repository. Indexing reads ${files} files.`}{facts.indexed ? ' It is indexed already.' : ''}</p>
+              <button type="button" className="btn k" onClick={() => void start(facts)}>{facts.git ? 'Index this folder' : `Index all ${files} files`}</button>
+            </>
+          )}
+        </div>
+      ) : null}
+      {list ? (
+        <>
+          <p>
+            {list.parent ? <button type="button" className="t" onClick={() => { setFacts(undefined); void open(list.parent); }}>Up</button> : null}{' '}
+            <button type="button" className="t" onClick={() => void choose(list.path)}>Choose this folder</button>
+          </p>
+          <ul className="folders">
+            {list.entries.map((e, i) => {
+              const path = `${list.path.replace(/\/$/, '')}/${e.name}`;
+              return (
+                <li key={e.name}>
+                  <button type="button" onClick={() => { setFacts(undefined); if (e.git) { setTyped(path); void choose(path); } else void open(path); }}>
+                    <span>{hide ? `Folder ${i + 1}` : e.name}</span>
+                    <span className="dim">{[e.git ? 'git repository' : '', e.indexed ? 'indexed' : ''].filter(Boolean).join(', ')}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="s dim">{list.cut ? `Only the first ${list.limit} folders are listed; type a path for another.` : `Up to ${list.limit} folders are listed. Hidden folders are left out; type the path of one.`}</p>
+        </>
+      ) : null}
+    </Box>
+  );
+}

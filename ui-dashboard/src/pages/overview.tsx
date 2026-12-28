@@ -105,6 +105,7 @@ export function OverviewPage({ view }: { view: View }) {
       {(data) => (
         <>
           <Head {...overviewHeadline(data.totals)} />
+          <p className="s dim">{view.url.project ? 'Figures of the chosen project only.' : view.caps?.filtered ? '' : 'Figures cover all recorded look-ups on this computer.'}</p>
           <RecordingNotice view={view} data={data} />
           <Days view={view} data={data} />
           <div className="two">

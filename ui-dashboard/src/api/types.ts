@@ -6,7 +6,7 @@ export interface Project {
   /** Present only when the server says the path is on this machine. */
   local_root?: string;
   lookups: number;
-  index: { state: 'fresh' | 'stale' | 'not_indexed' | 'unknown'; indexed_at: string | null; files_changed: number | null };
+  index: { state: 'fresh' | 'stale' | 'incomplete' | 'not_indexed' | 'unknown'; indexed_at: string | null; files_changed: number | null };
 }
 export interface Capabilities {
   recording: 'off' | 'metadata' | 'bodies';
@@ -14,7 +14,14 @@ export interface Capabilities {
   code: boolean;
   knowledge: boolean;
   projects: Project[];
+  /** The server was started for one project: the figures are limited to it. */
+  filtered: boolean;
 }
+
+export interface IndexJob { project: string; name: string; root: string; rebuild: boolean; state: 'waiting' | 'running' | 'done' | 'failed' | 'stopped'; seconds: number; files: number; reason: string }
+export interface IndexStatus { actions: boolean; csrf_token?: string; running: boolean; jobs: IndexJob[] }
+export interface FolderListing { path: string; parent: string; entries: { name: string; git: boolean; indexed: boolean }[]; limit: number; cut: boolean }
+export interface FolderFacts { path: string; git: boolean; files: number; more: boolean; indexed: boolean; refusal: string }
 
 export interface Quartiles { n: number; mean: number; median: number; p25: number; p75: number }
 export interface Benchmark {

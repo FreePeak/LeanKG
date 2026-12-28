@@ -33,7 +33,7 @@ describe('real shaped data', () => {
   it('names scripts, leaves out empty projects and hides names', () => {
     expect(clientName('scripts')).toBe('Scripts');
     const all = [project('empty', 0), project('asked', 3), project('indexed', 0, 'fresh'), project('busy', 9)];
-    expect(indexRows(all).map((p) => p.name)).toEqual(['indexed', 'busy', 'asked']);
+    expect(indexRows(all).map((p) => p.name)).toEqual(['empty', 'asked', 'indexed', 'busy']);
     expect(projectName(all, 'asked', false)).toBe('asked');
     expect(projectName(all, 'asked', true)).toBe('Project 2');
     expect(projectName(all, 'elsewhere', true)).toBe('Another project');

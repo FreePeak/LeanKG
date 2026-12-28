@@ -4,10 +4,11 @@ import type { Capabilities, Failures } from '@/api/types';
 import { refresh, useAutoRefresh, useLoad } from '@/api/use-load';
 import { Search } from '@/components/search';
 import { StatusLine } from '@/components/status';
+import { Chooser, useRuns } from '@/components/projects';
 import { Problem } from '@/components/ui';
 import { clientName, fmtInt } from '@/lib/format';
 import { keyAction, NAV } from '@/lib/keys';
-import { projectChoices, projectName } from '@/lib/projects';
+import { chosenProject, codeSelector, keepProject, lastProject, projectChoices, projectName } from '@/lib/projects';
 import { parseHash, patch, toHash, type UrlState } from '@/lib/url';
 import { FailuresPage } from '@/pages/failures';
 import { KnowledgePage } from '@/pages/knowledge';
@@ -43,14 +44,18 @@ export default function App() {
   const [switchError, setSwitchError] = useState<{ name: string; error: Error } | null>(null);
   const [wanted, setWanted] = useState<string | null>(null);
   const projects = caps.data?.projects ?? [];
+  const project = chosenProject(projects, url.project, lastProject());
+  const [adding, setAdding] = useState(false);
+  const runs = useRuns(() => { caps.reload(); void refresh(); });
 
   // The new name is shown only after the project has answered.
   const open = async (id: string) => {
     setSwitchError(null);
     setWanted(id);
     try {
-      if (caps.data?.code) await codeGet('index/status', { project: id });
+      if (caps.data?.code) await codeGet('index/status', { project: codeSelector(projects.find((p) => p.id === id)) });
       else await apiGet('sessions', { project: id, limit: 1 });
+      keepProject(id);
       go({ project: id });
     } catch (e) {
       setSwitchError({ name: projectName(projects, projects.find((p) => p.id === id)?.name ?? id, !!url.hide), error: e as Error });
@@ -74,7 +79,7 @@ export default function App() {
 
   useAutoRefresh(!!caps.data && caps.data.recording !== 'off');
 
-  const view: View = { url, go, href, caps: caps.data, reloadCaps: caps.reload };
+  const view: View = { url, go, href, caps: caps.data, reloadCaps: caps.reload, project, runs, addProject: () => setAdding(true) };
   const failed = useLoad(caps.data ? `failures ${windowKey(view)}` : null, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal)).data?.total;
   const Screen = SCREENS[url.page];
   const unauthorized = caps.error instanceof ApiError && caps.error.status === 401;
@@ -89,10 +94,18 @@ export default function App() {
         <header className="rail">
           <div className="in">
             <div className="name">leankg</div>
-            <select aria-label="Project" aria-busy={wanted !== null} value={url.project ?? projects[0]?.id ?? ''} onChange={(e) => open(e.target.value)} disabled={!projects.length}>
-              {url.project && !projects.some((p) => p.id === url.project) ? <option value={url.project}>{url.project} (not found)</option> : null}
-              {projectChoices(projects, !!url.hide).map((g) => <optgroup key={g.title} label={g.title}>{g.items.map((p) => <option key={p.id} value={p.id} title={p.path}>{p.label}</option>)}</optgroup>)}
-            </select>
+            {projects.length ? (
+              <select aria-label="Project" aria-busy={wanted !== null} value={url.project ?? project?.id ?? ''} onChange={(e) => (e.target.value === '+' ? setAdding(true) : open(e.target.value))}>
+                {url.project && !projects.some((p) => p.id === url.project) ? <option value={url.project}>Not found</option> : null}
+                {projectChoices(projects, !!url.hide).map((p) => <option key={p.id} value={p.id} title={p.path}>{p.label}</option>)}
+                {runs.status?.actions ? <option value="+">Add project</option> : null}
+              </select>
+            ) : caps.data ? (
+              <div className="start">
+                <p>No project is indexed yet.</p>
+                {runs.status?.actions ? <button type="button" className="btn k" onClick={() => setAdding(true)}>Choose a folder</button> : <p className="dim s">Run <code>leankg index</code> in one.</p>}
+              </div>
+            ) : null}
             <nav aria-label="Pages">
               {NAV.map(([p, t], i) => (
                 <a key={p} href={href({ page: p })} aria-current={url.page === p ? 'page' : undefined}>
@@ -104,6 +117,7 @@ export default function App() {
         </header>
         <main>
           <Search view={view} />
+          {adding ? <Chooser view={view} onClose={() => setAdding(false)} /> : null}
           {url.client ? <p className="dim s">Only look-ups by {clientName(url.client)}. <a href={href({ client: undefined })}>show all agents</a></p> : null}
           {wanted !== null ? <p className="dim" role="status">Opening the project</p> : null}
           {switchError ? <Problem what={`the project ${switchError.name}; the page still shows the earlier one`} error={switchError.error} retry={() => setSwitchError(null)} /> : null}
