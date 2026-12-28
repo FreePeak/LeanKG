@@ -2,6 +2,7 @@ package jsts
 
 import (
 	"maps"
+	"strings"
 	"testing"
 )
 
@@ -41,5 +42,16 @@ function inner() { const local = defineStore('x', {}) }
 	want := map[string]string{"useStore": "function", "appRouter": "constant", "api": "constant", "useCart": "function", "load": "function", "inner": "function"}
 	if !maps.Equal(got, want) {
 		t.Errorf("definitions %v, want %v", got, want)
+	}
+}
+
+// A "X.of" costs no look through the functions of the file: many of them,
+// global or of a tag, leave the parser its budget.
+func TestManyOfCalls(t *testing.T) {
+	for _, chain := range []string{"Array", "Tag"} {
+		src := "import { Tag } from './tag'\nexport function last() {}\n" + strings.Repeat("it(() => "+chain+".of(i))\n", 12000)
+		if f := Parse([]byte(src), false, true); f.Incomplete || len(f.Defs) == 0 {
+			t.Errorf("%s.of: incomplete %v, %d definitions", chain, f.Incomplete, len(f.Defs))
+		}
 	}
 }

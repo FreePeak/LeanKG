@@ -53,6 +53,17 @@ func (f *File) own() {
 		extends[name] = binding(b)
 	}
 	f.Exports, f.Extends = exports, extends
+	for i := range f.Exprs {
+		f.Exprs[i].Root = binding(f.Exprs[i].Root)
+		for j := range f.Exprs[i].Path {
+			str(&f.Exprs[i].Path[j])
+		}
+	}
+	for i := range f.Objects {
+		for j := range f.Objects[i].Members {
+			str(&f.Objects[i].Members[j].Name)
+		}
+	}
 	var implements map[string][]Binding
 	for name, list := range f.Implements {
 		str(&name)

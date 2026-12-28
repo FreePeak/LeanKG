@@ -393,8 +393,12 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // gives; a name bound in an ended block no longer types a later use of it.
 // 36: the entry points of each TypeScript and JavaScript file are stored
 // (tsentry.go).
+// 37: the functions of an object that a TypeScript function returns or a
+// service tag is given are elements, and their members resolve (tsservice.go).
+// 38: a recorded place of a tag says that a member holds an instance, and a
+// tag has more places that are not seen.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "36" + extractorTier
+const extractorVersion = "38" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
@@ -685,6 +689,8 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			if err := mark(); err != nil {
 				return res, err
 			}
+		} else if cx.ts.services, err = serviceState(ctx, st); err != nil {
+			return res, err
 		}
 	}
 	linked := map[string]bool{} // files whose edges this run wrote
@@ -814,6 +820,13 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			}
 			return &siblings[i-len(pending)]
 		})
+		reached := map[string]bool{}
+		for _, p := range pending {
+			p.fe.addReached(reached)
+		}
+		for _, fe := range siblings {
+			fe.addReached(reached)
+		}
 		extracted := make(map[string][]indexedElem, len(pending)+len(siblings))
 		for _, p := range pending {
 			extracted[p.rel] = p.fe.elements
@@ -825,7 +838,13 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		for _, c := range dirCands[d] {
 			dirEls = append(dirEls, extracted[c.rel]...)
 		}
-		names := nameTableOf(dirEls)
+		// The members of a returned object are reached through the object, never
+		// by a name another file of the directory spells.
+		named := dirEls
+		if len(reached) > 0 {
+			named = slices.DeleteFunc(slices.Clone(dirEls), func(e indexedElem) bool { return reached[e.qn] })
+		}
+		names := nameTableOf(named)
 		if err := cx.prefetch(ctx, st, dirEls); err != nil {
 			return res, err
 		}

@@ -120,6 +120,32 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - TypeScript and JavaScript: no Node or type checker. Uses resolve through
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
+  A function written in an object that a function returns, or that an `effect`
+  service tag is given, is an element (`file.ts::makePush.register`,
+  `file.ts::Service.get`). It resolves through a variable, field or
+  destructured name set from the function (`makePush()`, `await`, `yield*`,
+  `Effect.gen`) or from the tag (`yield* Tag`, `(yield* Tag).m()`,
+  `Tag.use((x) => x.m())`); a shorthand or alias member resolves to what it
+  names. The tag must be of `effect` by its import, and every place that gives
+  it an object, outside tests and mocks, must name the same definition: a
+  `Layer` constructor, `Tag.of`, `Effect.Service` options, `provideService`,
+  `Context.make` or `Context.add`. A `Layer.mock` replaces only the members it
+  names. Left as possible: several different or unreadable providers, a member
+  a later spread may replace, returns that do not all name it or are more than
+  one value (`x ?? y`), a nested object, and a name or a member that is written
+  again (the other members of its object stay). A tag handed to another `Layer`
+  constructor counts as an unreadable provider, and so does a tag handed to a
+  function of your own beside what could implement it: an object literal, a
+  function, a `new` value or a name the file sets to one of these, unless that
+  function is written in the same file and only `yield*`s the tag. Not seen:
+  an implementation given to such a function that is imported, built by a call
+  or a member of an object; such a function called in a file that spells none
+  of the providers above or imports nothing from `effect`; `Layer['succeed']`;
+  a tag passed inside an object (`{ service: Tag }`); and a member written
+  from another file. Nor is a change to a returned object by a call that it is
+  handed to (`patch(api)`) or through another name of `this`; the call of the
+  first function then stays certain. A function put there by `api[key] =` or
+  `Object.defineProperties` is not listed as called.
   A member of any other receiver is listed as possible, as is a call on a class
   that the target's class extends or implements. A property a function is stored
   under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another
