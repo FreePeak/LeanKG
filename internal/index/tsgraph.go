@@ -229,6 +229,10 @@ type tsProject struct {
 	named       map[tsSpec]tsNamed
 	configFiles map[string]tsConfigFile // configuration file -> what it says
 	probed      map[string]string       // configuration file -> hash of what was read
+	// ofTags is the objects whose "X.of" chains the lookup now running has
+	// checked (tsservice.go); ofChecks counts the chains resolved.
+	ofTags   map[tsOfKey]bool
+	ofChecks int
 	// keepUses keeps each parsed file's uses for TSScan. A run drops them once
 	// linked, so its memory holds definitions and exports only.
 	keepUses bool

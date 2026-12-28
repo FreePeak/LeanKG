@@ -1255,7 +1255,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 	if os.Getenv("GOGC") == "" {
 		defer debug.SetGCPercent(debug.SetGCPercent(indexGCPercent))
 	}
-	defer guardIndexMemory(indexMemoryLimit(), endIndex)()
+	defer guardIndexRun()()
 	mode := indexMode{rebaseRoot: *rebase, rebuild: *rebuild}
 	if *stopOnEOF {
 		if err := runIndex(indexCtx, os.Stdout, *project, target, *source, *refName, sourceAuth(*authFlag), mode); err != nil {

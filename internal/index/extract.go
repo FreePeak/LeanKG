@@ -554,7 +554,7 @@ func markdownContent(els []indexedElem, ms []match, ends []int, lines []string) 
 			// The document owner holds the whole document, preamble included.
 			els[i].start = 1
 			els[i].end = len(lines)
-			els[i].content = store.ClipUTF8(strings.Join(lines, "\n"), maxContent)
+			els[i].content = clipLines(lines)
 			continue
 		}
 		keep := mdKeepLines(i, ms, ends)
@@ -562,7 +562,7 @@ func markdownContent(els []indexedElem, ms []match, ends []int, lines []string) 
 		for _, ln := range keep {
 			parts = append(parts, lines[ln-1])
 		}
-		els[i].content = store.ClipUTF8(strings.Join(parts, "\n"), maxContent)
+		els[i].content = clipLines(parts)
 	}
 }
 
@@ -1009,13 +1009,36 @@ func boundContent(els []indexedElem, lines []string) {
 			// The doc block is the content's leading bytes; relationships()
 			// scans past them, so prose in it never becomes an edge.
 			if els[i].etype != "doc" {
-				els[i].docLen = len(strings.Join(lines[doc-1:s-1], "\n")) + 1
+				for _, l := range lines[doc-1 : s-1] {
+					els[i].docLen += len(l) + 1
+				}
 			}
 			s = doc
 		}
-		els[i].content = strings.Join(lines[s-1:e], "\n")
-		els[i].content = store.ClipUTF8(els[i].content, maxContent)
+		els[i].content = clipLines(lines[s-1 : e])
 	}
+}
+
+// clipLines is the lines joined and cut to maxContent. It builds one byte more
+// than that at most, and the result holds none of the file: a minified line can
+// be the text of thousands of elements.
+func clipLines(lines []string) string {
+	size := 0
+	for i := 0; i < len(lines) && size <= maxContent; i++ {
+		size += len(lines[i]) + 1
+	}
+	var b strings.Builder
+	b.Grow(min(size, maxContent+2))
+	for i, l := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(l[:min(len(l), maxContent+1-b.Len())])
+		if b.Len() > maxContent {
+			break
+		}
+	}
+	return store.ClipUTF8(b.String(), maxContent)
 }
 
 // docCommentStart walks back from line `start` over a CONTIGUOUS comment block
