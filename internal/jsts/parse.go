@@ -227,7 +227,13 @@ func (p *parser) brackets() {
 			open = append(open, i)
 			bound(len(open), maxDepth)
 		case ")", "]", "}":
-			want := map[string]string{")": "(", "]": "[", "}": "{"}[t.text]
+			want := "{"
+			switch t.text {
+			case ")":
+				want = "("
+			case "]":
+				want = "["
+			}
 			for len(open) > 0 {
 				j := open[len(open)-1]
 				open = open[:len(open)-1]
@@ -238,19 +244,20 @@ func (p *parser) brackets() {
 			}
 		}
 	}
-	for i, t := range p.t {
-		if t.kind == tPunct && len(t.text) == 1 && strings.Contains("()[]{}", t.text) && p.match[i] < 0 {
-			p.f.Incomplete = true
-		}
-	}
 	stack := []span{{0, len(p.t)}}
 	for i, t := range p.t {
 		for len(stack) > 1 && stack[len(stack)-1].to < i {
 			stack = stack[:len(stack)-1]
 		}
 		p.blocks[i] = stack[len(stack)-1]
-		if t.text == "{" && t.kind == tPunct {
-			stack = append(stack, span{i, p.end(i)})
+		if t.kind == tPunct {
+			switch t.text {
+			case "{":
+				stack = append(stack, span{i, p.end(i)})
+				fallthrough
+			case "(", ")", "[", "]", "}":
+				p.f.Incomplete = p.f.Incomplete || p.match[i] < 0
+			}
 		}
 		p.note(i)
 	}
