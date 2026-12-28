@@ -382,6 +382,7 @@ func (p *parser) shapes() {
 	for i := range p.t {
 		if p.t[i].kind == tIdent {
 			p.provision(i)
+			p.used(i)
 		}
 		if p.is(i, "this") && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
 			p.fieldValue(i)
@@ -601,6 +602,34 @@ func (p *parser) serviceClass(i int) {
 		})
 		return
 	}
+}
+
+// used binds the parameter of "X.use((x) => …)" to the service of X.
+func (p *parser) used(i int) {
+	if !p.is(i, "use") || !p.is(i-1, ".") || !p.ident(i-2) || !p.is(i+1, "(") {
+		return
+	}
+	first := i - 2
+	for p.is(first-1, ".") && p.ident(first-2) {
+		first -= 2
+	}
+	j := i + 2
+	if p.is(j, "async") {
+		j++
+	}
+	var param, at int
+	switch {
+	case p.ident(j) && p.is(j+1, "=>"):
+		param, at = j, j+2
+	case p.is(j, "(") && p.ident(j+1) && p.is(j+2, ")") && p.is(j+3, "=>"):
+		param, at = j+1, j+4
+	default:
+		return
+	}
+	_, path := p.nameChain(first)
+	n := p.addExpr(first, Expr{Path: path[:len(path)-1], Yielded: true})
+	head := j
+	p.add(p.body(head, at), p.t[param].text, Binding{Kind: Local, Made: int32(n)})
 }
 
 // fieldValue notes what "this.x = …" gives the field x of the class.

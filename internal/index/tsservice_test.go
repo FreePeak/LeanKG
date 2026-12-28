@@ -140,6 +140,10 @@ func TestScriptServiceMembers(t *testing.T) {
 			"push.ts": pushTag,
 			"app.ts":  use("  const { get } = yield* Push.Service\n  yield* get()"),
 		}},
+		{"use", "app.ts::run", "calls", to, map[string]string{
+			"push.ts": pushTag,
+			"app.ts":  use("  yield* Push.Service.use((s) => s.get())"),
+		}},
 		{"a test layer is no target", "app.ts::run", "calls", to, map[string]string{
 			"push.ts":           pushTag,
 			"test/push.mock.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from '../push'\nexport const mock = Layer.succeed(Push.Service, Push.Service.of({ get: () => 1 }))\n",
