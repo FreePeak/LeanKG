@@ -220,6 +220,9 @@ func searchFacts(ctx context.Context, st store.Backend, root, name string, cut b
 		return ""
 	}
 	open := fmt.Sprintf("possible=%d", unresolved)
+	if res.UnreadFiles() > 0 {
+		open += " near, not all files read"
+	}
 	if res.Unverified {
 		open = "not verified"
 	}

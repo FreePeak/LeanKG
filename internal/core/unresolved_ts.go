@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/index"
@@ -44,92 +45,263 @@ func scriptTargets(targets []string) bool {
 	return len(targets) > 0 && !slices.ContainsFunc(targets, func(qn string) bool { return !index.IsScriptPath(fileOfQN(qn)) })
 }
 
-// scriptCallers is the sites that may use one of targets.
-// keep is the query's scope.
-func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
-	var out unresolvedSites
-	reads := e.graphReads()
-	scan, files, err := e.scriptScan(ctx)
-	if err != nil || scan == nil {
-		out.Unverified = true
-		return out, err
-	}
-	wanted, names := map[string]bool{}, map[string]bool{}
-	methods := map[string]bool{} // names a property read may reach
+// scriptAsk is what one set of targets looks for in the script files, and what
+// the files hold of it.
+type scriptAsk struct {
+	targets []string
+	asked   []string // the targets the question names; all of them when nil
+
+	wanted, names map[string]bool
+	methods       map[string]bool // names a property read may reach
 	// A call of a method's name on a class that its class extends or implements
 	// may run it: bases holds those classes by name, anyBase the names for which
 	// one could not be named.
-	bases, anyBase := map[string]map[string]bool{}, map[string]bool{}
+	bases   map[string]map[string]bool
+	anyBase map[string]bool
+	// A use bound by an import may spell no name: "import f from './a'".
+	attributed map[useKey]bool
+	bound      map[string]bool
+
+	search    map[string]bool // names the current round looks for
+	read      map[string]bool
+	holds     []string                 // the files read
+	uses      map[string][]index.TSUse // those that matter; none for a file not read to its end
+	templates map[string][]index.TSUse
+	exported  []string // names an export gives a target, found in the current round
+	stored    map[string]bool
+	later     *lateSites
+	// Which files the question reads: pick is those of the current round and
+	// looked those of all rounds. capped says that a round left some out.
+	near         func() (nearness, error) // asked of the store once, when a round cuts
+	pick, looked map[string]bool
+	capped       bool
+}
+
+func newScriptAsk(targets []string) *scriptAsk {
+	return &scriptAsk{targets: targets, wanted: map[string]bool{}, names: map[string]bool{}, methods: map[string]bool{},
+		bases: map[string]map[string]bool{}, anyBase: map[string]bool{}, attributed: map[useKey]bool{}, bound: map[string]bool{},
+		read: map[string]bool{}, uses: map[string][]index.TSUse{}, templates: map[string][]index.TSUse{},
+		stored: map[string]bool{}, later: newLateSites(), looked: map[string]bool{}}
+}
+
+// keepUses holds of file what matters under the names known now, copied to its
+// own size: the list it comes from holds every use of the file.
+func (a *scriptAsk) keepUses(file string, all []index.TSUse) {
+	a.later.note(file, all, a.names)
+	found := slices.Concat(all, a.templates[file])
+	found = slices.DeleteFunc(found, func(u index.TSUse) bool { return !matters(u, a.names, a.wanted) })
+	a.uses[file] = append(make([]index.TSUse, 0, len(found)), found...)
+}
+
+// scriptCallers is, for each set of targets, the sites that may use one of
+// them. The files are read and parsed once for all sets. asked is the targets
+// each set was asked for, which its near files are near to. keep is the query's
+// scope.
+func (e *Engine) scriptCallers(ctx context.Context, keep func(string) bool, asked [][]string, sets ...[]string) ([]unresolvedSites, error) {
+	out := make([]unresolvedSites, len(sets))
+	reads := e.graphReads()
+	scan, files, err := e.scriptScan(ctx)
+	if err != nil || scan == nil {
+		for i := range out {
+			out[i].Unverified = true
+		}
+		return out, err
+	}
+	var asks []*scriptAsk
+	at := []int{} // the set of each ask
+	for i, targets := range sets {
+		a, err := e.scriptAsk(ctx, reads, targets)
+		if err != nil {
+			return out, err
+		}
+		if a != nil {
+			if asked != nil && len(asked[i]) > 0 {
+				a.asked = asked[i]
+			} else {
+				a.asked = targets
+			}
+			a.near = sync.OnceValues(func() (nearness, error) { return e.nearness(ctx, reads, a.asked) })
+			asks, at = append(asks, a), append(at, i)
+		}
+	}
+	if len(asks) == 0 {
+		return out, nil
+	}
+	// A file that an import leads to and that will be read is parsed once.
+	scan.Want(func(rel string, src []byte) bool {
+		return slices.ContainsFunc(asks, func(a *scriptAsk) bool {
+			return a.pick[rel] && (a.bound[rel] || spells(string(src), a.search))
+		})
+	})
+	holders, err := e.scriptUses(ctx, scan, files, keep, asks)
+	if err != nil {
+		return out, err
+	}
+	scan.Want(nil)
+	// Read after the files: a target's own file is then not parsed for this alone.
+	for _, a := range asks {
+		if err := a.ancestors(ctx, reads, scan); err != nil {
+			return out, err
+		}
+	}
+	for n, a := range asks {
+		if out[at[n]], err = e.scriptSites(ctx, scan, keep, a); err != nil {
+			return out, err
+		}
+		if a.capped {
+			if out[at[n]].Unread, err = a.unread(files, holders); err != nil {
+				return out, err
+			}
+		}
+	}
+	if e.onScan != nil {
+		e.onScan(scan.Parses())
+	}
+	return out, nil
+}
+
+// scriptAsk is the question for targets, nil when nothing can use one of them.
+func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string) (*scriptAsk, error) {
+	a := newScriptAsk(targets)
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		if !ok || el.ElementType == "module" {
 			continue // nothing uses a file's top level
 		}
-		wanted[qn], names[el.Name] = true, true
-		methods[el.Name] = methods[el.Name] || el.ElementType == "method"
-		if el.ElementType == "method" {
-			classes, unknown := scan.Ancestors(el.FilePath, qn)
-			if bases[el.Name] == nil {
-				bases[el.Name] = map[string]bool{}
-			}
-			maps.Copy(bases[el.Name], classes)
-			anyBase[el.Name] = anyBase[el.Name] || unknown
-		}
+		a.wanted[qn], a.names[el.Name] = true, true
+		a.methods[el.Name] = a.methods[el.Name] || el.ElementType == "method"
 	}
-	if len(wanted) == 0 {
-		return out, nil
+	if len(a.wanted) == 0 {
+		return nil, nil
 	}
-	attributed := map[useKey]bool{}
 	if err := eachSite(ctx, reads, targets, true, func(s graph.Site) {
-		attributed[useKey{file: s.File, line: s.Line}] = true
+		a.attributed[useKey{file: s.File, line: s.Line}], a.bound[s.File] = true, true
 	}); err != nil {
-		return out, err
+		return nil, err
 	}
 	// A target exported under another name is used under that one.
-	aliases, err := index.ScriptAliases(ctx, e.st, wanted)
+	aliases, err := index.ScriptAliases(ctx, e.st, a.wanted)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
 	for _, alias := range aliases {
-		names[alias] = true
+		a.names[alias] = true
 	}
-	holds, uses, stored, err := e.scriptUses(ctx, scan, files, keep, names, wanted, attributed)
+	a.search = a.names
+	return a, nil
+}
+
+// ancestors reads the classes whose method of a target's name may run it.
+func (a *scriptAsk) ancestors(ctx context.Context, reads qnReads, scan *index.TSScan) error {
+	for _, qn := range a.targets {
+		el, ok, err := elementByQN(ctx, reads, qn)
+		if err != nil {
+			return err
+		}
+		if !ok || el.ElementType != "method" {
+			continue
+		}
+		classes, unknown := scan.Ancestors(el.FilePath, qn)
+		if a.bases[el.Name] == nil {
+			a.bases[el.Name] = map[string]bool{}
+		}
+		maps.Copy(a.bases[el.Name], classes)
+		a.anyBase[el.Name] = a.anyBase[el.Name] || unknown
+	}
+	return nil
+}
+
+// unread is the files that may hold a name of a and that no round looked at,
+// nil when there is none.
+func (a *scriptAsk) unread(files []string, holders []func([]string) bool) (*unreadFiles, error) {
+	names := slices.Sorted(maps.Keys(a.names))
+	var left []string
+	for i, file := range files {
+		if holders[i] != nil && !a.read[file] && !a.looked[file] && (a.bound[file] || holders[i](names)) {
+			left = append(left, file)
+		}
+	}
+	if len(left) == 0 {
+		return nil, nil
+	}
+	near, err := a.near()
 	if err != nil {
-		return out, err
+		return nil, err
 	}
+	near.sort(left, a.bound)
+	asked := map[string]bool{}
+	for _, qn := range a.asked {
+		asked[bareName(qn)] = true
+	}
+	shown := slices.Sorted(maps.Keys(asked))
+	if len(shown) > 1 || len(names) > 1 {
+		shown = names
+	}
+	return &unreadFiles{names: shown, count: len(left), best: left[:min(len(left), bestUnread)]}, nil
+}
+
+// choose sets the files a round reads for a: all that may hold a name it looks
+// for, or, past limit, the nearest of them. limit 0 is none.
+func (a *scriptAsk) choose(files []string, holders []func([]string) bool, round, limit int) error {
+	a.pick = map[string]bool{}
+	names := slices.Collect(maps.Keys(a.search))
+	var may []string
+	for i, file := range files {
+		if holders[i] != nil && !a.read[file] && (round == 0 && a.bound[file] || holders[i](names)) {
+			may = append(may, file)
+		}
+	}
+	if limit > 0 && len(may) > limit {
+		near, err := a.near()
+		if err != nil {
+			return err
+		}
+		near.sort(may, a.bound)
+		may, a.capped = may[:limit], true
+	}
+	for _, file := range may {
+		a.pick[file], a.looked[file] = true, true
+	}
+	return nil
+}
+
+// scriptSites is the sites of what was read for a.
+func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(string) bool, a *scriptAsk) (unresolvedSites, error) {
+	var out unresolvedSites
+	slices.Sort(a.holds)
 	found := map[string]string{}
 	unread := map[string]bool{} // files that hold a name and were not parsed
 	given := map[handedTo]bool{}
 	positional := "" // the first site that returns a target in an array
-	for _, file := range holds {
-		ok := uses[file] != nil
+	for _, file := range a.holds {
+		ok := a.uses[file] != nil
 		if !ok || scan.Partial(file) {
 			unread[file], out.Unverified = true, true
 		}
 		var sites []int
-		for _, u := range uses[file] {
+		for _, u := range a.uses[file] {
 			// An unknown "x.name" that is only read can hand on a method, or a
 			// function that was stored under that name somewhere. A plain function
 			// nobody stored is not on x.
-			open := u.Open && names[u.Name] && (!u.Member || u.Call || methods[u.Name] || stored[u.Name] && !u.Write || u.Under != "")
-			virtual := u.Member && u.On != "" && (bases[u.Name][u.On] || anyBase[u.Name])
-			hit := wanted[u.Target] && u.Source != u.Target || open || virtual
-			if hit && !attributed[useKey{file: file, line: u.Line}] {
+			open := u.Open && a.names[u.Name] && (!u.Member || u.Call || a.methods[u.Name] || a.stored[u.Name] && !u.Write || u.Under != "")
+			virtual := u.Member && u.On != "" && (a.bases[u.Name][u.On] || a.anyBase[u.Name])
+			hit := a.wanted[u.Target] && u.Source != u.Target || open || virtual
+			if hit && !a.attributed[useKey{file: file, line: u.Line}] {
 				sites = append(sites, u.Line)
 			}
-			if wanted[u.Target] && u.Into != "" {
+			if a.wanted[u.Target] && u.Into != "" {
 				given[handedTo{u.Into, u.Prop}] = true
 			}
-			if wanted[u.Target] && u.Positional && positional == "" {
+			if a.wanted[u.Target] && u.Positional && positional == "" {
 				positional = fmt.Sprintf("%s:%d", file, u.Line)
 			}
 		}
 		addSites(found, file, sites)
 	}
-	if err := e.handedCalls(ctx, scan, given, keep, attributed, found); err != nil {
+	if err := e.handedCalls(ctx, scan, given, keep, a.attributed, found); err != nil {
 		return out, err
 	}
 	out = e.listSites(out, found)
@@ -142,11 +314,7 @@ func (e *Engine) scriptCallers(ctx context.Context, targets []string, keep func(
 		return out, nil
 	}
 	// As for Go: "complete" also needs the files the index leaves out.
-	list := make([]string, 0, len(names))
-	for n := range names {
-		list = append(list, n)
-	}
-	slices.Sort(list)
+	list := slices.Sorted(maps.Keys(a.names))
 	left, err := e.unsearched(ctx, list, func(f string) bool { return index.IsScriptSource(f) && keep(f) })
 	left = strings.Replace(left, "too large to index", "not indexed", 1)
 	out.Unsearched = strings.TrimPrefix(out.Unsearched+"\n"+left, "\n")
@@ -309,127 +477,189 @@ func (l *lateSites) sites(file string, names map[string]bool) (out []index.TSUse
 	return out
 }
 
-// scriptUses reads the uses of the files that spell one of names or hold an edge
-// to a target, and keeps those that matter: all of them together are most of a
-// large project's memory. A wanted function that one of them stores under a property name
-// is searched under that name too, which is added to names and stored. holds is
-// the files read; one that could not be read has no entry in uses.
+// spareFiles bounds the files whose uses are held for another ask: past it, a
+// further name found later parses a file again.
+const spareFiles = 512
+
+// parsedUses is what a file parsed for one ask holds for the others: the uses
+// that may matter under any name, and what it exports.
+type parsedUses struct {
+	uses     []index.TSUse
+	exported map[string]string
+}
+
+// mayMatter reports that u matters for some names and targets.
+func mayMatter(u index.TSUse) bool { return u.Open || u.On != "" || u.Target != "" || u.Into != "" }
+
+// scriptUses reads the uses of the files that spell one of an ask's names or
+// hold an edge to one of its targets, the nearest of them when they are many,
+// and keeps those that matter: all of them together are most of a large
+// project's memory. A wanted function that one of them stores under a property
+// name is searched under that name too, which is added to names and stored. A
+// file is parsed once for all asks. holders tells, for each file in scope,
+// whether it may hold a name.
 func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []string, keep func(string) bool,
-	names, wanted map[string]bool, attributed map[useKey]bool,
-) (holds []string, uses map[string][]index.TSUse, stored map[string]bool, err error) {
-	uses, stored = map[string][]index.TSUse{}, map[string]bool{}
-	// A use bound by an import may spell no name: "import f from './a'".
-	bound := map[string]bool{}
-	for k := range attributed {
-		bound[k.file] = true
-	}
-	read := map[string]bool{}
-	templates := map[string][]index.TSUse{}
-	later := newLateSites()
-	// keepUses holds of file what matters under the names known now, copied to
-	// its own size: the list it comes from holds every use of the file.
-	keepUses := func(file string) {
-		if found, ok := scan.Uses(file); ok {
-			later.note(file, found, names)
-			found = slices.DeleteFunc(append(found, templates[file]...), func(u index.TSUse) bool { return !matters(u, names, wanted) })
-			uses[file] = append(make([]index.TSUse, 0, len(found)), found...)
-		}
-	}
+	asks []*scriptAsk,
+) (holders []func([]string) bool, err error) {
 	sets := e.words()
 	defer sets.Save()
-	search := names
-	for round := 0; len(search) > 0 && round < storeRounds; round++ {
+	holders = make([]func([]string) bool, len(files))
+	sideBySide(ctx, len(files), func(i int) {
+		if keep(files[i]) {
+			holders[i] = sets.Holder(files[i])
+		}
+	})
+	limit := cmp.Or(e.nearFiles, nearFiles)
+	if ctx.Value(fullScanKey{}) != nil {
+		limit = 0
+	}
+	// With more asks than one, a file may be wanted by another in a later round.
+	spare := map[string]parsedUses{}
+	for round := 0; round < storeRounds; round++ {
+		var live []*scriptAsk
+		for _, a := range asks {
+			if len(a.search) > 0 {
+				live = append(live, a)
+				if err := a.choose(files, holders, round, limit); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if len(live) == 0 {
+			break
+		}
+		var picked []string
+		for _, file := range files {
+			if slices.ContainsFunc(live, func(a *scriptAsk) bool { return a.pick[file] }) {
+				picked = append(picked, file)
+			}
+		}
 		// Reading and parsing are most of the time, so those run side by side.
-		var exported []string
-		sought := slices.Collect(maps.Keys(search))
-		// Files are parsed side by side and taken one at a time, each to be
-		// dropped before the next: only parseAhead of them wait, parsed.
-		type loaded struct {
-			parsed     *index.ParsedScript
+		parsedBefore := make(map[string]bool, len(spare))
+		for file := range spare {
+			parsedBefore[file] = true
+		}
+		type taker struct {
+			a          *scriptAsk
 			inTemplate []index.TSUse
 		}
-		var added []string
-		// read is not written until every load has run.
-		inOrder(ctx, len(files), parseAhead, func(i int) (l loaded) {
-			file := files[i]
-			if read[file] || !keep(file) {
-				return l
-			}
-			all := bound[file] && round == 0 // parsed whatever it spells
-			want := sought
-			if all {
-				want = nil // read whatever it spells
-			}
-			data, skip, err := sets.Read(file, want)
-			if skip {
-				return l
-			}
+		type loaded struct {
+			parsed *index.ParsedScript // nil when an earlier round parsed it
+			takers []taker
+		}
+		added := map[*scriptAsk][]string{}
+		// Files are parsed side by side and taken one at a time, each to be
+		// dropped before the next: only parseAhead of them wait, parsed. No ask's
+		// read is written until every load has run.
+		inOrder(ctx, len(picked), parseAhead, func(i int) (l loaded) {
+			file := picked[i]
+			data, _, err := sets.Read(file, nil)
 			// A file that cannot be read is kept: the scan reports it.
 			if data == nil {
 				data = []byte{}
 			}
-			if src := string(data); err != nil || all || spells(src, search) {
+			src := string(data)
+			for _, a := range live {
+				if a.pick[file] && (err != nil || round == 0 && a.bound[file] || spells(src, a.search)) {
+					l.takers = append(l.takers, taker{a, templateUses(src, a.search)})
+				}
+			}
+			if len(l.takers) > 0 && !parsedBefore[file] {
 				p := scan.Parse(file, data)
-				l.parsed, l.inTemplate = &p, templateUses(src, search)
+				l.parsed = &p
 			}
 			return l
 		}, func(i int, l loaded) {
-			if l.parsed == nil {
+			if len(l.takers) == 0 {
 				return
 			}
-			file := files[i]
-			added = append(added, file)
-			scan.Add(*l.parsed)
-			if l.inTemplate != nil {
-				templates[file] = l.inTemplate
+			file := picked[i]
+			var uses []index.TSUse
+			var exported map[string]string
+			ok := true
+			if l.parsed != nil {
+				scan.Add(*l.parsed)
+				if uses, ok = scan.Uses(file); ok {
+					exported = scan.Exported(file)
+					// Only an ask that has not read the file may ask for it later.
+					if len(spare) < spareFiles && slices.ContainsFunc(asks, func(a *scriptAsk) bool {
+						return !a.read[file] && !slices.ContainsFunc(l.takers, func(t taker) bool { return t.a == a })
+					}) {
+						kept := slices.DeleteFunc(slices.Clone(uses), func(u index.TSUse) bool { return !mayMatter(u) })
+						spare[file] = parsedUses{slices.Clip(kept), exported}
+					}
+				}
+				scan.Forget(file)
+			} else {
+				held := spare[file]
+				uses, exported = held.uses, held.exported
 			}
-			keepUses(file)
-			for name, target := range scan.Exported(file) {
-				if wanted[target] {
-					exported = append(exported, name)
+			for _, t := range l.takers {
+				added[t.a] = append(added[t.a], file)
+				if t.inTemplate != nil {
+					t.a.templates[file] = t.inTemplate
+				}
+				if ok {
+					t.a.keepUses(file, uses)
+				}
+				for name, target := range exported {
+					if t.a.wanted[target] {
+						t.a.exported = append(t.a.exported, name)
+					}
 				}
 			}
-			scan.Forget(file)
 		})
 		if err := ctx.Err(); err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
-		for _, file := range added {
-			read[file] = true
+		for _, a := range live {
+			a.next(added[a])
 		}
-		holds = append(holds, added...)
-		next := map[string]bool{}
-		add := func(name string) {
-			if name == "default" { // an import binds a default export
-				return
-			}
-			stored[name] = true
-			if !names[name] {
-				names[name], next[name] = true, true
-			}
-		}
-		for _, file := range holds {
-			for _, u := range uses[file] {
-				// Only a value that resolves to a target gives it a new name: from
-				// a mere "x.name" the names of half a project would follow.
-				if u.Under != "" && wanted[u.Target] {
-					add(u.Under)
-				}
-			}
-		}
-		for _, name := range exported {
-			add(name)
-		}
-		// What was read before a name was found did not keep its uses under it.
-		if len(next) > 0 {
-			for _, file := range holds {
-				uses[file] = append(uses[file], later.sites(file, next)...)
-			}
-		}
-		search = next
 	}
-	slices.Sort(holds)
-	return holds, uses, stored, nil
+	return holders, nil
+}
+
+// next records the files read in a round and sets the names the next one looks
+// for.
+func (a *scriptAsk) next(added []string) {
+	for _, file := range added {
+		a.read[file] = true
+	}
+	a.holds = append(a.holds, added...)
+	next := map[string]bool{}
+	add := func(name string) {
+		if name == "default" { // an import binds a default export
+			return
+		}
+		a.stored[name] = true
+		if !a.names[name] {
+			a.names[name], next[name] = true, true
+		}
+	}
+	for _, file := range a.holds {
+		for _, u := range a.uses[file] {
+			// Only a value that resolves to a target gives it a new name: from
+			// a mere "x.name" the names of half a project would follow.
+			if u.Under != "" && a.wanted[u.Target] {
+				add(u.Under)
+			}
+		}
+	}
+	for _, name := range a.exported {
+		add(name)
+	}
+	a.exported = nil
+	// A file looked at before a name was found may hold it.
+	if len(next) > 0 {
+		maps.DeleteFunc(a.looked, func(file string, _ bool) bool { return !a.read[file] })
+	}
+	// What was read before a name was found did not keep its uses under it.
+	if len(next) > 0 {
+		for _, file := range a.holds {
+			a.uses[file] = append(a.uses[file], a.later.sites(file, next)...)
+		}
+	}
+	a.search = next
 }
 
 // templateUses is the lines of an Angular component's inline template that spell

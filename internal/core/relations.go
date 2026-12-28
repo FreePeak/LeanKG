@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -30,15 +31,20 @@ type Relations struct {
 	Uncertain  int         // rows of Total with a Doubt
 	Head       string      // freshness against HEAD, or the store's freshness label
 	Dirty      int         // uncommitted indexable files the index does not hold
+	Unchecked  string      // why git could not say what is uncommitted
 	SeedsUsed  int         // elements seeded from a file; 0 for a symbol
 	Depth      int         // levels of callers walked, when more than one
 	ProdOnly   bool        // the scope left test files out
 
 	Possible      []string // "<file>:<line> | <source>" sites no edge explains, to the limit
 	PossibleTotal int
-	PossibleTests int  // sites of PossibleTotal in test files
-	PossibleFar   int  // sites of PossibleTotal near no asked symbol
-	Unverified    bool // unresolved sites could not be checked
+	PossibleTests int // sites of PossibleTotal in test files
+	PossibleFar   int // sites of PossibleTotal near no asked symbol
+	// unread is set when the sources hold a name in more files than were read:
+	// the possible sites are those of the files read, so the answer is not
+	// complete.
+	unread     *unreadFiles
+	Unverified bool // unresolved sites could not be checked
 	// PossibleAtLeast says PossibleTotal is a lower bound; Partial says the
 	// same of Total.
 	PossibleAtLeast bool
@@ -72,6 +78,17 @@ type Relations struct {
 	// rows, listed or not.
 	doubt   map[string]string
 	relType string // args.rel_type, the sites asked for
+}
+
+// UnreadFiles is how many other files may hold the name and were not read, 0
+// when all that may were.
+func (res Relations) UnreadFiles() (n int) {
+	for _, g := range append([]Relations{res}, res.Groups...) {
+		if g.unread != nil {
+			n = max(n, g.unread.count)
+		}
+	}
+	return n
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
@@ -243,8 +260,14 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	}
 	out.ProdOnly = scopeName != ScopeAll
 	// git status takes about as long as the rest of the answer: run it beside.
-	dirty := make(chan []string, 1)
-	go func() { dirty <- e.changedFiles(ctx) }()
+	checked := make(chan treeState, 1)
+	go func() {
+		if e.onGit != nil {
+			e.onGit()
+		}
+		checked <- e.worktreeState(ctx)
+	}()
+	tree := sync.OnceValue(func() treeState { return <-checked })
 
 	out.relType = rel
 	reads := e.graphReads()
@@ -259,6 +282,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	if verb == "callers" && depth > 1 {
 		out.Depth = depth
 	}
+	ask := question{verb: verb, rel: rel, depth: depth, limit: limit, keep: keep, dirty: func() []string { return tree().files }}
 	var file string
 	var fileSet []string
 	if verb == "impact" {
@@ -266,110 +290,222 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			return out, err
 		}
 	}
-	var rows []Relation
-	var missed unresolvedSites
+	var walks []*seedWalk
+	var seeds []string
 	if file != "" {
-		out.Seed, out.SeedsUsed = file, len(fileSet)
-		if rows, missed, out.Partial, err = e.impactRows(ctx, reads, fileSet, depth, limit, keep); err != nil {
+		w := &seedWalk{out: out, file: file}
+		w.out.Seed, w.out.SeedsUsed = file, len(fileSet)
+		if w.rows, w.sought, w.out.Partial, err = e.impactRows(ctx, reads, fileSet, depth, limit, keep); err != nil {
 			return out, err
 		}
+		walks = []*seedWalk{w}
 	} else {
-		seeds, err := e.relationSeeds(ctx, symbol)
-		if err != nil {
+		if seeds, err = e.relationSeeds(ctx, symbol); err != nil {
 			return out, err
 		}
 		if otherSpelling(symbol, seeds) {
 			out.Asked = symbol
 		}
 		if len(seeds) > answeredCandidates {
-			out.Candidates, out.Dirty = seeds, len(<-dirty)
+			out.Candidates, out.Dirty, out.Unchecked = seeds, len(ask.dirty()), tree().unchecked
 			out.Head, err = e.headState(ctx)
 			return out, err
 		}
+		// Several symbols of the name are each walked here, and then the
+		// sources are read once for all of them.
+		asked := []string{symbol}
 		if len(seeds) > 1 {
-			for _, qn := range seeds {
-				one, err := e.Relations(ctx, verb, qn, depth, limit, scope, relType...)
-				if err != nil {
-					return out, err
-				}
-				one.Asked = out.Asked
-				out.Groups = append(out.Groups, one)
-			}
-			return out, nil
+			asked = seeds
 		}
-		out.Seed = seeds[0]
-		known, err := graph.Known(ctx, reads, out.Seed)
-		if err != nil {
-			return out, err
-		}
-		if !known {
-			if verb != "callees" {
-				p := e.pendingFor(ctx, <-dirty, symbol)
-				if file := p.declares(symbol); file != "" {
-					out.Seed, out.Added = file+"::"+bareName(symbol), true
-					out.Uncommitted, out.UncommittedTotal = p.missing(nil, keep)
-					return out, nil
-				}
-			}
-			if verb == "impact" && e.looksLikeFile(symbol) {
-				return out, fmt.Errorf("%w: %s", ErrFileNotIndexed, symbol)
-			}
-			names, err := e.didYouMean(ctx, symbol)
+		for i, name := range asked {
+			one := out
+			one.Asked = ""
+			seed := seeds[i]
+			w, err := e.walkSeed(ctx, reads, ask, one, name, seed)
 			if err != nil {
 				return out, err
 			}
-			return out, &UnknownSymbolError{Symbol: symbol, Suggestions: names}
-		}
-		seed, _, err := elementByQN(ctx, reads, out.Seed)
-		if err != nil {
-			return out, err
-		}
-		switch verb {
-		case verbImplementers:
-			var impls goImplementers
-			if rows, impls, out.Partial, err = e.implementerRows(ctx, reads, seed, out.Seed); err == nil {
-				out.Every = impls.every
-				missed.Note, missed.Unverified, err = e.implementersNote(ctx, reads, seed, impls)
-			}
-		case "impact":
-			var impls goImplementers
-			if impls, err = e.implementers(ctx, seed); err != nil {
-				return out, err
-			}
-			out.Implementers, out.ImplementersUnsure = len(impls.list), len(impls.unsure)
-			rows, missed, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
-			missed.Unverified = missed.Unverified || impls.open
-		case "callers":
-			var impls goImplementers
-			if rows, impls, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true, rel); err == nil {
-				rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
-				more, expanded, cut, ferr := e.furtherCallers(ctx, reads, []string{out.Seed}, rows, depth, keep)
-				if ferr != nil {
-					return out, ferr
-				}
-				rows, out.Partial = append(rows, more...), out.Partial || cut
-				var walk []string
-				if walk, _, _, err = e.walkSites(ctx, append([]string{out.Seed}, expanded...), true, ""); err == nil {
-					missed, err = e.possibleCallers(ctx, walk, keep)
-				}
-				// A doubtful implementer is not a verified answer.
-				missed.Unverified = missed.Unverified || impls.unverified()
-				if err == nil {
-					out.SelfCalls, err = e.selfCallSites(ctx, reads, []string{out.Seed})
-				}
-			}
-		default:
-			if rows, _, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, false, rel); err == nil {
-				missed, err = e.possibleCallees(ctx, out.Seed)
-			}
-		}
-		if err != nil {
-			return out, err
+			walks = append(walks, w)
 		}
 	}
+	if err := e.searchSites(ctx, keep, walks); err != nil {
+		return out, err
+	}
+	head := ""
+	for _, w := range walks {
+		if !w.done {
+			if err := e.finishWalk(ctx, reads, ask, w); err != nil {
+				return w.out, err
+			}
+		}
+		if head == "" {
+			if head, err = e.headState(ctx); err != nil {
+				return w.out, err
+			}
+		}
+		if !w.done {
+			w.out.Head = head
+		}
+		w.out.Asked, w.out.Unchecked = out.Asked, tree().unchecked
+	}
+	if len(walks) == 1 {
+		return walks[0].out, nil
+	}
+	for _, w := range walks {
+		out.Groups = append(out.Groups, w.out)
+	}
+	return out, nil
+}
+
+// question is what one relation query asks of every symbol it answers for.
+type question struct {
+	verb, rel    string
+	depth, limit int
+	keep         func(string) bool
+	dirty        func() []string // the uncommitted files, asked of git once
+}
+
+// seedWalk is what the graph holds of one question, and what is still to be
+// looked for in the sources.
+type seedWalk struct {
+	out    Relations
+	file   string // set when the question is about a file
+	rows   []Relation
+	missed unresolvedSites
+	sought *sought // nil: missed is whole
+	done   bool    // out is the answer as it is
+}
+
+// sought is the possible sites a walk asks of the sources: those that may use
+// targets, near ones of asked first. then adds what the walk knows of them.
+type sought struct {
+	targets, asked []string // asked is targets when nil
+	then           func(*unresolvedSites)
+}
+
+// searchSites finds the possible sites of the walks. The script files are read
+// once for all of them.
+func (e *Engine) searchSites(ctx context.Context, keep func(string) bool, walks []*seedWalk) (err error) {
+	var scripts []*seedWalk
+	var sets, asked [][]string
+	for _, w := range walks {
+		switch {
+		case w.sought == nil:
+		case scriptTargets(w.sought.targets):
+			scripts, sets, asked = append(scripts, w), append(sets, w.sought.targets), append(asked, w.sought.asked)
+		default:
+			if w.missed, err = e.findCallers(ctx, w.sought.targets, keep); err != nil {
+				return err
+			}
+		}
+	}
+	if len(scripts) > 0 {
+		found, err := e.scriptCallers(ctx, keep, asked, sets...)
+		if err != nil {
+			return err
+		}
+		for i, w := range scripts {
+			w.missed = found[i]
+		}
+	}
+	for _, w := range walks {
+		if w.sought != nil {
+			if err := e.orderSites(ctx, &w.missed, w.sought); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// walkSeed reads from the graph the answer for one symbol, asked for as symbol.
+func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out Relations, symbol, qn string) (*seedWalk, error) {
+	verb, depth, limit, keep, rel := ask.verb, ask.depth, ask.limit, ask.keep, ask.rel
+	out.Seed = qn
+	w := &seedWalk{}
+	known, err := graph.Known(ctx, reads, out.Seed)
+	if err != nil {
+		return nil, err
+	}
+	if !known {
+		if verb != "callees" {
+			p := e.pendingFor(ctx, ask.dirty(), symbol)
+			if file := p.declares(symbol); file != "" {
+				out.Seed, out.Added = file+"::"+bareName(symbol), true
+				out.Uncommitted, out.UncommittedTotal = p.missing(nil, keep)
+				w.out, w.done = out, true
+				return w, nil
+			}
+		}
+		if verb == "impact" && e.looksLikeFile(symbol) {
+			return nil, fmt.Errorf("%w: %s", ErrFileNotIndexed, symbol)
+		}
+		names, err := e.didYouMean(ctx, symbol)
+		if err != nil {
+			return nil, err
+		}
+		return nil, &UnknownSymbolError{Symbol: symbol, Suggestions: names}
+	}
+	seed, _, err := elementByQN(ctx, reads, out.Seed)
+	if err != nil {
+		return nil, err
+	}
+	switch verb {
+	case verbImplementers:
+		var impls goImplementers
+		if w.rows, impls, out.Partial, err = e.implementerRows(ctx, reads, seed, out.Seed); err == nil {
+			out.Every = impls.every
+			w.missed.Note, w.missed.Unverified, err = e.implementersNote(ctx, reads, seed, impls)
+		}
+	case "impact":
+		var impls goImplementers
+		if impls, err = e.implementers(ctx, seed); err != nil {
+			return nil, err
+		}
+		out.Implementers, out.ImplementersUnsure = len(impls.list), len(impls.unsure)
+		w.rows, w.sought, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
+		if err == nil {
+			then := w.sought.then
+			w.sought.then = func(u *unresolvedSites) {
+				then(u)
+				u.Unverified = u.Unverified || impls.open
+			}
+		}
+	case "callers":
+		var impls goImplementers
+		if w.rows, impls, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, true, rel); err == nil {
+			w.rows = slices.DeleteFunc(w.rows, func(r Relation) bool { return !keep(r.File) })
+			more, expanded, cut, ferr := e.furtherCallers(ctx, reads, []string{out.Seed}, w.rows, depth, keep)
+			if ferr != nil {
+				return nil, ferr
+			}
+			w.rows, out.Partial = append(w.rows, more...), out.Partial || cut
+			var walk []string
+			if walk, _, _, err = e.walkSites(ctx, append([]string{out.Seed}, expanded...), true, ""); err == nil {
+				// A doubtful implementer is not a verified answer.
+				w.sought = &sought{targets: walk, then: func(u *unresolvedSites) {
+					u.Unverified = u.Unverified || impls.unverified()
+				}}
+				out.SelfCalls, err = e.selfCallSites(ctx, reads, []string{out.Seed})
+			}
+		}
+	default:
+		if w.rows, _, out.Partial, err = e.siteRows(ctx, reads, seed, out.Seed, false, rel); err == nil {
+			w.missed, err = e.possibleCallees(ctx, out.Seed)
+		}
+	}
+	w.out = out
+	return w, err
+}
+
+// finishWalk joins the rows of a walk and its possible sites into its answer.
+func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w *seedWalk) (err error) {
+	verb, limit, keep, file, dirty := ask.verb, ask.limit, ask.keep, w.file, ask.dirty
+	out, rows, missed := &w.out, w.rows, w.missed
 	rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
 	out.PossibleTotal = missed.Total
 	out.PossibleFar, out.far = len(missed.far), missed.far
+	out.unread = missed.Unread
 	for _, site := range missed.Sites {
 		out.possibleBytes += len(site) + len(" possible | \n") + sourceWidth + len("...")
 	}
@@ -379,21 +515,21 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	uses := verb == "callers" || verb == "impact"
 	if uses && file == "" {
 		if out.Note, out.ByFramework, err = e.seedNote(ctx, reads, out.Seed); err != nil {
-			return out, err
+			return err
 		}
 	}
 	if missed.Unsearched != "" {
 		out.Note = strings.TrimPrefix(out.Note+"\n"+missed.Unsearched, "\n")
 	}
 
-	changed := <-dirty
+	changed := dirty()
 	var p pending
 	switch {
 	case verb == verbImplementers: // any changed file may add one
 	case uses && file == "":
 		p = e.pendingFor(ctx, changed, out.Seed)
 		if rows, out.Stale, err = dropStale(ctx, reads, p, verb, rows); err != nil {
-			return out, err
+			return err
 		}
 		have := map[string]bool{}
 		for _, row := range rows {
@@ -406,7 +542,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 		if verb == "impact" && len(p.lines) > 0 {
 			if err := e.callLines(ctx, p, out.Seed, have); err != nil {
-				return out, err
+				return err
 			}
 		}
 		out.Uncommitted, out.UncommittedTotal = p.missing(have, keep)
@@ -461,14 +597,13 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			for _, line := range r.Lines {
 				src, err := reads.lineAt(ctx, r.File, line)
 				if err != nil {
-					return out, err
+					return err
 				}
 				out.Rows[i].Source = append(out.Rows[i].Source, src)
 			}
 		}
 	}
-	out.Head, err = e.headState(ctx)
-	return out, err
+	return nil
 }
 
 // headState is whether the index still mirrors HEAD, else the store's freshness
@@ -804,11 +939,10 @@ func (e *Engine) implementersNote(ctx context.Context, reads qnReads, seed store
 }
 
 // impactRows is the dependents of the seeds, each with the edge it was reached
-// through, and the unresolved sites that could add more. A row reached only
+// through, and what to search for that could add more. A row reached only
 // through a doubtful edge is doubtful. Only the rows that can be among the
 // limit listed carry their definition line.
-func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth, limit int, keep func(string) bool) ([]Relation, unresolvedSites, bool, error) {
-	var missed unresolvedSites
+func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth, limit int, keep func(string) bool) ([]Relation, *sought, bool, error) {
 	type edge struct {
 		target, rel string
 		confidence  float64
@@ -818,10 +952,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		toward[r.Source] = append(toward[r.Source], edge{r.Target, r.RelType, r.Confidence})
 	})
 	if err != nil {
-		return nil, missed, false, err
-	}
-	if missed, err = e.impactPossible(ctx, hits, bounds, keep); err != nil {
-		return nil, missed, false, err
+		return nil, nil, false, err
 	}
 	locate := func(r *Relation) error {
 		el, found, err := elementByQN(ctx, reads, r.Symbol)
@@ -845,7 +976,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		// A name without "::" does not spell its file.
 		if r.File == h.QN {
 			if err := locate(&r); err != nil {
-				return nil, missed, false, err
+				return nil, nil, false, err
 			}
 		}
 		var best Relation
@@ -855,7 +986,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 			}
 			target, ok, err := elementByQN(ctx, reads, to.target)
 			if err != nil {
-				return nil, missed, false, err
+				return nil, nil, false, err
 			}
 			why := siteDoubt(r.File, to.confidence, ok && graph.IsInterfaceSpec(target))
 			if to.rel == "contains" {
@@ -891,11 +1022,11 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		}
 		if out[i].Lines == nil {
 			if err := locate(&out[i]); err != nil {
-				return nil, missed, false, err
+				return nil, nil, false, err
 			}
 		}
 	}
-	return out, missed, bounds.Truncated, nil
+	return out, impactSought(hits, bounds), bounds.Truncated, nil
 }
 
 // Knows reports whether symbol names something Relations can answer for: an

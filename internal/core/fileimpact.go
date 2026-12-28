@@ -62,9 +62,19 @@ func (e *Engine) looksLikeFile(q string) bool {
 const possibleTargets = 200
 
 // impactPossible is the unresolved sites that could add a dependent: callers of
-// the seeds, and of every hit the walk would still have expanded. Past
-// possibleTargets of them the count is a lower bound.
+// the seeds and of the dependents above the last level. A dependent of one of
+// them belongs to the answer.
 func (e *Engine) impactPossible(ctx context.Context, hits []graph.Hit, bounds graph.Bounds, keep func(string) bool) (unresolvedSites, error) {
+	ask := impactSought(hits, bounds)
+	out, err := e.findCallers(ctx, ask.targets, keep)
+	if err == nil {
+		err = e.orderSites(ctx, &out, ask)
+	}
+	return out, err
+}
+
+// impactSought is what impactPossible searches for.
+func impactSought(hits []graph.Hit, bounds graph.Bounds) *sought {
 	var targets []string
 	seeds := 0
 	for _, h := range hits {
@@ -76,11 +86,11 @@ func (e *Engine) impactPossible(ctx context.Context, hits []graph.Hit, bounds gr
 		}
 	}
 	checked := min(len(targets), max(possibleTargets, seeds))
-	out, err := e.possibleCallers(ctx, targets[:checked], keep, targets[:seeds]...)
-	out.AtLeast = bounds.Truncated || checked < len(targets)
-	// None found among the checked ones says nothing about the rest.
-	out.Unverified = out.Unverified || out.AtLeast && out.Total == 0
-	return out, err
+	return &sought{targets: targets[:checked], asked: targets[:seeds], then: func(out *unresolvedSites) {
+		out.AtLeast = bounds.Truncated || checked < len(targets)
+		// None found among the checked ones says nothing about the rest.
+		out.Unverified = out.Unverified || out.AtLeast && out.Total == 0
+	}}
 }
 
 // ImpactHits is the blast radius of a symbol, or of every element defined in a

@@ -79,6 +79,14 @@ type Engine struct {
 	worktree   worktreeCache              // uncommitted changes of a git-backed project
 	words      func() *wordset.Cache      // which files may spell a name; read on first use
 
+	// onGit and onScan, set by tests, see a relation query ask git and read the
+	// script files.
+	onGit  func()
+	onScan func(parses int)
+	// nearFiles is how many script files of a name a question reads, 0 for the
+	// default.
+	nearFiles int
+
 	// lspMu guards the LSP pool and the closed flag. The pool is created on
 	// the first lsp query and shut down by Close (CX-45).
 	lspMu  sync.Mutex
@@ -625,7 +633,9 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 		out["partial_files"] = map[string]any{"count": len(partial), "files": partial[:min(len(partial), 3)]}
 	}
 	// status speaks for the whole index, so any uncommitted change counts.
-	if stampWorktree(out, e.changedFiles(ctx)) {
+	tree := e.worktreeState(ctx)
+	stampUnchecked(out, tree.unchecked)
+	if stampWorktree(out, tree.files) {
 		demoteFreshness(out)
 	}
 	if embErr != nil {
@@ -835,12 +845,12 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 		req.Limit = limit + 1
 	}
 	// git status takes as long as the rest of a search: run it beside.
-	changed := func() []string { return e.changedFiles(ctx) }
+	tree := func() treeState { return e.worktreeState(ctx) }
 	if readsIndex(req.Action) {
-		checked := make(chan []string, 1)
-		go func() { checked <- e.changedFiles(ctx) }()
-		changed = sync.OnceValue(func() []string { return <-checked })
-		defer changed() // no git process outlives the query
+		checked := make(chan treeState, 1)
+		go func() { checked <- e.worktreeState(ctx) }()
+		tree = sync.OnceValue(func() treeState { return <-checked })
+		defer tree() // no git process outlives the query
 	}
 	if readsIndex(req.Action) {
 		if err := e.rebuilding(ctx); err != nil {
@@ -893,13 +903,14 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	// Only an index-backed answer carries freshness, and so the tree signal.
 	if _, ok := out["freshness"]; ok && err == nil {
+		stampUnchecked(out, tree().unchecked)
 		// A callers or impact answer says itself what the changed files hold of
 		// the asked name, and nothing when they hold nothing.
 		if req.Action == "callers" || req.Action == "impact" && out["file"] == nil {
 			if out["uncommitted"] != nil || out["stale_dropped"] != nil {
 				demoteFreshness(out)
 			}
-		} else if files := changed(); stampWorktree(out, files) && namesAny(out, files) {
+		} else if files := tree().files; stampWorktree(out, files) && namesAny(out, files) {
 			demoteFreshness(out)
 		}
 	}

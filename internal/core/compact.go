@@ -156,6 +156,9 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	if a.Depth != nil {
 		depth = *a.Depth
 	}
+	if ctx, err = a.scanned(ctx); err != nil {
+		return "", nil, err
+	}
 	res, err := e.Relations(ctx, req.Action, req.Query, depth, req.Limit, a.Scope, a.RelType)
 	var unknown *UnknownSymbolError
 	if errors.As(err, &unknown) || errors.Is(err, ErrFileNotIndexed) {
@@ -168,18 +171,20 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 		return "", nil, err
 	}
 	text := fitRelations(req.Action, req.Query, req.Style, res)
-	freshness := store.FreshnessFresh
+	freshness, unchecked := store.FreshnessFresh, ""
 	var hits []any
 	for _, g := range append([]Relations{res}, res.Groups...) {
 		if g.Head == store.HeadSyncStale || g.Head == store.FreshnessPossiblyStale || g.Dirty > 0 {
 			freshness = store.FreshnessPossiblyStale
 		}
+		unchecked = cmp.Or(unchecked, g.Unchecked)
 		for _, r := range g.Rows {
 			hits = append(hits, map[string]any{"file_path": r.File})
 		}
 	}
 	raw := map[string]any{"freshness": freshness,
 		"retrieval": map[string]any{"rung": "graph", "reason": req.Action + " from seed " + res.Seed}}
+	stampUnchecked(raw, unchecked)
 	// No row of a known or ambiguous name is no miss: as the JSON answer, say
 	// nothing about hits rather than none.
 	if len(hits) > 0 {
@@ -511,8 +516,9 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 		words = append(words, "cut ("+strings.Join(cuts, "; ")+")")
 	}
 	open := Relations{PossibleTotal: in.PossibleTotal + out.PossibleTotal, PossibleTests: in.PossibleTests + out.PossibleTests,
-		PossibleAtLeast: in.PossibleAtLeast || out.PossibleAtLeast, Unverified: folded || in.unverified() || out.unverified()}
-	words = append(words, open.openWords()...)
+		PossibleAtLeast: in.PossibleAtLeast || out.PossibleAtLeast,
+		Unverified:      folded || in.unverified() || out.unverified() || in.unread != nil || out.unread != nil}
+	words = append(words, open.openWords(req.Style)...)
 	seed, detail := el.QualifiedName, ""
 	if scope != ScopeAll {
 		seed += " (tests left out)"
@@ -637,11 +643,15 @@ const (
 	indexFresh      = "fresh"
 	indexBehind     = "behind"
 	indexDirty      = "dirty"
+	indexUnchecked  = "unchecked" // followed by why: see uncheckedIndex
 )
 
+// uncheckedIndex is the state of an index whose tree git could not check.
+func uncheckedIndex(why string) string { return indexUnchecked + ", " + why }
+
 // state ends the state line: what the answer lists (complete, cut, possible=N,
-// not verified), detail, and the index (fresh, behind, dirty). complete is said
-// only of a whole answer from a fresh index.
+// not verified), detail, and the index (fresh, behind, dirty, unchecked).
+// complete is said only of a whole answer from a fresh index.
 func state(words []string, detail, index string, style CompactStyle) string {
 	switch {
 	case len(words) > 0:
@@ -661,6 +671,10 @@ func answerIndex(resp map[string]any) string {
 	if resp["head_sync"] == store.HeadSyncStale {
 		return indexBehind
 	}
+	// Set only on an answer that was fresh: see stampUnchecked.
+	if why, ok := resp[uncheckedField].(string); ok {
+		return uncheckedIndex(why)
+	}
 	if resp["freshness"] != store.FreshnessPossiblyStale {
 		return indexFresh
 	}
@@ -677,11 +691,10 @@ func (e *Engine) Miss(ctx context.Context, what string, suggestions []string, re
 	index := answerIndex(resp)
 	if index == indexFresh {
 		// Any uncommitted file or commit may hold the name.
-		switch {
-		case store.HeadSync(ctx, e.st) == store.HeadSyncStale:
+		if store.HeadSync(ctx, e.st) == store.HeadSyncStale {
 			index = indexBehind
-		case len(e.changedFiles(ctx)) > 0:
-			index = indexDirty
+		} else {
+			index = e.worktreeState(ctx).indexState()
 		}
 	}
 	line := "-- not found: " + what
@@ -740,15 +753,44 @@ func (res Relations) unverified() bool {
 
 // openWords is what the walk could not settle: the possible sites, which may
 // not be all of them either, and whether the rest could be checked at all.
-func (res Relations) openWords() []string {
+func (res Relations) openWords(style CompactStyle) []string {
 	var words []string
 	if res.PossibleTotal > 0 {
-		words = append(words, fmt.Sprintf("possible%s=%d%s", atLeast(res.PossibleAtLeast, ">"), res.PossibleTotal, InTests(res.PossibleTests)))
+		near := ""
+		if res.unread != nil {
+			near = " near"
+		}
+		words = append(words, fmt.Sprintf("possible%s=%d%s%s", atLeast(res.PossibleAtLeast, ">"), res.PossibleTotal, near, InTests(res.PossibleTests)))
 	}
-	if res.unverified() {
+	// With no site found, unread files leave the question open.
+	if res.unverified() || res.unread != nil && res.PossibleTotal == 0 {
 		words = append(words, stateUnverified)
 	}
+	if res.unread != nil {
+		words = append(words, res.unread.words()+" ("+style.fullScan()+" reads them)")
+	}
 	return words
+}
+
+// words says what a bounded question did not read.
+func (u *unreadFiles) words() string {
+	name := u.names[0]
+	switch name { // a word of the state line is not to be read as one
+	case stateComplete, "cut", "possible", indexFresh, indexBehind, indexDirty, indexUnchecked:
+		name = strconv.Quote(name)
+	}
+	if n := len(u.names) - 1; n > 0 {
+		name += " and " + plural(n, "more name")
+	}
+	return fmt.Sprintf("%s also in up to %s, not read", name, plural(u.count, "other file"))
+}
+
+// fullScan is how a question asks for every file to be read.
+func (c CompactStyle) fullScan() string {
+	if c.CLI {
+		return "--mode full"
+	}
+	return "mode=full"
 }
 
 // indexState is the state of the index behind the answer.
@@ -758,15 +800,28 @@ func (res Relations) indexState() string {
 		return indexBehind
 	case res.UncommittedTotal > 0 || res.Stale > 0 || res.Dirty > 0 || res.Added:
 		return indexDirty
+	case res.Unchecked != "":
+		return uncheckedIndex(res.Unchecked)
+	}
+	return indexFresh
+}
+
+// indexState is what the tree alone says of an index that holds HEAD.
+func (t treeState) indexState() string {
+	switch {
+	case len(t.files) > 0:
+		return indexDirty
+	case t.unchecked != "":
+		return uncheckedIndex(t.unchecked)
 	}
 	return indexFresh
 }
 
 // worstIndex is the most out of date of the states.
 func worstIndex(states ...string) string {
-	for _, state := range []string{indexBehind, indexDirty} {
-		if slices.Contains(states, state) {
-			return state
+	for _, worst := range []string{indexBehind, indexDirty, indexUnchecked} {
+		if i := slices.IndexFunc(states, func(s string) bool { return strings.HasPrefix(s, worst) }); i >= 0 {
+			return states[i]
 		}
 	}
 	return indexFresh
@@ -892,6 +947,10 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		}
 		b.line("%s not listed here: %s", plural(n, "implementer")+unsure+" "+map[bool]string{true: "is", false: "are"}[n == 1], ask)
 	}
+	// Nothing found where it was looked for: name where to look next.
+	if res.unread != nil && res.Total == 0 && res.PossibleTotal == 0 {
+		b.line("not read, nearest first: %s", strings.Join(res.unread.best, ", "))
+	}
 	if res.Note != "" {
 		for note := range strings.SplitSeq(res.Note, "\n") {
 			b.line("%s", note)
@@ -944,7 +1003,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	case res.Partial:
 		words = append(words, "cut (traversal budget)")
 	}
-	words = append(words, res.openWords()...)
+	words = append(words, res.openWords(style)...)
 	if res.Every {
 		counted = fmt.Sprintf("-- %s of %s: every type (none listed), ", verb, seed)
 	}

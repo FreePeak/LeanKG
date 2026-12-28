@@ -73,6 +73,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 				return "", nil, err
 			}
 			raw["hits"] = []any{}
+			stampUnchecked(raw, e.worktreeState(ctx).unchecked)
 			text, err := e.MissName(ctx, name, &UnknownSymbolError{Suggestions: names}, nil, req.Style)
 			return text, raw, err
 		case 1:
@@ -123,18 +124,17 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	}
 
 	// A changed file, on the path or not, may hold a shorter one.
-	index := indexFresh
 	head, err := e.headState(ctx)
 	if err != nil {
 		return "", nil, err
 	}
 	used := slices.Concat(forward.files, back.files)
-	changed := e.changedFiles(ctx)
-	switch {
-	case head == store.HeadSyncStale || head == store.FreshnessPossiblyStale:
+	tree := e.worktreeState(ctx)
+	index := tree.indexState()
+	if head == store.HeadSyncStale || head == store.FreshnessPossiblyStale {
 		index = indexBehind
-	case len(changed) > 0:
-		index = indexDirty
+	} else {
+		stampUnchecked(raw, tree.unchecked)
 	}
 	if index != indexFresh {
 		raw["freshness"] = store.FreshnessPossiblyStale

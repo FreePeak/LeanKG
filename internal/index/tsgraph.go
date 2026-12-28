@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/jsts"
@@ -166,6 +168,14 @@ type tsProject struct {
 	// keepUses keeps each parsed file's uses for TSScan. A run drops them once
 	// linked, so its memory holds definitions and exports only.
 	keepUses bool
+	// Of a TSScan: want says that a file's uses will be asked, so that a parse
+	// for another file's import keeps them; shared then holds the one parse of
+	// such a file for both, and parses counts all.
+	want   func(rel string, src []byte) bool
+	ahead  map[string]bool // files kept with their uses before being asked for
+	mu     sync.Mutex
+	shared map[string]func() ParsedScript
+	parses atomic.Int64
 }
 
 func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
@@ -246,6 +256,11 @@ func (p *tsProject) module(rel string) *tsModule {
 	if !ok {
 		src = nil
 	}
+	// Uses are most of a large project's memory, so only so many wait.
+	if src != nil && p.want != nil && len(p.ahead) < wantAhead && p.want(rel, src) {
+		p.ahead[rel] = true
+		return p.keep(p.once(rel, src))
+	}
 	// A module read only to resolve an import keeps what it declares.
 	s := p.parse(rel, src)
 	if s.ok {
@@ -272,6 +287,10 @@ func (p *tsProject) full(rel string) *tsModule {
 	return m
 }
 
+// wantAhead bounds the files a scan holds with their uses before they are asked
+// for.
+const wantAhead = 512
+
 // ParsedScript is one script file read and parsed, not yet part of a scan.
 type ParsedScript struct {
 	rel string
@@ -287,8 +306,25 @@ func (p *tsProject) parse(rel string, src []byte) ParsedScript {
 	if lang == "" || src == nil || len(src) > tsMaxFileSize {
 		return out
 	}
+	p.parses.Add(1)
 	out.ok = recoverExtract(func() { out.fe = scriptElements(rel, lang, src, nil) }) == nil
 	return out
+}
+
+// once is parse, run once for rel however many ask for it side by side, until
+// the file is added to a scan.
+func (p *tsProject) once(rel string, src []byte) ParsedScript {
+	p.mu.Lock()
+	f := p.shared[rel]
+	if f == nil {
+		f = sync.OnceValue(func() ParsedScript { return p.parse(rel, src) })
+		if p.shared == nil {
+			p.shared = map[string]func() ParsedScript{}
+		}
+		p.shared[rel] = f
+	}
+	p.mu.Unlock()
+	return f()
 }
 
 // keep adds a parsed file to p and returns its module.
@@ -674,14 +710,39 @@ func NewTSScan(root string, files []string) *TSScan {
 }
 
 // Parse parses the source of rel for Add; calls may run side by side.
-func (s *TSScan) Parse(rel string, src []byte) ParsedScript { return s.p.parse(rel, src) }
+func (s *TSScan) Parse(rel string, src []byte) ParsedScript { return s.p.once(rel, src) }
 
 // Add puts a parsed file into the scan, so that Uses does not parse it again.
-func (s *TSScan) Add(f ParsedScript) { s.p.keep(f) }
+// A file that is already there with its uses stays as it is.
+func (s *TSScan) Add(f ParsedScript) {
+	s.p.mu.Lock()
+	delete(s.p.shared, f.rel)
+	s.p.mu.Unlock()
+	switch m := s.p.mods[f.rel]; {
+	case m == nil:
+		s.p.keep(f)
+	case m.bare && f.ok:
+		// Resolved against before it was wanted: it keeps its identity, which
+		// finished lookups hold, and gets its uses.
+		m.file, m.bare = f.fe.script, false
+		m.shed()
+	}
+}
+
+// Want says which files will be asked for their uses, so that one parsed to
+// resolve an import of another keeps them and is not parsed again. It is called
+// from the goroutine that resolves.
+func (s *TSScan) Want(want func(rel string, src []byte) bool) {
+	s.p.want, s.p.ahead = want, map[string]bool{}
+}
+
+// Parses is how many files the scan has parsed.
+func (s *TSScan) Parses() int { return int(s.p.parses.Load()) }
 
 // Forget drops the uses of rel, once they are read: the scan keeps what resolving
 // other files needs, and parses rel again if its uses are asked again.
 func (s *TSScan) Forget(rel string) {
+	delete(s.p.ahead, rel)
 	if m := s.p.mods[rel]; m != nil {
 		m.file.Release()
 		m.bare = true

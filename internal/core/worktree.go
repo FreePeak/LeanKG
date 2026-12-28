@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,12 +19,16 @@ import (
 
 // The graph of a git-backed project holds HEAD, so an uncommitted change is not
 // in it: the worktree field says so, and an answer that relies on a changed file
-// is not fresh.
+// is not fresh. A tree git could not check is not known to be clean, so it is
+// not fresh either.
 const (
 	worktreeTTL     = 3 * time.Second // how long one git status answers for
 	worktreeTimeout = time.Second     // the bound on one git status
 	worktreeBackoff = time.Minute     // the wait after a check that failed or timed out
 	worktreeSample  = 5
+	worktreeSlow    = "git status took over 1 s" // says worktreeTimeout
+	worktreeFailed  = "git status failed"
+	uncheckedField  = "index_unchecked" // why an answer's tree was not checked
 	worktreeNote    = "The graph holds HEAD, not these uncommitted changes: read changed files directly or use grep."
 )
 
@@ -36,24 +41,30 @@ type worktreeCache struct {
 	backoff time.Duration
 	next    time.Time // no new check before this
 	root    string
-	files   []string
-	failed  bool // the last check could not say
+	last    treeState
+}
+
+// treeState is what one look at the working tree says: the changed files, or
+// why git could not say. Both are empty for a clean tree and for a store that
+// was not built from git, which has no tree to check.
+type treeState struct {
+	files     []string
+	unchecked string // worktreeSlow or worktreeFailed
 }
 
 // changedFiles returns the sorted repo-relative paths of the indexable files
-// that differ from HEAD. It is empty for a clean tree, for a store that was not
-// built from git, and when git fails or is too slow.
+// that differ from HEAD. It is empty for a clean tree and when the tree was not
+// checked: an answer that says how fresh it is reads worktreeState.
 func (e *Engine) changedFiles(ctx context.Context) []string {
-	files, _ := e.worktreeFiles(ctx)
-	return files
+	return e.worktreeState(ctx).files
 }
 
-// worktreeFiles is changedFiles that also reports whether git could say. One
-// git run answers every reader of the process for worktreeTTL.
-func (e *Engine) worktreeFiles(ctx context.Context) ([]string, bool) {
+// worktreeState looks at the working tree. One git run answers every reader of
+// the process for worktreeTTL.
+func (e *Engine) worktreeState(ctx context.Context) treeState {
 	_, root, ok := store.GitSource(ctx, e.st)
 	if !ok {
-		return nil, false
+		return treeState{}
 	}
 	c := &e.worktree
 	c.mu.Lock()
@@ -63,13 +74,17 @@ func (e *Engine) worktreeFiles(ctx context.Context) ([]string, bool) {
 		tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeTimeout)
 		defer cancel()
 		files, err := c.check(tctx, root)
-		wait := c.ttl
+		last, wait := treeState{files: files}, c.ttl
 		if err != nil {
-			files, wait = nil, c.backoff
+			last, wait = treeState{unchecked: worktreeFailed}, c.backoff
+			// A killed git does not always report the deadline.
+			if errors.Is(err, context.DeadlineExceeded) || tctx.Err() != nil {
+				last.unchecked = worktreeSlow
+			}
 		}
-		c.root, c.files, c.next, c.failed = root, files, time.Now().Add(wait), err != nil
+		c.root, c.last, c.next = root, last, time.Now().Add(wait)
 	}
-	return c.files, !c.failed
+	return c.last
 }
 
 func indexableChanges(ctx context.Context, root string) ([]string, error) {
@@ -123,6 +138,16 @@ func stampWorktree(resp map[string]any, files []string) bool {
 		}
 	}
 	return true
+}
+
+// stampUnchecked says on an answer that would read fresh that its tree was not
+// checked, and why. An answer that is not fresh says worse news already.
+func stampUnchecked(resp map[string]any, why string) {
+	if why == "" || resp["freshness"] != store.FreshnessFresh {
+		return
+	}
+	resp[uncheckedField] = why
+	demoteFreshness(resp)
 }
 
 // demoteFreshness turns a fresh answer into a possibly_stale one.

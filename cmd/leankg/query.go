@@ -59,7 +59,7 @@ func cmdQuery(ctx context.Context, args []string) error {
 	cmd := fs.String("cmd", "", "action compress: command string the output came from")
 	command := fs.String("command", "", "action lsp: workspace (default) | document")
 	path := fs.String("path", "", "action read: file to compress; action lsp: file to inspect")
-	mode := fs.String("mode", "", "action read: reader mode (adaptive, full, map, signatures, diff, aggressive, entropy, lines)")
+	mode := fs.String("mode", "", "action read: reader mode (adaptive, full, map, signatures, diff, aggressive, entropy, lines); callers and impact: full reads every script file that spells the name")
 	lines := fs.String("lines", "", "action read: line spec for the lines mode")
 	fresh := fs.Bool("fresh", false, "action read: bypass the session cache")
 	service := fs.String("service", "", "action incidents/env_conflicts/service_context: service name")
@@ -134,6 +134,9 @@ func cmdQuery(ctx context.Context, args []string) error {
 			}
 			if provided["scope"] {
 				relArgs["scope"] = *scope
+			}
+			if provided["mode"] {
+				relArgs["mode"] = *mode
 			}
 			return compactRelations(ctx, dir, core.QueryRequest{Action: *action, Query: q, Limit: *limit, Args: relArgs,
 				Style: core.CompactStyle{CLI: true, Suffix: suffix}})
