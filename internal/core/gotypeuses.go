@@ -12,12 +12,14 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // namedGoType is one Go type whose uses are asked, with what a file needs to name it.
 type namedGoType struct {
 	name, dir, pkg string
+	paths          []string // the import paths go.mod gives dir
 }
 
 // namedGoTypeOf is el as a namedGoType, false where its uses cannot be told from syntax: a
@@ -31,10 +33,11 @@ func (e *Engine) namedGoTypeOf(el store.Element) (namedGoType, bool) {
 	return t, t.pkg != ""
 }
 
-// imports reports that the import path spec may be the directory of t: one ends
-// the other, which holds for every module path and more, so no file is missed.
+// imports reports that the import path spec may be the package of t: go.mod
+// gives it that path, or one of spec and the directory ends the other, which
+// reaches vendored copies and GOPATH layouts.
 func (t namedGoType) imports(spec string) bool {
-	return strings.HasSuffix("/"+t.dir, "/"+spec) || strings.HasSuffix(spec, "/"+t.dir)
+	return slices.Contains(t.paths, spec) || strings.HasSuffix("/"+t.dir, "/"+spec) || strings.HasSuffix(spec, "/"+t.dir)
 }
 
 // goTypeSites is the sites that may name one of types and that no edge accounts
@@ -43,6 +46,26 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 	var out unresolvedSites
 	var unsure atomic.Bool
 	isGo := func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) }
+	records, err := e.st.Files(ctx)
+	if err != nil {
+		return out, err
+	}
+	goDirs := map[string]bool{}
+	for _, r := range records {
+		if strings.HasSuffix(r.Path, ".go") {
+			goDirs[path.Dir(r.Path)] = true
+		}
+	}
+	importPaths, err := index.LoadGoImportPaths(e.projectDir, goDirs)
+	if err != nil {
+		return out, err
+	}
+	for i := range types {
+		var known bool
+		if types[i].paths, known = importPaths(types[i].dir); !known {
+			unsure.Store(true)
+		}
+	}
 	found, err := e.unboundSites(ctx, targets, isGo, func(file string, src []byte) (all []int) {
 		for _, t := range types {
 			if !bytes.Contains(src, []byte(t.name)) {
