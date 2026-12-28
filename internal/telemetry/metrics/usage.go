@@ -317,7 +317,8 @@ func Totals(ctx context.Context, st telemetry.Store, v View) (report.Usage, erro
 		if ok {
 			day = out.Daily[i]
 			day.ByClient[l.call.ClientName]++
-			day.Lookups = append(day.Lookups, report.DayLookup{ID: l.call.ID, SessionID: l.call.SessionID, Question: l.lookup.Question, Verdict: l.lookup.Verdict})
+			day.Lookups = append(day.Lookups, report.DayLookup{ID: l.call.ID, SessionID: l.call.SessionID, Question: l.lookup.Question, Verdict: l.lookup.Verdict,
+				Action: l.lookup.Action, LatencyMS: l.lookup.LatencyMS})
 		}
 		switch l.lookup.Verdict {
 		case report.VerdictNone:

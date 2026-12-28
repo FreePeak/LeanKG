@@ -40,6 +40,16 @@ func overviewAgrees(t *testing.T, name string, v any) {
 	for _, d := range daily {
 		day := d.(map[string]any)
 		eq("day lookups "+day["date"].(string), len(list(day["lookups"])), num(day, "first_time")+num(day, "second_search")+num(day, "failed")+num(day, "unknown"))
+		// The latency chart draws these look-ups, so they are the ones the totals count.
+		for _, l := range list(day["lookups"]) {
+			q := l.(map[string]any)
+			if _, ok := q["latency_ms"].(float64); !ok {
+				t.Errorf("%s: look-up %v of %s has no latency_ms", name, q["id"], day["date"])
+			}
+			if _, ok := q["action"].(string); !ok {
+				t.Errorf("%s: look-up %v of %s has no action", name, q["id"], day["date"])
+			}
+		}
 		for client, n := range day["by_client"].(map[string]any) {
 			if n.(float64) < 1 {
 				t.Errorf("%s: empty client %s", name, client)
