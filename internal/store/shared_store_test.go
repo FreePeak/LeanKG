@@ -152,3 +152,35 @@ func TestSharedStoreIsolatesProjects(t *testing.T) {
 		t.Fatalf("b watermark = %d, %v; want %d unchanged", seqB, err, seqBBefore)
 	}
 }
+
+// A project new to the shared store finds the keyword rows of the others as the
+// current term version wrote them: rewriting them all made its first index take
+// as long as the store is large.
+func TestNewProjectRewritesNoKeywordRowOfAnother(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "leankg.db")
+	open := func(project string) *Store {
+		s, err := openSQLiteProject(ctx, path, RW, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+		if err := s.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	a := open("project-a")
+	if err := a.UpsertElements(ctx, []Element{{QualifiedName: "a.go::Alpha", ElementType: "function", Name: "Alpha", FilePath: "a.go", Language: "go", LineStart: 1, LineEnd: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	// The rows of a are taken out: a rewrite of the whole index would put them back.
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM elements_fts`); err != nil {
+		t.Fatal(err)
+	}
+	open("project-b")
+	var rows int
+	if err := a.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM elements_fts_docsize`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("a new project rewrote %d keyword rows of another (%v)", rows, err)
+	}
+}
