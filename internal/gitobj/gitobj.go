@@ -29,7 +29,7 @@ var ErrNoHEAD = errors.New("gitobj: repository has no commit at HEAD")
 type Blob struct {
 	Path string // slash-separated, relative to the repository root
 	OID  string // git object id, hex
-	Size int64  // blob size in bytes
+	Size int64  // blob size in bytes, -1 for a blob a partial clone does not hold
 }
 
 // IsRepoRoot reports whether dir is the top-level directory of a git work tree.
@@ -157,13 +157,11 @@ func ResolveCommit(ctx context.Context, root, rev string) (string, bool, error) 
 // the common dir) and a detached HEAD. ok is false for anything it does not
 // resolve with certainty: an unborn branch, reftable storage, a symbolic ref
 // outside refs/heads, a root without its own .git (a subdirectory of a
-// repository, or a directory that is not one), or GIT_DIR, GIT_COMMON_DIR or
-// GIT_NAMESPACE being set. The caller then asks git, which decides.
+// repository, or a directory that is not one), or GIT_NAMESPACE being set. The
+// caller then asks git, which decides.
 func readHeadRef(root string) (string, bool) {
-	for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_NAMESPACE"} {
-		if _, set := os.LookupEnv(name); set {
-			return "", false
-		}
+	if _, set := os.LookupEnv("GIT_NAMESPACE"); set {
+		return "", false
 	}
 	gitDir := filepath.Join(root, ".git")
 	if info, err := os.Stat(gitDir); err == nil && !info.IsDir() {
@@ -353,9 +351,12 @@ func parseLsTree(out string) ([]Blob, error) {
 		if mode := fields[0]; mode != "100644" && mode != "100755" {
 			continue
 		}
-		size, err := strconv.ParseInt(fields[3], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("gitobj: ls-tree size for %q: %w", path, err)
+		size := int64(-1)
+		if fields[3] != "BAD" { // git's word for an object it does not hold
+			var err error
+			if size, err = strconv.ParseInt(fields[3], 10, 64); err != nil {
+				return nil, fmt.Errorf("gitobj: ls-tree size for %q: %w", path, err)
+			}
 		}
 		blobs = append(blobs, Blob{Path: path, OID: fields[2], Size: size})
 	}
@@ -379,21 +380,31 @@ func checkRef(ref string) error {
 	return nil
 }
 
-// runGit runs git -C dir args with the read-only environment. It returns stdout
+// runGit runs git -C dir args, read-only and fetching nothing. It returns stdout
 // and stderr separately; the caller applies any deadline through ctx.
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = gitEnv()
+	return runGitEnv(ctx, localEnv(), dir, args)
+}
+
+// runGitFetching is runGit for a command that needs file contents (diff,
+// log --numstat): a partial clone fetches the ones it does not hold.
+func runGitFetching(ctx context.Context, dir string, args ...string) ([]byte, string, error) {
+	return runGitEnv(ctx, gitEnv(), dir, args)
+}
+
+func runGitEnv(ctx context.Context, env []string, dir string, args []string) ([]byte, string, error) {
+	cmd := gitCommand(ctx, env, dir, args...)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errBuf
 	err := cmd.Run()
 	return out.Bytes(), errBuf.String(), err
 }
 
-// gitEnv is the process environment plus GIT_OPTIONAL_LOCKS=0, so a read never
-// refreshes or locks the index.
-func gitEnv() []string {
-	return append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+// gitCommand starts no fsmonitor program: the repository's config names it.
+func gitCommand(ctx context.Context, env []string, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", dir}, args...)...)
+	cmd.Env = env
+	return cmd
 }
 
 // gitErr renders a git failure with git's stderr, or the exec error when git
@@ -405,6 +416,12 @@ func gitErr(what, stderr string, err error) error {
 	}
 	return fmt.Errorf("gitobj: %s: %s", what, msg)
 }
+
+// MaxBlobBytes is the largest file that is indexed, and so read.
+const MaxBlobBytes = 8 << 20
+
+// ErrTooLarge is the error of Read for a blob over MaxBlobBytes.
+var ErrTooLarge = errors.New("too large")
 
 // ErrMissing is the error of Read for an object the repository does not hold.
 // The reader stays usable.
@@ -441,12 +458,11 @@ func NewReader(ctx context.Context, root string) (*Reader, error) {
 // object is fetched, so a partial clone answers "missing" and no protocol is
 // allowed.
 func NewLocalReader(ctx context.Context, root string) (*Reader, error) {
-	return newReader(ctx, root, append(gitEnv(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0"))
+	return newReader(ctx, root, localEnv())
 }
 
 func newReader(ctx context.Context, root string, env []string) (*Reader, error) {
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "cat-file", "--batch")
-	cmd.Env = env
+	cmd := gitCommand(ctx, env, root, "cat-file", "--batch")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("gitobj: cat-file stdin: %w", err)
@@ -496,6 +512,12 @@ func (r *Reader) Read(oid string) ([]byte, error) {
 	size, err := strconv.ParseInt(fields[2], 10, 64)
 	if err != nil || size < 0 {
 		return nil, fmt.Errorf("gitobj: cat-file size in header %q", header)
+	}
+	if size > MaxBlobBytes {
+		if _, err := io.CopyN(io.Discard, r.out, size+1); err != nil {
+			return nil, r.pipeErr("contents of "+oid, err)
+		}
+		return nil, fmt.Errorf("gitobj: object %s of %d bytes is %w", oid, size, ErrTooLarge)
 	}
 	body := make([]byte, size+1) // the contents, then the LF cat-file appends
 	if _, err := io.ReadFull(r.out, body); err != nil {

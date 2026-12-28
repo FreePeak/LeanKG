@@ -31,8 +31,7 @@ func blobContent(oid, ops []byte) []byte {
 }
 
 const (
-	maxBlobBytes = 64 << 20 // a larger working file is not the indexed one
-	blobsKept    = 8        // the elements of a file are read together
+	blobsKept = 8 // the elements of a file are read together
 )
 
 // gitText is what a handle keeps to read the text git holds.
@@ -103,14 +102,12 @@ func (s *Store) fillText(ctx context.Context, n int, at func(int) *Element) erro
 	slices.SortStableFunc(held, func(a, b *Element) int { return strings.Compare(a.FilePath, b.FilePath) })
 	read := s.textRead()
 	for _, e := range held {
-		mark := e.Content[len(blobMark):]
-		size := int(mark[0])
-		text, reason := read.text(ctx, e.FilePath, []byte(mark[1:1+size]), []byte(mark[1+size:]))
+		text, reason := read.resolve(ctx, e.FilePath, e.Content)
 		if reason != "" {
 			e.Content = missingNotice(reason)
 			continue
 		}
-		e.Content = string(text)
+		e.Content = text
 	}
 	return ctx.Err()
 }
@@ -129,6 +126,21 @@ type textRead struct {
 }
 
 func (s *Store) textRead() *textRead { return &textRead{s: s, held: &s.gitText} }
+
+// resolve is the text of a content the view gave: content itself, or for the
+// blob form the text it stands for, or why that cannot be read.
+func (r *textRead) resolve(ctx context.Context, path, content string) (string, string) {
+	mark, ok := strings.CutPrefix(content, blobMark)
+	if !ok || mark == "" || int(mark[0]) >= len(mark) {
+		return content, ""
+	}
+	oid, rest := mark[1:1+int(mark[0])], mark[1+int(mark[0]):]
+	if oid == "" { // a kept text that starts with the mark (elementText)
+		return rest, ""
+	}
+	text, reason := r.text(ctx, path, []byte(oid), []byte(rest))
+	return string(text), reason
+}
 
 // text is what ops say of the file at path indexed as the blob oid, or why it
 // cannot be read.
@@ -187,7 +199,7 @@ func workFile(root, path string) []byte {
 	}
 	defer dir.Close()
 	info, err := dir.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBlobBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > gitobj.MaxBlobBytes {
 		return nil
 	}
 	b, err := dir.ReadFile(path)
@@ -232,6 +244,8 @@ func (r *textRead) fromGit(ctx context.Context, oid string) ([]byte, string) {
 	switch {
 	case errors.Is(err, gitobj.ErrMissing):
 		return nil, "git no longer has the indexed version"
+	case errors.Is(err, gitobj.ErrTooLarge):
+		return nil, "the indexed version is over the size limit"
 	case err != nil || killed:
 		t.stop()
 		r.broken = "git could not read the indexed version"

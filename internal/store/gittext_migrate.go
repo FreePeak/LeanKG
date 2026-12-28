@@ -64,41 +64,87 @@ func applyGitText(ctx context.Context, q migrationConn) error {
 	return err
 }
 
-// reindexFTS writes the keyword row of every element whose text the store
-// holds. A file whose text git holds got its rows with the current terms.
+// reindexFTS writes the keyword row of every element, with the text git holds
+// read from git. A project with a text that cannot be read is marked for a new
+// index, which writes the rows left as they were.
 func reindexFTS(ctx context.Context, tx *sql.Tx) error {
 	type row struct {
-		id int64
-		e  Element
+		id      int64
+		project string
+		e       Element
 	}
 	const batch = 2000
+	held := &gitText{}
+	defer held.close()
+	reads, unread := map[string]*textRead{}, map[string]bool{}
 	for last := int64(0); ; {
 		var all []row
 		err := eachRow(ctx, tx.QueryContext, func(rows *sql.Rows) error {
 			var r row
-			if err := rows.Scan(&r.id, &r.e.Name, &r.e.QualifiedName, &r.e.Content); err != nil {
+			if err := rows.Scan(&r.id, &r.project, &r.e.FilePath, &r.e.Name, &r.e.QualifiedName, &r.e.Content); err != nil {
 				return err
 			}
 			all = append(all, r)
 			return nil
-		}, `SELECT id, name, qualified_name, COALESCE(content, '') FROM code_elements
+		}, `SELECT id, project_id, file_path, name, qualified_name, COALESCE(content, '') FROM code_elements
 			WHERE id > ? ORDER BY id LIMIT ?`, last, batch)
 		if err != nil {
 			return fmt.Errorf("store: fts rebuild read: %w", err)
 		}
 		for _, r := range all {
 			if strings.HasPrefix(r.e.Content, blobMark) {
-				continue
+				read := reads[r.project]
+				if read == nil {
+					if read, err = projectTexts(ctx, tx, held, r.project); err != nil {
+						return err
+					}
+					reads[r.project] = read
+				}
+				var reason string
+				if r.e.Content, reason = read.resolve(ctx, r.e.FilePath, r.e.Content); reason != "" {
+					unread[r.project] = true
+					continue
+				}
 			}
 			if err := ftsSync(ctx, tx, r.id, r.e); err != nil {
 				return err
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(all) < batch {
-			return nil
+			break
 		}
 		last = all[len(all)-1].id
 	}
+	for project := range unread {
+		if err := markReindex(ctx, tx, project); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// projectTexts reads the texts of one project inside a migration.
+func projectTexts(ctx context.Context, tx *sql.Tx, held *gitText, project string) (*textRead, error) {
+	root, _, err := (&Store{project: project}).kvGet(ctx, tx, IndexKVNamespace, RootKVKey)
+	return &textRead{held: held, root: root, rooted: true}, err
+}
+
+// markReindex makes the next index run of a project extract every file again,
+// and says until then that the store is incomplete.
+func markReindex(ctx context.Context, tx *sql.Tx, project string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM kv WHERE project_id = ?
+		AND key IN ('index' || char(31) || 'extractor_version', 'index' || char(31) || 'reextract_cursor')`, project); err != nil {
+		return fmt.Errorf("store: mark for a new index: %w", err)
+	}
+	s := &Store{project: project}
+	v, _, err := s.kvGet(ctx, tx, IndexKVNamespace, IncompleteKVKey)
+	if err != nil || v != "" {
+		return err
+	}
+	return s.kvPut(ctx, tx, IndexKVNamespace, IncompleteKVKey, "1")
 }
 
 // gitFile is a file indexed from git whose text the store still copies.
@@ -133,11 +179,9 @@ func dropGitText(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		if i == 0 || f.project != files[i-1].project {
-			root, _, err := (&Store{project: f.project}).kvGet(ctx, tx, IndexKVNamespace, RootKVKey)
-			if err != nil {
+			if read, err = projectTexts(ctx, tx, held, f.project); err != nil {
 				return err
 			}
-			read = &textRead{held: held, root: root, rooted: true}
 		}
 		oid, err := hex.DecodeString(f.oid)
 		if err != nil {

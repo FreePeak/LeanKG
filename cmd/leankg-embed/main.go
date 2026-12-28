@@ -321,6 +321,9 @@ func cmdImport(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("import: %w", err)
 	}
+	for _, note := range report.Notes {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	b, _ := json.Marshal(report)
 	fmt.Println(string(b))
 	return nil

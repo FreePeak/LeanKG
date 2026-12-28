@@ -35,7 +35,7 @@ func DiffHunks(ctx context.Context, root, base, head string) ([]FileHunks, error
 	}
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
-	out, stderr, err := runGit(ctx, root, "diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-prefix", base, head, "--")
+	out, stderr, err := runGitFetching(ctx, root, "diff", "-U0", "-M", "--no-color", "--no-ext-diff", "--no-prefix", base, head, "--")
 	if err != nil {
 		return nil, gitErr("git diff "+base+" "+head+" failed", stderr, err)
 	}
