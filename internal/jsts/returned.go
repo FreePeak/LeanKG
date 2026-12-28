@@ -617,9 +617,11 @@ func (p *parser) provide(tag int, ctor string, v, end int) {
 			n = p.name(v, nil)
 		}
 		if n > 0 {
-			e := &p.f.Exprs[n-1]
+			e, root := &p.f.Exprs[n-1], p.obj.roots[n-1].name
 			e.Yielded = effect
-			if e.last(p.obj.roots[n-1].name) != "of" {
+			// A name the file writes, or a member of it, holds more than what it
+			// was declared with.
+			if e.last(root) != "of" && (effect || len(e.Path) > 0 || e.Called || !p.rewritten(p.module(), root, -1)) {
 				out.Value = n
 			}
 		}

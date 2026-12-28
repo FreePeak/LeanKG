@@ -261,6 +261,11 @@ func TestScriptServiceNotProven(t *testing.T) {
 			"push.ts":  pushTag,
 			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const l = override(Push.Service)({ get: () => 2 })\n",
 		},
+		"a given constant of another file written here": {
+			"push.ts":  "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
+			"impl.ts":  "export const impl = { get: () => 1 }\n",
+			"layer.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { impl } from './impl'\nimpl.get = () => 2\nexport const layer = Layer.succeed(Push.Service, impl)\n",
+		},
 		"no tag of the library": {
 			"push.ts": "import { Context } from './context'\nexport class Service extends Context.Service() {}\nimport { Layer } from 'effect'\nexport const l = Layer.succeed(Service, { get: () => 1 })\nexport * as Push from './push'\n",
 		},
