@@ -60,7 +60,9 @@ CREATE VIEW code_elements AS
 		COALESCE(e.metadata, '{}') AS metadata
 	FROM elem e JOIN sym s ON s.id = e.id JOIN str p ON p.id = s.pre JOIN str f ON f.id = e.file
 		JOIN elem_kind k ON k.id = e.kind JOIN graph_project g ON g.id = e.pj;
-CREATE VIRTUAL TABLE elements_fts USING fts5(name, qualified_name, content, content='', contentless_delete=1);
+-- content first: FTS5 marks the column of every entry outside the first, and the
+-- text holds most of them. No statement names a column by its position.
+CREATE VIRTUAL TABLE elements_fts USING fts5(content, name, qualified_name, content='', contentless_delete=1);
 `
 
 // splitName cuts a full name into its symbol's two parts. splitPreSQL and
