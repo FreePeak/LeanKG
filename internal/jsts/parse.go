@@ -2295,6 +2295,7 @@ func (p *parser) lookup(at int, name string) Binding {
 
 func (p *parser) bind() {
 	p.markBuilt() // before the uses take their bindings
+	p.linkTwins()
 	slices.SortStableFunc(p.pend, func(a, b pending) int { return a.at - b.at })
 	for _, q := range p.pend {
 		switch {

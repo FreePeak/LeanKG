@@ -451,7 +451,7 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // that a call or an object builds, are elements, with their uses and with
 // "implements" and "inherits_from" edges.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "39" + extractorTier
+const extractorVersion = "40" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
