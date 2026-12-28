@@ -89,7 +89,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   A site of the file above is `:line possible | source`.
 - A name that no symbol spells is answered for the one that differs in case:
   the first line says `no symbol is spelled X: answered for ...`, and the answer
-  is `not verified`.
+  is `not verified`. When the project declares exactly that name and no symbol
+  holds it (a TypeScript type, interface or constant), it is not answered for
+  another: `-- not found: X; X is declared at path:line and is not an indexed
+  symbol, so the index holds no relations of it; did you mean ...?`.
 - State line: `complete` (nothing cut, no open use), `cut ...`, `possible=N`
   (`possible>=N` is a lower bound; check each `path:line possible` line) or
   `not verified`, then `index fresh`, `behind`, `dirty` or `unchecked, <why>`

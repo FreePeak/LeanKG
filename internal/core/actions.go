@@ -436,6 +436,15 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 		if err != nil {
 			return nil, err
 		}
+		if other, err := e.unindexedSpelling(ctx, req.Query, seeds); err != nil {
+			return nil, err
+		} else if other {
+			switch key := CanonicalAction(req.Action); key {
+			case "callers", "callees", verbImplementers:
+				return e.graphUnknownSeed(ctx, req, []string{req.Query}, key, s.resp)
+			}
+			return e.graphUnresolved(ctx, s.resp, req, "seed", req.Query)
+		}
 		if seeds[0] != req.Query {
 			s.resp["resolved_query"] = seeds[0]
 		}
@@ -641,6 +650,11 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 	tos, _, _, err := e.resolveGraphSeeds(ctx, toRaw)
 	if err != nil {
 		return nil, err
+	}
+	if other, err := e.unindexedSpelling(ctx, toRaw, tos); err != nil {
+		return nil, err
+	} else if other {
+		return e.graphUnresolved(ctx, resp, req, "to (args.to)", toRaw)
 	}
 	to := tos[0]
 	if to != toRaw {

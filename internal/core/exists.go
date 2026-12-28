@@ -42,7 +42,9 @@ func (e *Engine) MissName(ctx context.Context, name string, unknown *UnknownSymb
 		return "", err
 	}
 	if truth != "" {
-		what, suggestions = name+"; "+truth, nil
+		// A symbol of the name in another case stays as a hint.
+		what, suggestions = name+"; "+truth, slices.DeleteFunc(slices.Clone(suggestions),
+			func(qn string) bool { return !strings.EqualFold(seedName(qn), name) })
 	}
 	return e.Miss(ctx, what, suggestions, resp, style)
 }
@@ -87,7 +89,22 @@ func (e *Engine) whatExists(ctx context.Context, name string) (string, error) {
 	if err != nil || at == "" {
 		return "", err
 	}
-	return fmt.Sprintf("%s is declared at %s and is not an indexed symbol", parts[n-1], at), nil
+	return fmt.Sprintf("%s is declared at %s and is not an indexed symbol, so the index holds no relations of it", parts[n-1], at), nil
+}
+
+// unindexedSpelling reports that seeds, found for asked, are all spelled in
+// another case while the project declares asked itself and no element holds it:
+// their answer is not the one asked for.
+func (e *Engine) unindexedSpelling(ctx context.Context, asked string, seeds []string) (bool, error) {
+	file, name, qualified := strings.Cut(strings.TrimSpace(asked), "::")
+	if !qualified {
+		file, name = "", file
+	}
+	if !identifier.MatchString(name) || !otherSpelling(asked, seeds) {
+		return false, nil
+	}
+	at, err := e.declarations(ctx, name, file, "", false)
+	return at != "", err
 }
 
 // emptyFile says that name is an indexed file that declares no symbol.
@@ -164,7 +181,7 @@ func (e *Engine) declarations(ctx context.Context, name, file, only string, inde
 		if err != nil {
 			return "", err
 		}
-		decl := regexp.MustCompile(`(?m)^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:const\s+enum|interface|type|enum|class|namespace|const)\s+` +
+		decl := regexp.MustCompile(`(?m)^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:const\s+enum|interface|type|enum|class|namespace|const|let|var)\s+` +
 			regexp.QuoteMeta(name) + `(?:$|[^\p{L}\p{N}_$])`)
 		var mu sync.Mutex
 		sideBySide(ctx, len(records), func(i int) {

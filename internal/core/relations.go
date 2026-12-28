@@ -786,7 +786,15 @@ func (e *Engine) relationSeeds(ctx context.Context, symbol string) ([]string, er
 		}
 	}
 	seeds, _, err := e.allGraphSeeds(ctx, symbol)
-	return seeds, err
+	if err != nil {
+		return nil, err
+	}
+	if other, err := e.unindexedSpelling(ctx, symbol, seeds); err != nil {
+		return nil, err
+	} else if other {
+		return nil, &UnknownSymbolError{Symbol: symbol, Suggestions: seeds[:min(len(seeds), answeredCandidates)]}
+	}
+	return seeds, nil
 }
 
 func fileOfQN(qn string) string {

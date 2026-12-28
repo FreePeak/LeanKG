@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -53,7 +54,9 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	var several, spelling []string
 	for i, name := range []string{req.Query, a.To} {
 		seeds, err := e.relationSeeds(ctx, name)
-		if err != nil {
+		// An unknown end has no seeds, and is answered below as one.
+		var unknown *UnknownSymbolError
+		if err != nil && !errors.As(err, &unknown) {
 			return "", nil, err
 		}
 		for _, qn := range seeds {
