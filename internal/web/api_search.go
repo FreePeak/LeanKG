@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"sort"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/core"
@@ -47,20 +46,12 @@ func (h *apiH) search(w http.ResponseWriter, r *http.Request) {
 		for _, e := range ranked {
 			add(e)
 		}
-		snap, err := loadSnapshot(ctx, h.engine)
+		// At most searchLimit are shown, so as many matches always fill the list.
+		partial, err := h.engine.ElementsContaining(ctx, q, elementType, filePath, searchLimit)
 		if err != nil {
 			respondErr(w, err)
 			return
 		}
-		low := strings.ToLower(q)
-		var partial []core.Element
-		for _, e := range snap.elements {
-			if strings.Contains(strings.ToLower(e.Name), low) || strings.Contains(strings.ToLower(e.FilePath), low) {
-				partial = append(partial, e)
-			}
-		}
-		// Shortest names first: the closest to what was typed.
-		sort.SliceStable(partial, func(i, j int) bool { return len(partial[i].Name) < len(partial[j].Name) })
 		for _, e := range partial {
 			add(e)
 		}

@@ -72,7 +72,7 @@ type callMap struct {
 
 type mapWalk struct {
 	engine *core.Engine
-	snap   *snapshot
+	find   func(context.Context, string) (core.Element, bool, error) // element by qualified name
 	tests  bool
 	nodes  map[string]*mapNode
 	edges  map[mapEdge]bool
@@ -113,7 +113,10 @@ func (m *mapWalk) side(ctx context.Context, start []string, action string, sign,
 			}
 			names, _ := a[action].([]string)
 			for _, n := range names {
-				el, ok := m.snap.byQN[n]
+				el, ok, err := m.find(ctx, n)
+				if err != nil {
+					return err
+				}
 				if !ok || n == qn {
 					continue
 				}
@@ -235,26 +238,31 @@ func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
 		respondEnvelope(w, http.StatusBadRequest, failEnvelope("symbol is required"))
 		return
 	}
-	snap, err := loadSnapshot(ctx, h.engine)
-	if err != nil {
-		respondErr(w, err)
-		return
-	}
-	m := h.newWalk(snap, q.Get("tests") == "1")
+	m := h.newWalk(q.Get("tests") == "1")
 	first, err := m.ask(ctx, "callers", symbol)
 	if err != nil {
 		respondErr(w, err)
 		return
 	}
 	focus := symbol
-	if _, ok := snap.byQN[focus]; !ok {
+	el, found, err := m.find(ctx, focus)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	if !found {
 		// A bare name: the seed with the most callers.
 		seeds, _ := first["seeds"].([]string)
 		counts, _ := first["seed_counts"].(map[string]int)
 		focus = ""
 		for _, s := range seeds {
-			if _, ok := snap.byQN[s]; ok && (focus == "" || counts[s] > counts[focus]) {
-				focus = s
+			seed, ok, err := m.find(ctx, s)
+			if err != nil {
+				respondErr(w, err)
+				return
+			}
+			if ok && (focus == "" || counts[s] > counts[focus]) {
+				focus, el = s, seed
 			}
 		}
 	}
@@ -267,7 +275,6 @@ func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
 		respondEnvelope(w, http.StatusNotFound, failEnvelope(msg))
 		return
 	}
-	el := snap.byQN[focus]
 	m.nodes[focus] = &mapNode{ID: focus, Name: el.Name, Path: el.FilePath, Line: el.LineStart, Test: core.IsTestPath(el.FilePath)}
 	for _, side := range []struct {
 		action string
@@ -292,8 +299,8 @@ func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
 	respondEnvelope(w, http.StatusOK, okEnvelope(out))
 }
 
-func (h *apiH) newWalk(snap *snapshot, tests bool) *mapWalk {
-	return &mapWalk{engine: h.engine, snap: snap, tests: tests, nodes: map[string]*mapNode{},
+func (h *apiH) newWalk(tests bool) *mapWalk {
+	return &mapWalk{engine: h.engine, find: h.engine.ElementLookup(), tests: tests, nodes: map[string]*mapNode{},
 		edges: map[mapEdge]bool{}, hidden: map[string]bool{}, answers: map[[2]string]map[string]any{}}
 }
 
@@ -320,28 +327,25 @@ func (h *apiH) graphFile(w http.ResponseWriter, r *http.Request) {
 		respondEnvelope(w, http.StatusBadRequest, failEnvelope("path is required"))
 		return
 	}
-	snap, err := loadSnapshot(ctx, h.engine)
+	els, err := h.engine.ElementsInFile(ctx, path)
 	if err != nil {
 		respondErr(w, err)
 		return
 	}
-	m := h.newWalk(snap, false)
+	if len(els) == 0 {
+		respondEnvelope(w, http.StatusNotFound, failEnvelope("no indexed file is at "+strconv.Quote(path)))
+		return
+	}
+	m := h.newWalk(false)
 	var start []string
-	found := false
-	for _, el := range snap.elements {
-		if el.FilePath != path {
-			continue
-		}
-		found = true
+	for _, el := range els {
 		if el.ElementType == "function" || el.ElementType == "method" {
 			start = append(start, el.QualifiedName)
 			m.nodes[el.QualifiedName] = &mapNode{ID: el.QualifiedName}
 		}
 	}
-	if !found {
-		respondEnvelope(w, http.StatusNotFound, failEnvelope("no indexed file is at "+strconv.Quote(path)))
-		return
-	}
+	// The walk is capped, so which callers it reaches follows the start order.
+	sort.Strings(start)
 	if err := m.side(ctx, start, "callers", -1, fileImpactDepth); err != nil {
 		respondErr(w, err)
 		return

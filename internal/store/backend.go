@@ -122,6 +122,31 @@ func (s *Store) ElementNames(ctx context.Context) ([]Element, error) {
 	return out, rows.Err()
 }
 
+// containsFold is true when column holds ?2, a lower-case text, ignoring case.
+// SQLite's lower folds ASCII only, so a column with other letters also goes
+// through Go's.
+func containsFold(column string) string {
+	return strings.ReplaceAll(`(instr(lower(x), ?2) > 0 OR length(x) <> length(CAST(x AS BLOB)) AND instr(leankg_lower(x), ?2) > 0)`, "x", column)
+}
+
+// The ids come from the narrow tables, so only the matches go through the view.
+var elementsContainingSQL = `SELECT ` + elementBareCols + ` FROM code_elements ce
+	WHERE ce.id IN (SELECT e.id FROM elem e WHERE e.pj = (SELECT id FROM graph_project WHERE project_id = ?1)
+			AND (` + containsFold("e.name") + ` OR e.file IN (SELECT s.id FROM str s
+				WHERE s.pj = (SELECT id FROM graph_project WHERE project_id = ?1) AND ` + containsFold("s.text") + `)))
+		AND (?3 = '' OR ce.element_type = ?3) AND (?4 = '' OR instr(ce.file_path, ?4) > 0)
+	ORDER BY length(CAST(ce.name AS BLOB)), ce.qualified_name LIMIT ?5`
+
+// ElementsContaining implements ElementReader.
+func (s *Store) ElementsContaining(ctx context.Context, text, elementType, filePath string, limit int) ([]Element, error) {
+	rows, err := s.read(ctx, elementsContainingSQL, s.project, strings.ToLower(text), elementType, filePath, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanElements(rows)
+}
+
 // ElementsInFile returns the elements of one file, ordered by line_start. The
 // text of the file is read once and cut for each element: the content column of
 // the view would copy it for every row.
