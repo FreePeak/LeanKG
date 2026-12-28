@@ -153,3 +153,20 @@ func TestCalleeRowOfAConstructorSaysNew(t *testing.T) {
 		}
 	}
 }
+
+// A class with a doc comment longer than the stored content still shows its
+// declaration.
+func TestSourceLineOfALongDocumentedClass(t *testing.T) {
+	for name, doc := range map[string]string{
+		"block": "/**\n" + strings.Repeat(" * one more line of the long description\n", 300) + " */\n",
+		"line":  strings.Repeat("// one more line of the long description\n", 300),
+	} {
+		e := indexed(t, map[string]string{
+			"src/a.ts": "export class Base {}\n" + doc + "export class Sub extends Base {}\n",
+		})
+		text := compactText(t, e, core.QueryRequest{Action: "implementers", Query: "Base"})
+		if !strings.Contains(text, "| export class Sub extends Base {}") {
+			t.Errorf("%s comment:\n%s", name, text)
+		}
+	}
+}
