@@ -549,15 +549,17 @@ keeps its text in the store, as does PostgreSQL.
 
 An existing store is converted once, when a writer migrates it: the keyword
 index is rebuilt and the text of the files whose blob can be read is dropped,
-then the file is vacuumed. No index run is needed, and a file whose blob cannot
-be read keeps its text.
+then the file is vacuumed (if that fails, the next index run tries again). No
+index run is needed, and a file whose blob cannot be read keeps its text.
+After the upgrade the store is converted once, and older versions of `leankg`
+cannot query it ("no such function"). Restart running servers after upgrading.
 
 When neither has the indexed version (the object was pruned, the repository
 moved, git is missing), the answer says so instead of showing source: the
 element's text and source column read `[source not available: <reason>; index
 behind, run `leankg index`]`, the compact form ends with
 `-- source not available: ...`, and a JSON answer carries `source_unavailable`.
-An embedding run or export stops with the same reason.
+An embedding run or export skips such a file and reports it with the same reason.
 
 ## Maintenance
 
