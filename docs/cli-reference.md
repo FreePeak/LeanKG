@@ -68,6 +68,16 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   and the method names of the common standard library types (`sync.Mutex`,
   `context.Context`, `bytes.Buffer`, ...) are known. A method declared in a
   test file counts only for a type of a test file.
+- TypeScript symbols: interfaces, type aliases, enums, and the module
+  constants that a call, `new`, a tagged template or an object builds (when
+  exported or used by another definition). A use of a type in an annotation,
+  type argument, `satisfies`, `as`, `keyof` or `typeof` is `references`; a
+  class or interface has `implements` and `inherits_from`; the code inside the
+  call that builds a constant is the constant's. `implementers` of a type or
+  class lists the classes that say they implement it, through other interfaces
+  or base classes too, and is always `not verified`: TypeScript is structural,
+  so a class or object that only matches is not found. Not symbols: locals,
+  plain literals, `declare` blocks, default exports without a name.
 - `path A --to B` follows calls from A to B, one line per call:
   `file:line caller -> callee | source`, then
   `-- path of A to B: N hops, ...`. It searches from both ends to depth 32
@@ -95,7 +105,7 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - A name that no symbol spells is answered for the one that differs in case:
   the first line says `no symbol is spelled X: answered for ...`, and the answer
   is `not verified`. When the project declares exactly that name and no symbol
-  holds it (a TypeScript type, interface or constant), it is not answered for
+  holds it (a plain constant, what a `declare` block declares), it is not answered for
   another: `-- not found: X; X is declared at path:line and is not an indexed
   symbol, so the index holds no relations of it; did you mean ...?`.
 - State line: `complete` (nothing cut, no open use), `cut ...`, `possible=N`
