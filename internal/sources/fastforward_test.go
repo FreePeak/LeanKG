@@ -112,3 +112,31 @@ func TestFastForwardRunsNothingTheRepositoryNames(t *testing.T) {
 		t.Errorf("the update ran: %s", ran)
 	}
 }
+
+// A submodule's config is its own: the update does not look inside it.
+func TestFastForwardRunsNoFilterOfASubmodule(t *testing.T) {
+	writer, checkout := remoteAndClone(t)
+	sub := filepath.Join(checkout, "sub")
+	gitOut(t, checkout, "init", "-q", "sub")
+	commitFile(t, sub, ".gitattributes", "*.txt filter=evil\n")
+	commitFile(t, sub, "s.txt", "one")
+	head := gitOut(t, sub, "rev-parse", "HEAD")
+	gitOut(t, writer, "update-index", "--add", "--cacheinfo", "160000,"+head+",sub")
+	gitOut(t, writer, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "sub")
+	gitOut(t, writer, "push", "-q", "origin", "HEAD")
+	if _, err := update(context.Background(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "ran")
+	gitOut(t, sub, "config", "filter.evil.clean", "touch '"+marker+"'; cat")
+	writeFile(t, sub, "s.txt", "two")
+	want := commitFile(t, writer, "z.txt", "data")
+	gitOut(t, writer, "push", "-q", "origin", "HEAD")
+
+	if got, err := update(context.Background(), checkout); err != nil || got != want {
+		t.Fatalf("FastForward = %q, %v; want %q", got, err, want)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the submodule's filter ran")
+	}
+}

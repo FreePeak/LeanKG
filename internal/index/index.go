@@ -525,9 +525,6 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		if cands, err = sizeCandidates(cands, rd, &res); err != nil {
 			return res, err
 		}
-		if res.NotPresent > 0 {
-			headCommit = "" // the store does not mirror the whole commit
-		}
 	} else if cands, err = walkCandidates(ctx, dir, owner, &res); err != nil {
 		return res, err
 	}
@@ -1098,6 +1095,22 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	// again afterwards — so the record and the content describe one tree. A
 	// filesystem-scanned store records the empty id: it was not built from a
 	// git tree, and claiming one would be a lie the reconcile would act on.
+	// Candidates, go.mod, tsconfig.json: every file the run asked for and the
+	// repository does not hold is a failed one, and the store then mirrors no
+	// commit whole.
+	if rd != nil {
+		unheld := 0
+		for _, b := range blobs {
+			if rd.Missed(b.OID) {
+				unheld++
+			}
+		}
+		res.Failed += unheld - res.NotPresent
+		res.NotPresent = unheld
+		if unheld > 0 {
+			headCommit = ""
+		}
+	}
 	if err := store.SetHead(ctx, st, headCommit); err != nil {
 		return res, err
 	}

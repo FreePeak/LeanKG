@@ -43,7 +43,7 @@ func FastForward(ctx context.Context, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dirty, err := git("status", "--porcelain", "--untracked-files=no")
+	dirty, err := git("status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty")
 	if err != nil {
 		return head, err
 	}

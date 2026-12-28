@@ -390,7 +390,7 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, string, er
 	for sub+1 < len(args) && args[sub] == "-c" {
 		sub += 2
 	}
-	env := LocalEnv()
+	env := localEnv()
 	switch args[sub] {
 	case "diff", "log":
 		args = slices.Insert(slices.Clone(args), sub+1, "--no-ext-diff", "--no-textconv")
@@ -402,19 +402,12 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, string, er
 			return nil, "", err
 		}
 	}
-	cmd := gitCommand(ctx, dir, args...)
+	cmd := Command(ctx, dir, args...)
 	cmd.Env = env
 	var out, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errBuf
 	err := cmd.Run()
 	return out.Bytes(), errBuf.String(), err
-}
-
-// gitCommand is git -C dir args in LocalEnv.
-func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = LocalEnv()
-	return cmd
 }
 
 // gitErr renders a git failure with git's stderr, or the exec error when git
@@ -456,13 +449,14 @@ type Reader struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	out    *bufio.Reader
+	missed map[string]bool // objects Read found missing
 }
 
 // NewReader starts `git cat-file --batch` in root. It reads the objects the
 // repository already holds: none is fetched, so a partial clone answers
 // "missing". The process lives until Close is called or ctx is cancelled.
 func NewReader(ctx context.Context, root string) (*Reader, error) {
-	cmd := gitCommand(ctx, root, "cat-file", "--batch")
+	cmd := Command(ctx, root, "cat-file", "--batch")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("gitobj: cat-file stdin: %w", err)
@@ -502,6 +496,10 @@ func (r *Reader) Read(oid string) ([]byte, error) {
 	fields := strings.Fields(header)
 	if len(fields) == 2 && (fields[1] == "missing" || fields[1] == "ambiguous") {
 		if fields[1] == "missing" {
+			if r.missed == nil {
+				r.missed = map[string]bool{}
+			}
+			r.missed[oid] = true
 			return nil, fmt.Errorf("gitobj: object %s is %w", oid, ErrMissing)
 		}
 		return nil, fmt.Errorf("gitobj: object %s is %s", oid, fields[1])
@@ -528,6 +526,9 @@ func (r *Reader) Read(oid string) ([]byte, error) {
 	}
 	return body[:size], nil
 }
+
+// Missed reports whether a Read asked for oid and the repository did not hold it.
+func (r *Reader) Missed(oid string) bool { return r.missed[oid] }
 
 // Kill ends the process at once, so a blocked Read returns. Close it after.
 func (r *Reader) Kill() { _ = r.cmd.Process.Kill() }

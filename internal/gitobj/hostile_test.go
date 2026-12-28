@@ -121,11 +121,7 @@ func TestReadsRunNothingTheRepositoryConfigNames(t *testing.T) {
 			}
 			// The calls made outside this package, with their arguments.
 			command := func(args ...string) func() {
-				return func() {
-					cmd := exec.CommandContext(ctx, "git", args...)
-					cmd.Dir, cmd.Env = root, LocalEnv()
-					_ = cmd.Run()
-				}
+				return func() { _ = Command(ctx, root, args...).Run() }
 			}
 			calls := map[string]func(){
 				"rev-parse": func() { _, _, _ = ResolveCommit(ctx, root, "HEAD") },
@@ -201,5 +197,51 @@ func TestStatusKeepsTheUsersFilter(t *testing.T) {
 	}
 	if _, err := os.Stat(mark); err == nil {
 		t.Fatal("the repository's filter ran")
+	}
+}
+
+// GIT_CONFIG makes `git config` read that file alone, hiding the repository's
+// filter from the probe that turns it off.
+func TestStatusIgnoresAnInheritedGitConfig(t *testing.T) {
+	gittest.SkipWithoutGit(t)
+	root, _, _ := hostileRepo(t, "*.go filter=y\n")
+	mark := filepath.Join(t.TempDir(), "ran")
+	gittest.Git(t, root, "config", "filter.y.clean", "touch '"+mark+"'; cat")
+	other := filepath.Join(t.TempDir(), "other")
+	gittest.WriteFile(t, filepath.Dir(other), "other", "")
+	t.Setenv("GIT_CONFIG", other)
+	_, _ = DirtyPaths(context.Background(), root)
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("the repository's filter ran")
+	}
+}
+
+// Git before 2.31 ignores GIT_CONFIG_COUNT: the fixed settings still hold, and
+// a status that would need it to turn a filter off fails instead.
+func TestAGitWithoutConfigCountRunsNothing(t *testing.T) {
+	gittest.SkipWithoutGit(t)
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, _, _ := hostileRepo(t, "*.go filter=y\n")
+	mark := filepath.Join(t.TempDir(), "ran")
+	gittest.Git(t, root, "config", "core.fsmonitor", "touch '"+mark+"'; false")
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "git"), []byte("#!/bin/sh\nunset GIT_CONFIG_COUNT\nexec '"+real+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", old+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx := context.Background()
+	if _, err := DirtyPaths(ctx, root); err != nil {
+		t.Fatalf("no filter of its own: %v", err)
+	}
+	gittest.Git(t, root, "config", "filter.y.clean", "touch '"+mark+"'; cat")
+	stale(t, root, "a.go")
+	if got, err := DirtyPaths(ctx, root); err == nil {
+		t.Errorf("DirtyPaths = %v, want an error", got)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("a configured command ran")
 	}
 }
