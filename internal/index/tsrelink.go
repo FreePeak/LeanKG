@@ -45,7 +45,7 @@ func (m *tsModule) surface() string {
 	}
 	for i, d := range m.file.Defs {
 		if (d.Owner != "" || d.Kind == "class" || d.Tag) && i < len(m.qns) {
-			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind, d.Returned, d.Tag)
+			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind, d.Returned, d.Tag, d.Replaced)
 		}
 	}
 	m.shapes(&b)

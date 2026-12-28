@@ -1506,8 +1506,15 @@ func (p *parser) hasMethods(open int) bool {
 // one are its methods.
 func (p *parser) object(open int, owner string) {
 	p.skip[open] = true
+	first := len(p.f.Defs)
 	p.properties(open, func(from, name, after, end int) {
 		if name >= len(p.t) || p.t[name].kind == tPunct {
+			// A spread or a computed key may replace any member before it.
+			if p.is(name, "...") || p.is(name, "[") {
+				for d := first; d < len(p.f.Defs); d++ {
+					p.f.Defs[d].Replaced = p.f.Defs[d].Replaced || p.f.Defs[d].Owner == owner
+				}
+			}
 			return
 		}
 		switch {

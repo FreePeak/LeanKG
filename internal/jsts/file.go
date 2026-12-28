@@ -46,8 +46,9 @@ type Def struct {
 	Kind, Name, Owner string // Kind: function, method, class or constant; Owner: class or object of a member
 	Start, End        int    // lines
 	// Returned: a member of an object that Owner returns or a tag is given, not
-	// of Owner itself. Tag: a service tag of the "effect" library.
-	Returned, Tag bool
+	// of Owner itself. Tag: a service tag of the "effect" library. Replaced: the
+	// object it is written in may hold another value under its name.
+	Returned, Tag, Replaced bool
 }
 
 // RecvKind says what stands before the dot of a member use.

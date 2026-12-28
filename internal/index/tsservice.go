@@ -208,7 +208,7 @@ func (p *tsProject) provided(m *tsModule, pr jsts.Provide) (map[string]string, b
 	}
 	if d := v.mod.file.Defs[v.def]; d.Kind == "constant" && !d.Tag && !e.Called && !e.Yielded {
 		for k, i := range v.mod.members {
-			if k.owner == d.Name && k.at == v.def && i < len(v.mod.qns) {
+			if k.owner == d.Name && k.at == v.def && i < len(v.mod.qns) && !v.mod.file.Defs[i].Replaced {
 				out[k.name] = v.mod.qns[i]
 			}
 		}

@@ -163,6 +163,11 @@ func TestScriptServiceMembers(t *testing.T) {
 			"test/push.mock.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from '../push'\nexport const mock = Layer.succeed(Push.Service, Push.Service.of({ get: () => 1 }))\n",
 			"app.ts":            use("  const s = yield* Push.Service\n  yield* s.get()"),
 		}},
+		{"a spread before the member of the given constant", "app.ts::run", "calls", "impl.ts::impl.get", map[string]string{
+			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
+			"impl.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nconst base = { get: () => 2 }\nconst impl = { ...base, get: () => 1 }\nexport const layer = Layer.succeed(Push.Service, impl)\n",
+			"app.ts":  use("  const s = yield* Push.Service\n  s.get()"),
+		}},
 		{"a named maker in another file", "app.ts::run", "calls", "impl.ts::make.get", map[string]string{
 			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
 			"impl.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nconst make = Effect.gen(function* () {\n  return { get: () => 1 }\n})\nexport const layer = Layer.effect(Push.Service, make)\n",
@@ -185,6 +190,15 @@ func TestScriptServiceNotProven(t *testing.T) {
 		"a service class's default and a layer": {
 			"push.ts":  "import { Effect } from 'effect'\nexport class Service extends Effect.Service<Service>()('p', {\n  succeed: { get: () => 1 },\n}) {}\nexport * as Push from './push'\n",
 			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nexport const other = Layer.succeed(Push.Service, { get: () => 2 })\n",
+		},
+		"a spread after a member of the given constant": {
+			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
+			"impl.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nconst overrides = { get: () => 2 }\nconst impl = { get: () => 1, ...overrides }\nexport const layer = Layer.succeed(Push.Service, impl)\n",
+		},
+		"a spread in a constant given elsewhere": {
+			"push.ts":  "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
+			"impl.ts":  "const overrides = { get: () => 2 }\nexport const impl = { get: () => 1, ...overrides }\n",
+			"layer.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { impl } from './impl'\nexport const layer = Layer.succeed(Push.Service, impl)\n",
 		},
 		"no tag of the library": {
 			"push.ts": "import { Context } from './context'\nexport class Service extends Context.Service() {}\nimport { Layer } from 'effect'\nexport const l = Layer.succeed(Service, { get: () => 1 })\nexport * as Push from './push'\n",
