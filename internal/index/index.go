@@ -818,6 +818,13 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			}
 			return &siblings[i-len(pending)]
 		})
+		reached := map[string]bool{}
+		for _, p := range pending {
+			p.fe.addReached(reached)
+		}
+		for _, fe := range siblings {
+			fe.addReached(reached)
+		}
 		extracted := make(map[string][]indexedElem, len(pending)+len(siblings))
 		for _, p := range pending {
 			extracted[p.rel] = p.fe.elements
@@ -829,7 +836,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		for _, c := range dirCands[d] {
 			dirEls = append(dirEls, extracted[c.rel]...)
 		}
-		names := nameTableOf(dirEls)
+		// The members of a returned object are reached through the object, never
+		// by a name another file of the directory spells.
+		names := nameTableOf(slices.DeleteFunc(slices.Clone(dirEls), func(e indexedElem) bool { return reached[e.qn] }))
 		if err := cx.prefetch(ctx, st, dirEls); err != nil {
 			return res, err
 		}

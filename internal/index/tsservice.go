@@ -307,3 +307,16 @@ func (m *tsModule) returnedEdges(set *edgeSet) {
 		}
 	}
 }
+
+// addReached adds the elements of fe that only its own rules resolve: what a
+// returned or a given object holds, and a tag or maker written as a constant.
+func (fe fileElements) addReached(to map[string]bool) {
+	if fe.script == nil {
+		return
+	}
+	for i, d := range fe.script.Defs {
+		if i < len(fe.elements) && (d.Returned || d.Tag && d.Kind == "constant") {
+			to[fe.elements[i].qn] = true
+		}
+	}
+}

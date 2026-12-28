@@ -384,7 +384,14 @@ func (p *parser) shapes() {
 			p.provision(i)
 			p.used(i)
 		}
-		if p.is(i, "this") && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
+	}
+}
+
+// fieldValues reads what "this.x = …" and a field's initializer give the fields
+// of each class, once the definitions are nested.
+func (p *parser) fieldValues() {
+	for i := range p.t {
+		if p.t[i].text == "this" && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
 			p.fieldValue(i)
 		}
 	}
@@ -634,13 +641,7 @@ func (p *parser) used(i int) {
 
 // fieldValue notes what "this.x = …" gives the field x of the class.
 func (p *parser) fieldValue(i int) {
-	class := ""
-	for k := p.enclosing(i); k >= 0 && class == ""; k-- {
-		if d := p.f.Defs[k]; d.Kind == "method" && p.spans[k].from <= i && i <= p.spans[k].to {
-			class = d.Owner
-		}
-	}
-	v := i + 4
+	class, v := p.classAt(i), i+4
 	if class == "" || p.is(v, "undefined") || p.is(v, "null") {
 		return
 	}

@@ -162,6 +162,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	}
 	p.shapes()
 	p.defs = nest(p.spans, sc.at)
+	p.fieldValues()
 	for _, a := range attrs {
 		from := a.group + 1
 		if a.name == "..." {

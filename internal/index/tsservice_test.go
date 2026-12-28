@@ -207,3 +207,17 @@ func TestScriptServiceRelinkedOnChange(t *testing.T) {
 		t.Fatalf("calls with one layer again = %v", got)
 	}
 }
+
+// A member of a returned object is reached through the object: a name another
+// language spells in the same directory is not it.
+func TestScriptReturnedMemberIsNoNameOfItsDirectory(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"push.ts": "export function makePush() {\n  return { register() {} }\n}\n",
+		"run.py":  "def run():\n    register()\n",
+	})
+	indexTree(t, st, dir)
+	if got := targetsFrom(t, st, "run.py::run", "calls"); slices.Contains(got, "push.ts::makePush.register") {
+		t.Fatalf("calls = %v", got)
+	}
+}
