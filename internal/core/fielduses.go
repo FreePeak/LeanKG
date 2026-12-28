@@ -15,12 +15,14 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +33,8 @@ import (
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
+
+var fieldMu sync.Mutex
 
 // goLoader parses and type-checks the packages of the project, once each.
 type goLoader struct {
@@ -44,6 +48,7 @@ type goLoader struct {
 	home            namedGoType
 	files           map[string]*goSource
 	pkgs            map[string]*types.Package // nil while being checked
+	held            map[string]bool           // packages whose files are still to be scanned
 }
 
 type goSource struct {
@@ -61,7 +66,7 @@ func (l *goLoader) load(dir string) []*goSource {
 	out := make([]*goSource, len(l.dirs[dir]))
 	var fresh []int
 	for i, file := range l.dirs[dir] {
-		if out[i] = l.files[file]; out[i] == nil {
+		if out[i] = l.files[file]; out[i] == nil || out[i].ast == nil && !out[i].broken {
 			fresh = append(fresh, i)
 		}
 	}
@@ -74,16 +79,15 @@ func (l *goLoader) load(dir string) []*goSource {
 			s := &goSource{}
 			var err error
 			if s.src, err = os.ReadFile(filepath.Join(l.root, filepath.FromSlash(file))); err == nil {
-				match, merr := l.build.MatchFile(filepath.Join(l.root, filepath.FromSlash(dir)), path.Base(file))
+				// The build rule is read from the source at hand, not from the file again.
+				ctxt := l.build
+				ctxt.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(s.src)), nil }
+				match, merr := ctxt.MatchFile(filepath.Join(l.root, filepath.FromSlash(dir)), path.Base(file))
 				s.built = file == l.declFile || match && merr == nil
-				s.ast, err = parser.ParseFile(l.fset, file, s.src, 0)
+				s.ast, err = parser.ParseFile(l.fset, file, s.src, parser.SkipObjectResolution)
 			}
 			if s.broken = err != nil; s.ast != nil {
-				for _, d := range s.ast.Decls {
-					if f, ok := d.(*ast.FuncDecl); ok && f.Body != nil && !l.spells(s.src[l.fset.File(f.Pos()).Offset(f.Pos()):l.fset.File(f.Pos()).Offset(f.End())]) {
-						f.Body = nil
-					}
-				}
+				l.trim(s)
 			}
 			out[i] = s
 		}()
@@ -93,6 +97,28 @@ func (l *goLoader) load(dir string) []*goSource {
 		l.files[l.dirs[dir][i]] = out[i]
 	}
 	return out
+}
+
+// trim drops what cannot hold a use: the body of a function, and the elements
+// of a literal of a written type, where they do not spell the field or its type.
+// A table of thousands of values is otherwise much of the memory.
+func (l *goLoader) trim(s *goSource) {
+	tf := l.fset.File(s.ast.FileStart)
+	quiet := func(n ast.Node) bool { return !l.spells(s.src[tf.Offset(n.Pos()):tf.Offset(n.End())]) }
+	ast.Inspect(s.ast, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			if n.Body != nil && quiet(n.Body) && quiet(n) {
+				n.Body = nil
+			}
+		case *ast.CompositeLit:
+			// The length of an array counted from its elements stays unread.
+			if len(n.Elts) > 8 && n.Type != nil && quiet(n) {
+				n.Elts = nil
+			}
+		}
+		return true
+	})
 }
 
 // spells reports that src may use the field: by its name, or where a literal of
@@ -217,7 +243,27 @@ func (l *goLoader) pkg(dir string) (*types.Package, error) {
 		}
 	}
 	l.pkgs[dir] = l.check(dir, files, nil)
+	if !l.held[dir] {
+		l.release(dir)
+	}
 	return l.pkgs[dir], nil
+}
+
+// release drops the syntax of the files of dir, which the package read from
+// them no longer needs: it is most of the memory of a question. The source of a
+// file that may use the field stays.
+func (l *goLoader) release(dir string) {
+	for _, file := range l.dirs[dir] {
+		switch s := l.files[file]; {
+		case s == nil || file == l.declFile || s.ast == nil:
+		case l.spells(s.src):
+			// The build rule, all that is read of it later, stands above the clause.
+			s.src = bytes.Clone(s.src[:l.fset.File(s.ast.FileStart).Offset(s.ast.Package)])
+			s.ast = nil
+		default:
+			delete(l.files, file)
+		}
+	}
 }
 
 // check types files as one package; errors leave the value they concern unknown.
@@ -434,7 +480,7 @@ func (l *goLoader) scan(s *goSource, info *types.Info, f fieldOf, out *fieldSite
 		}
 		at := file + ":" + strconv.Itoa(line)
 		if !certain {
-			out.possible[at] = cutSource(lines[line-1])
+			out.possible[at] = strings.Clone(cutSource(lines[line-1]))
 			return
 		}
 		rel := "reads"
@@ -446,7 +492,7 @@ func (l *goLoader) scan(s *goSource, info *types.Info, f fieldOf, out *fieldSite
 			out.rows[key] = &Relation{File: file, Symbol: file + "::" + decl, Rel: rel, Depth: 1}
 		}
 		if r := out.rows[key]; !slices.Contains(r.Lines, line) {
-			r.Lines, r.Source = append(r.Lines, line), append(r.Source, cutSource(lines[line-1]))
+			r.Lines, r.Source = append(r.Lines, line), append(r.Source, strings.Clone(cutSource(lines[line-1])))
 		}
 		out.lines[at] = true
 	}
@@ -633,6 +679,15 @@ func (l *goLoader) uses(ctx context.Context, f fieldOf, t namedGoType) (out *fie
 		})
 	}
 	l.names = typeNames(decls, l.typ, f.owner)
+	// What may still be scanned keeps its syntax; every other package lets it go.
+	l.held = map[string]bool{home: true}
+	for todo := []string{home}; len(todo) > 0; todo = todo[1:] {
+		for _, dir := range importers[todo[0]] {
+			if !l.held[dir] {
+				l.held[dir], todo = true, append(todo, dir)
+			}
+		}
+	}
 	seen = map[string]bool{}
 	queue, read := []string{home}, map[string]bool{}
 	for len(queue) > 0 && ctx.Err() == nil {
@@ -668,6 +723,8 @@ func (l *goLoader) uses(ctx context.Context, f fieldOf, t namedGoType) (out *fie
 					queue = append(queue, dir)
 				}
 			}
+			delete(l.held, dir)
+			l.release(dir)
 		}
 	}
 	// A project package imported by a path that was not read has no importers.
@@ -734,6 +791,11 @@ func (e *Engine) goFieldWalk(ctx context.Context, out Relations, symbol string, 
 	var fields []fieldOf
 	var missing []string
 	var lacking store.Element
+	// One field question at a time, and collected early: the syntax and the types
+	// of hundreds of packages are what it takes.
+	fieldMu.Lock()
+	defer fieldMu.Unlock()
+	defer debug.SetGCPercent(debug.SetGCPercent(30))
 	for _, el := range named {
 		// The host's build, or the first that takes the declaring file.
 		for _, target := range []string{runtime.GOOS + "/" + runtime.GOARCH, "linux/amd64", "windows/amd64", "darwin/arm64", "js/wasm"} {
