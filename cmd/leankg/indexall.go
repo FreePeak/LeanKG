@@ -1,0 +1,78 @@
+// `leankg index --all` and the input-bound stop of `index --stop-on-eof`.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/portfolioreg"
+	"github.com/FreePeak/LeanKG/internal/projectcfg"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// indexAll runs `index` with args on each registered project that has an
+// index, never two at once. One that fails does not stop the rest.
+func indexAll(ctx context.Context, args []string) error {
+	projects, err := portfolioreg.Projects(ctx, portfolioOptions("", "."))
+	if err != nil && !errors.Is(err, portfolioreg.ErrNoRegistry) {
+		return fmt.Errorf("index: %w", err)
+	}
+	var rest []string
+	for _, a := range args {
+		if a != "--all" && a != "-all" && a != "--all=true" && a != "-all=true" {
+			rest = append(rest, a)
+		}
+	}
+	done, failed := 0, 0
+	for _, p := range projects {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		ok := false
+		if info, err := os.Stat(p.Dir); err == nil && info.IsDir() {
+			ok, err = store.Exists(ctx, p.Dir, os.Getenv("LEANKG_DB_ENGINE"), projectcfg.PGURL(p.Dir))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "index: %s: %v\n", p.Dir, err)
+				failed++
+				continue
+			}
+		}
+		if !ok {
+			fmt.Printf("skipped %s: no index there\n", p.Dir)
+			continue
+		}
+		if err := cmdIndex(ctx, append(rest[:len(rest):len(rest)], p.Dir)); err != nil {
+			fmt.Fprintf(os.Stderr, "index: %s: %v\n", p.Dir, err)
+			failed++
+			continue
+		}
+		done++
+	}
+	if failed > 0 {
+		return fmt.Errorf("index: %d of %d projects failed", failed, done+failed)
+	}
+	if done == 0 {
+		fmt.Println("no registered project has an index; run `leankg index <dir>` first")
+	}
+	return nil
+}
+
+// stopOnClose is ctx with a time budget that is spent when standard input
+// closes, which also happens when the process that started this one dies.
+func stopOnClose(ctx context.Context) context.Context {
+	// A dead reader of the output must not kill the run mid-directory.
+	signal.Ignore(syscall.SIGPIPE)
+	spent := make(chan struct{})
+	in := os.Stdin
+	go func() {
+		_, _ = io.Copy(io.Discard, in)
+		close(spent)
+	}()
+	return index.WithBudget(ctx, spent)
+}

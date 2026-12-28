@@ -4,6 +4,7 @@ package dashboard
 // one project filter, so counts agree from page to page.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/httpx"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/servebind"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"github.com/FreePeak/LeanKG/internal/telemetry/metrics"
@@ -35,7 +37,7 @@ type Code interface {
 }
 
 type projectIndex struct {
-	State        string     `json:"state"` // fresh | stale | not_indexed | unknown
+	State        string     `json:"state"` // fresh | stale | incomplete | not_indexed | unknown
 	IndexedAt    *time.Time `json:"indexed_at"`
 	FilesChanged *int       `json:"files_changed"`
 }
@@ -47,8 +49,8 @@ type project struct {
 	Index     projectIndex `json:"index"`
 	LocalRoot string       `json:"local_root,omitempty"` // to this machine only
 	path      string
-	served    bool
-	Lookups   int `json:"lookups"` // recorded, of any age
+	dir       string // canonical; path is what the ledger filters on
+	Lookups   int    `json:"lookups"` // recorded, of any age
 }
 
 type capabilities struct {
@@ -57,6 +59,7 @@ type capabilities struct {
 	Code        bool            `json:"code"`
 	Knowledge   bool            `json:"knowledge"`
 	Projects    []project       `json:"projects"`
+	Filtered    bool            `json:"filtered"` // --project limits the figures when none is chosen
 }
 
 func (s *Server) pathLabel(p string) string {
@@ -66,46 +69,80 @@ func (s *Server) pathLabel(p string) string {
 	return p
 }
 
-// projects are the served projects followed by those only the ledger knows.
-// The id is the directory name, with a path hash when two share it.
+// projects are the projects with an index, among the served ones, the known
+// ones and those the ledger recorded look-ups in. The id is the directory name,
+// with a path hash when two share it.
 func (s *Server) projects(ctx context.Context, st telemetry.Store) ([]project, error) {
-	served := []string{}
-	if s.opts.Dirs != nil {
-		served = s.opts.Dirs()
-	}
 	calls, err := st.Calls(ctx, telemetry.CallFilter{})
 	if err != nil {
 		return nil, err
 	}
-	// A project only the ledger knows is listed once something was looked up.
-	lookups := map[string]int{}
+	lookups, recorded := map[string]int{}, map[string]string{}
 	for _, c := range calls {
 		if c.Project != "" && metrics.IsLookup(c) {
-			lookups[c.Project]++
+			dir := index.CanonicalRoot(telemetry.ExpandHome(c.Project))
+			lookups[dir]++
+			recorded[dir] = c.Project
 		}
 	}
-	seen := map[string]bool{}
-	for p := range lookups {
-		if !slices.Contains(served, p) {
-			seen[p] = true
-		}
+	var candidates []string
+	if s.opts.Dirs != nil {
+		candidates = s.opts.Dirs()
 	}
-	names := map[string]int{}
-	all := append(slices.Clone(served), slices.Sorted(maps.Keys(seen))...)
-	for _, p := range all {
-		names[metrics.ProjectName(p)]++
+	if s.opts.Known != nil {
+		candidates = append(candidates, s.opts.Known(ctx)...)
 	}
-	out := make([]project, 0, len(all))
-	for i, p := range all {
-		name := metrics.ProjectName(p)
-		id := name
-		if names[name] > 1 {
-			sum := sha256.Sum256([]byte(p))
-			id = name + "~" + hex.EncodeToString(sum[:4])
+	candidates = append(candidates, slices.Sorted(maps.Keys(recorded))...)
+	seen, names := map[string]bool{}, map[string]int{}
+	out := []project{}
+	for _, c := range candidates {
+		dir := index.CanonicalRoot(c)
+		if seen[dir] {
+			continue
 		}
-		out = append(out, project{ID: id, Name: name, PathLabel: s.pathLabel(p), Index: projectIndex{State: "unknown"}, Lookups: lookups[p], path: p, served: i < len(served)})
+		seen[dir] = true
+		if !s.indexed(ctx, dir) {
+			continue
+		}
+		p := project{Name: metrics.ProjectName(dir), PathLabel: s.pathLabel(dir), Index: projectIndex{State: "unknown"}, Lookups: lookups[dir], path: cmp.Or(recorded[dir], dir), dir: dir}
+		names[p.Name]++
+		out = append(out, p)
+	}
+	for i, p := range out {
+		out[i].ID = p.Name
+		if names[p.Name] > 1 {
+			sum := sha256.Sum256([]byte(p.dir))
+			out[i].ID = p.Name + "~" + hex.EncodeToString(sum[:4])
+		}
 	}
 	return out, nil
+}
+
+// indexed reports whether dir has an index this server can read.
+func (s *Server) indexed(ctx context.Context, dir string) bool {
+	if s.opts.Open == nil {
+		return false
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return false
+	}
+	if s.opts.Add != nil && !s.opts.Add(ctx, dir) {
+		return false
+	}
+	code, release, err := s.opts.Open(ctx, dir)
+	if err != nil {
+		return false
+	}
+	defer release()
+	c, ok := code.(interface {
+		Indexed(context.Context) (bool, error)
+	})
+	if !ok {
+		return true
+	}
+	// A store that cannot say is listed, with its state unknown.
+	yes, err := c.Indexed(ctx)
+	return err != nil || yes
 }
 
 // index reads the state of one served project; a project that cannot be opened
@@ -126,13 +163,27 @@ func (s *Server) index(ctx context.Context, dir string) projectIndex {
 		log.Printf("dashboard: project status: %v", err)
 		return out
 	}
-	if n, ok := status["elements"].(int); ok && n == 0 {
+	// Said before anything else: a stopped rebuild holds no elements either.
+	incomplete := false
+	if c, ok := code.(interface {
+		IndexIncomplete(context.Context) (bool, error)
+	}); ok {
+		incomplete, err = c.IndexIncomplete(ctx)
+		if err != nil {
+			log.Printf("dashboard: project status: %v", err)
+			return out
+		}
+	}
+	if n, ok := status["elements"].(int); ok && n == 0 && !incomplete {
 		out.State = "not_indexed"
 		return out
 	}
 	out.State = "stale"
 	if status["freshness"] == "fresh" {
 		out.State = "fresh"
+	}
+	if incomplete {
+		out.State = "incomplete"
 	}
 	if wm, ok := status["watermark"].(map[string]any); ok {
 		if at, ok := wm["at"].(int64); ok && at > 0 {
@@ -209,6 +260,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 		Transcripts: map[string]bool{},
 		Knowledge:   s.opts.Harness != nil,
 		Projects:    all,
+		Filtered:    s.opts.Project != "",
 	}
 	for _, a := range s.opts.Adapters {
 		out.Transcripts[a.Client()] = telemetry.SessionsGranted(rc.cfg, a.Client())
@@ -216,12 +268,10 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	local := localRequest(r)
 	for i := range out.Projects {
 		if local {
-			out.Projects[i].LocalRoot = out.Projects[i].path
+			out.Projects[i].LocalRoot = out.Projects[i].dir
 		}
-		if out.Projects[i].served {
-			out.Code = s.opts.Open != nil
-			out.Projects[i].Index = s.index(r.Context(), out.Projects[i].path)
-		}
+		out.Code = true
+		out.Projects[i].Index = s.index(r.Context(), out.Projects[i].dir)
 	}
 	respondJSON(w, http.StatusOK, out)
 }

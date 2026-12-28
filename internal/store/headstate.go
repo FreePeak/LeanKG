@@ -96,12 +96,18 @@ func IndexIncomplete(ctx context.Context, st KV) (bool, error) {
 	return v != "", err
 }
 
-// indexRebuilding is the incomplete mark of an upgraded store, whose derived
-// rows were dropped: it stands until a run finishes.
+// indexRebuilding is the incomplete mark of a store whose derived rows were
+// dropped (an upgrade, or index.Rebuild): it stands until a run finishes.
 const indexRebuilding = "rebuild"
 
-// IndexRebuilding reports whether the store waits for the first index after an
-// upgrade, so that it holds no code to answer from.
+// SetIndexRebuilding records that the code facts are about to be dropped to be
+// extracted again. A run that finishes clears it.
+func SetIndexRebuilding(ctx context.Context, st KV) error {
+	return st.KVSet(ctx, IndexKVNamespace, IncompleteKVKey, indexRebuilding)
+}
+
+// IndexRebuilding reports whether the store waits for the first index after its
+// code facts were dropped, so that it holds no code to answer from.
 func IndexRebuilding(ctx context.Context, st KV) (bool, error) {
 	v, _, err := st.KVGet(ctx, IndexKVNamespace, IncompleteKVKey)
 	return v == indexRebuilding, err

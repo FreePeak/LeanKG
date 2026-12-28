@@ -54,6 +54,12 @@ type Options struct {
 	Open    func(ctx context.Context, dir string) (Code, func(), error)
 	Harness *harnesssource.Options // nil = no knowledge page; Sources is filled per request
 
+	// Only projects with an index are listed. Known names further directories
+	// that may hold one; Add lets Open serve dir and reports whether it may.
+	Known func(context.Context) []string
+	Add   func(ctx context.Context, dir string) bool
+	Index IndexFunc // runs an index for the Projects panel; nil offers no actions
+
 	openStore func(ctx context.Context, home string, readOnly bool) (telemetry.Store, error) // test seam
 }
 
@@ -63,6 +69,7 @@ type Server struct {
 	led  *ledger
 	csrf string
 	h    http.Handler
+	jobs *indexer
 
 	mu sync.Mutex
 	// comparing holds the one comparison that may run.
@@ -93,6 +100,7 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{opts: opts, csrf: csrf, comparing: make(chan struct{}, 1), led: &ledger{home: opts.Home, open: opts.openStore}}
+	s.jobs = &indexer{run: opts.Index, now: opts.Now}
 	s.h = s.routes()
 	return s, nil
 }
@@ -106,6 +114,7 @@ func (s *Server) Handler() http.Handler { return s.h }
 // a sessions grant and a ledger exists.
 func (s *Server) Run(ctx context.Context) {
 	defer s.led.close()
+	defer s.jobs.close()
 	t := time.NewTicker(linkCheckEvery)
 	defer t.Stop()
 	for {
@@ -199,6 +208,11 @@ func (s *Server) usageRoutes() http.Handler {
 	mux.HandleFunc("GET "+p+"memory", s.memory)
 	mux.HandleFunc("GET "+p+"consent", s.consentGet)
 	mux.HandleFunc("POST "+p+"consent", s.consentPost)
+	mux.HandleFunc("GET "+p+"index", s.indexState)
+	mux.HandleFunc("POST "+p+"index/folders", s.folderList)
+	mux.HandleFunc("POST "+p+"index/folder", s.folderCheck)
+	mux.HandleFunc("POST "+p+"index", s.indexPost)
+	mux.HandleFunc("POST "+p+"index/stop", s.indexStop)
 	mux.HandleFunc(p, func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteMessage(w, http.StatusNotFound, "not found")
 	})

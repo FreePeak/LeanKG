@@ -93,7 +93,7 @@ func realShape(t *testing.T) (*Server, string) {
 }
 
 func TestRealShapedData(t *testing.T) {
-	srv, encoded := realShape(t)
+	srv, _ := realShape(t)
 	const api = "/api/dashboard/v1/"
 	o := getJSON(t, srv, api+"overview").(map[string]any)
 
@@ -131,17 +131,10 @@ func TestRealShapedData(t *testing.T) {
 		t.Errorf("reasons %v", reasons)
 	}
 
+	// Neither folder has an index, so neither is offered as a project.
 	caps := getJSON(t, srv, api+"capabilities").(map[string]any)
-	names := map[string]int{}
-	for _, p := range caps["projects"].([]any) {
-		m := p.(map[string]any)
-		names[m["name"].(string)] = num(m, "lookups")
-		if m["name"] == "my-repo" && !strings.Contains(m["path_label"].(string), filepath.Base(encoded)) {
-			t.Errorf("the full value is gone: %v", m)
-		}
-	}
-	if len(names) != 2 || names["my-repo"] != 2 || names["demo"] != 4 {
-		t.Errorf("projects %v", names)
+	if got := caps["projects"].([]any); len(got) != 0 {
+		t.Errorf("projects %v", got)
 	}
 
 	b := o["benchmark"].(map[string]any)

@@ -1,11 +1,14 @@
 package dashboard
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FreePeak/LeanKG/internal/index"
 )
 
 // overviewAgrees checks that every count of one overview answer says the same.
@@ -131,6 +134,9 @@ func TestNoListIsNullOnAnEmptyStore(t *testing.T) {
 
 func TestLocalRootOnlyForThisMachine(t *testing.T) {
 	srv := seedUsage(t, false)
+	dir := index.CanonicalRoot(t.TempDir())
+	srv.opts.Dirs = func() []string { return []string{dir} }
+	srv.opts.Open = func(context.Context, string) (Code, func(), error) { return stateCode{elements: 1}, func() {}, nil }
 	for _, c := range []struct {
 		remote, host, forwarded string
 		want                    bool
@@ -147,7 +153,7 @@ func TestLocalRootOnlyForThisMachine(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
-		if got := strings.Contains(rec.Body.String(), `"local_root":"/synthetic/demo"`); got != c.want {
+		if got := strings.Contains(rec.Body.String(), `"local_root":"`+dir+`"`); got != c.want {
 			t.Errorf("%+v: local_root sent %v; %s", c, got, rec.Body.String())
 		}
 	}

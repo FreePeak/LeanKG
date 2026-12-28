@@ -159,6 +159,9 @@ func walkCandidates(ctx context.Context, dir string, owner extOwnerFunc, res *Re
 
 // skippedDir reports whether the walk prunes a directory of this name: a
 // skipDirs entry, or any dot-prefixed directory.
+// SkippedDir reports whether an index walk leaves out the folder name.
+func SkippedDir(name string) bool { return skippedDir(name) }
+
 func skippedDir(name string) bool {
 	return skipDirs[name] || strings.HasPrefix(name, ".")
 }
