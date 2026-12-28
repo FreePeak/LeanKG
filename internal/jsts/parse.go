@@ -1782,7 +1782,11 @@ func (p *parser) importDecl(i int) {
 			j += 2
 		case p.is(j, "="): // import x = require("y"), or = A.B
 			if p.ident(j-1) && !p.is(j+1, "require") {
+				// The alias cannot be followed: its uses are uses of the member
+				// it names, which the alias uses too.
 				p.vagueType(p.block(i), p.t[j-1].text)
+				p.add(p.block(i), p.t[j-1].text, Binding{Kind: Loose, Name: p.t[p.chainEnd(j+1)].text})
+				p.readType(j+1, j+1)
 			}
 			if p.ident(j-1) && p.is(j+1, "require") && j+3 < len(p.t) {
 				names = append(names, name{p.t[j-1].text, "*"})

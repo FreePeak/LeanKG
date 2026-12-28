@@ -221,3 +221,18 @@ func TestScriptImpactFollowsMentionChains(t *testing.T) {
 		}
 	}
 }
+
+// An import alias of a namespace member is a use of the member's name.
+func TestScriptImportAliasIsOpen(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"box.ts": "export namespace Box {\n  export interface Item { v: number }\n  export function helper() {}\n}\n",
+		"a.ts":   "import { Box } from './box'\nimport It = Box.Item\nexport function take(i: It) { return i.v }\n",
+		"b.ts":   "import { Box } from './box'\nimport help = Box.helper\nexport function go() { help() }\n",
+	})
+	for _, c := range [][2]string{{"callers", "box.ts::Item"}, {"impact", "box.ts::Item"}, {"callers", "box.ts::helper"}, {"impact", "box.ts::helper"}} {
+		text := compactText(t, e, core.QueryRequest{Action: c[0], Query: c[1]})
+		if strings.Contains(text, ": 0, complete") {
+			t.Errorf("%s %s misses the alias:\n%s", c[0], c[1], text)
+		}
+	}
+}
