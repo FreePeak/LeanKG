@@ -29,6 +29,14 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
+// Store is what the stages of one refresh use: the indexer's writes, the
+// embed pipeline's roles and the migration that comes before them.
+type Store interface {
+	index.Store
+	embed.Store
+	Migrate(ctx context.Context) error
+}
+
 // Options configures one refresh run.
 type Options struct {
 	// Project is the project root: the store lives at <Project>/.leankg.
@@ -65,7 +73,7 @@ type Options struct {
 	Index index.Runner
 	// Store is the open store of a serving process, which every stage writes; nil
 	// opens the one Project and the environment name. The caller closes it.
-	Store store.Backend
+	Store Store
 }
 
 // EmbedPolicy is what EmbedStage weighs before it starts a provider.
