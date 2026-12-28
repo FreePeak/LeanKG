@@ -253,3 +253,11 @@ pre b{background:var(--mute)}
 .folders+p{margin-top:10px}
 .facts{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;border:1px solid var(--fg);padding:12px 14px;margin-bottom:16px}
 .facts p{margin:0;overflow-wrap:anywhere}
+.facts.many{display:block}
+.many p{margin:0 0 10px}
+.batch p:last-child{margin-bottom:10px}
+.repos label{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;padding:5px 6px;overflow-wrap:anywhere}
+.repos label:hover{background:var(--fill)}
+.repos label .dim{margin-left:auto}
+.repos .folders{margin-bottom:10px}
+.repos .acts:last-child{margin:0;align-items:center;justify-content:space-between}

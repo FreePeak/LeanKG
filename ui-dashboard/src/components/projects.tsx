@@ -4,8 +4,10 @@ import { apiGet, apiPost } from '@/api/client';
 import type { FolderFacts, FolderListing, IndexJob, IndexStatus, Project } from '@/api/types';
 import { fmtInt, fmtWhen, plural } from '@/lib/format';
 import { indexRows, keepProject, projectName } from '@/lib/projects';
+import { busy, twiceText } from '@/lib/repos';
 import { chosenText, jobText, safeReason, waitsText } from '@/lib/runs';
 import type { View } from '@/view';
+import { Batch, RepoList } from './repos';
 import { Box } from './ui';
 
 export interface Runs {
@@ -52,8 +54,6 @@ export function useRuns(onFinished: () => void): Runs {
 const jobsOf = (runs: Runs, p: Project) => runs.status?.jobs.filter((j) => (j.root && j.root === p.local_root) || j.project === p.id) ?? [];
 const Stop = ({ runs }: { runs: Runs }) => (runs.status?.running ? <button type="button" className="t" onClick={() => void runs.post('index/stop', {})}>Stop</button> : null);
 
-const busy = (job: IndexJob | undefined) => job?.state === 'waiting' || job?.state === 'running';
-
 function Job({ jobs: [job, ...behind], hide }: { jobs: IndexJob[]; hide: boolean }) {
   const waits = waitsText([job, ...behind]);
   return <span role="status" className={job.state === 'failed' ? 'problem' : 'dim'}>{jobText(job)}{job.reason ? `: ${safeReason(job.reason, hide)}` : ''}{waits ? `. ${waits}` : ''}</span>;
@@ -67,6 +67,7 @@ export function ProjectsPanel({ view }: { view: View }) {
   const [confirm, setConfirm] = useState('');
   const unlisted = (runs.status?.jobs ?? []).filter((j) => !projects.some((p) => jobsOf(runs, p).includes(j)));
   const added = unlisted.filter((j, i) => unlisted.findIndex((o) => o.root === j.root) === i);
+  const batch = (runs.status?.jobs ?? []).filter((j) => j.batch);
   const state = (p: Project) => (p.index.state === 'stale' ? `behind by ${plural(p.index.files_changed ?? 0, 'file')}` : p.index.state === 'fresh' ? 'up to date' : p.index.state.replace('_', ' '));
   return (
     <Box title="Projects" id="projects" act={actions ? (
@@ -77,6 +78,7 @@ export function ProjectsPanel({ view }: { view: View }) {
       </span>
     ) : undefined}>
       {runs.error ? <p className="problem" role="alert">{runs.error}</p> : null}
+      {batch.some(busy) ? <Batch jobs={batch} hide={hide} /> : null}
       {!actions ? <p className="s dim">Index runs start from a dashboard on the computer that has the code, or with <code>leankg index</code>.</p> : null}
       {!projects.length && !added.length ? <p className="dim">No project is indexed yet.</p> : (
         <ul className="projects">
@@ -142,6 +144,15 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
     view.go({ project: made.id });
     onClose();
   });
+  const batch = facts?.repos ? jobs.filter((j) => j.batch === facts.path) : [];
+  const adding = batch.some(busy);
+  const wasAdding = useRef(false);
+  // The runs ended: ask again which are indexed, so that a failed one is ticked.
+  useEffect(() => {
+    if (wasAdding.current && !adding && facts) void choose(facts.path);
+    wasAdding.current = adding;
+  });
+  const projects = view.caps?.projects ?? [];
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setFacts(undefined);
@@ -159,7 +170,15 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
         <button type="submit" className="btn">Open</button>
       </form>
       {runs.error ? <p className="problem" role="alert">{runs.error}</p> : null}
-      {facts ? (
+      {facts?.repos ? (
+        <div className="facts many">
+          {batch.length ? <Batch jobs={batch} hide={hide} names={facts.repos.map((r) => r.path)} /> : null}
+          {adding ? <Stop runs={runs} /> : (
+            <RepoList key={facts.path + facts.repos.map((r) => +r.indexed).join('')} facts={facts} projects={projects} hide={hide}
+              onStart={(repos) => void runs.post('index', { path: facts.path, repos })} />
+          )}
+        </div>
+      ) : facts ? (
         <div className="facts">
           {facts.refusal ? <p role="alert">{facts.refusal}</p> : job && (busy(job) || job.state === 'done') ? (
             <p><span role="status" className="dim">{chosenText(job, jobs, hide)}</span> <Stop runs={runs} /></p>
@@ -167,6 +186,7 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
             <>
               <p>{facts.git ? `A git repository with ${files} tracked files.` : `This folder is not a git repository. Indexing reads ${files} files.`}{facts.indexed ? ' It is indexed already.' : ''}</p>
               {job ? <p role="status" className="problem">{chosenText(job, jobs, hide)}</p> : null}
+              {facts.part_of ? <p role="alert">{twiceText(projectName(projects, facts.part_of, hide))}</p> : facts.holds ? <p role="alert">This folder holds the project {projectName(projects, facts.holds, hide)}; its code would be stored twice.</p> : null}
               <button type="button" className="btn k" onClick={() => void start(facts)}>{facts.git ? 'Index this folder' : `Index all ${files} files`}</button>
             </>
           )}
@@ -176,8 +196,9 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
         <>
           <p className="acts">
             {list.parent ? <button type="button" className="t" onClick={() => { setFacts(undefined); void open(list.parent); }}>Up one folder</button> : null}
-            {facts ? null : <button type="button" className="t" onClick={() => void choose(list.path)}>Choose this folder</button>}
+            {!facts ? <button type="button" className="t" onClick={() => void choose(list.path)}>Choose this folder</button> : facts.repos ? <button type="button" className="t" onClick={() => setFacts(undefined)}>Browse this folder</button> : null}
           </p>
+          {facts?.repos ? null : (<>
           <ul className="folders">
             {list.entries.map((e, i) => {
               const path = `${list.path.replace(/\/$/, '')}/${e.name}`;
@@ -192,6 +213,7 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
             })}
           </ul>
           <p className="s dim">{list.cut ? `Only the first ${list.limit} folders are listed; type a path for another.` : `Up to ${list.limit} folders are listed. Hidden folders are left out; type the path of one.`}</p>
+          </>)}
         </>
       ) : null}
     </Box>

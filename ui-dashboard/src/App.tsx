@@ -5,6 +5,7 @@ import { refresh, useAutoRefresh, useLoad } from '@/api/use-load';
 import { Search } from '@/components/search';
 import { StatusLine } from '@/components/status';
 import { Chooser, useRuns } from '@/components/projects';
+import { useFirstAdded } from '@/components/repos';
 import { Problem } from '@/components/ui';
 import { clientName, fmtInt } from '@/lib/format';
 import { keyAction, NAV } from '@/lib/keys';
@@ -76,6 +77,12 @@ export default function App() {
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
   }, []);
+
+  useFirstAdded(runs.status?.jobs, projects, (id, clean) => {
+    keepProject(id);
+    go({ project: id });
+    if (clean) setAdding(false);
+  });
 
   useAutoRefresh(!!caps.data && caps.data.recording !== 'off');
 
