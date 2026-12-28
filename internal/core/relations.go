@@ -460,6 +460,12 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 	}
 	switch verb {
 	case verbImplementers:
+		if e.isScriptHead(seed) {
+			if w.rows, w.missed, err = e.scriptHeirs(ctx, reads, seed, ask.dirty(), keep); err == nil && seed.ElementType != "class" {
+				w.missed.Note = strings.Trim(structuralNote+"\n"+w.missed.Note, "\n")
+			}
+			break
+		}
 		var impls goImplementers
 		if w.rows, impls, out.Partial, err = e.implementerRows(ctx, reads, seed, out.Seed); err == nil {
 			out.Every = impls.every
@@ -973,9 +979,6 @@ func (e *Engine) implementerRows(ctx context.Context, reads qnReads, seed store.
 // implementersNote says why a list of implementers is not the whole truth:
 // seed is nothing one implements, or one whose implementers are not checked.
 func (e *Engine) implementersNote(ctx context.Context, reads qnReads, seed store.Element, impls goImplementers) (note string, unverified bool, err error) {
-	if isScriptType(seed) {
-		return structuralNote, true, nil
-	}
 	if seed.Language != "go" {
 		return "", true, nil // a class can match without saying so
 	}

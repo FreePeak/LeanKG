@@ -31,11 +31,11 @@ func TestImplementersAction(t *testing.T) {
 	}
 
 	// Nothing implements a function; an interface of embedded ones has their
-	// methods; another language is not checked.
+	// methods; a TypeScript class is asked who extends it.
 	for symbol, has := range map[string][]string{
 		"a/a.go::use":   {"is a function, not an interface", ": 0, "},
 		"a/a.go::Both":  {": 2, complete"},
-		"c/c.ts::Shape": {"not verified"},
+		"c/c.ts::Shape": {": 0, complete"},
 		"b/b.go::Disk":  {"is a type, not an interface", ": 0, "},
 	} {
 		text := compactText(t, e, core.QueryRequest{Action: "implementers", Query: symbol})

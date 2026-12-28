@@ -2,19 +2,38 @@ package core
 
 import (
 	"context"
+	"path"
 	"slices"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/jsts"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// structuralNote is why a list of TypeScript implementers is never whole.
+// structuralNote is what a whole list of the implementers of a TypeScript
+// interface leaves out: it is whole for what is declared only.
 const structuralNote = "TypeScript is structural: only declared implements are listed"
 
 // isScriptType reports that el is what a TypeScript class can say it implements.
 func isScriptType(el store.Element) bool {
 	return (el.ElementType == "type" || el.ElementType == "class") && index.IsScriptPath(el.FilePath)
+}
+
+// isScriptHead is isScriptType, also for the symbol that a type shares with a
+// value of its name.
+func (e *Engine) isScriptHead(el store.Element) bool {
+	if isScriptType(el) || el.ElementType != "constant" || !index.IsScriptPath(el.FilePath) || e.projectDir == "" {
+		return isScriptType(el)
+	}
+	words := e.words()
+	defer words.Save()
+	src, _, err := words.Read(el.FilePath, nil)
+	if err != nil {
+		return false
+	}
+	h, _ := jsts.ReadHeritage(string(src), path.Ext(el.FilePath) != ".ts")
+	return sharesType(h, el)
 }
 
 // scriptImplementers lists the classes that say they implement seed: themselves,
