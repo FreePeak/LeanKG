@@ -49,10 +49,28 @@ type folderFacts struct {
 	Refusal string `json:"refusal"`
 }
 
-// within reports whether path is dir or lies below it.
-func within(path, dir string) bool {
-	rel, err := filepath.Rel(dir, path)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+// onDisk is dir as the disk spells it, so that another letter case or mount
+// path of a folder does not make a second project of it.
+func onDisk(dir string) string {
+	if short, ok := strings.CutPrefix(dir, index.DataVolume); ok && index.SameFolder(short, dir) {
+		dir = short
+	}
+	parent, name := filepath.Dir(dir), filepath.Base(dir)
+	if parent == dir {
+		return dir
+	}
+	parent = onDisk(parent)
+	dir = filepath.Join(parent, name)
+	entries, err := os.ReadDir(parent)
+	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name }) {
+		return dir
+	}
+	for _, e := range entries {
+		if spelled := filepath.Join(parent, e.Name()); index.SameFolder(spelled, dir) {
+			return spelled
+		}
+	}
+	return dir
 }
 
 // resolveFolder is the folder path names, with symbolic links resolved, or the
@@ -68,13 +86,14 @@ func (s *Server) resolveFolder(path string) (string, int, string) {
 	if err != nil {
 		return "", http.StatusConflict, "This folder cannot be read."
 	}
+	dir = onDisk(dir)
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return "", http.StatusConflict, "This is not a folder."
 	}
 	if dir == filepath.Dir(dir) {
 		return "", http.StatusConflict, "The top of the file system is not opened from here."
 	}
-	if within(dir, index.CanonicalRoot(s.opts.Home)) {
+	if index.Within(dir, s.opts.Home) {
 		return "", http.StatusConflict, "This is LeanKG's own folder."
 	}
 	return dir, 0, ""
@@ -88,7 +107,7 @@ func (s *Server) folder(ctx context.Context, path string) (folderFacts, int) {
 		return f, status
 	}
 	// The home folder, and any folder that holds it.
-	if within(index.CanonicalRoot(s.opts.UserHome), dir) {
+	if index.Within(s.opts.UserHome, dir) {
 		f.Refusal = "The home folder is not indexed as one project. Choose a folder inside it."
 		return f, http.StatusConflict
 	}
