@@ -73,11 +73,14 @@ func cmdRegisterProject(ctx context.Context, args []string) error {
 	var elements, files int
 	var indexedAt *time.Time
 	if st, err := openStoreWith(ctx, target, opts.Engine, "", store.RO); err == nil {
-		// A readable store means this project HAS been indexed: stamp it.
-		elements, _ = st.ElementCount(ctx)
-		files, _ = st.FileCount(ctx)
-		now := time.Now()
-		indexedAt = &now
+		// The shared store is readable for every folder: stamp only a
+		// project it holds an index of.
+		if held, err := store.HoldsIndex(ctx, st); err == nil && held {
+			elements, _ = st.ElementCount(ctx)
+			files, _ = st.FileCount(ctx)
+			now := time.Now()
+			indexedAt = &now
+		}
 		_ = st.Close()
 	}
 
@@ -92,7 +95,7 @@ func cmdRegisterProject(ctx context.Context, args []string) error {
 	fmt.Printf("registered %s (%s): elements=%d files=%d last_indexed=%s\n",
 		rec.Name, rec.Dir, rec.ElementCount, rec.FileCount, stamp)
 	if indexedAt == nil {
-		fmt.Fprintf(os.Stderr, "note: %s has no readable store yet — run `leankg index %s` and it will be stamped.\n", target, target)
+		fmt.Fprintf(os.Stderr, "note: %s has no index yet — run `leankg index %s` and it will be stamped.\n", target, target)
 	}
 	return nil
 }

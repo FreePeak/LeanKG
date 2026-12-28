@@ -29,22 +29,34 @@ func indexAll(ctx context.Context, args []string) error {
 			rest = append(rest, a)
 		}
 	}
+	// The shared store file is there for every folder, so ask what it holds.
+	probe := store.NewProbe(os.Getenv("LEANKG_DB_ENGINE"))
+	defer probe.Close()
+	home, _ := userHomeDir() // "": there is none to leave out
 	done, failed := 0, 0
 	for _, p := range projects {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		ok := false
-		if info, err := os.Stat(p.Dir); err == nil && info.IsDir() {
-			ok, err = store.Exists(ctx, p.Dir, os.Getenv("LEANKG_DB_ENGINE"), projectcfg.PGURL(p.Dir))
+		why := ""
+		switch info, err := os.Stat(p.Dir); {
+		case err != nil || !info.IsDir():
+			why = "there is no such folder"
+		case index.Within(home, p.Dir):
+			why = "the home folder, or a folder that holds it, is not indexed as one project"
+		default:
+			ok, err := probe.Indexed(ctx, anchorProjectDir(p.Dir), projectcfg.PGURL(p.Dir))
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "index: %s: %v\n", p.Dir, err)
 				failed++
 				continue
 			}
+			if !ok {
+				why = "no index there"
+			}
 		}
-		if !ok {
-			fmt.Printf("skipped %s: no index there\n", p.Dir)
+		if why != "" {
+			fmt.Printf("skipped %s: %s\n", p.Dir, why)
 			continue
 		}
 		if err := cmdIndex(ctx, append(rest[:len(rest):len(rest)], p.Dir)); err != nil {
@@ -76,3 +88,6 @@ func stopOnClose(ctx context.Context) context.Context {
 	}()
 	return index.WithBudget(ctx, spent)
 }
+
+// userHomeDir is where --all finds the home folder it never indexes.
+var userHomeDir = os.UserHomeDir

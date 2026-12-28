@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -230,6 +231,42 @@ func CanonicalRoot(dir string) string {
 		dir = r
 	}
 	return filepath.Clean(dir)
+}
+
+// DataVolume is where macOS mounts the volume of the home folders; what is on
+// it also shows from the top.
+const DataVolume = "/System/Volumes/Data"
+
+// Within reports whether path is dir or lies below it, as the disk sees it:
+// another letter case or mount path of a folder is that folder.
+func Within(path, dir string) bool {
+	want, err := os.Stat(dir)
+	if err != nil || path == "" {
+		return false
+	}
+	paths := []string{filepath.Clean(path)}
+	if other := filepath.Join(DataVolume, path); SameFolder(other, path) {
+		paths = append(paths, other)
+	}
+	for _, p := range paths {
+		for ; ; p = filepath.Dir(p) {
+			if info, err := os.Stat(p); err == nil && os.SameFile(info, want) {
+				return true
+			}
+			if p == filepath.Dir(p) {
+				break
+			}
+		}
+	}
+	return false
+}
+
+// SameFolder reports whether two paths name one entry of the disk; a link at
+// the end of a path is not what it leads to.
+func SameFolder(a, b string) bool {
+	x, errA := os.Lstat(a)
+	y, errB := os.Lstat(b)
+	return errA == nil && errB == nil && os.SameFile(x, y)
 }
 
 // IsGitKeyed reports whether a stored content hash names a git blob
