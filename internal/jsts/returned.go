@@ -390,6 +390,9 @@ func (p *parser) objectMembers(open int, owner string) []Member {
 			}
 		}
 	})
+	for _, name := range p.selfWritten(open) {
+		drop(name)
+	}
 	if p.obj.found == nil {
 		p.obj.found = map[int]found{}
 	}

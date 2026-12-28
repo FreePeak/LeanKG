@@ -140,7 +140,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   or a member of an object; such a function called in a file that spells none
   of the providers above or imports nothing from `effect`; `Layer['succeed']`;
   a tag passed inside an object (`{ service: Tag }`); and a member written
-  from another file.
+  from another file. Nor is a change to a returned object by a call that it is
+  handed to (`patch(api)`) or through another name of `this`; the call of the
+  first function then stays certain. A function put there by `api[key] =` or
+  `Object.defineProperties` is not listed as called.
   A member of any other receiver is listed as possible, as is a call on a class
   that the target's class extends or implements. A property a function is stored
   under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another

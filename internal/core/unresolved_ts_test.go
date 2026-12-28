@@ -276,3 +276,63 @@ func TestScriptImportsThatOnlyLookExternal(t *testing.T) {
 		}},
 	})
 }
+
+// A member of a returned object that is written again, by whatever means, is no
+// certain call of the first function, and the function written there does not
+// say "complete" without that call.
+func TestScriptWrittenMemberStaysOpen(t *testing.T) {
+	const head = "function real() {}\nfunction fake() {}\n"
+	built := func(body string) string { return head + "export function makePush(c, key) {\n" + body + "\n}\n" }
+	plain := built("  return { save: real }")
+	// The other value holds fake under the same name.
+	other := plain + "export function alt() { return { save: fake } }\n"
+	run := func(body string) string {
+		return "import { makePush, alt } from './push'\nexport function run(c) { " + body + " }\n"
+	}
+	call := run("const p = makePush(); p.save()")
+	answer := func(t *testing.T, e *core.Engine, name string) (certain bool, possible int) {
+		t.Helper()
+		got, err := e.Relations(context.Background(), "callers", "push.ts::"+name, 0, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range got.Rows {
+			certain = certain || r.Symbol == "app.ts::run" && r.Rel == "calls"
+		}
+		return certain, got.PossibleTotal
+	}
+	for name, c := range map[string]struct{ push, app string }{
+		"a pattern after a condition": {other, run("let p = makePush(); if (c) [p] = [alt()]; p.save()")},
+		"a pattern after else":        {other, run("let p = makePush(); if (c) c(); else [p] = [alt()]; p.save()")},
+		"a written alias":             {built("  const api = { save: real }\n  const same = api\n  same.save = fake\n  return api"), call},
+		"a written alias of an alias": {built("  const api = { save: real }\n  const a = api\n  const b = a;\n  b.save = fake\n  return api"), call},
+		"a written alias of a variable": {plain,
+			"import { makePush } from './push'\nimport { other } from './other'\nexport function run() { const p = makePush(); const q = p; q.save = other; p.save() }\n"},
+		"defineProperty":   {built("  const api = { save: real }\n  Object.defineProperty(api, 'save', { value: fake })\n  return api"), call},
+		"Reflect.set":      {built("  const api = { save: real }\n  Reflect.set(api, 'save', fake)\n  return api"), call},
+		"this in a member": {built("  const api = { save: real, swap() { this.save = fake } }\n  return api"), call},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := engineOver(t, map[string]string{"push.ts": c.push, "app.ts": c.app, "other.ts": "export function other() {}\n"})
+			if certain, _ := answer(t, e, "real"); certain {
+				t.Error("run is a certain caller of real")
+			}
+			if _, possible := answer(t, e, "fake"); possible == 0 && !strings.Contains(c.app, "other") {
+				t.Error("fake says complete")
+			}
+		})
+	}
+	for name, push := range map[string]string{
+		"an alias only read":            built("  const api = { save: real }\n  const same = api\n  same.save()\n  return api"),
+		"another member of this":        built("  const api = { save: real, n: 0, inc() { this.n = 1 } }\n  return api"),
+		"an index of a call result":     built("  const api = { save: real }\n  if (c) c()[0] = 1\n  return api"),
+		"a property defined on another": built("  const api = { save: real }\n  Object.defineProperty(c, 'save', { value: 1 })\n  return api"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := engineOver(t, map[string]string{"push.ts": push, "app.ts": call})
+			if certain, _ := answer(t, e, "real"); !certain {
+				t.Error("run is not a certain caller of real")
+			}
+		})
+	}
+}

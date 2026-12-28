@@ -1305,10 +1305,11 @@ func (p *parser) variables(i int) {
 				value = &Binding{Kind: Defined, Def: d}
 				first := len(p.f.Defs)
 				p.object(start, name)
-				if p.rewritten(p.declaredIn(i, scope), name, nameAt) {
-					for k := first; k < len(p.f.Defs); k++ {
-						p.f.Defs[k].Replaced = p.f.Defs[k].Replaced || p.f.Defs[k].Owner == name
-					}
+				all := p.rewritten(p.declaredIn(i, scope), name, nameAt)
+				self := p.selfWritten(start)
+				for k := first; k < len(p.f.Defs); k++ {
+					d := &p.f.Defs[k]
+					d.Replaced = d.Replaced || d.Owner == name && (all || slices.Contains(self, d.Name))
 				}
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
@@ -1401,6 +1402,27 @@ func (p *parser) store(i, end int, name string) {
 		p.under[at] = name
 	} else if p.ident(end) {
 		p.under[end] = name
+	}
+}
+
+// storedByName reads "defineProperty(o, 'name', { value: fn })" and
+// "set(o, 'name', fn)", whose parenthesis is at open: fn is stored as name.
+func (p *parser) storedByName(open int) {
+	a := p.argSpans(open)
+	if len(a) < 3 || p.t[a[1].from].kind != tString {
+		return
+	}
+	name, value := p.t[a[1].from].text, a[2]
+	if p.is(open-1, "set") {
+		p.store(value.from, value.to, name)
+		return
+	}
+	if p.is(value.from, "{") {
+		p.properties(value.from, func(_, key, after, end int) {
+			if p.is(key, "value") && p.is(after, ":") {
+				p.store(after+1, end, name)
+			}
+		})
 	}
 }
 
@@ -2045,6 +2067,9 @@ func (p *parser) member(i int) {
 	}
 	p.ref(r, i, recv)
 	p.arguments(i, r.Call)
+	if (t.text == "defineProperty" || t.text == "set") && (p.is(i-2, "Object") || p.is(i-2, "Reflect")) && p.is(i+1, "(") {
+		p.storedByName(i + 1)
+	}
 	// Fastify: "app.decorate('name', fn)" is read back as "app.name".
 	if strings.HasPrefix(t.text, "decorate") && p.is(i+1, "(") && i+3 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ",") {
 		p.store(i+4, p.exprEnd(i+4), p.t[i+2].text)

@@ -251,6 +251,10 @@ func TestScriptServiceNotProven(t *testing.T) {
 			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
 			"impl.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nconst impl = { get: () => 1 }\nimpl.get = () => 2\nexport const layer = Layer.succeed(Push.Service, impl)\n",
 		},
+		"a member of the given constant written by a member": {
+			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
+			"impl.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nconst impl = { get: () => 1, swap() { this.get = () => 2 } }\nexport const layer = Layer.succeed(Push.Service, impl)\n",
+		},
 		"a service provided by hand": {
 			"push.ts":  pushTag,
 			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const f = (x) => x.pipe(Effect.provideService(Push.Service, { get: () => 2 }))\n",
