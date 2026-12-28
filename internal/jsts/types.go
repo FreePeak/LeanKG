@@ -457,6 +457,10 @@ func (p *parser) symbolAt(at int) int {
 	if k < 0 || p.symbolSpans[k].in.to < at {
 		return -1
 	}
+	// The names that one pattern declares share its span: the first holds it.
+	for k > 0 && p.symbolSpans[k-1].in == p.symbolSpans[k].in {
+		k--
+	}
 	return p.symbolSpans[k].sym
 }
 
@@ -659,6 +663,18 @@ func (p *parser) settle() {
 	for i := range p.f.Values {
 		if v := &p.f.Values[i]; v.Sym > 0 && p.f.Symbols[v.Sym-1].Kind == "" {
 			v.Sym = 0
+		}
+	}
+	// A dropped name of a pattern leaves its uses to a kept one.
+	held := map[span]int{}
+	for _, s := range p.symbolSpans {
+		if _, ok := held[s.in]; !ok && p.f.Symbols[s.sym].Kind != "" {
+			held[s.in] = s.sym
+		}
+	}
+	for _, s := range p.symbolSpans {
+		if k, ok := held[s.in]; ok && p.f.Symbols[s.sym].Kind == "" {
+			into[s.sym] = -2 - k
 		}
 	}
 	for i := range p.f.Refs {

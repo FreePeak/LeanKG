@@ -1458,7 +1458,9 @@ func (p *parser) variables(i int) {
 			p.add(scope, name, Binding{Kind: Local, Type: typ, Made: int32(made)})
 		}
 		if value == nil && scope == p.module() && !p.is(i-1, "declare") {
+			first := len(p.unheld)
 			names := p.declaredUnheld(pattern, name, start, end, p.t[i].text == "const")
+			p.constants(first, pattern, name, from, start, end)
 			if exported && pattern >= 0 {
 				for _, n := range names {
 					p.pend = append(p.pend, pending{at: j - 1, ref: -1, export: n, name: n})
