@@ -58,6 +58,7 @@ func (p *parser) giving(i int) {
 		// The tag and what it is given are the last two: data first or last.
 		a := p.argSpans(open)
 		if len(a) < 2 {
+			p.unseen(a)
 			return
 		}
 		if tag, names, ok := p.chainArg(a[len(a)-2]); ok {

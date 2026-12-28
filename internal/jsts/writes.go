@@ -37,6 +37,10 @@ func (p *parser) findWrites() map[string][]int {
 		case p.is(i-1, "const") || p.is(i-1, "let") || p.is(i-1, "var"): // declared here
 		default:
 			last := p.accessEnd(i)
+			// "(a as T).b = c" writes a member of a.
+			if last == i && p.is(i-1, "(") && (p.is(i+1, "as") || p.is(i+1, "satisfies") || p.is(i+1, ")")) {
+				last = p.accessEnd(p.end(i - 1))
+			}
 			if last+1 < len(p.t) && p.t[last+1].kind == tPunct && assigns[p.t[last+1].text] ||
 				p.is(i-1, "delete") ||
 				p.is(i-1, "(") && p.is(i-2, "assign") && p.is(i-4, "Object") ||

@@ -124,6 +124,7 @@ func TestScriptReturnedObjectNotProven(t *testing.T) {
 		"a destructured name given again":  {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run() { let { save } = makePush(); save = other; save() }\n"},
 		"a var given outside its block":    {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(x) { if (x) { var p = makePush() } else { p = other }\n  p.save() }\n"},
 		"a variable of a loop":             {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(list) { let p = makePush(); for (p of list) p.save() }\n"},
+		"a member written through a cast":  {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const api = { save: real }\n  ;(api as any).save = fake\n  return api\n}\n"},
 		"one name or another":              {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const x = { save: real }, y = { save: fake }\n  return x ?? y\n}\n"},
 		"one name or another, below":       {"push.ts": "function real() {}\nexport function makePush(y) {\n  const x = { save: real }\n  return x\n    || y\n}\n"},
 		"a name or an object":              {"push.ts": "function real() {}\nexport function makePush() {\n  const c = { save: real }\n  return c ? { save() {} } : { save: real }\n}\n"},
@@ -265,6 +266,10 @@ func TestScriptServiceNotProven(t *testing.T) {
 			"push.ts":  "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
 			"impl.ts":  "export const impl = { get: () => 1 }\n",
 			"layer.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { impl } from './impl'\nimpl.get = () => 2\nexport const layer = Layer.succeed(Push.Service, impl)\n",
+		},
+		"a service provided to the tag alone": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect } from 'effect'\nimport { Push } from './push'\nexport const f = Effect.provideService(Push.Service)({ get: () => 2 })\n",
 		},
 		"no tag of the library": {
 			"push.ts": "import { Context } from './context'\nexport class Service extends Context.Service() {}\nimport { Layer } from 'effect'\nexport const l = Layer.succeed(Service, { get: () => 1 })\nexport * as Push from './push'\n",
