@@ -414,3 +414,27 @@ func TestScriptServiceHoldsAnInstance(t *testing.T) {
 	indexTree(t, st, dir)
 	check()
 }
+
+// What a test or a mock gives a tag is not what the project runs: the test
+// paths that search and scope use, and the two places of a mock.
+func TestScriptStandInProviders(t *testing.T) {
+	for rel, standIn := range map[string]bool{
+		"test/push.ts": true, "src/push.test.tsx": true, "src/spec/push.ts": true,
+		"src/push.mock.ts": true, "src/__mocks__/push.ts": true,
+		"src/mocks/push.ts": false, "src/fake.ts": false, "src/contest.ts": false,
+	} {
+		t.Run(rel, func(t *testing.T) {
+			st, dir := newCrossTree(t)
+			up := strings.Repeat("../", strings.Count(rel, "/"))
+			putFiles(t, dir, map[string]string{
+				"push.ts": pushTag,
+				rel:       "import { Layer } from 'effect'\nimport { Push } from './" + up + "push'\nexport const other = Layer.succeed(Push.Service, { get: () => 2 })\n",
+				"app.ts":  "import { Effect } from 'effect'\nimport { Push } from './push'\nexport function* run() {\n  const s = yield* Push.Service\n  s.get()\n}\n",
+			})
+			indexTree(t, st, dir)
+			if got := targetsFrom(t, st, "app.ts::run", "calls"); slices.Contains(got, "push.ts::Service.get") != standIn {
+				t.Fatalf("calls = %v, stand-in %v", got, standIn)
+			}
+		})
+	}
+}

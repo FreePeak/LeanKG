@@ -122,11 +122,11 @@ func (p *tsProject) service(tag, name string) tsValue {
 }
 
 // tsStandIn reports a test or a mock: what it gives a tag is not what the
-// project runs. The test paths are those of core's testPathFilter.
+// project runs. The tests are those of search and scope (store.TestPaths); a
+// mock beside the source, which those do not count, is added here.
 func tsStandIn(rel string) bool {
-	s := "/" + strings.ToLower(rel)
-	return slices.ContainsFunc([]string{"testdata", "/fixtures/", "/test/", "/tests/", "/__tests__/", "/__mocks__/", "/mocks/", "/spec/", "/test_", ".test.", ".spec.", ".mock.", "/mock.", "/fake."},
-		func(part string) bool { return strings.Contains(s, part) })
+	return !store.TestPaths.Admits(store.Element{FilePath: rel}) ||
+		strings.Contains(rel, ".mock.") || strings.Contains("/"+rel, "/__mocks__/")
 }
 
 // tsGiving is what a file that gives a tag an object spells: a Layer
