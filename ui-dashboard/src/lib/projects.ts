@@ -39,3 +39,12 @@ export function projectChoices(projects: Project[], hide: boolean) {
     return { id: p.id, label, path: hide ? undefined : p.path_label };
   });
 }
+
+/** Shares per project with those of projects without an index as one row, unnamed. */
+export function indexedShares<T extends { key: string; label: string; detail?: string; count: number; share: number }>(projects: Project[], shares: T[]): T[] {
+  const known = shares.filter((x) => projects.some((p) => p.name === x.label));
+  const rest = shares.filter((x) => !known.includes(x));
+  if (!rest.length) return known;
+  const sum = (f: (x: T) => number) => rest.reduce((n, x) => n + f(x), 0);
+  return [...known, { ...rest[0], key: 'no-index', label: 'Projects without an index', detail: undefined, count: sum((x) => x.count), share: sum((x) => x.share) }];
+}

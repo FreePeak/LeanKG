@@ -51,6 +51,8 @@ export function useRuns(onFinished: () => void): Runs {
 const jobOf = (runs: Runs, p: Project) => runs.status?.jobs.find((j) => (j.root && j.root === p.local_root) || j.project === p.id);
 const Stop = ({ runs }: { runs: Runs }) => (runs.status?.running ? <button type="button" className="t" onClick={() => void runs.post('index/stop', {})}>Stop</button> : null);
 
+const busy = (job: IndexJob | undefined) => job?.state === 'waiting' || job?.state === 'running';
+
 function Job({ job, hide }: { job: IndexJob; hide: boolean }) {
   return <span role="status" className={job.state === 'failed' ? 'problem' : 'dim'}>{jobText(job)}{job.reason ? `: ${safeReason(job.reason, hide)}` : ''}</span>;
 }
@@ -65,11 +67,11 @@ export function ProjectsPanel({ view }: { view: View }) {
   const state = (p: Project) => (p.index.state === 'stale' ? `behind by ${plural(p.index.files_changed ?? 0, 'file')}` : p.index.state === 'fresh' ? 'up to date' : p.index.state.replace('_', ' '));
   return (
     <Box title="Projects" id="projects" act={actions ? (
-      <>
-        {projects.length ? <button type="button" className="t" onClick={() => void runs.post('index', { all: true })}>Update all</button> : null}{' '}
-        <button type="button" className="t" onClick={view.addProject}>Add project</button>{' '}
+      <span className="acts">
         <Stop runs={runs} />
-      </>
+        {projects.length && !runs.status?.running ? <button type="button" className="t" onClick={() => void runs.post('index', { all: true })}>Update all</button> : null}
+        <button type="button" className="t" onClick={view.addProject}>Add project</button>
+      </span>
     ) : undefined}>
       {runs.error ? <p className="problem" role="alert">{runs.error}</p> : null}
       {!actions ? <p className="s dim">Index runs start from a dashboard on the computer that has the code, or with <code>leankg index</code>.</p> : null}
@@ -83,7 +85,7 @@ export function ProjectsPanel({ view }: { view: View }) {
                 <b>{name}</b>
                 <span className="dim">{hide ? '' : p.path_label}</span>
                 <span>{state(p)}{p.index.indexed_at ? `, indexed ${fmtWhen(p.index.indexed_at)}` : ''}</span>
-                {actions ? (
+                {actions && !busy(job) ? (
                   <span className="do">
                     <button type="button" className="t" aria-label={`Update index of ${name}`} onClick={() => void runs.post('index', { project: p.id })}>Update index</button>
                     <button type="button" className="t" aria-label={`Rebuild index of ${name}`} onClick={() => setConfirm(p.id)}>Rebuild index</button>
@@ -153,7 +155,6 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
       {runs.error ? <p className="problem" role="alert">{runs.error}</p> : null}
       {facts ? (
         <div className="facts">
-          <p><b>{hide ? 'Chosen folder' : facts.path}</b></p>
           {facts.refusal ? <p role="alert">{facts.refusal}</p> : job ? (
             <p><Job job={job} hide={hide} /> <Stop runs={runs} /></p>
           ) : (
@@ -166,15 +167,15 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
       ) : null}
       {list ? (
         <>
-          <p>
-            {list.parent ? <button type="button" className="t" onClick={() => { setFacts(undefined); void open(list.parent); }}>Up</button> : null}{' '}
-            <button type="button" className="t" onClick={() => void choose(list.path)}>Choose this folder</button>
+          <p className="acts">
+            {list.parent ? <button type="button" className="t" onClick={() => { setFacts(undefined); void open(list.parent); }}>Up one folder</button> : null}
+            {facts ? null : <button type="button" className="t" onClick={() => void choose(list.path)}>Choose this folder</button>}
           </p>
           <ul className="folders">
             {list.entries.map((e, i) => {
               const path = `${list.path.replace(/\/$/, '')}/${e.name}`;
               return (
-                <li key={e.name}>
+                <li key={e.name} data-chosen={facts && typed === path ? '' : undefined}>
                   <button type="button" onClick={() => { setFacts(undefined); if (e.git) { setTyped(path); void choose(path); } else void open(path); }}>
                     <span>{hide ? `Folder ${i + 1}` : e.name}</span>
                     <span className="dim">{[e.git ? 'git repository' : '', e.indexed ? 'indexed' : ''].filter(Boolean).join(', ')}</span>

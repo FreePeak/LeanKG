@@ -8,7 +8,7 @@ import { Latency } from '@/components/latency';
 import { Bars, Box, Head, Loading, Period, Seg } from '@/components/ui';
 import { clientName, fmtInt, fmtValue, fmtWhen } from '@/lib/format';
 import { ProjectsPanel } from '@/components/projects';
-import { projectName } from '@/lib/projects';
+import { indexedShares, projectName } from '@/lib/projects';
 import { serverWords } from '@/lib/words';
 import { BENCH_COMMAND, GROUPS, linkState, missingText, notMeasuredHint } from '@/lib/metrics';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
@@ -61,10 +61,10 @@ function Breakdowns({ view, data, group }: { view: View; data: Overview; group: 
   return (
     <div className="cols">
       {shown.map(([b, t]) => {
-        const shares = data.breakdowns![b];
+        const shares = b === 'by_project' && view.caps ? indexedShares(view.caps.projects, data.breakdowns![b]) : data.breakdowns![b];
         const label = (x: Share) => {
           if (b === 'by_client' || b === 'transcripts') return clientName(x.key);
-          return b === 'by_project' ? projectName(view.caps?.projects ?? [], x.label, !!view.url.hide) : serverWords(x.label);
+          return b === 'by_project' && x.key !== 'no-index' ? projectName(view.caps?.projects ?? [], x.label, !!view.url.hide) : serverWords(x.label);
         };
         return (
           <div key={b}>
