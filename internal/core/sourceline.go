@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -13,11 +14,16 @@ const sourceWidth = 100
 // agrees with the indexed line numbers; "" when the content does not reach n.
 // Where the source cannot be read, every line says so.
 func SourceLine(el store.Element, n int) string {
-	if el.Content == "" {
-		return ""
-	}
 	if store.SourceMissing(el.Content) {
 		return cutSource(el.Content)
+	}
+	return cutSource(storedLine(el, n))
+}
+
+// storedLine is line n of el's file as el's content holds it, uncut.
+func storedLine(el store.Element, n int) string {
+	if el.Content == "" {
+		return ""
 	}
 	lines := strings.Split(el.Content, "\n")
 	// Content ends at the element's last line and may start above LineStart
@@ -29,7 +35,23 @@ func SourceLine(el store.Element, n int) string {
 	if n < first || n-first >= len(lines) {
 		return ""
 	}
-	return cutSource(lines[n-first])
+	return lines[n-first]
+}
+
+// wholeLine is lineAt uncut: the smallest element covering the line holds it.
+func (r qnReads) wholeLine(ctx context.Context, file string, line int) (string, error) {
+	els, err := r.withText(ctx, file)
+	if err != nil {
+		return "", err
+	}
+	var best store.Element
+	for _, el := range els {
+		if el.LineStart <= line && line <= el.LineEnd && el.Content != "" &&
+			(best.Content == "" || el.LineEnd-el.LineStart < best.LineEnd-best.LineStart) {
+			best = el
+		}
+	}
+	return storedLine(best, line), nil
 }
 
 // cutSource trims one source line and cuts it to sourceWidth.

@@ -140,3 +140,16 @@ func TestCompleteSaysWhatItCovered(t *testing.T) {
 		t.Errorf("an open answer claims coverage:\n%s", text)
 	}
 }
+
+// A callee row of a constructor call says new.
+func TestCalleeRowOfAConstructorSaysNew(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"src/a.ts": "export class Disk {}\nexport function make() {}\nexport function run() {\n  make();\n  return new Disk();\n}\n",
+	})
+	text := compactText(t, e, core.QueryRequest{Action: "callees", Query: "run"})
+	for _, want := range []string{"Disk new d1", "make calls d1"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q:\n%s", want, text)
+		}
+	}
+}

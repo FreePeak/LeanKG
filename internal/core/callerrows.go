@@ -2,9 +2,12 @@ package core
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/index"
 )
 
 // enclosingName is the name of the outermost function or method that qn is
@@ -52,6 +55,9 @@ func (e *Engine) nameRows(ctx context.Context, verb string, res *Relations) erro
 		if err := e.nameRows(ctx, verb, &res.Groups[i]); err != nil {
 			return err
 		}
+	}
+	if verb == "callees" {
+		return e.markConstructed(ctx, res)
 	}
 	if verb != "callers" && verb != "impact" {
 		return nil
@@ -219,4 +225,36 @@ func (e *Engine) deepWords(ctx context.Context, verb, scope, relType string, lim
 		out.oneWhole[a.Seed] = !one.Partial && len(one.openWords(CompactStyle{})) == 0 && one.indexState() == indexFresh
 	}
 	return out, nil
+}
+
+// relConstructs is how a callee row reads when every call it lists is a new
+// expression of it.
+const relConstructs = "new"
+
+// markConstructed says new on the script callee rows that construct.
+func (e *Engine) markConstructed(ctx context.Context, res *Relations) error {
+	file, reads := fileOfQN(res.Seed), e.graphReads()
+	if !index.IsScriptPath(file) {
+		return nil
+	}
+	for i := range res.Rows {
+		r := &res.Rows[i]
+		if r.Rel != "calls" || len(r.At) == 0 {
+			continue
+		}
+		name := r.Symbol[strings.LastIndex(r.Symbol, "::")+len("::"):]
+		built := regexp.MustCompile(`\bnew\s+(?:[\w$]+\.)*` + regexp.QuoteMeta(bareName(name)) + `(?:[^\w$]|$)`)
+		every := true
+		for _, n := range r.At {
+			text, err := reads.wholeLine(ctx, file, n)
+			if err != nil {
+				return err
+			}
+			every = every && built.MatchString(text)
+		}
+		if every {
+			r.Rel = relConstructs
+		}
+	}
+	return nil
 }
