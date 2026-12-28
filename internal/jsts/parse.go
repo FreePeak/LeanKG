@@ -2076,6 +2076,9 @@ func (p *parser) bind() {
 				}
 			}
 			p.f.Extends[q.recvName] = b
+			if dotted {
+				p.serviceTag(q, name, member)
+			}
 		}
 	}
 	p.handedOn()

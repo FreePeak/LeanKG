@@ -37,7 +37,8 @@ func (e *Engine) scriptScan(ctx context.Context) (*index.TSScan, []string, error
 	if e.projectDir == "" {
 		return nil, files, nil
 	}
-	return index.NewTSScan(e.projectDir, files), files, nil
+	scan := index.NewTSScan(e.projectDir, files)
+	return scan, files, scan.Services(ctx, e.st)
 }
 
 // scriptTargets reports whether targets are script elements.

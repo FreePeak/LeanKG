@@ -8,14 +8,19 @@ package index
 // same definition. Anything else stays open.
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/jsts"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
+
+const tsServiceKVKey = "ts_services" // "file\ttag\tplace\tname\tqualified name"
 
 // given is what a value of the expression n of m holds as name.
 func (p *tsProject) given(m *tsModule, n int32, name string, depth int) tsValue {
@@ -26,6 +31,12 @@ func (p *tsProject) given(m *tsModule, n int32, name string, depth int) tsValue 
 	v := p.expr(m, e, depth+1)
 	if !v.isDef() {
 		return tsOpen
+	}
+	if v.mod.file.Defs[v.def].Tag {
+		if !e.Yielded || e.Called {
+			return tsOpen
+		}
+		return p.service(v.qn(), name)
 	}
 	o, ok := v.mod.returned(v.def)
 	if !ok || !had(o.Mode, e) {
@@ -84,6 +95,163 @@ func (p *tsProject) objectMember(m *tsModule, o jsts.Object, name string, depth 
 		return v
 	}
 	return tsOpen
+}
+
+// service is name of the object the tag of qn is given.
+func (p *tsProject) service(tag, name string) tsValue {
+	if p.services == nil {
+		p.collectServices()
+	}
+	to := p.services[tag][name]
+	rel, _, _ := strings.Cut(to, "::")
+	if m := p.module(rel); to != "" && m != nil {
+		if i := slices.Index(m.qns, to); i >= 0 {
+			return tsValue{mod: m, def: i}
+		}
+	}
+	return tsOpen
+}
+
+// tsStandIn reports a test or a mock: what it gives a tag is not what the
+// project runs. The test paths are those of core's testPathFilter.
+func tsStandIn(rel string) bool {
+	s := "/" + strings.ToLower(rel)
+	return slices.ContainsFunc([]string{"testdata", "/fixtures/", "/test/", "/tests/", "/__tests__/", "/__mocks__/", "/mocks/", "/spec/", "/test_", ".test.", ".spec.", ".mock.", "/mock.", "/fake."},
+		func(part string) bool { return strings.Contains(s, part) })
+}
+
+// collectServices reads every place that gives a tag an object. Only a file
+// that spells one is parsed.
+func (p *tsProject) collectServices() {
+	p.services, p.places = map[string]map[string]string{}, map[string][]string{} // a tag asked for meanwhile is open
+	var lines []string
+	for _, rel := range slices.Sorted(maps.Keys(p.files)) {
+		p.places[rel] = nil
+		if tsStandIn(rel) {
+			continue
+		}
+		src, ok := p.read(rel)
+		if !ok || !bytes.Contains(src, []byte("Layer.")) && !bytes.Contains(src, []byte(".of(")) {
+			continue
+		}
+		m := p.module(rel)
+		if m == nil {
+			continue
+		}
+		for n, pr := range m.file.Provides {
+			tag := p.expr(m, m.file.Exprs[pr.Tag-1], 0)
+			if !tag.isDef() || !tag.mod.file.Defs[tag.def].Tag {
+				continue
+			}
+			place := tag.qn() + "\t" + rel + ":" + strconv.Itoa(n) + "\t"
+			members, seen := p.provided(m, pr)
+			if !seen {
+				p.places[rel] = append(p.places[rel], place+"*\t")
+				continue
+			}
+			p.places[rel] = append(p.places[rel], place+"\t")
+			for name, to := range members {
+				p.places[rel] = append(p.places[rel], place+name+"\t"+to)
+			}
+		}
+		slices.Sort(p.places[rel])
+		for _, l := range p.places[rel] {
+			lines = append(lines, rel+"\t"+l)
+		}
+	}
+	p.services = combine(lines)
+}
+
+// provided is the members of what pr gives its tag, seen false when it cannot
+// be looked into.
+func (p *tsProject) provided(m *tsModule, pr jsts.Provide) (map[string]string, bool) {
+	out := map[string]string{}
+	all := func(from *tsModule, o jsts.Object) {
+		for _, x := range o.Members {
+			if v := p.objectMember(from, o, x.Name, 0); v.isDef() {
+				out[x.Name] = v.qn()
+			}
+		}
+	}
+	if pr.Object >= 0 {
+		all(m, m.file.Objects[pr.Object])
+		return out, true
+	}
+	if pr.Value == 0 {
+		return nil, false
+	}
+	e := m.file.Exprs[pr.Value-1]
+	v := p.expr(m, e, 0)
+	if !v.isDef() {
+		return nil, false
+	}
+	if o, ok := v.mod.returned(v.def); ok && had(o.Mode, e) {
+		all(v.mod, o)
+		return out, true
+	}
+	if d := v.mod.file.Defs[v.def]; d.Kind == "constant" && !d.Tag && !e.Called && !e.Yielded {
+		for k, i := range v.mod.members {
+			if k.owner == d.Name && k.at == v.def && i < len(v.mod.qns) {
+				out[k.name] = v.mod.qns[i]
+			}
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// combine is tag -> name -> the definition that every place of the tag gives,
+// from the recorded lines.
+func combine(lines []string) map[string]map[string]string {
+	places := map[string]map[string]bool{}
+	given := map[string]map[string]map[string]string{} // tag, name, place
+	for _, line := range lines {
+		f := strings.Split(line, "\t")
+		if len(f) != 5 {
+			continue
+		}
+		tag, place, name, to := f[1], f[2], f[3], f[4]
+		if places[tag] == nil {
+			places[tag], given[tag] = map[string]bool{}, map[string]map[string]string{}
+		}
+		places[tag][place] = true
+		if name == "" || name == "*" {
+			continue
+		}
+		if given[tag][name] == nil {
+			given[tag][name] = map[string]string{}
+		}
+		given[tag][name][place] = to
+	}
+	out := map[string]map[string]string{}
+	for tag, names := range given {
+		out[tag] = map[string]string{}
+		for name, by := range names {
+			targets := map[string]bool{}
+			for _, to := range by {
+				targets[to] = true
+			}
+			if len(by) == len(places[tag]) && len(targets) == 1 {
+				for to := range targets {
+					out[tag][name] = to
+				}
+			}
+		}
+	}
+	return out
+}
+
+// serviceState is the recorded places of a project's tags.
+func serviceState(ctx context.Context, kv store.KV) (map[string]map[string]string, error) {
+	recorded, _, err := kv.KVGet(ctx, rootKVNamespace, tsServiceKVKey)
+	return combine(splitLines(recorded)), err
+}
+
+// Services loads what the index recorded of the project's service tags, so the
+// scan resolves their members as the index did.
+func (s *TSScan) Services(ctx context.Context, kv store.KV) (err error) {
+	s.p.services, err = serviceState(ctx, kv)
+	return err
 }
 
 // shapes writes what another file takes from the objects of m.

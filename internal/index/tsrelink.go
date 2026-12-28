@@ -180,6 +180,16 @@ func ScriptAliases(ctx context.Context, kv store.KV, qns map[string]bool) ([]str
 // saveScriptState records, at the end of a run, what the next one compares
 // against and what a query looks up.
 func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string, all bool) error {
+	// A run that did not load the tags' places links every file: it records them
+	// all, also when no use asked, so that a later run finds them.
+	if p.services == nil {
+		p.collectServices()
+	}
+	if p.places != nil {
+		if err := putRecords(ctx, st, tsServiceKVKey, p.places, true); err != nil {
+			return err
+		}
+	}
 	aliases := map[string][]string{}
 	for _, rel := range slices.Sorted(maps.Keys(p.mods)) {
 		if m := p.mods[rel]; m != nil {

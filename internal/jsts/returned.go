@@ -381,6 +381,7 @@ func (p *parser) shapes() {
 	}
 	for i := range p.t {
 		if p.t[i].kind == tIdent {
+			p.provision(i)
 		}
 		if p.is(i, "this") && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
 			p.fieldValue(i)
@@ -398,7 +399,8 @@ func (p *parser) returnsOf(d int, o Object) {
 	p.f.Returns[d] = p.keepObject(o)
 }
 
-// constant defines "const x = Effect.gen(…)" whose object has functions.
+// constant defines "const x = Effect.gen(…)" whose object has functions, and
+// "const X = Context.Tag(…)".
 func (p *parser) constant(i int) {
 	name, j := p.t[i+1].text, i+2
 	if p.is(j, ":") {
@@ -423,6 +425,181 @@ func (p *parser) constant(i int) {
 		p.f.Defs[d].Returned = true
 		p.add(scope, name, Binding{Kind: Defined, Def: d})
 		p.returnsOf(d, o)
+	case scope == p.module() && p.effectName(v, "Context") && (p.is(v+2, "Tag") || p.is(v+2, "GenericTag") || p.is(v+2, "Service")):
+		d := p.define("constant", name, "", from, end)
+		p.obj.tags = append(p.obj.tags, d)
+		p.add(scope, name, Binding{Kind: Defined, Def: d})
+	}
+}
+
+// keeps are the operators that give on the value of the effect they are piped.
+var keeps = map[string]bool{"provide": true, "provideService": true, "provideServiceEffect": true, "withSpan": true, "orDie": true, "tap": true, "tapError": true, "withLogSpan": true, "annotateLogs": true, "annotateSpans": true, "uninterruptible": true}
+
+// provision reads "Layer.x(Tag, value)", "X.of(object)" and the options of an
+// "Effect.Service" class at i.
+func (p *parser) provision(i int) {
+	switch {
+	case p.effectName(i, "Layer") && p.is(i+1, ".") && p.is(i+3, "("):
+		ctor := p.t[i+2].text
+		if ctor != "effect" && ctor != "succeed" && ctor != "sync" && ctor != "scoped" {
+			return
+		}
+		j, close := i+4, p.end(i+3)
+		if !p.ident(j) {
+			return
+		}
+		last, path := p.nameChain(j)
+		v := last + 2
+		switch {
+		case p.is(last+1, ",") && v < close:
+		case p.is(last+1, ")") && p.is(last+2, "("): // Layer.effect(Tag)(value)
+			v, close = last+3, p.end(last+2)
+		default:
+			return
+		}
+		end := p.exprEnd(v)
+		if end > close {
+			end = close - 1
+		}
+		p.provide(p.name(j, path), ctor, v, end)
+	case p.is(i, "of") && p.is(i-1, ".") && p.ident(i-2) && p.is(i+1, "("):
+		first := i - 2
+		for p.is(first-1, ".") && p.ident(first-2) {
+			first -= 2
+		}
+		_, path := p.nameChain(first)
+		b, ok := p.enclosingBody(first)
+		if !ok {
+			b = fnBody{at: 0, end: len(p.t) - 1}
+		}
+		out := Provide{Tag: p.name(first, path[:len(path)-1]), Object: -1}
+		if open, of, ok := p.literal(i+2, b, nil, 0); ok {
+			m := p.objectMembers(open, p.f.Exprs[out.Tag-1].last(p.t[first].text))
+			out.Object = p.keepObject(Object{Members: m, Of: of})
+		}
+		p.f.Provides = append(p.f.Provides, out)
+	case p.effectName(i, "Effect") && p.is(i+2, "Service") && p.is(i-1, "extends"):
+		p.serviceClass(i)
+	}
+}
+
+func (e Expr) last(root string) string {
+	if n := len(e.Path); n > 0 {
+		return e.Path[n-1]
+	}
+	return root
+}
+
+// enclosingBody is the innermost function body around token i.
+func (p *parser) enclosingBody(i int) (best fnBody, ok bool) {
+	for _, b := range p.obj.bodies {
+		p.spend(1)
+		if b.head > i {
+			break
+		}
+		if b.at <= i && i <= b.end && (!ok || b.at >= best.at) {
+			best, ok = b, true
+		}
+	}
+	return best, ok
+}
+
+// provide records the value from v to end that the constructor ctor gives tag.
+func (p *parser) provide(tag int, ctor string, v, end int) {
+	out := Provide{Tag: tag, Object: -1}
+	defer func() { p.f.Provides = append(p.f.Provides, out) }()
+	owner := p.f.Exprs[tag-1].last(p.obj.roots[tag-1].name)
+	effect := ctor == "effect" || ctor == "scoped"
+	// "value.pipe(…)" is the value when every step gives it on.
+	last := end
+	for k := v; k <= end; k++ {
+		if p.is(k, "(") || p.is(k, "{") || p.is(k, "[") {
+			k = p.end(k)
+			continue
+		}
+		if !p.is(k, ".") || !p.is(k+1, "pipe") || !p.is(k+2, "(") || p.end(k+2) != end {
+			continue
+		}
+		for a := k + 3; a < end; a++ {
+			if !p.effectName(a, "Effect") || !p.is(a+1, ".") || !keeps[p.t[min(a+2, len(p.t)-1)].text] {
+				return
+			}
+			for a < end && !p.is(a, ",") {
+				if p.is(a, "(") {
+					a = p.end(a)
+				}
+				a++
+			}
+		}
+		last = k - 1
+	}
+	body := fnBody{at: v, end: last}
+	read := func(b fnBody) {
+		if o, ok := p.returns(b, owner); ok {
+			out.Object = p.keepObject(o)
+		}
+	}
+	switch {
+	case effect && p.effectName(v, "Effect") && p.is(v+2, "gen"):
+		if b, ok := p.mainBody(v, last); ok {
+			read(b)
+		}
+	case ctor == "sync":
+		if b, ok := p.mainBody(v, last); ok && b.head == v {
+			read(b)
+		}
+	default:
+		if open, of, ok := p.literal(v, body, nil, 0); ok && ctor == "succeed" {
+			out.Object = p.keepObject(Object{Members: p.objectMembers(open, owner), Of: of})
+			return
+		}
+		n := p.expr(v, last)
+		if n == 0 && p.ident(v) && v == last {
+			n = p.name(v, nil)
+		}
+		if n > 0 {
+			e := &p.f.Exprs[n-1]
+			e.Yielded = effect
+			if e.last(p.obj.roots[n-1].name) != "of" {
+				out.Value = n
+			}
+		}
+	}
+}
+
+// serviceClass reads the options of "Effect.Service<X>()("x", {…})".
+func (p *parser) serviceClass(i int) {
+	c := i - 2
+	for c > 0 && !p.is(c, "class") {
+		c--
+	}
+	if !p.ident(c + 1) {
+		return
+	}
+	j := i + 3
+	if p.is(j, "<") {
+		if e := p.typeArgs(j); e >= 0 {
+			j = e + 1
+		}
+	}
+	if !p.is(j, "(") {
+		return
+	}
+	j = p.end(j) + 1
+	if !p.is(j, "(") {
+		return
+	}
+	for k := j + 1; k < p.end(j); k++ {
+		if !p.is(k, "{") {
+			continue
+		}
+		p.properties(k, func(_, name, after, end int) {
+			ctor := map[string]string{"effect": "effect", "scoped": "scoped", "succeed": "succeed", "sync": "sync"}[p.t[min(name, len(p.t)-1)].text]
+			if ctor != "" && p.is(after, ":") {
+				p.provide(p.name(c+1, nil), ctor, after+1, end)
+			}
+		})
+		return
 	}
 }
 
@@ -536,4 +713,16 @@ func (p *parser) receiverExpr(o int) int {
 		return 0
 	}
 	return p.expr(first, o)
+}
+
+// serviceTag marks the class of q when its base name.member is a tag of the
+// "effect" library.
+func (p *parser) serviceTag(q pending, name, member string) {
+	b := p.lookup(q.at, name)
+	if !effectImport(b) || !(name == "Context" && (member == "Tag" || member == "Service") || name == "Effect" && member == "Service") {
+		return
+	}
+	if c := p.lookup(q.at, q.recvName); c.Kind == Defined && c.Def < len(p.f.Defs) {
+		p.f.Defs[c.Def].Tag = true
+	}
 }

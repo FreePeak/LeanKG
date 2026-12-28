@@ -16,6 +16,20 @@ export const makePush = Effect.gen(function* () {
 })
 `
 
+const pushTag = `import { Context, Effect, Layer } from "effect"
+export class Service extends Context.Service<Service, {}>()("@x/Push") {}
+const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const result = Service.of({
+      get: Effect.fn("Push.get")(function* () {}),
+    })
+    return result
+  }),
+)
+export * as Push from "./push"
+`
+
 type edgeCase struct {
 	name, from, rel, to string
 	files               map[string]string
@@ -104,5 +118,88 @@ func TestScriptReturnedObjectNotProven(t *testing.T) {
 				t.Fatalf("calls = %v, want the maker only", got)
 			}
 		})
+	}
+}
+
+// A member of a service resolves to the object that its tag is given.
+func TestScriptServiceMembers(t *testing.T) {
+	use := func(body string) string {
+		return "import { Effect } from 'effect'\nimport { Push } from './push'\nexport const run = Effect.fn('run')(function* () {\n" + body + "\n})\n"
+	}
+	const to = "push.ts::Service.get"
+	checkEdges(t, []edgeCase{
+		{"yield the tag", "app.ts::run", "calls", to, map[string]string{
+			"push.ts": pushTag,
+			"app.ts":  use("  const s = yield* Push.Service\n  yield* s.get()"),
+		}},
+		{"yield in parentheses", "app.ts::run", "calls", to, map[string]string{
+			"push.ts": pushTag,
+			"app.ts":  use("  yield* (yield* Push.Service).get()"),
+		}},
+		{"destructured", "app.ts::run", "calls", to, map[string]string{
+			"push.ts": pushTag,
+			"app.ts":  use("  const { get } = yield* Push.Service\n  yield* get()"),
+		}},
+		{"a test layer is no target", "app.ts::run", "calls", to, map[string]string{
+			"push.ts":           pushTag,
+			"test/push.mock.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from '../push'\nexport const mock = Layer.succeed(Push.Service, Push.Service.of({ get: () => 1 }))\n",
+			"app.ts":            use("  const s = yield* Push.Service\n  yield* s.get()"),
+		}},
+		{"a named maker in another file", "app.ts::run", "calls", "impl.ts::make.get", map[string]string{
+			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
+			"impl.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nconst make = Effect.gen(function* () {\n  return { get: () => 1 }\n})\nexport const layer = Layer.effect(Push.Service, make)\n",
+			"app.ts":  use("  const s = yield* Push.Service\n  s.get()"),
+		}},
+	})
+}
+
+func TestScriptServiceNotProven(t *testing.T) {
+	app := "import { Effect } from 'effect'\nimport { Push } from './push'\nexport function* run() {\n  const s = yield* Push.Service\n  s.get()\n}\n"
+	for name, files := range map[string]map[string]string{
+		"two real layers": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nexport const other = Layer.succeed(Push.Service, { get: () => 2 })\n",
+		},
+		"a layer not seen into": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { build } from 'lib'\nexport const other = Layer.effect(Push.Service, build())\n",
+		},
+		"no tag of the library": {
+			"push.ts": "import { Context } from './context'\nexport class Service extends Context.Service() {}\nimport { Layer } from 'effect'\nexport const l = Layer.succeed(Service, { get: () => 1 })\nexport * as Push from './push'\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st, dir := newCrossTree(t)
+			files["app.ts"] = app
+			putFiles(t, dir, files)
+			indexTree(t, st, dir)
+			if got := targetsFrom(t, st, "app.ts::run", "calls"); len(got) != 0 {
+				t.Fatalf("calls = %v, want none", got)
+			}
+		})
+	}
+}
+
+// A change to what a tag is given reaches the files that use it, as a first
+// index would.
+func TestScriptServiceRelinkedOnChange(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"push.ts": pushTag,
+		"app.ts":  "import { Effect } from 'effect'\nimport { Push } from './push'\nexport function* run() {\n  const s = yield* Push.Service\n  s.get()\n}\n",
+	})
+	indexTree(t, st, dir)
+	putFiles(t, dir, map[string]string{"other.ts": "export const x = 1\n"})
+	indexTree(t, st, dir)
+	second := "import { Layer } from 'effect'\nimport { Push } from './push'\nexport const other = Layer.succeed(Push.Service, { get: () => 2 })\n"
+	putFiles(t, dir, map[string]string{"other.ts": second})
+	indexTree(t, st, dir)
+	if got := targetsFrom(t, st, "app.ts::run", "calls"); len(got) != 0 {
+		t.Fatalf("calls with two layers = %v, want none", got)
+	}
+	putFiles(t, dir, map[string]string{"other.ts": "export const x = 2\n"})
+	indexTree(t, st, dir)
+	if got := targetsFrom(t, st, "app.ts::run", "calls"); !slices.Contains(got, "push.ts::Service.get") {
+		t.Fatalf("calls with one layer again = %v", got)
 	}
 }

@@ -687,6 +687,8 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			if err := mark(); err != nil {
 				return res, err
 			}
+		} else if cx.ts.services, err = serviceState(ctx, st); err != nil {
+			return res, err
 		}
 	}
 	linked := map[string]bool{} // files whose edges this run wrote

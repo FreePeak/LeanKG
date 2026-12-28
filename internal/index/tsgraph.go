@@ -171,11 +171,15 @@ type tsProject struct {
 	// Of a TSScan: want says that a file's uses will be asked, so that a parse
 	// for another file's import keeps them; shared then holds the one parse of
 	// such a file for both, and parses counts all.
-	want   func(rel string, src []byte) bool
-	ahead  map[string]bool // files kept with their uses before being asked for
-	mu     sync.Mutex
-	shared map[string]func() ParsedScript
-	parses atomic.Int64
+	want func(rel string, src []byte) bool
+	// services is what each service tag is given (tsservice.go); places the
+	// lines it was read from, nil when it was loaded from the index.
+	services map[string]map[string]string
+	places   map[string][]string
+	ahead    map[string]bool // files kept with their uses before being asked for
+	mu       sync.Mutex
+	shared   map[string]func() ParsedScript
+	parses   atomic.Int64
 }
 
 func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
