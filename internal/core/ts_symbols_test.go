@@ -70,3 +70,18 @@ func TestScriptOpenUsesByKind(t *testing.T) {
 		}
 	}
 }
+
+// A constant that is stored in a property is not every read of that property:
+// its calls are listed, and the answer says that the reads are not.
+func TestScriptStoredConstant(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"lib.ts": "export const Model = declare(1)\nexport const Request = struct({ model: Model })\n",
+		"a.ts":   "export function read(r) { return r.model.name }\nexport function call(r) { return r.model() }\n",
+	})
+	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "lib.ts::Model"})
+	for _, want := range []string{"Request references", "a.ts:2 possible", "possible=1", "reads of it there are not listed", "not verified"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q:\n%s", want, text)
+		}
+	}
+}

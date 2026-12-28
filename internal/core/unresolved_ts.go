@@ -52,8 +52,13 @@ type scriptAsk struct {
 	// types says that a target can be named in a type, values that one is more
 	// than a type: it can be called.
 	types, values bool
-	targets       []string
-	asked         []string // the targets the question names; all of them when nil
+	// data says that every target is a constant: a value that is stored is
+	// followed by its calls, as each read of the property that holds it is no
+	// use of its name. own is the names the targets have themselves.
+	data    bool
+	own     map[string]bool
+	targets []string
+	asked   []string // the targets the question names; all of them when nil
 
 	wanted, names map[string]bool
 	methods       map[string]bool // names a property read may reach
@@ -167,6 +172,7 @@ func (e *Engine) scriptCallers(ctx context.Context, keep func(string) bool, aske
 // scriptAsk is the question for targets, nil when nothing can use one of them.
 func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string) (*scriptAsk, error) {
 	a := newScriptAsk(targets)
+	a.data = true
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
 		if err != nil {
@@ -179,6 +185,7 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 		a.methods[el.Name] = a.methods[el.Name] || el.ElementType == "method"
 		a.types = a.types || el.ElementType == "type" || el.ElementType == "class"
 		a.values = a.values || el.ElementType != "type"
+		a.data = a.data && el.ElementType == "constant"
 	}
 	if len(a.wanted) == 0 {
 		return nil, nil
@@ -196,7 +203,7 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 	for _, alias := range aliases {
 		a.names[alias] = true
 	}
-	a.search = a.names
+	a.search, a.own = a.names, maps.Clone(a.names)
 	return a, nil
 }
 
@@ -301,7 +308,7 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 			// An unknown "x.name" that is only read can hand on a method, or a
 			// function that was stored under that name somewhere. A plain function
 			// nobody stored is not on x.
-			open := u.Open && a.names[u.Name] && a.may(u) && (!u.Member || u.Call || u.Type || a.methods[u.Name] || a.stored[u.Name] && !u.Write || u.Under != "")
+			open := u.Open && a.names[u.Name] && a.may(u) && (!u.Member || u.Call || u.Type || a.methods[u.Name] || a.stored[u.Name] && !u.Write && (!a.data || a.own[u.Name]) || u.Under != "")
 			virtual := u.Member && u.On != "" && (a.bases[u.Name][u.On] || a.anyBase[u.Name])
 			hit := a.wanted[u.Target] && u.Source != u.Target || open || virtual
 			if hit && !a.attributed[useKey{file: file, line: u.Line}] {
@@ -321,6 +328,15 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 	}
 	out = e.listSites(out, found)
 	out.Unsearched = unreadNote(unread)
+	if a.data {
+		for name := range a.stored {
+			if !a.own[name] {
+				out.Unverified = true
+				out.Unsearched = strings.TrimPrefix(out.Unsearched+"\nalso held under another name: reads of it there are not listed", "\n")
+				break
+			}
+		}
+	}
 	if positional != "" {
 		out.Unverified = true
 		out.Unsearched = strings.TrimPrefix(out.Unsearched+"\nreturned in an array at "+positional+": calls under the reader's names are not listed", "\n")
