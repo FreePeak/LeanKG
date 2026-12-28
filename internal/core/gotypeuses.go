@@ -53,13 +53,7 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 	if err != nil {
 		return out, err
 	}
-	goDirs := map[string]bool{}
-	for _, r := range records {
-		if strings.HasSuffix(r.Path, ".go") {
-			goDirs[path.Dir(r.Path)] = true
-		}
-	}
-	importPaths, err := index.LoadGoImportPaths(e.projectDir, goDirs)
+	importPaths, err := index.LoadGoImportPaths(e.projectDir, goDirsOf(records))
 	if err != nil {
 		return out, err
 	}

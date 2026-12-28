@@ -58,6 +58,7 @@ type wantedName struct {
 	renamed bool            // a function's package is not named like its directory, so pkg.Name reads as x.Name
 	dirs    map[string]bool // directories of the targets that are functions
 	files   []string        // the files of the targets
+	paths   []string        // the import paths go.mod gives dirs
 }
 
 // renamedPackage reports whether the package of file is imported under a name
@@ -271,6 +272,11 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 	if err != nil {
 		return out, err
 	}
+	known, err := e.importedAs(records, wanted)
+	if err != nil {
+		return out, err
+	}
+	unchecked = unchecked || !known
 	records = slices.DeleteFunc(records, func(f store.FileRecord) bool { return path.Ext(f.Path) != ".go" || !keep(f.Path) })
 	names := make([]string, 0, len(wanted))
 	for name := range wanted {
@@ -306,6 +312,10 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 		case u.Method:
 			return w.method || w.renamed
 		case u.Import != "":
+			// go.mod's path, or one a vendored copy or a GOPATH layout ends.
+			if slices.Contains(w.paths, u.Import) {
+				return true
+			}
 			for dir := range w.dirs {
 				if strings.HasSuffix(u.Import, "/"+dir) {
 					return true
@@ -323,6 +333,44 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 	out.Unsearched, err = e.unsearched(ctx, names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
+}
+
+// importedAs gives each function of wanted the import paths of its package, and
+// marks it renamed where one of them does not name the package. known is false
+// when go.mod does not say the path of one.
+func (e *Engine) importedAs(records []store.FileRecord, wanted map[string]*wantedName) (known bool, err error) {
+	var lookup func(string) ([]string, bool)
+	known = true
+	for _, w := range wanted {
+		for dir := range w.dirs {
+			if lookup == nil {
+				if lookup, err = index.LoadGoImportPaths(e.projectDir, goDirsOf(records)); err != nil {
+					return false, err
+				}
+			}
+			paths, ok := lookup(dir)
+			w.paths, known = append(w.paths, paths...), known && ok
+		}
+		for _, file := range w.files {
+			if name := e.packageName(file); w.dirs[path.Dir(file)] && name != "" && name != "main" {
+				w.renamed = w.renamed || slices.ContainsFunc(w.paths, func(p string) bool {
+					return name != index.DefaultPackageName(p)
+				})
+			}
+		}
+	}
+	return known, nil
+}
+
+// goDirsOf is the directories of the Go files of records.
+func goDirsOf(records []store.FileRecord) map[string]bool {
+	dirs := map[string]bool{}
+	for _, r := range records {
+		if strings.HasSuffix(r.Path, ".go") {
+			dirs[path.Dir(r.Path)] = true
+		}
+	}
+	return dirs
 }
 
 // joinSites is the sites of a and b, each listed once, with what either could
