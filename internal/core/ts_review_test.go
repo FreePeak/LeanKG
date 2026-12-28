@@ -272,3 +272,24 @@ func TestScriptAliasHeritage(t *testing.T) {
 		t.Errorf("generic alias:\n%s", text)
 	}
 }
+
+// Type arguments of a value that is not called are read before what follows it.
+func TestScriptTypeArgumentsBeforeAnOperator(t *testing.T) {
+	src := "import { Dep } from './d'\n"
+	forms := []string{
+		"return g<Dep> satisfies unknown", "return g<Dep> as unknown", "return (g<Dep>)", "return h(g<Dep>, 1)",
+		"const a = g<Dep>;", "return [g<Dep>]", "const b = g<Dep>\n  return b",
+	}
+	want := []string{}
+	for i, form := range forms {
+		src += fmt.Sprintf("export function f%d(g, h) {\n  %s\n}\n", i, form)
+		want = append(want, fmt.Sprintf("f%d references", i))
+	}
+	e := indexed(t, map[string]string{"d.ts": "export interface Dep {}\n", "a.ts": src})
+	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "d.ts::Dep"})
+	for _, w := range want {
+		if !strings.Contains(text, w) {
+			t.Errorf("no %q in\n%s", w, text)
+		}
+	}
+}

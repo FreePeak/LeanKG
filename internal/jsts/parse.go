@@ -356,7 +356,8 @@ func (p *parser) angle(i int) {
 	// value starts with; else what is asserted.
 	next, called := c+1, p.is(c+1, "(") || p.template(c+1)
 	ends := next >= len(p.t) || p.t[next].nl && p.t[next].kind == tIdent ||
-		p.is(next, ";") || p.is(next, ")") || p.is(next, ",") || p.is(next, "]") || p.is(next, "}") || p.is(next, "?.")
+		p.is(next, ";") || p.is(next, ")") || p.is(next, ",") || p.is(next, "]") || p.is(next, "}") || p.is(next, "?.") ||
+		p.is(next, "as") || p.is(next, "satisfies")
 	starts := next < len(p.t) && (p.t[next].kind != tPunct || p.is(next, "(") || p.is(next, "[") || p.is(next, "{") ||
 		p.is(next, "<") || p.is(next, "!") || p.is(next, "-") || p.is(next, "+") || p.is(next, "~"))
 	if after && (called || ends) || !after && starts {
