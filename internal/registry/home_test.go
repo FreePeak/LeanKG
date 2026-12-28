@@ -8,6 +8,7 @@ import (
 func TestPathFollowsLeankgHome(t *testing.T) {
 	home, leankg := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("LEANKG_HOME", "")
 	t.Setenv("LEANKG_HOME", leankg)
 	if want := filepath.Join(leankg, "registry.json"); Path() != want {
 		t.Errorf("Path() = %q, want %q", Path(), want)

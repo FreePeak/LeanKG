@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { layoutMap, litRoute, mapHeadline, NODE_W } from './map-layout';
+import { foldTall, layoutMap, litRoute, mapHeadline, NODE_W } from './map-layout';
 
 const node = (id: string, level: number, extra = {}) => ({ id, name: id, path: `${id}.go`, line: 1, level, ...extra });
 const nodes = [node('a', -2), node('b', -2), node('c', -1), node('d', -1), node('f', 0), node('g', 1)];
@@ -39,6 +39,20 @@ describe('map layout', () => {
   it('keeps a column for levels that are only folded', () => {
     const m = layoutMap([node('f', 0)], [], [{ level: -1, hidden: 12 }]);
     expect(m.columns.map((c) => [c.label, c.hidden])).toEqual([['Calls it', 12], ['Selected', 0]]);
+  });
+
+  it('folds a tall column and keeps what leads to a drawn node', () => {
+    const near = Array.from({ length: 12 }, (_, i) => node(`n${i}`, -1));
+    const far = Array.from({ length: 10 }, (_, i) => node(`m${i}`, -2));
+    const calls = [...near.map((n) => ({ from: n.id, to: 'f' })), { from: 'm0', to: 'n11' }, { from: 'm9', to: 'n0' }];
+    const m = foldTall([node('f', 0), ...near, ...far], calls, [{ level: -1, hidden: 5 }]);
+    const at = (k: number) => m.nodes.filter((n) => n.level === k).map((n) => n.id);
+    expect(at(-1)).toHaveLength(8);
+    expect(at(-2)).toHaveLength(8);
+    expect(at(-2)).toContain('m9');
+    expect(m.folds).toEqual([{ level: -1, hidden: 5 }, { level: -1, hidden: 4 }, { level: -2, hidden: 2 }]);
+    expect(m.hidden).toBe(6);
+    expect(foldTall(nodes, edges)).toEqual({ nodes, folds: [], hidden: 0 });
   });
 
   it('lights the route from a station to the selected symbol', () => {

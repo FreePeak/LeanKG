@@ -19,11 +19,13 @@ export interface Fold {
   hidden: number;
 }
 
-export const NODE_W = 176;
+export const NODE_W = 196;
 export const NODE_H = 48;
-const ROW_H = 84;
+export const ROW_H = 62;
 const TOP = 40;
-const COL_W = 232;
+const COL_W = 252;
+/** The nodes a column draws before the rest is folded, so that the selected symbol stays in the window. */
+const TALL = 8;
 
 const LEVEL_LABEL: Record<number, string> = { [-3]: '3 steps before', [-2]: '2 steps before', [-1]: 'Calls it', 0: 'Selected', 1: 'It calls', 2: '2 steps after', 3: '3 steps after' };
 export const levelLabel = (k: number) => LEVEL_LABEL[k] ?? `${Math.abs(k)} steps ${k < 0 ? 'before' : 'after'}`;
@@ -40,6 +42,25 @@ export interface Column {
 function steps(nodes: MapNode[], edges: MapEdge[]): MapEdge[] {
   const level = new Map(nodes.map((n) => [n.id, n.level]));
   return edges.filter((e) => level.has(e.from) && level.has(e.to) && level.get(e.to) === level.get(e.from)! + 1);
+}
+
+/**
+ * The map with at most TALL nodes per column. A column further out keeps the
+ * nodes that lead to one still drawn; the folds count the rest.
+ */
+export function foldTall(nodes: MapNode[], edges: MapEdge[], folds: Fold[] = []) {
+  const drawn = steps(nodes, edges);
+  const kept = new Set(nodes.filter((n) => n.level === 0).map((n) => n.id));
+  const more: Fold[] = [];
+  const levels = [...new Set(nodes.map((n) => n.level))].filter(Boolean).sort((a, b) => Math.abs(a) - Math.abs(b));
+  for (const level of levels) {
+    const all = nodes.filter((n) => n.level === level);
+    const joined = new Set(drawn.flatMap((e) => (level < 0 ? (kept.has(e.to) ? [e.from] : []) : kept.has(e.from) ? [e.to] : [])));
+    const show = all.length > TALL ? [...all.filter((n) => joined.has(n.id)), ...all.filter((n) => !joined.has(n.id))].slice(0, TALL) : all;
+    show.forEach((n) => kept.add(n.id));
+    if (all.length > show.length) more.push({ level, hidden: all.length - show.length });
+  }
+  return { nodes: nodes.filter((n) => kept.has(n.id)), folds: [...folds, ...more], hidden: nodes.length - kept.size };
 }
 
 export function layoutMap(nodes: MapNode[], edges: MapEdge[], folds: Fold[] = [], minHeight = 430) {

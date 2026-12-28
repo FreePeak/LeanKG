@@ -1,31 +1,41 @@
 import { useEffect, useState } from 'react';
 import type { GraphMap } from '@/api/types';
 import { plural } from '@/lib/format';
-import { layoutMap, levelLabel, litRoute, NODE_H, NODE_W } from '@/lib/map-layout';
+import { foldTall, layoutMap, levelLabel, litRoute, NODE_H, NODE_W, ROW_H } from '@/lib/map-layout';
 
 const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** The end of a path says which file it is. */
+const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(1 - n)}` : s);
 const place = (path: string, line: number) => `${path}:${line}`;
+// The advance of a monospace letter at 13 px and at 12 px, rounded up.
+const room = (inset: number, advance: number) => Math.floor((NODE_W - 2 * inset) / advance);
 
 export function TrackMap({ map, onFocus, height }: { map: GraphMap; onFocus: (id: string) => void; height?: number }) {
   const [hover, setHover] = useState<string | null>(null);
-  const layout = layoutMap(map.nodes, map.edges, map.folded, height);
-  const lit = hover ? litRoute(hover, map.nodes, map.edges) : { nodes: new Set<string>(), edges: new Set<string>() };
+  const [all, setAll] = useState(false);
+  const fold = foldTall(map.nodes, map.edges, map.folded);
+  const { nodes, folds } = all ? { nodes: map.nodes, folds: map.folded } : fold;
+  const layout = layoutMap(nodes, map.edges, folds, height);
+  const lit = hover ? litRoute(hover, nodes, map.edges) : { nodes: new Set<string>(), edges: new Set<string>() };
   const focus = new Set(map.nodes.filter((n) => n.level === 0).map((n) => n.id));
   return (
+    <>
+    {fold.hidden ? <button type="button" className="t s" onClick={() => setAll(!all)}>{all ? 'draw fewer' : `draw all ${map.nodes.length} functions`}</button> : null}
     <svg viewBox={`-6 0 ${layout.width + 12} ${layout.height}`} role="group" style={{ width: '100%', minWidth: 760, maxWidth: layout.width + 12, height: 'auto' }} aria-label="Call map, calls run left to right">
       {layout.columns.map((c) => <text key={c.level} className="col" x={c.x} y="18">{c.label}</text>)}
       {layout.edges.map((e) => <path key={e.key} d={e.d} className={lit.edges.has(e.key) ? 'tk lit' : focus.has(e.from) || focus.has(e.to) ? 'tk near' : 'tk'} />)}
-      {map.nodes.map((n) => {
+      {nodes.map((n) => {
         const p = layout.pos[n.id];
-        const x = p.x + (n.entry_point ? 20 : 12);
+        const inset = n.entry_point ? 20 : 12;
+        const x = p.x + inset;
         const cls = ['st', n.level === 0 && 'focus', n.entry_point && 'entry', lit.nodes.has(n.id) && 'lit'].filter(Boolean).join(' ');
         return (
           <g key={n.id} className={cls} tabIndex={0} role="button"
             onClick={() => onFocus(n.id)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onFocus(n.id); } }}
             onPointerEnter={() => setHover(n.id)} onPointerLeave={() => setHover(null)} onFocus={() => setHover(n.id)} onBlur={() => setHover(null)}>
             <rect x={p.x} y={p.y} width={NODE_W} height={NODE_H} rx={n.entry_point ? NODE_H / 2 : 4} />
-            <text className="nm" x={x} y={p.y + 21}>{short(n.name, 21)}</text>
-            <text className="fl" x={x} y={p.y + 38}>{short(place(n.path.replace(/^internal\//, ''), n.line), 27)}</text>
+            <text className="nm" x={x} y={p.y + 21}>{short(n.name, room(inset, 7.9))}</text>
+            <text className="fl" x={x} y={p.y + 38}>{tail(place(n.path, n.line), room(inset, 7.3))}</text>
             <title>{`${n.name}, ${place(n.path, n.line)}${n.entry_point ? ', entry point' : ''}`}</title>
           </g>
         );
@@ -41,10 +51,11 @@ export function TrackMap({ map, onFocus, height }: { map: GraphMap; onFocus: (id
         );
       }) : null}
       {layout.columns.filter((c) => c.hidden).map((c) => {
-        const last = c.ids.length ? layout.pos[c.ids[c.ids.length - 1]].y + 84 : layout.height / 2;
+        const last = c.ids.length ? layout.pos[c.ids[c.ids.length - 1]].y + ROW_H : layout.height / 2;
         return <text key={c.level} className="col" x={c.x + 12} y={last + 20}>{map.truncated ? 'at least ' : ''}{c.hidden} more not drawn</text>;
       })}
     </svg>
+    </>
   );
 }
 
