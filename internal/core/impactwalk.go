@@ -87,7 +87,15 @@ func (w *typedWalk) opened(ctx context.Context) (map[string]bool, error) {
 			}
 			for _, r := range rels {
 				if r.RelType != "references" && r.RelType != "implements" && r.RelType != "inherits_from" {
-					continue
+					// A constant that "new" of a class in the walk made has its
+					// type: "typeof" the constant names the class.
+					made, err := w.made(ctx, r, qn)
+					if err != nil {
+						return nil, err
+					}
+					if !made {
+						continue
+					}
 				}
 				if err := admit(r.Source); err != nil {
 					return nil, err
@@ -97,6 +105,19 @@ func (w *typedWalk) opened(ctx context.Context) (map[string]bool, error) {
 	}
 	w.open = open
 	return open, nil
+}
+
+// made reports that r is the construction of a constant from the class target.
+func (w *typedWalk) made(ctx context.Context, r store.Relationship, target string) (bool, error) {
+	if r.RelType != "calls" {
+		return false, nil
+	}
+	of, err := w.kind(ctx, target)
+	if err != nil || of != "class" {
+		return false, err
+	}
+	kind, err := w.kind(ctx, r.Source)
+	return kind == "constant", err
 }
 
 func (w *typedWalk) Incoming(ctx context.Context, target string) ([]store.Relationship, error) {
