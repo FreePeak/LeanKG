@@ -236,3 +236,19 @@ func TestScriptImportAliasIsOpen(t *testing.T) {
 		}
 	}
 }
+
+// What "declare global" of a module file declares is used without an import.
+func TestScriptDeclareGlobal(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"g.ts": "export {}\ndeclare global {\n  class GK {}\n  interface GI {}\n  enum GE { A }\n}\n",
+		"a.ts": "export function k(x: GK) {}\nexport function i(x: GI) {}\nexport function n(x: GE) {}\n",
+	})
+	for _, name := range []string{"GK", "GI", "GE"} {
+		for _, action := range []string{"callers", "impact"} {
+			text := compactText(t, e, core.QueryRequest{Action: action, Query: "g.ts::" + name})
+			if strings.Contains(text, ": 0, complete") {
+				t.Errorf("%s %s misses the global:\n%s", action, name, text)
+			}
+		}
+	}
+}

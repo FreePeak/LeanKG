@@ -162,6 +162,6 @@ type File struct {
 	Incomplete bool
 	// Module: it imports or exports, so what it declares is seen elsewhere only
 	// through an import. LeftOut: it has more types and constants than Symbols
-	// holds.
-	Module, LeftOut bool
+	// holds. Augments: it has a "declare global" block, which is seen without one.
+	Module, LeftOut, Augments bool
 }

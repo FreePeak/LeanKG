@@ -634,6 +634,8 @@ func (p *parser) declare(i int) {
 		p.variables(i)
 	case "exports":
 		p.commonJS(i, i)
+	case "global":
+		p.f.Augments = p.f.Augments || p.is(i-1, "declare") && p.is(i+1, "{")
 	case "interface", "enum", "namespace", "module":
 		if t.text == "module" && p.is(i+1, ".") && p.is(i+2, "exports") {
 			p.commonJS(i, i+2)

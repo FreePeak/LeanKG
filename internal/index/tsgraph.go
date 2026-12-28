@@ -1063,7 +1063,7 @@ func (s *TSScan) Partial(rel string) bool {
 // Global reports that what rel declares is seen without an import.
 func (s *TSScan) Global(rel string) bool {
 	m := s.p.module(rel)
-	return m == nil || !m.file.Module
+	return m == nil || !m.file.Module || m.file.Augments
 }
 
 // LeftOut reports that rel has more types and constants than are read.
