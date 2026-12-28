@@ -33,6 +33,7 @@ type indexJob struct {
 	Name    string `json:"name"`
 	Root    string `json:"root"` // the folder, to a reader who may start runs
 	Rebuild bool   `json:"rebuild"`
+	First   bool   `json:"first"` // the folder has no index yet
 	State   string `json:"state"`
 	Seconds int    `json:"seconds"`
 	Files   int    `json:"files"`
@@ -233,7 +234,7 @@ func (s *Server) indexPost(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteMessage(w, status, f.Refusal)
 			return
 		}
-		jobs = append(jobs, &indexJob{Name: filepath.Base(f.Path), Root: f.Path, State: jobWaiting})
+		jobs = append(jobs, &indexJob{Name: filepath.Base(f.Path), Root: f.Path, First: !f.Indexed, State: jobWaiting})
 	} else {
 		all, ok := s.listed(w, r)
 		if !ok {

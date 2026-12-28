@@ -228,7 +228,9 @@ func TestRebuildOneProject(t *testing.T) {
 	if code, body := f.post(t, "index", `{"project":"alpha","rebuild":true}`); code != http.StatusAccepted {
 		t.Fatalf("%d %s", code, body)
 	}
-	f.wait(t, "alpha running")
+	if got := f.wait(t, "alpha running"); got.Jobs[0].First {
+		t.Errorf("a rebuild of an index is not a first index: %+v", got.Jobs[0])
+	}
 	f.idx.next <- nil
 	f.wait(t, "alpha done")
 	if runs := f.idx.seen(); !equalStrings(runs, []string{"alpha rebuild"}) {
@@ -336,7 +338,7 @@ func TestIndexAChosenFolder(t *testing.T) {
 		t.Fatalf("%d %s", code, out)
 	}
 	got := f.wait(t, " running")
-	if got.Jobs[0].Root != f.repo || got.Jobs[0].Name != "repo" {
+	if got.Jobs[0].Root != f.repo || got.Jobs[0].Name != "repo" || !got.Jobs[0].First {
 		t.Errorf("%+v", got.Jobs[0])
 	}
 	f.idx.next <- nil

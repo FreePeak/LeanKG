@@ -18,7 +18,7 @@ export interface Capabilities {
   filtered: boolean;
 }
 
-export interface IndexJob { project: string; name: string; root: string; rebuild: boolean; state: 'waiting' | 'running' | 'done' | 'failed' | 'stopped'; seconds: number; files: number; reason: string }
+export interface IndexJob { project: string; name: string; root: string; rebuild: boolean; first: boolean; state: 'waiting' | 'running' | 'done' | 'failed' | 'stopped'; seconds: number; files: number; reason: string }
 export interface IndexStatus { actions: boolean; csrf_token?: string; running: boolean; jobs: IndexJob[] }
 export interface FolderListing { path: string; parent: string; entries: { name: string; git: boolean; indexed: boolean }[]; limit: number; cut: boolean }
 export interface FolderFacts { path: string; git: boolean; files: number; more: boolean; indexed: boolean; refusal: string }
