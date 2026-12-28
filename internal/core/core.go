@@ -79,6 +79,11 @@ type Engine struct {
 	worktree   worktreeCache              // uncommitted changes of a git-backed project
 	words      func() *wordset.Cache      // which files may spell a name; read on first use
 
+	// onGit and onScan, set by tests, see a relation query ask git and read the
+	// script files.
+	onGit  func()
+	onScan func(parses int)
+
 	// lspMu guards the LSP pool and the closed flag. The pool is created on
 	// the first lsp query and shut down by Close (CX-45).
 	lspMu  sync.Mutex

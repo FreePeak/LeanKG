@@ -38,6 +38,14 @@ func scanEngine(t *testing.T, files map[string]string) *Engine {
 	return New(st, Options{ProjectDir: dir})
 }
 
+// askForBrew is what a question about the callers of pot.ts::brew looks for.
+func askForBrew() *scriptAsk {
+	a := newScriptAsk([]string{"pot.ts::brew"})
+	a.names, a.wanted = map[string]bool{"brew": true}, map[string]bool{"pot.ts::brew": true}
+	a.search = a.names
+	return a
+}
+
 // A question keeps of the files it parses only the uses that can be a site of
 // its answer: what a large project's files use is many times that.
 func TestScriptUsesKeepsOnlyUsesThatCanMatter(t *testing.T) {
@@ -51,11 +59,11 @@ func TestScriptUsesKeepsOnlyUsesThatCanMatter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, uses, _, err := e.scriptUses(ctx, scan, files, func(string) bool { return true },
-		map[string]bool{"brew": true}, map[string]bool{"pot.ts::brew": true}, map[useKey]bool{})
-	if err != nil {
+	ask := askForBrew()
+	if err := e.scriptUses(ctx, scan, files, func(string) bool { return true }, []*scriptAsk{ask}); err != nil {
 		t.Fatal(err)
 	}
+	uses := ask.uses
 	if len(uses["one.ts"]) != 2 || len(uses["two.ts"]) != 0 || uses["two.ts"] == nil {
 		t.Errorf("held %+v of one.ts, %+v of two.ts; want the call of brew and x.brew", uses["one.ts"], uses["two.ts"])
 	}
@@ -94,10 +102,10 @@ func TestScriptUsesLeavesNoFileHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	holds, _, _, err := e.scriptUses(ctx, scan, files, func(string) bool { return true },
-		map[string]bool{"brew": true}, map[string]bool{"pot.ts::brew": true}, map[useKey]bool{})
-	if err != nil || len(holds) != 3 {
-		t.Fatalf("read %v: %v", holds, err)
+	ask := askForBrew()
+	err = e.scriptUses(ctx, scan, files, func(string) bool { return true }, []*scriptAsk{ask})
+	if err != nil || len(ask.holds) != 3 {
+		t.Fatalf("read %v: %v", ask.holds, err)
 	}
 	if n := scan.Holding(); n != 0 {
 		t.Errorf("%d files are held with their uses", n)
