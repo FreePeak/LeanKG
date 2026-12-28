@@ -1,9 +1,9 @@
 package core
 
 // Who uses a Go struct field. Fields are not stored, so the answer is read from
-// the working folder at query time: the field's declaration, then the lines that
-// spell it in packages that can have a value of the type. Nothing is typed, so
-// every such line is possible and the answer is never complete.
+// the sources at query time and typed by go/types: the project's packages from
+// their files, every other import left unknown. A place whose value is not
+// typed is possible; only a typed one is certain or dropped.
 
 import (
 	"bytes"
@@ -11,11 +11,14 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +27,515 @@ import (
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
+
+// goLoader parses and type-checks the packages of the project, once each.
+type goLoader struct {
+	root, name, typ string // the field asked for, and the type it was asked of
+	fset            *token.FileSet
+	dirs            map[string][]string // package directory -> its Go files
+	resolve         func(string) (string, bool)
+	build           build.Context
+	declFile        string
+	files           map[string]*goSource
+	pkgs            map[string]*types.Package // nil while being checked
+}
+
+type goSource struct {
+	ast    *ast.File // nil when nothing of it could be read
+	src    []byte
+	built  bool // taken by the build the types are read for
+	broken bool
+}
+
+// load parses the files of dir. A function body that does not spell the field
+// cannot hold a use of it, and is dropped.
+func (l *goLoader) load(dir string) []*goSource {
+	var wg sync.WaitGroup
+	gate := make(chan struct{}, runtime.GOMAXPROCS(0))
+	out := make([]*goSource, len(l.dirs[dir]))
+	var fresh []int
+	for i, file := range l.dirs[dir] {
+		if out[i] = l.files[file]; out[i] == nil {
+			fresh = append(fresh, i)
+		}
+	}
+	for _, i := range fresh {
+		file := l.dirs[dir][i]
+		wg.Add(1)
+		gate <- struct{}{}
+		go func() {
+			defer func() { <-gate; wg.Done() }()
+			s := &goSource{}
+			var err error
+			if s.src, err = os.ReadFile(filepath.Join(l.root, filepath.FromSlash(file))); err == nil {
+				match, merr := l.build.MatchFile(filepath.Join(l.root, filepath.FromSlash(dir)), path.Base(file))
+				s.built = file == l.declFile || match && merr == nil
+				s.ast, err = parser.ParseFile(l.fset, file, s.src, 0)
+			}
+			if s.broken = err != nil; s.ast != nil {
+				for _, d := range s.ast.Decls {
+					if f, ok := d.(*ast.FuncDecl); ok && f.Body != nil && !l.spells(s.src[l.fset.File(f.Pos()).Offset(f.Pos()):l.fset.File(f.Pos()).Offset(f.End())]) {
+						f.Body = nil
+					}
+				}
+			}
+			out[i] = s
+		}()
+	}
+	wg.Wait()
+	for _, i := range fresh {
+		l.files[l.dirs[dir][i]] = out[i]
+	}
+	return out
+}
+
+// spells reports that src may use the field: by its name, or by a literal of the
+// type that gives its values without names.
+func (l *goLoader) spells(src []byte) bool {
+	return bytes.Contains(src, []byte(l.name)) || bytes.Contains(src, []byte(l.typ+"{"))
+}
+
+// Import is the package of an import path as another package sees it.
+func (l *goLoader) Import(spec string) (*types.Package, error) {
+	dir, ok := l.resolve(spec)
+	if !ok {
+		return nil, fmt.Errorf("%s is not of the project", spec)
+	}
+	return l.pkg(dir)
+}
+
+func (l *goLoader) pkg(dir string) (*types.Package, error) {
+	if p, seen := l.pkgs[dir]; seen {
+		if p == nil {
+			return nil, fmt.Errorf("import cycle at %s", dir)
+		}
+		return p, nil
+	}
+	l.pkgs[dir] = nil
+	var files []*ast.File
+	name := ""
+	for _, s := range l.load(dir) {
+		if s.built && s.ast != nil && !strings.HasSuffix(l.fset.PositionFor(s.ast.Package, false).Filename, "_test.go") {
+			if name = cmp.Or(name, s.ast.Name.Name); s.ast.Name.Name == name {
+				files = append(files, s.ast)
+			}
+		}
+	}
+	l.pkgs[dir] = l.check(dir, files, nil)
+	return l.pkgs[dir], nil
+}
+
+// check types files as one package; errors leave the value they concern unknown.
+func (l *goLoader) check(dir string, files []*ast.File, info *types.Info) *types.Package {
+	conf := types.Config{Importer: l, IgnoreFuncBodies: info == nil, FakeImportC: true,
+		Sizes: types.SizesFor("gc", l.build.GOARCH), Error: func(error) {}}
+	p, _ := conf.Check(dir, l.fset, files, info)
+	return p
+}
+
+// units are the packages of dir as they are compiled for tests: each package
+// clause with its files. A file the build leaves out is a unit of its own, with
+// no types.
+func (l *goLoader) units(dir string) (typed map[string][]*goSource, left []*goSource) {
+	typed = map[string][]*goSource{}
+	for _, s := range l.load(dir) {
+		if s.built && s.ast != nil {
+			typed[s.ast.Name.Name] = append(typed[s.ast.Name.Name], s)
+		} else {
+			left = append(left, s)
+		}
+	}
+	return typed, left
+}
+
+func (l *goLoader) typeUnit(dir string, unit []*goSource) *types.Info {
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{},
+		Defs: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	files := make([]*ast.File, len(unit))
+	for i, s := range unit {
+		files[i] = s.ast
+	}
+	l.check(dir, files, info)
+	return info
+}
+
+// fieldOf is a field as a type has it.
+type fieldOf struct {
+	decl, owner string // "file:line" of the field, and the type that declares it
+	file        string
+	at          token.Position
+}
+
+func (l *goLoader) is(v types.Object, f fieldOf) bool {
+	field, ok := v.(*types.Var)
+	if !ok || !field.IsField() {
+		return false
+	}
+	at := l.fset.PositionFor(field.Origin().Pos(), false)
+	return at.Filename == f.at.Filename && at.Offset == f.at.Offset
+}
+
+// lookup finds the field asked of the type el declares. missing names the
+// fields it has when it has no member of the name.
+func (l *goLoader) lookup(el store.Element) (f fieldOf, missing []string, ok bool) {
+	l.declFile = el.FilePath
+	typed, _ := l.units(path.Dir(el.FilePath))
+	for _, unit := range typed {
+		if !slices.ContainsFunc(unit, func(s *goSource) bool { return l.fset.PositionFor(s.ast.Package, false).Filename == el.FilePath }) {
+			continue
+		}
+		info := l.typeUnit(path.Dir(el.FilePath), unit)
+		for id, obj := range info.Defs {
+			tn, is := obj.(*types.TypeName)
+			if at := l.fset.PositionFor(id.Pos(), false); !is || id.Name != el.Name || at.Filename != el.FilePath || at.Line < el.LineStart || at.Line > el.LineEnd {
+				continue
+			}
+			st, is := tn.Type().Underlying().(*types.Struct)
+			if !is {
+				return f, nil, false
+			}
+			found, _, _ := types.LookupFieldOrMethod(tn.Type(), true, tn.Pkg(), l.name)
+			if v, is := found.(*types.Var); is && v.IsField() {
+				f.at = l.fset.PositionFor(v.Origin().Pos(), false)
+				f.file, f.owner = f.at.Filename, el.Name
+				f.decl = f.file + ":" + strconv.Itoa(f.at.Line)
+				for _, s := range l.files[f.file].ast.Decls {
+					if g, is := s.(*ast.GenDecl); is && g.Pos() <= v.Origin().Pos() && v.Origin().Pos() < g.End() {
+						for _, spec := range g.Specs {
+							if t, is := spec.(*ast.TypeSpec); is && t.Pos() <= v.Origin().Pos() && v.Origin().Pos() < t.End() {
+								f.owner = t.Name.Name
+							}
+						}
+					}
+				}
+				return f, nil, true
+			}
+			// An embedded type that is not read may hold the member.
+			if found != nil || opaque(st, map[*types.Struct]bool{}) {
+				return f, nil, false
+			}
+			for i := range st.NumFields() {
+				missing = append(missing, st.Field(i).Name())
+			}
+			slices.SortStableFunc(missing, func(a, b string) int {
+				return cmp.Compare(editDistance(strings.ToLower(a), strings.ToLower(l.name)), editDistance(strings.ToLower(b), strings.ToLower(l.name)))
+			})
+			return f, missing, false
+		}
+	}
+	return f, nil, false
+}
+
+// opaque reports that st embeds, at some depth, a type that is not known.
+func opaque(st *types.Struct, seen map[*types.Struct]bool) bool {
+	seen[st] = true
+	for i := range st.NumFields() {
+		if v := st.Field(i); v.Embedded() {
+			t := v.Type()
+			if p, ok := t.(*types.Pointer); ok {
+				t = p.Elem()
+			}
+			if t == types.Typ[types.Invalid] {
+				return true
+			}
+			if in, ok := t.Underlying().(*types.Struct); ok && !seen[in] && opaque(in, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// exposes reports that the exported declarations of p can hand a value with the
+// field to a package that does not import its package. An unknown type may.
+func (l *goLoader) exposes(p *types.Package, f fieldOf) bool {
+	seen := map[types.Type]bool{}
+	var has func(types.Type) bool
+	has = func(t types.Type) bool {
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		switch t := t.(type) {
+		case *types.Basic:
+			return t.Kind() == types.Invalid
+		case *types.Alias:
+			return has(types.Unalias(t))
+		case *types.Named:
+			for i := range t.NumMethods() {
+				if m := t.Method(i); m.Exported() && has(m.Type()) {
+					return true
+				}
+			}
+			for i := range t.TypeArgs().Len() {
+				if has(t.TypeArgs().At(i)) {
+					return true
+				}
+			}
+			return has(t.Underlying())
+		case *types.Map:
+			return has(t.Key()) || has(t.Elem())
+		case interface{ Elem() types.Type }:
+			return has(t.Elem())
+		case *types.Struct:
+			for i := range t.NumFields() {
+				if v := t.Field(i); l.is(v, f) || (v.Exported() || v.Embedded()) && has(v.Type()) {
+					return true
+				}
+			}
+		case *types.Signature:
+			return has(t.Params()) || has(t.Results())
+		case *types.Tuple:
+			for i := range t.Len() {
+				if has(t.At(i).Type()) {
+					return true
+				}
+			}
+		case *types.Interface:
+			for i := range t.NumMethods() {
+				if has(t.Method(i).Type()) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return slices.ContainsFunc(p.Scope().Names(), func(n string) bool {
+		o := p.Scope().Lookup(n)
+		return o.Exported() && has(o.Type())
+	})
+}
+
+// fieldSites is what the sources say of one field.
+type fieldSites struct {
+	rows       map[[3]string]*Relation // file, enclosing declaration, reads or writes
+	possible   map[string]string       // "file:line" -> source
+	lines      map[string]bool         // the certain "file:line"
+	unverified bool
+}
+
+// scan reads the uses in one file; info is nil where the file is not typed.
+func (l *goLoader) scan(s *goSource, info *types.Info, f fieldOf, out *fieldSites) {
+	if s.ast == nil || !l.spells(s.src) {
+		out.unverified = out.unverified || s.broken && l.spells(s.src)
+		return
+	}
+	out.unverified = out.unverified || s.broken
+	if info == nil {
+		info = &types.Info{}
+	}
+	file := l.fset.PositionFor(s.ast.Package, false).Filename
+	lines := strings.Split(string(s.src), "\n")
+	writes := map[ast.Expr]bool{}
+	decl := ""
+	add := func(n ast.Node, certain, write bool) {
+		line := l.fset.PositionFor(n.Pos(), false).Line
+		if line < 1 || line > len(lines) {
+			return
+		}
+		at := file + ":" + strconv.Itoa(line)
+		if !certain {
+			out.possible[at] = cutSource(lines[line-1])
+			return
+		}
+		rel := "reads"
+		if write {
+			rel = "writes"
+		}
+		key := [3]string{file, decl, rel}
+		if out.rows[key] == nil {
+			out.rows[key] = &Relation{File: file, Symbol: file + "::" + decl, Rel: rel, Depth: 1}
+		}
+		if r := out.rows[key]; !slices.Contains(r.Lines, line) {
+			r.Lines, r.Source = append(r.Lines, line), append(r.Source, cutSource(lines[line-1]))
+		}
+		out.lines[at] = true
+	}
+	structOf := func(lit *ast.CompositeLit) (*types.Struct, bool) {
+		t := info.Types[lit].Type
+		if t == nil {
+			return nil, false
+		}
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		return st, ok || t.Underlying() != types.Typ[types.Invalid]
+	}
+	external := func(t ast.Expr) bool {
+		sel, ok := t.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		x, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		p, ok := info.Uses[x].(*types.PkgName)
+		if !ok {
+			return false
+		}
+		_, ours := l.resolve(p.Imported().Path())
+		return !ours
+	}
+	visit := func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, x := range n.Lhs {
+				writes[ast.Unparen(x)] = true
+			}
+		case *ast.IncDecStmt:
+			writes[ast.Unparen(n.X)] = true
+		case *ast.RangeStmt:
+			writes[n.Key], writes[n.Value] = true, true
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				writes[ast.Unparen(n.X)] = true
+			}
+		case *ast.SelectorExpr:
+			if n.Sel.Name != l.name {
+				break
+			}
+			if sel := info.Selections[n]; sel != nil {
+				if l.is(sel.Obj(), f) {
+					// A field promoted past a type that is not read may be hidden by it.
+					st, ok := deref(sel.Recv()).Underlying().(*types.Struct)
+					add(n.Sel, len(sel.Index()) == 1 || ok && !opaque(st, map[*types.Struct]bool{}), writes[n])
+				}
+			} else if x, ok := n.X.(*ast.Ident); info.Uses[n.Sel] == nil && (!ok || !isPkgName(info.Uses[x])) {
+				add(n.Sel, false, false)
+			}
+		case *ast.CompositeLit:
+			st, known := structOf(n)
+			for i, elt := range n.Elts {
+				kv, keyed := elt.(*ast.KeyValueExpr)
+				if !keyed {
+					if st != nil && i < st.NumFields() && l.is(st.Field(i), f) {
+						add(elt, true, true)
+					}
+					continue
+				}
+				key, ok := kv.Key.(*ast.Ident)
+				if !ok || key.Name != l.name {
+					continue
+				}
+				switch obj := info.Uses[key]; {
+				case l.is(obj, f):
+					add(key, true, true)
+				case obj != nil || external(n.Type):
+				case !known || st != nil:
+					add(key, false, false)
+				}
+			}
+		}
+		return true
+	}
+	for _, d := range s.ast.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			decl = d.Name.Name
+			if d.Recv != nil {
+				decl = receiverName(d.Recv) + "." + decl
+			}
+			ast.Inspect(d, visit)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch spec := spec.(type) {
+				case *ast.TypeSpec:
+					decl = spec.Name.Name
+				case *ast.ValueSpec:
+					decl = spec.Names[0].Name
+				}
+				ast.Inspect(spec, visit)
+			}
+		}
+	}
+}
+
+func deref(t types.Type) types.Type {
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		return p.Elem()
+	}
+	return t
+}
+
+func isPkgName(o types.Object) bool { _, ok := o.(*types.PkgName); return ok }
+
+// uses reads every package that can have a value of the field: the declaring
+// one, and for an exported field those that import it or a package that hands
+// its type on. seen is those packages.
+func (l *goLoader) uses(ctx context.Context, f fieldOf, t namedGoType) (out *fieldSites, seen map[string]bool, err error) {
+	out = &fieldSites{rows: map[[3]string]*Relation{}, possible: map[string]string{}, lines: map[string]bool{}}
+	home := path.Dir(f.file)
+	exported := token.IsExported(l.name)
+	importers := map[string][]string{}
+	if exported {
+		var mu sync.Mutex
+		for dir, files := range l.dirs {
+			sideBySide(ctx, len(files), func(i int) {
+				src, rerr := os.ReadFile(filepath.Join(l.root, filepath.FromSlash(files[i])))
+				if rerr != nil {
+					return
+				}
+				// Of a file that does not parse, the imports read so far count.
+				a, _ := parser.ParseFile(token.NewFileSet(), files[i], src, parser.ImportsOnly)
+				if a == nil {
+					return
+				}
+				for _, s := range a.Imports {
+					spec, uerr := strconv.Unquote(s.Path.Value)
+					to, ok := l.resolve(spec)
+					if !ok && uerr == nil && strings.Contains(spec, "/") && t.imports(spec) {
+						to, ok = t.dir, true
+					}
+					if ok {
+						mu.Lock()
+						importers[to] = append(importers[to], dir)
+						mu.Unlock()
+					}
+				}
+			})
+		}
+	}
+	seen = map[string]bool{}
+	queue, read := []string{home}, map[string]bool{}
+	for len(queue) > 0 && ctx.Err() == nil {
+		from := queue[0]
+		queue = queue[1:]
+		for _, dir := range append([]string{from}, importers[from]...) {
+			// The home package is read first; another may be both an importer
+			// of it and one that hands it on.
+			if read[dir] || dir == home && from != home {
+				continue
+			}
+			read[dir], seen[dir] = true, true
+			typed, left := l.units(dir)
+			for _, unit := range typed {
+				if !slices.ContainsFunc(unit, func(s *goSource) bool { return l.spells(s.src) }) {
+					continue
+				}
+				info := l.typeUnit(dir, unit)
+				for _, s := range unit {
+					// An unexported name means the field in its own package only.
+					if exported || dir == home && s.ast.Name.Name == t.pkg {
+						l.scan(s, info, f, out)
+					}
+				}
+			}
+			for _, s := range left {
+				if exported || dir == home {
+					l.scan(s, nil, f, out)
+				}
+			}
+			if exported && dir != home && len(importers[dir]) > 0 {
+				if p, perr := l.pkg(dir); perr == nil && l.exposes(p, f) {
+					queue = append(queue, dir)
+				}
+			}
+		}
+	}
+	return out, seen, ctx.Err()
+}
 
 // goFieldWalk answers callers for "Type.field", "pkg.Type.field" or
 // "file::Type.field". It returns no walk and no error when symbol is not one,
@@ -63,32 +575,45 @@ func (e *Engine) goFieldWalk(ctx context.Context, out Relations, symbol string, 
 			records = append(records, store.FileRecord{Path: f})
 		}
 	}
-	read := func(file string) []byte {
-		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file)))
-		if err != nil {
-			return nil
+	l := &goLoader{root: e.projectDir, name: field, typ: typ, fset: token.NewFileSet(), build: build.Default,
+		dirs: map[string][]string{}, files: map[string]*goSource{}, pkgs: map[string]*types.Package{}}
+	for _, r := range records {
+		if strings.HasSuffix(r.Path, ".go") && filepath.IsLocal(filepath.FromSlash(r.Path)) {
+			l.dirs[path.Dir(r.Path)] = append(l.dirs[path.Dir(r.Path)], r.Path)
 		}
-		return src
 	}
-	var fields []goField
+	if l.resolve, err = index.ImportDirs(e.projectDir, goDirsOf(records)); err != nil {
+		return nil, err
+	}
+	importPaths, err := index.LoadGoImportPaths(e.projectDir, goDirsOf(records))
+	if err != nil {
+		return nil, err
+	}
+	var fields []fieldOf
 	var missing []string
 	var lacking store.Element
 	for _, el := range named {
-		f, has, ok := declaredField(el, read(el.FilePath), field)
+		// The host's build, or the first that takes the declaring file.
+		for _, target := range []string{runtime.GOOS + "/" + runtime.GOARCH, "linux/amd64", "windows/amd64", "darwin/arm64", "js/wasm"} {
+			l.build.GOOS, l.build.GOARCH, _ = strings.Cut(target, "/")
+			l.build.CgoEnabled = true
+			if ok, merr := l.build.MatchFile(filepath.Join(e.projectDir, filepath.FromSlash(path.Dir(el.FilePath))), path.Base(el.FilePath)); ok && merr == nil {
+				break
+			}
+		}
+		l.files, l.pkgs = map[string]*goSource{}, map[string]*types.Package{}
+		f, lacks, ok := l.lookup(el)
 		switch {
-		case ok:
+		case ok && !slices.ContainsFunc(fields, func(g fieldOf) bool { return g.decl == f.decl }):
 			fields = append(fields, f)
-		case has != nil:
-			missing, lacking = has, el
+		case lacks != nil:
+			missing, lacking = lacks, el
 		}
 	}
 	if len(fields) == 0 {
 		if missing == nil {
 			return nil, nil
 		}
-		slices.SortStableFunc(missing, func(a, b string) int {
-			return cmp.Compare(editDistance(strings.ToLower(a), strings.ToLower(field)), editDistance(strings.ToLower(b), strings.ToLower(field)))
-		})
 		return nil, &UnknownSymbolError{Symbol: symbol, said: fmt.Sprintf("%s is declared at %s:%d and has no field or method %s; nearest fields: %s",
 			typ, lacking.FilePath, lacking.LineStart, field, strings.Join(missing[:min(len(missing), 5)], ", "))}
 	}
@@ -98,190 +623,62 @@ func (e *Engine) goFieldWalk(ctx context.Context, out Relations, symbol string, 
 		}
 		return []*seedWalk{{out: out, done: true}}, nil
 	}
-	files := map[string][]string{} // package directory -> its Go files
-	for _, r := range records {
-		if strings.HasSuffix(r.Path, ".go") && filepath.IsLocal(filepath.FromSlash(r.Path)) {
-			files[path.Dir(r.Path)] = append(files[path.Dir(r.Path)], r.Path)
-		}
-	}
-	resolve, err := index.ImportDirs(e.projectDir, goDirsOf(records))
-	if err != nil {
-		return nil, err
-	}
-	var importers map[string][]string
-	if token.IsExported(field) {
-		importers = goImporters(ctx, files, resolve, read)
-	}
 	programs := index.ProgramsOf(ctx, e.st)
 	var walks []*seedWalk
 	for _, f := range fields {
-		// An unexported field is named in its own directory only; an exported
-		// one wherever the package is imported, or one that imports it is.
-		dirs := []string{path.Dir(f.file)}
-		seen := map[string]bool{dirs[0]: true}
-		for i := 0; i < len(dirs); i++ {
-			for _, d := range importers[dirs[i]] {
-				if !seen[d] {
-					seen[d], dirs = true, append(dirs, d)
-				}
+		t := namedGoType{name: f.owner, dir: path.Dir(f.file), pkg: e.packageName(f.file), file: f.file}
+		t.paths, _ = importPaths(t.dir)
+		l.declFile, l.files, l.pkgs = f.file, map[string]*goSource{}, map[string]*types.Package{}
+		sites, seen, err := l.uses(ctx, f, t)
+		if err != nil {
+			return nil, err
+		}
+		w := &seedWalk{out: out}
+		w.out.Seed, w.out.Depth = f.file+"::"+f.owner+"."+field, 0
+		w.out.Declared = f.decl + " field " + f.owner + "." + field + " | " + cutSource(strings.Split(string(l.files[f.file].src), "\n")[f.at.Line-1])
+		for _, r := range sites.rows {
+			w.rows = append(w.rows, *r)
+		}
+		for at := range sites.possible {
+			from, _ := splitSite(at)
+			if sites.lines[at] || !keep(from) || !programs.LinksSource(from, l.files[from].src, f.file) {
+				delete(sites.possible, at)
 			}
 		}
-		found := map[string]string{}
-		var mu sync.Mutex
-		for _, dir := range dirs {
-			sideBySide(ctx, len(files[dir]), func(i int) {
-				file := files[dir][i]
-				src := read(file)
-				if !keep(file) || !bytes.Contains(src, []byte(field)) {
-					return
-				}
-				lines := fieldLines(file, src, field, resolve)
-				mu.Lock()
-				defer mu.Unlock()
-				if len(lines) == 0 || !programs.LinksSource(file, src, f.file) {
-					return
-				}
-				text := strings.Split(string(src), "\n")
-				for _, n := range lines {
-					if n <= len(text) {
-						found[file+":"+strconv.Itoa(n)] = cutSource(text[n-1])
-					}
-				}
-			})
+		w.missed = e.listSites(unresolvedSites{Unverified: sites.unverified}, sites.possible)
+		if w.missed.Total == 0 {
+			if w.missed.Unsearched, err = e.fieldUnsearched(ctx, field, f, seen, l.resolve, keep); err != nil {
+				return nil, err
+			}
+			w.missed.Unverified = w.missed.Unverified || w.missed.Unsearched != ""
 		}
-		w := &seedWalk{out: out, missed: e.listSites(unresolvedSites{Unverified: true}, found)}
-		w.out.Seed, w.out.Depth = f.file+"::"+f.owner+"."+field, 0
-		w.out.Declared = f.file + ":" + strconv.Itoa(f.line) + " field " + f.owner + "." + field + " | " + f.source
 		walks = append(walks, w)
 	}
-	return walks, ctx.Err()
+	return walks, nil
 }
 
-// goField is the declaration of a field.
-type goField struct {
-	file, owner, source string
-	line                int
-}
-
-// declaredField finds field name in the struct type el declares. has is the
-// fields of a struct that declares no such member itself and embeds nothing.
-func declaredField(el store.Element, src []byte, name string) (f goField, has []string, ok bool) {
-	fset := token.NewFileSet()
-	a, _ := parser.ParseFile(fset, el.FilePath, src, parser.SkipObjectResolution)
-	if a == nil {
-		return f, nil, false
+// fieldUnsearched names the files outside the index that may use the field: what
+// "complete" also needs, as for a type.
+func (e *Engine) fieldUnsearched(ctx context.Context, field string, f fieldOf, seen map[string]bool,
+	resolve func(string) (string, bool), keep func(string) bool) (string, error) {
+	tree, err := e.vendorTree(ctx, keep)
+	if err != nil {
+		return "", err
 	}
-	embeds := false
-	ast.Inspect(a, func(n ast.Node) bool {
-		t, is := n.(*ast.TypeSpec)
-		if !is || t.Name.Name != el.Name || fset.PositionFor(t.Pos(), false).Line < el.LineStart {
-			return !ok
-		}
-		st, is := t.Type.(*ast.StructType)
-		if !is || ok || fset.PositionFor(t.Pos(), false).Line > el.LineEnd {
-			return false
-		}
-		for _, field := range st.Fields.List {
-			ids := field.Names
-			if len(ids) == 0 {
-				embeds = true
-				ids = []*ast.Ident{{Name: embeddedName(field.Type), NamePos: field.Pos()}}
-			}
-			for _, id := range ids {
-				if has = append(has, id.Name); id.Name == name && !ok {
-					line := fset.PositionFor(id.Pos(), false).Line
-					f, ok = goField{el.FilePath, el.Name, cutSource(strings.Split(string(src), "\n")[line-1]), line}, true
-				}
-			}
-		}
-		return false
-	})
-	// A method is a member, and an embedded type may hold the name.
-	if ok || embeds || bytes.Contains(src, []byte(") "+name+"(")) {
-		has = nil
-	}
-	return f, has, ok
-}
-
-// goImporters is, for each package directory, the directories that import it.
-func goImporters(ctx context.Context, files map[string][]string, resolve func(string) (string, bool), read func(string) []byte) map[string][]string {
-	out := map[string][]string{}
-	var mu sync.Mutex
-	for dir, list := range files {
-		sideBySide(ctx, len(list), func(i int) {
-			// Of a file that does not parse, the imports read so far count.
-			a, _ := parser.ParseFile(token.NewFileSet(), list[i], read(list[i]), parser.ImportsOnly)
-			if a == nil {
-				return
-			}
-			for _, s := range a.Imports {
-				spec, _ := strconv.Unquote(s.Path.Value)
-				if to, ok := resolve(spec); ok {
-					mu.Lock()
-					out[to] = append(out[to], dir)
-					mu.Unlock()
-				}
+	if len(tree.files) > 0 && token.IsExported(field) {
+		var mu sync.Mutex
+		var hit []string
+		err = e.read(ctx, tree, []string{f.file}, []string{field}, func(file string, src []byte, specs []string, _ bool) {
+			if src != nil && slices.ContainsFunc(specs, func(s string) bool { dir, ok := resolve(s); return ok && seen[dir] }) {
+				mu.Lock()
+				defer mu.Unlock()
+				hit = append(hit, file)
 			}
 		})
-	}
-	return out
-}
-
-// fieldLines is the lines of a file that may use a field called name: a selector
-// of it, or a key of a literal. A name of an imported package is neither, and a
-// literal of a type from outside the project has no field of the project.
-func fieldLines(file string, src []byte, name string, resolve func(string) (string, bool)) []int {
-	fset := token.NewFileSet()
-	a, _ := parser.ParseFile(fset, file, src, 0)
-	if a == nil {
-		return nil
-	}
-	imported := map[string]string{}
-	for _, s := range a.Imports {
-		p, _ := strconv.Unquote(s.Path.Value)
-		as := index.DefaultPackageName(p)
-		if s.Name != nil {
-			as = s.Name.Name
+		if err != nil || len(hit) > 0 {
+			slices.Sort(hit)
+			return someFiles("not searched, vendored code that may use it: ", hit), err
 		}
-		imported[as] = p
 	}
-	// packageOf is the import that x.Sel names a member of, "" for none.
-	packageOf := func(e ast.Expr) string {
-		if sel, is := e.(*ast.SelectorExpr); is {
-			if x, is := sel.X.(*ast.Ident); is && x.Obj == nil {
-				return imported[x.Name]
-			}
-		}
-		return ""
-	}
-	var lines []int
-	at := func(n ast.Node) { lines = append(lines, fset.PositionFor(n.Pos(), false).Line) }
-	ast.Inspect(a, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.SelectorExpr:
-			if n.Sel.Name == name && packageOf(n) == "" {
-				at(n.Sel)
-			}
-		case *ast.CompositeLit:
-			if p := packageOf(n.Type); p != "" {
-				if _, ours := resolve(p); !ours {
-					return true
-				}
-			}
-			for _, elt := range n.Elts {
-				kv, is := elt.(*ast.KeyValueExpr)
-				if !is {
-					continue
-				}
-				if key, is := kv.Key.(*ast.Ident); is && key.Name == name {
-					if _, isMap := n.Type.(*ast.MapType); !isMap {
-						at(key)
-					}
-				}
-			}
-		}
-		return true
-	})
-	slices.Sort(lines)
-	return slices.Compact(lines)
+	return e.unsearched(ctx, []string{field}, func(g string) bool { return strings.HasSuffix(g, ".go") && keep(g) })
 }
