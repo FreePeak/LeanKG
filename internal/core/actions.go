@@ -639,6 +639,19 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	// alias stays so an agent that learned `hits` is not broken.
 	resp["impact"] = hits
 	resp["hits"] = hits
+	dependents := make([]string, 0, len(hits))
+	for _, h := range hits {
+		if h.Depth > 0 {
+			dependents = append(dependents, h.QN)
+		}
+	}
+	outer, err := e.enclosingNames(ctx, dependents)
+	if err != nil {
+		return nil, err
+	}
+	if len(outer) > 0 {
+		resp["enclosing"] = outer
+	}
 	markBounds(resp, bounds)
 	return graphDone(resp, req)
 }
@@ -897,6 +910,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		limit = req.Limit
 	}
 	targets := walk
+	var further []string // the symbols of the callers past the first level
 	if depth > 1 {
 		reads, level1 := e.graphReads(), []Relation{}
 		for _, qn := range graph.SiteEnds(sites) {
@@ -906,7 +920,10 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		if err != nil {
 			return nil, err
 		}
-		further, err := transitiveLines(ctx, reads, more)
+		lines, err := transitiveLines(ctx, reads, more)
+		for _, r := range more {
+			further = append(further, r.Symbol)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -917,8 +934,15 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 			}
 			targets = append(slices.Clone(walk), deeper...)
 		}
-		resp["depth"], resp["transitive_total"] = depth, len(further)
-		resp["transitive_callers"] = further[:min(len(further), limit)]
+		via, err := e.calledBelow(ctx, graph.SiteEnds(sites), more, depth)
+		if err != nil {
+			return nil, err
+		}
+		if len(via) > 0 {
+			resp["transitive_via"] = via
+		}
+		resp["depth"], resp["transitive_total"] = depth, len(lines)
+		resp["transitive_callers"] = lines[:min(len(lines), limit)]
 		if cut {
 			resp["truncated"] = true
 		}
@@ -953,6 +977,15 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	resp["scope_applied"] = true
 	resp["filtered_out"] = len(all) - len(sites)
 	resp[key] = callers
+	if incoming {
+		outer, err := e.enclosingNames(ctx, append(slices.Clone(callers), further...))
+		if err != nil {
+			return nil, err
+		}
+		if len(outer) > 0 {
+			resp["enclosing"] = outer
+		}
+	}
 	rendered, reads := siteLines(shown, siteSeeds(walk, bySeed), len(walk) > 1), e.graphReads()
 	for i, s := range shown {
 		src, ok := moved[s.File+":"+strconv.Itoa(s.Line)]

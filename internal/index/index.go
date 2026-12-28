@@ -452,8 +452,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // "implements" and "inherits_from" edges.
 // 40: a TypeScript type and a value of one name in one scope are one element,
 // with the uses of both.
+// 41: a doc block too long for the stored content is thinned, so that the
+// declaration under it is stored.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "40" + extractorTier
+const extractorVersion = "41" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

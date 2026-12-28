@@ -54,6 +54,7 @@ type CompactStyle struct {
 	SnippetOnly bool
 	maxBytes    int  // the token budget; 0 is uncut
 	leftOut     *int // where a renderer adds the bytes the budget left out
+	deep        deepWords
 }
 
 // leave counts n bytes of answer that the budget left out.
@@ -185,6 +186,12 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 		e.stampAccess(ctx, raw, false)
 		text, err := e.MissName(ctx, req.Query, unknown, nil, req.Style)
 		return text, raw, err
+	}
+	if err == nil {
+		req.Style.deep, err = e.deepWords(ctx, req.Action, a.Scope, a.RelType, req.Limit, &res)
+	}
+	if err == nil {
+		err = e.nameRows(ctx, req.Action, &res)
 	}
 	if err != nil {
 		return "", nil, err
@@ -975,13 +982,15 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			row.WriteString(sep + strconv.Itoa(line))
 			sep = ","
 		}
-		row.WriteString(" " + strings.TrimPrefix(r.Symbol, r.File+"::"))
+		symbol := strings.TrimPrefix(r.Symbol, r.File+"::")
+		row.WriteString(" " + symbol)
 		if !short || r.Rel != "calls" {
 			row.WriteString(" " + r.Rel)
 		}
 		if !short || r.Depth != 1 {
 			row.WriteString(" d" + strconv.Itoa(r.Depth))
 		}
+		row.WriteString(style.deep.rows[rowKey{res.Seed, r.File, symbol}])
 		if r.Doubt != "" {
 			row.WriteString(" ?" + r.Doubt)
 		}
@@ -1136,6 +1145,41 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		}
 		uncertain = recursion + uncertain
 	}
-	b.line("%s%s", counted, state(words, uncertain, index, style))
+	end := state(words, uncertain, index, style)
+	whole := len(words) == 0 && index == indexFresh
+	if level := style.deep.level(res, whole); level != "" {
+		end += "; " + level
+	}
+	if whole {
+		end += covered(verb, res)
+	}
+	b.line("%s%s", counted, end)
 	return b.String()
+}
+
+// covered says what a whole answer looked at, "" when nothing is claimed. An
+// answer is whole only when the indexed files that may use the name were
+// checked and no file the index left out holds it.
+func covered(verb string, res Relations) string {
+	said := ""
+	switch {
+	case res.Every || res.Note != "":
+		return ""
+	case verb == "callers" && res.Depth < 2:
+		said = "every indexed file naming it checked"
+	case verb == "callers", verb == "impact":
+		said = "every indexed file naming these checked"
+	case verb == verbImplementers:
+		// Only those of a Go interface are ever whole.
+		said = "embedded method sets counted"
+	default:
+		return ""
+	}
+	switch {
+	case !res.ProdOnly:
+		said += ", tests included"
+	case verb != verbImplementers:
+		said = strings.Replace(said, "indexed file", "indexed non-test file", 1)
+	}
+	return "; " + said
 }

@@ -73,16 +73,16 @@ func TestQueryCompactRelations(t *testing.T) {
 	}
 	for _, tc := range []struct{ seed, action, want string }{
 		{"Engine.IndexDir", "callers", "b/b.go:10,11 useEngine calls d1 | e.IndexDir()\n  :11 | e.IndexDir()\n" +
-			"-- callers of a/a.go::Engine.IndexDir: 1, complete; index fresh\n"},
+			"-- callers of a/a.go::Engine.IndexDir: 1, complete; index fresh; every indexed file naming it checked, tests included\n"},
 		{"b.useEngine", "callees", "a/a.go:5 Engine.IndexDir calls d1 @10,11\n" +
 			"-- callees of b/b.go::useEngine: 1, complete; index fresh\n"},
 		{"Engine.IndexDir", "impact", "b/b.go:9 useEngine\n" +
-			"-- impact of a/a.go::Engine.IndexDir: 1, complete; index fresh\n"},
+			"-- impact of a/a.go::Engine.IndexDir: 1, complete; index fresh; every indexed file naming these checked, tests included\n"},
 		{"Sink.Put", "callers", "a/a.go:14 Mem.Put implements d1 | func (Mem) Put(v int) {}\n" +
 			"a/a.go:17 Drain calls d1 | func Drain(s Sink) { s.Put(1) }\n" +
-			"-- callers of a/a.go::Sink.Put: 2, complete; index fresh\n"},
+			"-- callers of a/a.go::Sink.Put: 2, complete; index fresh; every indexed file naming it checked, tests included\n"},
 		{"Mem.Put", "callers", "a/a.go:17 Drain calls d1 ?iface | func Drain(s Sink) { s.Put(1) }\n" +
-			"-- callers of a/a.go::Mem.Put: 1, complete; 1 uncertain (?); index fresh\n"},
+			"-- callers of a/a.go::Mem.Put: 1, complete; 1 uncertain (?); index fresh; every indexed file naming it checked, tests included\n"},
 	} {
 		stdout, stderr, code := compact(tc.seed, tc.action)
 		if code != 0 || stdout != tc.want {
@@ -94,9 +94,9 @@ func TestQueryCompactRelations(t *testing.T) {
 	stdout, _, code := compact("IndexDir", "callers")
 	want := "2 symbols match IndexDir, each answered below:\n" +
 		"b/b.go:10,11 useEngine calls d1 | e.IndexDir()\n  :11 | e.IndexDir()\n" +
-		"-- callers of a/a.go::Engine.IndexDir: 1, complete; index fresh\n" +
+		"-- callers of a/a.go::Engine.IndexDir: 1, complete; index fresh; every indexed file naming it checked, tests included\n" +
 		"b/b.go:14 useOther calls d1 | func useOther(o *Other) { o.IndexDir() }\n" +
-		"-- callers of b/b.go::Other.IndexDir: 1, complete; index fresh\n"
+		"-- callers of b/b.go::Other.IndexDir: 1, complete; index fresh; every indexed file naming it checked, tests included\n"
 	if code != 0 || stdout != want {
 		t.Errorf("ambiguous: exit %d\ngot:\n%swant:\n%s", code, stdout, want)
 	}

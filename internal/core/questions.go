@@ -13,7 +13,7 @@ type Question struct{ Ask, Action string }
 // `leankg query -h` are both written from it.
 var Questions = []Question{
 	{"find by words", ""},
-	{"who calls X", "callers"},
+	{"who calls X (theirs: depth 2)", "callers"},
 	{"who implements X", "implementers"},
 	{"what X calls", "callees"},
 	{"what breaks if X or a file changes", "impact"},

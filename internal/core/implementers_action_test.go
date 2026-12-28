@@ -19,7 +19,7 @@ func TestImplementersAction(t *testing.T) {
 		"c/c.ts": "export class Shape { area() { return 1 } }\n",
 	})
 	want := "b/b.go:3 Disk implements d1 | type Disk struct{}\nb/b.go:8 Mem implements d1 | type Mem struct{}\n" +
-		"-- implementers of a/a.go::Store: 2, complete; index fresh\n"
+		"-- implementers of a/a.go::Store: 2, complete; index fresh; embedded method sets counted, tests included\n"
 	for _, action := range []string{"implementers", "implements"} {
 		if text := compactText(t, e, core.QueryRequest{Action: action, Query: "a/a.go::Store"}); text != want {
 			t.Errorf("%s:\n%s\nwant:\n%s", action, text, want)

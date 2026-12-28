@@ -1005,19 +1005,45 @@ func boundContent(els []indexedElem, lines []string) {
 		if e > len(lines) {
 			e = len(lines)
 		}
+		body := lines[s-1 : e]
 		if doc := docCommentStart(lines, s, els[i].lang); doc < s {
+			block := thinDoc(lines[doc-1 : s-1])
+			body = append(slices.Clip(block), body...)
 			// The doc block is the content's leading bytes; relationships()
 			// scans past them, so prose in it never becomes an edge.
 			if els[i].etype != "doc" {
-				for _, l := range lines[doc-1 : s-1] {
+				for _, l := range block {
 					els[i].docLen += len(l) + 1
 				}
 			}
-			s = doc
 		}
-		els[i].content = clipLines(lines[s-1 : e])
+		els[i].content = clipLines(body)
 	}
 }
+
+// thinDoc is block, or, when it would push the declaration under it past the
+// bound, block with the lines after its first half bound emptied: the line
+// numbers stay, and the declaration is stored.
+func thinDoc(block []string) []string {
+	size := 0
+	for _, l := range block {
+		size += len(l) + 1
+	}
+	if size <= maxContent-docRoom {
+		return block
+	}
+	out, size := slices.Clone(block), 0
+	for i, l := range out {
+		// The lines that open and close a comment stay, as does the last one.
+		if size += len(l) + 1; size > maxContent/2 && i < len(out)-1 && !strings.Contains(l, "/*") && !strings.Contains(l, "*/") {
+			out[i] = "//"
+		}
+	}
+	return out
+}
+
+// docRoom is what a doc block leaves of the bound to its declaration.
+const docRoom = 1000
 
 // clipLines is the lines joined and cut to maxContent. It builds one byte more
 // than that at most, and the result holds none of the file: a minified line can
