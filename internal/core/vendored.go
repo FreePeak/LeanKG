@@ -85,13 +85,16 @@ func (e *Engine) vendorTree(ctx context.Context, keep func(string) bool) (vendor
 	return out, ctx.Err()
 }
 
-// read calls visit, side by side, with every file that holds one of names, and
-// with whether it imports a package of the project.
-func (e *Engine) read(ctx context.Context, tree vendorTree, names []string, visit func(file string, src []byte, specs []string, ofProject bool)) error {
+// read calls visit, side by side, with every file that holds one of names and
+// can be built with one of the declaring files, and with whether it imports a
+// package of the project.
+func (e *Engine) read(ctx context.Context, tree vendorTree, declaring, names []string, visit func(file string, src []byte, specs []string, ofProject bool)) error {
+	programs := index.ProgramsOf(ctx, e.st)
+	programs.Seal(nil, declaring)
 	sideBySide(ctx, len(tree.files), func(i int) {
 		file := tree.files[i]
 		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file)))
-		if err != nil {
+		if err != nil || !slices.ContainsFunc(declaring, func(to string) bool { return programs.LinksSource(file, src, to) }) {
 			return
 		}
 		// Of a file that does not parse, the imports read so far count.
@@ -146,7 +149,7 @@ func (e *Engine) vendoredUsers(ctx context.Context, targets []string, keep func(
 	}
 	reads := e.graphReads()
 	var decls []namedGoType
-	var names []string
+	var names, declaring []string
 	methods := map[string]bool{}
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
@@ -165,14 +168,14 @@ func (e *Engine) vendoredUsers(ctx context.Context, targets []string, keep func(
 		default:
 			decls = append(decls, t)
 		}
-		names = append(names, el.Name)
+		names, declaring = append(names, el.Name), append(declaring, el.FilePath)
 	}
 	if len(names) == 0 {
 		return "", nil
 	}
 	var mu sync.Mutex
 	var hit []string
-	err = e.read(ctx, tree, names, func(file string, src []byte, specs []string, ofProject bool) {
+	err = e.read(ctx, tree, declaring, names, func(file string, src []byte, specs []string, ofProject bool) {
 		found := slices.ContainsFunc(decls, func(t namedGoType) bool { return tree.namedIn(t, file, src, specs) })
 		// The receiver of a method is not typed: any value may be a target's.
 		if !found && ofProject && len(methods) > 0 && src != nil {
@@ -209,7 +212,7 @@ func (e *Engine) vendoredImplementers(ctx context.Context, iface store.Element, 
 	var hit []string
 	projects := false
 	declared := map[string]map[string][]string{} // package dir, method -> files
-	err = e.read(ctx, tree, names, func(file string, src []byte, specs []string, ofProject bool) {
+	err = e.read(ctx, tree, []string{iface.FilePath}, names, func(file string, src []byte, specs []string, ofProject bool) {
 		found := importable && tree.namedIn(t, file, src, specs)
 		var has []string
 		if src != nil {

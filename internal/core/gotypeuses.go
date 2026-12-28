@@ -20,6 +20,7 @@ import (
 // asked, with what a file needs to name it.
 type namedGoType struct {
 	name, dir, pkg string
+	file           string   // the file that declares it
 	value          bool     // a variable or a constant
 	paths          []string // the import paths go.mod gives dir
 }
@@ -27,7 +28,7 @@ type namedGoType struct {
 // namedGoTypeOf is el as a namedGoType, false where its uses cannot be told from syntax: a
 // package at the root of the project has an import path the tree does not spell.
 func (e *Engine) namedGoTypeOf(el store.Element) (namedGoType, bool) {
-	t := namedGoType{name: el.Name, dir: path.Dir(el.FilePath)}
+	t := namedGoType{name: el.Name, dir: path.Dir(el.FilePath), file: el.FilePath}
 	t.value = el.ElementType == "variable" || el.ElementType == "constant"
 	if el.ElementType != "type" && !t.value || path.Ext(el.FilePath) != ".go" || t.dir == "." {
 		return t, false
@@ -41,6 +42,14 @@ func (e *Engine) namedGoTypeOf(el store.Element) (namedGoType, bool) {
 // reaches vendored copies and GOPATH layouts.
 func (t namedGoType) imports(spec string) bool {
 	return slices.Contains(t.paths, spec) || strings.HasSuffix("/"+t.dir, "/"+spec) || strings.HasSuffix(spec, "/"+t.dir)
+}
+
+// spelledIn reports that src holds a string that may end an import path of t.
+func (t namedGoType) spelledIn(src []byte) bool {
+	return slices.ContainsFunc(append([]string{t.dir}, t.paths...), func(p string) bool {
+		last := path.Base(p)
+		return bytes.Contains(src, []byte(last+`"`)) || bytes.Contains(src, []byte(last+"`"))
+	})
 }
 
 // goTypeSites is the sites that may name one of types and that no edge accounts
@@ -63,9 +72,19 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 			unsure.Store(true)
 		}
 	}
+	// The scan holds the store's connection, so the build rules are read first.
+	programs := index.ProgramsOf(ctx, e.st)
+	var sources, declaring []string
+	for _, f := range records {
+		sources = append(sources, f.Path)
+	}
+	for _, t := range types {
+		declaring = append(declaring, t.file)
+	}
+	programs.Seal(sources, declaring)
 	found, err := e.unboundSites(ctx, targets, isGo, func(file string, src []byte) (all []int) {
 		for _, t := range types {
-			if !bytes.Contains(src, []byte(t.name)) {
+			if !bytes.Contains(src, []byte(t.name)) || !programs.Links(file, t.file) {
 				continue
 			}
 			lines, ok := t.lines(file, src)
@@ -122,7 +141,9 @@ func (t namedGoType) lines(file string, src []byte) (lines []int, ok bool) {
 		}
 	}
 	if !bare && len(qualifiers) == 0 {
-		return nil, err == nil || len(f.Imports) > 0
+		// Of a broken file the imports may not all be read; its source still
+		// spells the path of each.
+		return nil, err == nil || len(f.Imports) > 0 || !t.spelledIn(src)
 	}
 	// named are the identifiers that declare or select something else.
 	named := map[*ast.Ident]bool{}
