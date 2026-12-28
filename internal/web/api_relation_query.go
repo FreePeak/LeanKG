@@ -55,6 +55,17 @@ func (h *apiH) relationQuestion(ctx context.Context, question string, budget int
 	return nil, false, nil
 }
 
+// guidance is what a relation answer tells its reader beside the rows: the
+// guidance and the files that were not read. nil when there is neither.
+func guidance(resp map[string]any) any {
+	said, _ := resp["guidance"].(string)
+	unread, _ := resp["not_searched"].(string)
+	if text := strings.TrimSpace(said + "\n" + unread); text != "" {
+		return text
+	}
+	return nil
+}
+
 func relationResult(snap *snapshot, question string, budget int, req core.QueryRequest, resp map[string]any) *queryGraphResult {
 	seeds := []string{}
 	if ok, _ := resp["resolved"].(bool); ok {
@@ -79,7 +90,7 @@ func relationResult(snap *snapshot, question string, budget int, req core.QueryR
 	} else {
 		others, _ = resp["callers"].([]string)
 	}
-	summary := &relationSummary{Action: req.Action, Total: len(others), SeedsUsed: resp["seeds_used"], PossibleTotal: resp["possible_total"], Guidance: resp["guidance"]}
+	summary := &relationSummary{Action: req.Action, Total: len(others), SeedsUsed: resp["seeds_used"], PossibleTotal: resp["possible_total"], Guidance: guidance(resp)}
 	summary.PossibleCallers, _ = resp["possible_callers"].([]string)
 
 	target := req.Query
