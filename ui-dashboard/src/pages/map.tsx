@@ -41,7 +41,7 @@ function FileView({ view, file }: { view: View; file: string }) {
         const hits = r.impact ?? [];
         return (
           <>
-            <h1>{hits.length ? `Changing ${file} reaches ${plural(hits.length, 'place')}` : `Nothing that depends on ${file} was found`}</h1>
+            <h1>{hits.length ? `Changing ${file} reaches ${r.truncated ? 'at least ' : ''}${plural(hits.length, 'place')}` : r.truncated ? `No place that depends on ${file} is shown, and the list is cut` : `Nothing that depends on ${file} was found`}</h1>
             <p>Select a name to see its calls.</p>
             <section>
               <ul className="files">{hits.map((h) => <li key={h.qualified_name}><a href={view.href({ symbol: h.qualified_name, file: undefined })}>{h.qualified_name}</a><span className="dim">{plural(h.depth, 'step')} away</span></li>)}</ul>
@@ -86,12 +86,12 @@ export function MapPage({ view }: { view: View }) {
         const callers = map.nodes.filter((n) => n.level === -1).map((n) => `${n.name} (${n.path}:${n.line})`);
         return (
           <>
-            <h1>{mapHeadline(f.name, entry, map.reach, map.unresolved)}.</h1>
+            <h1>{mapHeadline(f.name, entry, map.reach, map.unresolved, map.truncated)}.</h1>
             <Box title="Calls" act={<Seg label="Steps" value={depth} options={[[1, '1 step'], [2, '2 steps'], [3, '3 steps']]} onPick={(d) => view.go({ depth: d })} />}>
               <IndexNote view={view} />
               {tests || map.tests_hidden ? <label className="s"><input type="checkbox" checked={!!tests} onChange={(e) => view.go({ tests: e.target.checked ? '1' : undefined })} /> Show tests{tests ? '' : ` (${map.tests_hidden} hidden)`}</label> : null}
               <div className="scroll" tabIndex={0} role="group" aria-label="Call map, scrolls sideways"><TrackMap map={map} height={240} onFocus={(id) => view.go({ symbol: id })} /></div>
-              <p className="s dim">A line is a call found in the code. Select a function to centre the map on it.{map.unresolved ? ` ${plural(map.unresolved, 'call site')} could not be followed.` : ''}{map.truncated ? ' The map is cut: not every call is shown.' : ''}</p>
+              <p className="s dim">A line is a call found in the code. Select a function to centre the map on it.{map.unresolved ? ` ${plural(map.unresolved, 'call site')} could not be followed.` : ''}{map.truncated ? ' The map is cut: not every call is shown, and the counts are lower bounds.' : ''}</p>
             </Box>
             <div className="two">
               <Box title="Files to check">
@@ -104,7 +104,7 @@ export function MapPage({ view }: { view: View }) {
                 <Source view={view} path={f.path} line={f.line} />
                 <div className="acts">
                   {root?.local_root ? <a className="btn" href={`vscode://file/${encodeURI(`${root.local_root.replace(/^\//, '')}/${f.path}`)}:${f.line}`}>Open in editor</a> : <Copy text={`${f.path}:${f.line}`} label="copy path" />}
-                  <Copy label="copy for an agent" text={`${f.name} is defined at ${f.path}:${f.line}. Direct callers: ${callers.join(', ') || 'none found'}. Files to check: ${map.reach.files.map((x) => x.path).join(', ') || 'none'}.`} />
+                  <Copy label="copy for an agent" text={`${f.name} is defined at ${f.path}:${f.line}. Direct callers: ${callers.join(', ') || 'none found'}. Files to check: ${map.reach.files.map((x) => x.path).join(', ') || 'none'}.${map.truncated || map.folded?.length ? ' These lists are not complete.' : ''}`} />
                 </div>
               </Box>
             </div>

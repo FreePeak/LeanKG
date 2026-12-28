@@ -145,6 +145,7 @@ export interface GraphMap {
 export interface SearchHit { id: string; name: string; kind: string; path: string; line: number }
 export interface FileImpact {
   impact?: { qualified_name: string; depth: number }[];
+  truncated?: boolean;
 }
 
 export interface Metric {

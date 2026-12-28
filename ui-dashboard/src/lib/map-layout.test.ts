@@ -50,6 +50,9 @@ describe('map layout', () => {
 
   it('writes the conclusion from the reach', () => {
     expect(mapHeadline('Q', false, { functions: 4, entry_points: 4 })).toBe('Changing Q reaches 4 functions and 4 entry points');
+    // A cut map counted only part of the callers: the count is a lower bound.
+    expect(mapHeadline('Q', false, { functions: 200, entry_points: 1 }, 0, true)).toBe('Changing Q reaches at least 200 functions and 1 entry point');
+    expect(mapHeadline('Q', false, { functions: 0, entry_points: 0 }, 0, true)).toBe('No caller of Q is shown, and the map is cut');
     expect(mapHeadline('Q', false, { functions: 1, entry_points: 0 })).toBe('Changing Q reaches 1 function');
     expect(mapHeadline('Q', false, { functions: 0, entry_points: 0 })).toBe('Nothing calls Q');
     expect(mapHeadline('Q', true, { functions: 0, entry_points: 0 })).toBe('Q is an entry point');

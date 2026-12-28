@@ -42,7 +42,7 @@ export function TrackMap({ map, onFocus, height }: { map: GraphMap; onFocus: (id
       }) : null}
       {layout.columns.filter((c) => c.hidden).map((c) => {
         const last = c.ids.length ? layout.pos[c.ids[c.ids.length - 1]].y + 84 : layout.height / 2;
-        return <text key={c.level} className="col" x={c.x + 12} y={last + 20}>{c.hidden} more not drawn</text>;
+        return <text key={c.level} className="col" x={c.x + 12} y={last + 20}>{map.truncated ? 'at least ' : ''}{c.hidden} more not drawn</text>;
       })}
     </svg>
   );
