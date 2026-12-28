@@ -24,7 +24,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
@@ -34,6 +33,8 @@ const (
 	bitsAWord  = 12 // with probes, one word in 300 is taken for held
 	probes     = 4
 	leastBytes = 8
+	// searchLimit is the most of one file that is read into memory.
+	searchLimit = 64 << 20
 )
 
 // A file changed this short a time ago is not recorded: a file system with
@@ -117,10 +118,10 @@ func (c *Cache) Read(rel string, names []string) (src []byte, skip bool, err err
 }
 
 // text is the content of the file rel: no link is followed, as the index takes
-// none. The limit is the largest an index run has, as the files it left out for
-// their size are searched too.
+// none. The files an index run left out for their size are searched too, so the
+// limit is well above its own.
 func (c *Cache) text(rel string) ([]byte, error) {
-	return pathguard.ReadFile(c.root, rel, gitobj.MaxBlobBytes)
+	return pathguard.ReadFile(c.root, rel, searchLimit)
 }
 
 // Holder reports, for the file rel of the project, whether it may spell one of
