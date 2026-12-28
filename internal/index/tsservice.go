@@ -126,8 +126,10 @@ func tsStandIn(rel string) bool {
 }
 
 // tsGiving is what a file that gives a tag an object spells: a Layer
-// constructor, "X.of" or the options of an "Effect.Service" class.
-var tsGiving = [][]byte{[]byte("Layer"), []byte(".of("), []byte("Effect.Service")}
+// constructor, "X.of", the options of an "Effect.Service" class,
+// "provideService" or a context made with the tag.
+var tsGiving = [][]byte{[]byte("Layer"), []byte(".of("), []byte("Effect.Service"), []byte("provideService"),
+	[]byte("Context.make"), []byte("Context.add"), []byte("effect/Context"), []byte("Context as")}
 
 // gives reports that src may give a tag an object.
 func gives(src []byte) bool {
@@ -157,7 +159,7 @@ func (p *tsProject) collectServices() {
 		}
 		for n, pr := range m.file.Provides {
 			tag := p.expr(m, m.file.Exprs[pr.Tag-1], 0)
-			if !tag.isDef() || !tag.mod.file.Defs[tag.def].Tag {
+			if !tag.isDef() || !tag.mod.file.Defs[tag.def].Tag || pr.Value > 0 && p.echoes(m, pr.Value, tag.qn()) {
 				continue
 			}
 			place := tag.qn() + "\t" + rel + ":" + strconv.Itoa(n) + "\t"
@@ -177,6 +179,18 @@ func (p *tsProject) collectServices() {
 		}
 	}
 	p.services = combine(lines)
+}
+
+// echoes reports that the value of the expression n of m is what "yield*" got
+// from tag itself: given to tag again, it gives it nothing new.
+func (p *tsProject) echoes(m *tsModule, n int, tag string) bool {
+	e := m.file.Exprs[n-1]
+	v := p.expr(m, e, 0)
+	if v.isMade() {
+		m, e = v.mod, v.mod.file.Exprs[v.made-1]
+		v = p.expr(m, e, 0)
+	}
+	return e.Yielded && !e.Called && v.isDef() && v.qn() == tag
 }
 
 // provided is the members of what pr gives its tag, seen false when it cannot

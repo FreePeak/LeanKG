@@ -178,6 +178,21 @@ func TestScriptServiceMembers(t *testing.T) {
 			"impl.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nconst base = { get: () => 2 }\nconst impl = { ...base, get: () => 1 }\nexport const layer = Layer.succeed(Push.Service, impl)\n",
 			"app.ts":  use("  const s = yield* Push.Service\n  s.get()"),
 		}},
+		{"its own service provided again", "app.ts::run", "calls", to, map[string]string{
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const f = (x) => Effect.gen(function* () {\n  const p = yield* Push.Service\n  yield* x.pipe(Effect.provideService(Push.Service, p))\n})\n",
+			"app.ts":   use("  const s = yield* Push.Service\n  s.get()"),
+		}},
+		{"calls that only read the tag", "app.ts::run", "calls", to, map[string]string{
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const f = (c, x) => [\n  Effect.serviceOption(Push.Service), override(Push.Service), Context.get(c, Push.Service),\n  Effect.map(Push.Service, (p) => p),\n]\n",
+			"app.ts":   use("  const s = yield* Push.Service\n  s.get()"),
+		}},
+		{"a Layer under another name alone", "app.ts::run", "calls", "impl.ts::Service.get", map[string]string{
+			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
+			"impl.ts": "import * as L from 'effect/Layer'\nimport { Push } from './push'\nexport const l = L.succeed(Push.Service, { get: () => 1 })\n",
+			"app.ts":  use("  const s = yield* Push.Service\n  s.get()"),
+		}},
 		{"a named maker in another file", "app.ts::run", "calls", "impl.ts::make.get", map[string]string{
 			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
 			"impl.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nconst make = Effect.gen(function* () {\n  return { get: () => 1 }\n})\nexport const layer = Layer.effect(Push.Service, make)\n",
@@ -213,6 +228,38 @@ func TestScriptServiceNotProven(t *testing.T) {
 		"a member of the given constant written": {
 			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
 			"impl.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nconst impl = { get: () => 1 }\nimpl.get = () => 2\nexport const layer = Layer.succeed(Push.Service, impl)\n",
+		},
+		"a service provided by hand": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const f = (x) => x.pipe(Effect.provideService(Push.Service, { get: () => 2 }))\n",
+		},
+		"a service provided by hand, data first": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const f = (x) => Effect.provideService(x, Push.Service, { get: () => 2 })\n",
+		},
+		"a parameter provided as the service": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const f = (db, x) => x.pipe(Effect.provideService(Push.Service, db))\n",
+		},
+		"a context that holds the service": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const f = (c) => Context.add(c, Push.Service, { get: () => 2 })\n",
+		},
+		"a Layer under another name": {
+			"push.ts":  pushTag,
+			"other.ts": "import * as L from 'effect/Layer'\nimport { Push } from './push'\nexport const l = L.succeed(Push.Service, { get: () => 2 })\n",
+		},
+		"a Layer constructor that is not read": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const l = Layer.mock(Push.Service, { get: () => 2 })\n",
+		},
+		"a helper of the project": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const l = override(Push.Service, { get: () => 2 })\n",
+		},
+		"a curried helper of the project": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const l = override(Push.Service)({ get: () => 2 })\n",
 		},
 		"no tag of the library": {
 			"push.ts": "import { Context } from './context'\nexport class Service extends Context.Service() {}\nimport { Layer } from 'effect'\nexport const l = Layer.succeed(Service, { get: () => 1 })\nexport * as Push from './push'\n",

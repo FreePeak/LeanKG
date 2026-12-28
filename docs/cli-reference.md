@@ -126,11 +126,18 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   destructured name set from the function (`makePush()`, `await`, `yield*`,
   `Effect.gen`) or from the tag (`yield* Tag`, `(yield* Tag).m()`,
   `Tag.use((x) => x.m())`); a shorthand or alias member resolves to what it
-  names. The tag must be of `effect` by its import, and every `Tag.of` or
-  `Layer` that gives it an object, outside tests and mocks, must name the same
-  definition. Left as possible: several different or unreadable providers, a
-  member a later spread may replace, returns that do not all name it, a nested
-  object, and a name given a second value.
+  names. The tag must be of `effect` by its import, and every place that gives
+  it an object, outside tests and mocks, must name the same definition: a
+  `Layer` constructor, `Tag.of`, `Effect.Service` options, `provideService`,
+  `Context.make` or `Context.add`. Left as possible: several different or
+  unreadable providers, a member a later spread may replace, returns that do
+  not all name it or are more than one value (`x ?? y`), a nested object, and a
+  name or a member that is written again. A tag handed to another `Layer`
+  constructor, or to a function of your own together with something to give it
+  (another argument, or a second call), counts as an unreadable provider. Not
+  seen: such a function called in a file that spells none of the providers
+  above or imports nothing from `effect`, a tag passed inside an object
+  (`{ service: Tag }`), and a member written from another file.
   A member of any other receiver is listed as possible, as is a call on a class
   that the target's class extends or implements. A property a function is stored
   under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another

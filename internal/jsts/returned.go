@@ -425,15 +425,22 @@ func (p *parser) shapes() {
 			}
 		}
 	}
+	calls := false // the file may give a tag an object by a call
+	for _, b := range p.scopes[p.module()] {
+		calls = calls || effectImport(b)
+	}
 	for i, t := range p.t {
 		if t.kind != tIdent {
 			continue
 		}
 		switch t.text {
-		case "Layer", "Effect", "of":
+		case "Effect", "of":
 			p.provision(i)
 		case "use":
 			p.used(i)
+		}
+		if calls && (p.is(i+1, "(") || p.is(i+1, "<")) {
+			p.giving(i)
 		}
 	}
 }
@@ -504,33 +511,10 @@ func (p *parser) constant(i int) {
 // keeps are the operators that give on the value of the effect they are piped.
 var keeps = map[string]bool{"provide": true, "provideService": true, "provideServiceEffect": true, "withSpan": true, "orDie": true, "tap": true, "tapError": true, "withLogSpan": true, "annotateLogs": true, "annotateSpans": true, "uninterruptible": true}
 
-// provision reads "Layer.x(Tag, value)", "X.of(object)" and the options of an
-// "Effect.Service" class at i.
+// provision reads "X.of(object)" and the options of an "Effect.Service" class
+// at i.
 func (p *parser) provision(i int) {
 	switch {
-	case p.effectName(i, "Layer") && p.is(i+1, ".") && p.is(i+3, "("):
-		ctor := p.t[i+2].text
-		if ctor != "effect" && ctor != "succeed" && ctor != "sync" && ctor != "scoped" {
-			return
-		}
-		j, close := i+4, p.end(i+3)
-		if !p.ident(j) {
-			return
-		}
-		last, path := p.nameChain(j)
-		v := last + 2
-		switch {
-		case p.is(last+1, ",") && v < close:
-		case p.is(last+1, ")") && p.is(last+2, "("): // Layer.effect(Tag)(value)
-			v, close = last+3, p.end(last+2)
-		default:
-			return
-		}
-		end := p.exprEnd(v)
-		if end > close {
-			end = close - 1
-		}
-		p.provide(p.name(j, path), ctor, v, end)
 	case p.is(i, "of") && p.is(i-1, ".") && p.ident(i-2) && p.is(i+1, "("):
 		first := i - 2
 		for p.is(first-1, ".") && p.ident(first-2) {
