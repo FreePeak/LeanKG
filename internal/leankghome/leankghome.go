@@ -10,7 +10,10 @@ package leankghome
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
+	"testing"
 )
 
 // Dir returns the per-user LeanKG directory. HOME unset or unresolvable falls
@@ -20,8 +23,23 @@ func Dir() string {
 		return h
 	}
 	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	if err != nil {
+		home = ""
+	}
+	return Under(home)
+}
+
+// Under is the LeanKG directory inside home, whatever LEANKG_HOME says. Under
+// go test the account's own home is replaced by a temporary directory, so a
+// test that forgets to set a home cannot reach the user's files.
+func Under(home string) string {
+	if home == "" {
 		return ".leankg"
+	}
+	if testing.Testing() {
+		if u, err := user.Current(); err == nil && filepath.Clean(home) == filepath.Clean(u.HomeDir) {
+			home = filepath.Join(os.TempDir(), "leankg-test-home-"+strconv.Itoa(os.Getpid()))
+		}
 	}
 	return filepath.Join(home, ".leankg")
 }
