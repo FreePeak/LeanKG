@@ -243,6 +243,7 @@ pre b{background:var(--mute)}
 .projects .do{display:flex;gap:14px;margin-left:auto}
 .projects .ask{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;flex-basis:100%}
 .projects [role=status]{flex-basis:100%}
+input[type=checkbox]{accent-color:var(--fg)}
 .path{display:flex;gap:8px;margin-bottom:14px}
 .path input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--rule);padding:6px 8px}
 .folders{max-height:340px;overflow:auto}
