@@ -226,8 +226,9 @@ type tsProject struct {
 	asking bool
 	// named is what an import specifier of a directory names: a run asks once
 	// per use, and every use of a file spells the same few.
-	named  map[tsSpec]tsNamed
-	probed map[string]string // configuration file -> hash of what was read
+	named       map[tsSpec]tsNamed
+	configFiles map[string]tsConfigFile // configuration file -> what it says
+	probed      map[string]string       // configuration file -> hash of what was read
 	// keepUses keeps each parsed file's uses for TSScan. A run drops them once
 	// linked, so its memory holds definitions and exports only.
 	keepUses bool
@@ -247,7 +248,7 @@ type tsProject struct {
 }
 
 func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
-	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, records: map[string]string{}, confs: map[string][]tsConfig{}, found: map[tsKey]tsValue{}, asked: map[tsKey]bool{}, named: map[tsSpec]tsNamed{}, probed: map[string]string{}}
+	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, records: map[string]string{}, confs: map[string][]tsConfig{}, configFiles: map[string]tsConfigFile{}, found: map[tsKey]tsValue{}, asked: map[tsKey]bool{}, named: map[tsSpec]tsNamed{}, probed: map[string]string{}}
 }
 
 // repoReader reads any repo file the way the run reads its candidates.
@@ -1324,7 +1325,31 @@ func (p *tsProject) readJSON(rel string, into any) bool {
 	return json.Unmarshal([]byte(clean), into) == nil
 }
 
-func (p *tsProject) config(rel string, depth int) []tsConfig {
+func (p *tsProject) config(rel string, seen map[string]bool) []tsConfig {
+	if seen[rel] {
+		return nil
+	}
+	seen[rel] = true
+	c, ok := p.configFiles[rel]
+	if !ok {
+		c = p.configFile(rel)
+		p.configFiles[rel] = c
+	}
+	out := slices.Clone(c.own)
+	for _, f := range c.next {
+		out = append(out, p.config(f, seen)...)
+	}
+	return out
+}
+
+// tsConfigFile is what one configuration file says itself, and the files it
+// extends or references.
+type tsConfigFile struct {
+	own  []tsConfig
+	next []string
+}
+
+func (p *tsProject) configFile(rel string) (out tsConfigFile) {
 	var c struct {
 		Extends         any
 		References      []struct{ Path string }
@@ -1333,17 +1358,16 @@ func (p *tsProject) config(rel string, depth int) []tsConfig {
 			Paths   map[string][]string
 		}
 	}
-	if depth > tsMaxFollows || !p.readJSON(rel, &c) {
-		return nil
+	if !p.readJSON(rel, &c) {
+		return out
 	}
 	dir := path.Dir(rel)
-	var out []tsConfig
 	own := tsConfig{base: dir, paths: c.CompilerOptions.Paths}
 	if u := c.CompilerOptions.BaseURL; u != nil {
 		own.base, own.hasB = path.Join(dir, *u), true
 	}
 	if own.hasB || own.paths != nil {
-		out = append(out, own)
+		out.own = append(out.own, own)
 	}
 	var next []string
 	switch e := c.Extends.(type) {
@@ -1371,7 +1395,7 @@ func (p *tsProject) config(rel string, depth int) []tsConfig {
 				f = path.Join(f, "tsconfig.json")
 			}
 		}
-		out = append(out, p.config(f, depth+1)...)
+		out.next = append(out.next, f)
 	}
 	return out
 }
@@ -1382,8 +1406,9 @@ func (p *tsProject) alias(from, spec string) (file string, matched bool) {
 	for dir := path.Dir(from); ; dir = path.Dir(dir) {
 		confs, ok := p.confs[dir]
 		if !ok {
+			seen := map[string]bool{}
 			for _, name := range []string{"tsconfig.json", "jsconfig.json", "tsconfig.app.json"} {
-				confs = append(confs, p.config(path.Join(dir, name), 0)...)
+				confs = append(confs, p.config(path.Join(dir, name), seen)...)
 			}
 			p.confs[dir] = confs
 		}
