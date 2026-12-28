@@ -6,7 +6,7 @@ import { bankNames, bankRows } from '@/lib/banks';
 import { clientName, fmtInt, plural } from '@/lib/format';
 import { memoryHeadline } from '@/lib/knowledge';
 import { projectName } from '@/lib/projects';
-import { scopeOf, type View } from '@/view';
+import { scopeOf, windowKey, windowParams, type View } from '@/view';
 
 const STATE: Record<SyncState, [string, string]> = { in_sync: ['In sync', 'full'], differs: ['Differs', 'partial'], missing: ['Missing', 'none'], unsupported: ['Not supported', 'unknown'] };
 
@@ -70,7 +70,7 @@ function Banks({ view, banks }: { view: View; banks: Memory['banks'] }) {
 
 export function KnowledgePage({ view }: { view: View }) {
   const rules = useLoad('knowledge', scopeOf(view), (signal) => apiGet<Knowledge>('knowledge', { project: view.url.project }, signal));
-  const memory = useLoad(`memory ${view.url.days}`, scopeOf(view), (signal) => apiGet<Memory>('memory', { project: view.url.project }, signal));
+  const memory = useLoad(`memory ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Memory>('memory', windowParams(view), signal));
   return (
     <>
       <Head {...(memory.data ? memoryHeadline(memory.data, rules.data) : { lead: 'Memory and rules.', rest: '' })} />
