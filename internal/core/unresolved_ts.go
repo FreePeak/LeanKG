@@ -52,6 +52,9 @@ type scriptAsk struct {
 	// types says that a target can be named in a type, values that one is more
 	// than a type: it can be called.
 	types, values bool
+	// global: a target that can be named in a type is seen without an import,
+	// so a type name that a file does not declare or import can be it.
+	global bool
 	// data says that every target is a constant: a value that is stored is
 	// followed by its calls, as each read of the property that holds it is no
 	// use of its name. own is the names the targets have themselves.
@@ -211,7 +214,7 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 // is no function, and a type is not called.
 func (a *scriptAsk) may(u index.TSUse) bool {
 	if u.Type {
-		return a.types
+		return a.types && (!u.Ambient || a.global)
 	}
 	return !u.Call || a.values
 }
@@ -222,6 +225,9 @@ func (a *scriptAsk) ancestors(ctx context.Context, reads qnReads, scan *index.TS
 		el, ok, err := elementByQN(ctx, reads, qn)
 		if err != nil {
 			return err
+		}
+		if ok && (el.ElementType == "type" || el.ElementType == "class") {
+			a.global = a.global || scan.Global(el.FilePath)
 		}
 		if !ok || el.ElementType != "method" {
 			continue
@@ -296,12 +302,19 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 	slices.Sort(a.holds)
 	found := map[string]string{}
 	unread := map[string]bool{} // files that hold a name and were not parsed
+	// What is left out of a file can be what a type or a constant asked about is
+	// used through, and what an impact walk goes on from.
+	cut := map[string]bool{}
+	through := a.types || a.data || len(a.asked) < len(a.targets)
 	given := map[handedTo]bool{}
 	positional := "" // the first site that returns a target in an array
 	for _, file := range a.holds {
 		ok := a.uses[file] != nil
 		if !ok || scan.Partial(file) {
 			unread[file], out.Unverified = true, true
+		}
+		if through && scan.LeftOut(file) {
+			cut[file], out.Unverified = true, true
 		}
 		var sites []int
 		for _, u := range a.uses[file] {
@@ -328,6 +341,10 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 	}
 	out = e.listSites(out, found)
 	out.Unsearched = unreadNote(unread)
+	if len(cut) > 0 {
+		list := slices.Sorted(maps.Keys(cut))
+		out.Unsearched = strings.TrimPrefix(out.Unsearched+"\nnot every type and constant is indexed in "+OneLine(strings.Join(list[:min(len(list), externalShown)], ", ")), "\n")
+	}
 	if a.data {
 		for name := range a.stored {
 			if !a.own[name] {

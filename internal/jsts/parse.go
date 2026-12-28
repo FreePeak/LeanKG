@@ -54,12 +54,12 @@ type parser struct {
 	argBuf []span
 	// What the types of the file take from elsewhere, what its classes and
 	// interfaces say they are one of, and where its symbols are written
-	// (types.go). typeIn is where an "infer" binds its name.
+	// (types.go). infers are the names "infer" has given so far.
 	typeUses    []typeUse
 	heritages   []heritage
 	symbolSpans []symbolSpan
 	namespaces  map[int]bool // by the "{" of their body
-	typeIn      span
+	infers      []string
 	// effects is set once a name of the "effect" library is bound.
 	effects bool
 	// writes is, by name, where it is written (writes.go); nil until asked.
@@ -330,6 +330,41 @@ func (p *parser) typeArgs(i int) int {
 	return -1
 }
 
+// angle reads the "<…>" at i that no declaration took: the type parameters of
+// an arrow, the type arguments of a call, a tagged template, a JSX element or a
+// name that is not called, or the type of an assertion.
+func (p *parser) angle(i int) {
+	c := p.typeArgs(i)
+	if c < 0 || !p.onlyTypes(i, c) {
+		return
+	}
+	// after: a value ends before the "<", which "x.default" is too.
+	after := p.ident(i-1) && (!reserved[p.t[i-1].text] || p.is(i-1, "this") || p.is(i-2, ".")) ||
+		i > 0 && p.t[i-1].kind != tIdent && p.t[i-1].kind != tPunct || p.is(i-1, ")") || p.is(i-1, "]") || p.is(i-1, "!")
+	if (!after || p.is(i-1, "async")) && p.is(c+1, "(") {
+		j := p.end(c+1) + 1
+		if p.is(j, ":") {
+			j = p.typeEnd(j + 1)
+		}
+		if p.is(j, "=>") { // a generic arrow
+			p.mark(i, c)
+			p.typeParams(i, c, span{i, max(c, p.bodySpan(i, j+1).to)})
+			return
+		}
+	}
+	// next is what follows: after a value the arguments of a call, or what no
+	// value starts with; else what is asserted.
+	next, called := c+1, p.is(c+1, "(") || p.template(c+1)
+	ends := next >= len(p.t) || p.t[next].nl && p.t[next].kind == tIdent ||
+		p.is(next, ";") || p.is(next, ")") || p.is(next, ",") || p.is(next, "]") || p.is(next, "}") || p.is(next, "?.")
+	starts := next < len(p.t) && (p.t[next].kind != tPunct || p.is(next, "(") || p.is(next, "[") || p.is(next, "{") ||
+		p.is(next, "<") || p.is(next, "!") || p.is(next, "-") || p.is(next, "+") || p.is(next, "~"))
+	if after && (called || ends) || !after && starts {
+		p.mark(i, c)
+		p.typeList(i+1, c)
+	}
+}
+
 // onlyTypes reports that nothing between the "<" at i and the ">" at c can run:
 // "a < b ? f() : c > (d)" is no type argument list.
 func (p *parser) onlyTypes(i, c int) bool {
@@ -361,7 +396,6 @@ func (p *parser) skipType(i int) int {
 // readType reads the names of the type from i to end.
 func (p *parser) readType(i, end int) {
 	if p.typed && i <= end && i < len(p.t) {
-		p.typeIn = span{i, end}
 		p.typeAt(i)
 	}
 }
@@ -570,21 +604,7 @@ func (p *parser) declare(i int) {
 		case t.text == "{" && !p.skip[i] && p.objectStart(i):
 			p.object(i, "")
 		case t.text == "<" && !p.skip[i]:
-			// The type arguments of a call or a tagged template, or the type
-			// parameters of an arrow.
-			if c := p.typeArgs(i); c >= 0 && (p.is(c+1, "(") || p.template(c+1)) && p.onlyTypes(i, c) {
-				p.mark(i, c)
-				switch {
-				case p.ident(i-1) && !reserved[p.t[i-1].text] || p.is(i-1, ")") || p.is(i-1, "]"):
-					p.typeList(i+1, c)
-				case p.is(c+1, "("):
-					after := p.end(c+1) + 1
-					for after < len(p.t) && !p.is(after, "=>") && !p.is(after, ";") {
-						after++
-					}
-					p.typeParams(i, c, span{i, max(c, p.bodySpan(i, after+1).to)})
-				}
-			}
+			p.angle(i)
 		}
 		return
 	}
@@ -600,6 +620,7 @@ func (p *parser) declare(i int) {
 		}
 	case "export":
 		if i >= p.nsEnd {
+			p.f.Module = p.f.Module || p.block(i) == p.module()
 			p.exportDecl(i)
 		}
 	case "function":
@@ -712,6 +733,9 @@ func (p *parser) typeBody(i int) {
 	}
 	end := p.end(j)
 	declared := p.is(i-1, "declare") || p.is(i-2, "declare") || p.is(p.stmtStart(i), "declare")
+	if text := p.t[i].text; (text == "namespace" || text == "module") && p.ident(i+1) {
+		p.vagueType(p.block(i), p.t[i+1].text)
+	}
 	switch {
 	case p.t[i].text == "interface":
 		p.mark(i, p.end(j))
@@ -1756,12 +1780,16 @@ func (p *parser) importDecl(i int) {
 		case p.is(j, "*") && p.is(j+1, "as"):
 			names = append(names, name{p.t[min(j+2, len(p.t)-1)].text, "*"})
 			j += 2
-		case p.is(j, "="): // import x = require("y")
+		case p.is(j, "="): // import x = require("y"), or = A.B
+			if p.ident(j-1) && !p.is(j+1, "require") {
+				p.vagueType(p.block(i), p.t[j-1].text)
+			}
 			if p.ident(j-1) && p.is(j+1, "require") && j+3 < len(p.t) {
 				names = append(names, name{p.t[j-1].text, "*"})
 				j += 3
 				p.mark(i, j+1)
 				p.add(p.block(i), names[len(names)-1].local, Binding{Kind: Imported, Spec: p.t[j].text, Name: "*"})
+				p.f.Module = p.f.Module || p.block(i) == p.module()
 			}
 			return
 		case p.is(j, ";"), p.is(j, "("):
@@ -2279,6 +2307,7 @@ func (p *parser) bind() {
 			}
 			// A name that is a type, and no value, is exported as that alone.
 			t, typed := p.scopes[p.module()][typeKey(q.name)]
+			typed = typed && t.Kind != Unbound // a namespace is exported as a value
 			if typed && !(b.Kind == Defined && p.f.Defs[b.Def].Kind == "class") {
 				if p.f.Types == nil {
 					p.f.Types = map[string]Binding{}

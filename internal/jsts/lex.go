@@ -406,6 +406,7 @@ func (l *lexer) tryElement() bool {
 		tag = len(l.out) - 1
 		l.out[tag].tag = true
 	}
+	from, line0 := l.pos, l.line
 	for depth := 0; l.at("<") || depth > 0; l.advance(l.pos + 1) { // <List<Item> …>
 		if l.pos >= len(l.src) {
 			return false
@@ -415,7 +416,17 @@ func (l *lexer) tryElement() bool {
 			depth++
 		case '>':
 			depth--
+		case '=':
+			if l.at("=>") {
+				l.advance(l.pos + 1)
+			}
 		}
+	}
+	if tag >= 0 && l.pos > from { // its types are read like any others
+		src, end, last := l.src, l.pos, l.line
+		l.src, l.pos, l.line = l.src[:end], from, line0
+		l.code(false)
+		l.src, l.pos, l.line = src, end, last
 	}
 	for {
 		l.space()

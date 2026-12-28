@@ -16,9 +16,9 @@ func typeKey(name string) string { return "\x00" + name }
 
 // typeUse is one name a type takes from elsewhere.
 type typeUse struct {
-	at, root, via int    // tokens of the name, of the first name of "a.b.T" (at without a dot) and of the middle one, -1
-	spec          string // import("spec").T
-	value         bool   // "typeof x" and a computed key name a value
+	at, root int    // tokens of the name and of the first name of "a.b.T" (at without a dot)
+	spec     string // import("spec").T
+	value    bool   // "typeof x" and a computed key name a value
 }
 
 // heritage is one entry of "implements", or of what an interface extends.
@@ -55,13 +55,21 @@ func (p *parser) typeAt(i int) int {
 		case p.is(i, "|"), p.is(i, "&"):
 			i = p.typeOperand(i + 1)
 		case p.is(i, "extends") && !p.is(i+1, ":") && !p.is(i+1, "?"):
+			held := len(p.infers)
 			i = p.typeAt(i + 1)
 			if p.is(i, "?") {
+				from := i
 				i = p.typeAt(i + 1)
+				// What "infer" names holds in the true branch alone.
+				for _, name := range p.infers[held:] {
+					p.add(span{from, i - 1}, typeKey(name), Binding{Kind: Local})
+				}
+				p.infers = p.infers[:held]
 				if p.is(i, ":") {
 					i = p.typeAt(i + 1)
 				}
 			}
+			p.infers = p.infers[:held]
 			return i
 		case p.is(i, "is") && !p.t[i].nl: // "this is T"
 			i = p.typeAt(i + 1)
@@ -136,12 +144,15 @@ func (p *parser) typeOperand(i int) int {
 		}
 		return i + 2
 	case p.is(i, "infer") && p.ident(i+1):
-		p.add(p.typeIn, typeKey(p.t[i+1].text), Binding{Kind: Local})
+		p.infers = append(p.infers, p.t[i+1].text)
+		if p.is(i+2, "extends") { // its constraint, no conditional of its own
+			return p.typeOperand(i + 3)
+		}
 		return p.typeSuffix(i + 2)
 	case p.is(i, "typeof"):
 		return p.typeSuffix(p.typeOf(i + 1))
 	case p.is(i, "import") && p.is(i+1, "("):
-		return p.typeSuffix(p.importType(i))
+		return p.typeSuffix(p.importType(i, false))
 	}
 	return p.typeSuffix(p.typeRef(i))
 }
@@ -159,18 +170,21 @@ func (p *parser) typeRef(i int) int {
 	return p.typeArgsAt(j)
 }
 
-// noteType records the name chain from i to last: its first name, and its last
-// one when a dot leads to it.
+// noteType records every name of the chain from i to last: "a.b.T" uses a, a.b
+// and a.b.T.
 func (p *parser) noteType(i, last int, value bool) {
-	p.typeUses = append(p.typeUses, typeUse{at: i, root: i, via: -1, value: value})
-	if last == i {
-		return
+	for at := i; at <= last; at += 2 {
+		p.typeUses = append(p.typeUses, typeUse{at: at, root: i, value: value})
 	}
-	via := -1
-	if last-i >= 4 {
-		via = last - 2
+}
+
+// chain is the names from token from to token to, "" when there is none.
+func (p *parser) dotted(from, to int) string {
+	var names []string
+	for at := from; at <= to; at += 2 {
+		names = append(names, p.t[at].text)
 	}
-	p.typeUses = append(p.typeUses, typeUse{at: last, root: i, via: via, value: value})
+	return strings.Join(names, ".")
 }
 
 func (p *parser) typeArgsAt(i int) int {
@@ -194,7 +208,7 @@ func (p *parser) generics(i int) int {
 // typeOf reads what follows "typeof": a value.
 func (p *parser) typeOf(i int) int {
 	if p.is(i, "import") && p.is(i+1, "(") {
-		return p.chainEnd(p.end(i+1)) + 1
+		return p.importType(i, true)
 	}
 	if !p.ident(i) {
 		return i
@@ -206,14 +220,17 @@ func (p *parser) typeOf(i int) int {
 	return p.typeArgsAt(last + 1)
 }
 
-// importType reads `import("spec").T` at i.
-func (p *parser) importType(i int) int {
+// importType reads `import("spec").a.T` at i, after "typeof" a value.
+func (p *parser) importType(i int, value bool) int {
 	j := p.end(i+1) + 1
 	if i+2 >= len(p.t) || p.t[i+2].kind != tString || !p.is(j, ".") || !p.ident(j+1) {
 		return j
 	}
-	p.typeUses = append(p.typeUses, typeUse{at: j + 1, root: j + 1, via: -1, spec: p.t[i+2].text})
-	return p.typeArgsAt(p.chainEnd(j+1) + 1)
+	last := p.chainEnd(j + 1)
+	for at := j + 1; at <= last; at += 2 {
+		p.typeUses = append(p.typeUses, typeUse{at: at, root: j + 1, spec: p.t[i+2].text, value: value})
+	}
+	return p.typeArgsAt(last + 1)
 }
 
 // typeList reads the types between the tokens from and to, split by commas.
@@ -255,7 +272,6 @@ func (p *parser) typeTuple(open int) {
 // typeMembers reads the object type whose "{" is at open.
 func (p *parser) typeMembers(open int) {
 	braces := span{open, p.end(open)}
-	p.typeIn = braces
 	for i := open + 1; i < braces.to; {
 		i = max(p.typeMember(i, braces), i+1)
 		for p.is(i, ";") || p.is(i, ",") {
@@ -364,14 +380,14 @@ func (p *parser) typeParams(lt, gt int, s span) {
 }
 
 // bases reads the list of names that starts at i: what class, or the interface
-// or alias sym, says it is one of.
-func (p *parser) bases(i int, class string, sym int) {
+// or alias sym, says it is one of. It returns the token after the list.
+func (p *parser) bases(i int, class string, sym int) int {
 	for {
 		at := i
 		i = p.typeOperand(i)
 		p.base(at, class, sym)
 		if !p.is(i, ",") {
-			return
+			return i
 		}
 		i++
 	}
@@ -422,9 +438,13 @@ func (p *parser) symbolScope(i int) bool {
 	return s == p.module() || p.namespaces[s.from]
 }
 
-// symbol adds a declaration that is no definition.
+// symbol adds a declaration that is no definition, -1 past the bound: the file
+// then keeps the rest, functions and all, and says that some are left out.
 func (p *parser) symbol(kind, name string, from, to int) int {
-	bound(len(p.f.Symbols)+1, maxDefs)
+	if len(p.f.Symbols) >= maxDefs {
+		p.f.LeftOut = true
+		return -1
+	}
 	p.f.Symbols = append(p.f.Symbols, Symbol{Kind: kind, Name: name, Start: p.line(from), End: p.line(to)})
 	return len(p.f.Symbols) - 1
 }
@@ -441,7 +461,12 @@ func (p *parser) declareType(i int, name string, end int) int {
 	from := p.stmtStart(i)
 	b, ok := p.scopes[s][typeKey(name)]
 	if !ok || b.Kind != Declared {
-		b = Binding{Kind: Declared, Def: p.symbol("type", name, from, end)}
+		k := p.symbol("type", name, from, end)
+		if k < 0 {
+			p.add(s, typeKey(name), Binding{Kind: Local})
+			return -1
+		}
+		b = Binding{Kind: Declared, Def: k}
 		p.add(s, typeKey(name), b)
 	}
 	p.symbolSpans = append(p.symbolSpans, symbolSpan{span{from, end}, s, b.Def})
@@ -477,28 +502,38 @@ func (p *parser) holder(at int) int {
 
 // interfaceDecl reads "interface N<…> extends A, B {…}" at i.
 func (p *parser) interfaceDecl(i int) {
-	j := i + 1
-	open := j + 1
-	for open < len(p.t) && !p.is(open, "{") {
-		if p.is(open, "<") {
-			open = max(open, p.typeArgs(open))
-		}
-		open++
-	}
+	open := p.bodyOpen(i + 2)
 	if open >= len(p.t) {
 		return
 	}
-	end := p.end(open)
-	sym := p.declareType(i, p.t[j].text, end)
-	k := j + 1
-	if c := p.generics(k); c >= 0 {
-		p.typeParams(k, c, span{j, end})
-		k = c + 1
-	}
-	if p.is(k, "extends") {
-		p.bases(k+1, "", sym)
-	}
+	sym := p.declareType(i, p.t[i+1].text, p.end(open))
+	p.heading(i+1, open, sym)
 	p.typeMembers(open)
+}
+
+// bodyOpen is the "{" of the declaration whose head goes on at i.
+func (p *parser) bodyOpen(i int) int {
+	for i < len(p.t) && !p.is(i, "{") {
+		if p.is(i, "<") {
+			i = max(i, p.typeArgs(i))
+		}
+		i++
+	}
+	return i
+}
+
+// heading reads what follows the name at i up to the "{" at open: type
+// parameters, which hold to the closing brace, and the lists of "extends" and
+// "implements", which go to the symbol sym.
+func (p *parser) heading(i, open, sym int) {
+	j := i + 1
+	if c := p.generics(j); c >= 0 {
+		p.typeParams(j, c, span{i, p.end(open)})
+		j = c + 1
+	}
+	for j < open && (p.is(j, "extends") || p.is(j, "implements")) {
+		j = p.bases(j+1, "", sym)
+	}
 }
 
 // aliasDecl reads "type N<…> = T" at i, the "=" at eq.
@@ -511,6 +546,14 @@ func (p *parser) aliasDecl(i, eq int) {
 	p.skipType(eq + 1)
 	if sym >= 0 {
 		p.intersected(eq+1, end, sym)
+	}
+}
+
+// vagueType declares name as a type that cannot be followed, a namespace or an
+// alias of one: a use of it is open, and no use of an ambient type.
+func (p *parser) vagueType(s span, name string) {
+	if _, ok := p.scopes[s][typeKey(name)]; !ok {
+		p.add(s, typeKey(name), Binding{Kind: Unbound, Name: "."})
 	}
 }
 
@@ -535,17 +578,20 @@ func (p *parser) ambient(from, to int) {
 		case p.is(i, "type") && p.ident(i+1):
 			j := i + 2
 			if c := p.generics(j); c >= 0 {
+				p.typeParams(j, c, span{i + 1, max(c, p.typeEnd(c+2)-1)})
 				j = c + 1
 			}
 			if p.is(j, "=") {
 				next = p.typeAt(j+1) - 1
 			}
-		case p.is(i, "interface") && p.ident(i+1):
-			for next < to && !p.is(next, "{") {
-				next++
+		case (p.is(i, "interface") || p.is(i, "class")) && p.ident(i+1):
+			if open := p.bodyOpen(i + 2); open < to {
+				p.heading(i+1, open, -1)
+				p.typeMembers(open)
+				next = p.end(open)
 			}
-			p.typeMembers(next)
-			next = p.end(next)
+		case p.is(i, "function") && p.ident(i+1): // signed like a member
+			next = p.typeMember(i+1, span{from, to}) - 1
 		}
 		i = max(i, next)
 	}
@@ -561,16 +607,18 @@ func (p *parser) noteTypes() {
 		recv := ""
 		switch {
 		case u.spec != "":
-			r.RecvKind, r.Bind = Named, Binding{Kind: Imported, Spec: u.spec, Name: "*"}
+			r.RecvKind, r.Bind, r.Via = Named, Binding{Kind: Imported, Spec: u.spec, Name: "*"}, p.dotted(u.root, u.at-2)
 		case u.root != u.at:
-			r.RecvKind, recv = Named, p.t[u.root].text
-			if u.via >= 0 {
-				r.Via = p.t[u.via].text
-			}
+			r.RecvKind, recv, r.Via = Named, p.t[u.root].text, p.dotted(u.root+2, u.at-2)
 		case r.Type && builtinType[r.Name] && p.lookupType(u.at, r.Name).Kind == Unbound:
 			continue
 		}
-		bound(len(p.f.Refs)+1, maxRefs)
+		// The types must not cost a file its functions: past the bound the
+		// rest of them is not read.
+		if len(p.f.Refs) >= maxRefs {
+			p.f.Incomplete = true
+			break
+		}
 		r.Def = p.holder(u.at)
 		p.pend = append(p.pend, pending{at: u.at, ref: len(p.f.Refs), name: r.Name, recvName: recv})
 		p.f.Refs = append(p.f.Refs, r)

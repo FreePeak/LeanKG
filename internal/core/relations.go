@@ -482,7 +482,7 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 			if ferr != nil {
 				return nil, ferr
 			}
-			w.rows, out.Partial = append(w.rows, more...), out.Partial || cut
+			w.rows, out.Partial = oneRowPerClause(append(w.rows, more...)), out.Partial || cut
 			var walk []string
 			if walk, _, _, err = e.walkSites(ctx, append([]string{out.Seed}, expanded...), true, ""); err == nil {
 				// A doubtful implementer is not a verified answer.
@@ -680,7 +680,10 @@ func dropStale(ctx context.Context, reads qnReads, p pending, verb string, rows 
 	return kept, stale, nil
 }
 
-const relImplements = "implements"
+const (
+	relImplements = "implements"
+	relReferences = "references"
+)
 
 // relInherits is what a class or interface extends.
 const relInherits = "inherits_from"
@@ -921,6 +924,29 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 	return out, impls, truncated, nil
 }
 
+// oneRowPerClause joins the two ways a class is listed for the clause that
+// says it is one of the seed: the clause is a use of the name too.
+func oneRowPerClause(rows []Relation) []Relation {
+	for i := 0; i < len(rows); i++ {
+		said := rows[i]
+		if said.Rel != relImplements && said.Rel != relInherits || said.Depth != 1 {
+			continue
+		}
+		k := slices.IndexFunc(rows, func(r Relation) bool {
+			return r.Symbol == said.Symbol && r.Rel == relReferences && r.Depth == 1 && r.Doubt == said.Doubt
+		})
+		if k < 0 {
+			continue
+		}
+		rows[i].Lines, rows[i].Source = rows[k].Lines, rows[k].Source
+		rows = slices.Delete(rows, k, k+1)
+		if k < i {
+			i--
+		}
+	}
+	return rows
+}
+
 // implementerRows is the implements rows of the callers of qn, one per symbol.
 func (e *Engine) implementerRows(ctx context.Context, reads qnReads, seed store.Element, qn string) ([]Relation, goImplementers, bool, error) {
 	rows, impls, truncated, err := e.siteRows(ctx, reads, seed, qn, true, relImplements)
@@ -968,7 +994,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		confidence  float64
 	}
 	toward := map[string][]edge{}
-	hits, bounds, err := graph.ImpactFrom(ctx, reads, seeds, depth, func(r store.Relationship) {
+	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(reads, seeds), seeds, depth, func(r store.Relationship) {
 		toward[r.Source] = append(toward[r.Source], edge{r.Target, r.RelType, r.Confidence})
 	})
 	if err != nil {

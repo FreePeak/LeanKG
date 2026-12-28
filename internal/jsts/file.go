@@ -160,4 +160,8 @@ type File struct {
 	Provides []Provide
 	// Incomplete: text was not read, so anything above may be missing.
 	Incomplete bool
+	// Module: it imports or exports, so what it declares is seen elsewhere only
+	// through an import. LeftOut: it has more types and constants than Symbols
+	// holds.
+	Module, LeftOut bool
 }
