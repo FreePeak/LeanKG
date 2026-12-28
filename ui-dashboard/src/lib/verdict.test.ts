@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { basisText, overviewHeadline, sessionHeadline, sessionSummary, verdictLabel, verdictKind, causeHeadline } from './verdict';
+import { basisText, failuresHeadline, judgedSentence, sessionHeadline, sessionSummary, verdictKind, verdictLabel, waitSentence } from './verdict';
+
+const totals = (lookups: number, first_time: number, second_search: number, failed: number, unknown?: number) => ({ lookups, first_time, second_search, failed, unknown });
 
 describe('verdict text', () => {
   it('names each verdict and never shows unknown as success', () => {
     expect(['full', 'partial', 'none', 'unknown'].map(verdictLabel)).toEqual(['Full answer', 'Incomplete', 'No answer', 'Not checked']);
-    expect(verdictKind('unknown')).toBe('unknown');
     expect(verdictLabel('something new')).toBe('Not checked');
     expect(verdictKind('something new')).toBe('unknown');
   });
@@ -23,24 +24,33 @@ describe('verdict text', () => {
     expect(sessionHeadline([])).toBe('No look-ups in this session');
   });
 
-  it('gives no percentage without data', () => {
-    expect(overviewHeadline({ lookups: 0, first_time: 0, second_search: 0, failed: 0 })).toBe('No data yet: no look-ups in this period');
+  it('counts only judged look-ups in the overview sentence', () => {
+    expect(judgedSentence(totals(50, 0, 11, 14, 25))).toBe('25 of 50 look-ups could be judged. 0 were answered in full, 11 in part, 14 failed.');
+    expect(judgedSentence(totals(0, 0, 0, 0, 0))).toBe('No look-ups in this period');
+    expect(judgedSentence(totals(3, 0, 0, 0, 3))).toBe('None of the 3 look-ups could be judged.');
+    expect(judgedSentence(totals(1, 0, 0, 0, 1))).toBe('The one look-up could not be judged.');
+    expect(judgedSentence(totals(1, 1, 0, 0, 0))).toBe('The one look-up could be judged. 1 was answered in full, 0 in part, 0 failed.');
+    expect(judgedSentence(totals(12, 9, 2, 1, 0))).toBe('All 12 look-ups could be judged. 9 were answered in full, 2 in part, 1 failed.');
   });
 
-  it('says first time only when the basis is known', () => {
-    expect(overviewHeadline({ lookups: 1000, first_time: 770, second_search: 130, failed: 100 }))
-      .toBe('Agents looked things up 1,000 times. 77% were answered.');
-    expect(overviewHeadline({ lookups: 1000, first_time: 770, second_search: 130, failed: 100, unknown: 0 }))
-      .toBe('Agents looked things up 1,000 times. 77% were answered the first time.');
-    expect(overviewHeadline({ lookups: 10, first_time: 5, second_search: 1, failed: 1, unknown: 3 }))
-      .toBe('Agents looked things up 10 times. 50% were answered the first time, 3 were not checked.');
-    expect(overviewHeadline({ lookups: 1, first_time: 1, second_search: 0, failed: 0, unknown: 0 }))
-      .toBe('Agents looked things up 1 time. 100% were answered the first time.');
+  it('gives a share only from 20 judged look-ups on, and only of judged ones', () => {
+    expect(judgedSentence(totals(30, 14, 3, 2, 11))).not.toContain('%');
+    expect(judgedSentence(totals(1000, 600, 130, 70, 200))).toBe('800 of 1,000 look-ups could be judged. 600 (75%) were answered in full, 130 in part, 70 failed.');
   });
 
-  it('names the most common failure', () => {
-    expect(causeHeadline(88, [{ title: 'The answer was cut short', count: 10 }, { title: 'The index was out of date', count: 37 }]))
-      .toBe('88 look-ups failed. The most common reason: the index was out of date.');
-    expect(causeHeadline(0, [])).toBe('No look-up failed in this period');
+  it('claims nothing about judging when the server does not say', () => {
+    expect(judgedSentence(totals(10, 5, 1, 1))).toBe('10 look-ups. 5 were answered or not checked, 1 in part, 1 failed.');
+  });
+
+  it('names the largest group of failures in plain words', () => {
+    expect(failuresHeadline(14, { title: 'The project is not indexed.', count: 9 })).toBe('14 look-ups failed, 9 of them for one reason: the project is not indexed');
+    expect(failuresHeadline(1, { title: 'Nothing found', count: 1 })).toBe('1 look-up failed: nothing found');
+    expect(failuresHeadline(3, { title: 'LeanKG has no action with that name.', count: 3 })).toBe('3 look-ups failed, all of them: LeanKG has no action with that name');
+    expect(failuresHeadline(0)).toBe('No look-up failed in this period');
+  });
+
+  it('writes the typical and the slow wait', () => {
+    expect(waitSentence(50, 20141.9)).toEqual({ value: '50 ms', note: 'the slowest 5% take 20 s or more' });
+    expect(waitSentence(null, null)).toEqual({ value: 'Not measured', note: '' });
   });
 });

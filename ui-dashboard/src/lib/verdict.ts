@@ -1,8 +1,9 @@
 // The only place that turns verdicts and totals into sentences.
-import { fmtInt, plural } from './format';
+import { fmtInt, fmtMs, plural } from './format';
 
 export type Verdict = 'full' | 'partial' | 'none' | 'unknown';
 
+export const VERDICTS: Verdict[] = ['full', 'partial', 'none', 'unknown'];
 const LABELS: Record<Verdict, string> = { full: 'Full answer', partial: 'Incomplete', none: 'No answer', unknown: 'Not checked' };
 
 /** Anything the server did not call full, partial or none is unknown, never success. */
@@ -40,21 +41,41 @@ export interface Totals {
   first_time: number;
   second_search: number;
   failed: number;
-  /** Look-ups inside first_time with nothing to judge them by. Absent: not known. */
+  /** Look-ups with nothing to judge them by. Absent: not known. */
   unknown?: number;
 }
 
-export function overviewHeadline(t: Totals): string {
-  if (!t.lookups) return 'No data yet: no look-ups in this period';
-  const known = t.unknown !== undefined;
-  const pct = Math.round((100 * t.first_time) / t.lookups);
-  const tail = t.unknown ? `, ${fmtInt(t.unknown)} ${t.unknown === 1 ? 'was' : 'were'} not checked` : '';
-  return `Agents looked things up ${plural(t.lookups, 'time')}. ${pct}% were answered${known ? ' the first time' : ''}${tail}.`;
+/** A share is given from this many judged look-ups on. */
+const ENOUGH = 20;
+
+/** How good the answers were, counted over the look-ups that could be judged. */
+export function judgedSentence(t: Totals): string {
+  if (!t.lookups) return 'No look-ups in this period';
+  const rest = `${fmtInt(t.second_search)} in part, ${fmtInt(t.failed)} failed.`;
+  if (t.unknown === undefined) return `${plural(t.lookups, 'look-up')}. ${fmtInt(t.first_time)} were answered or not checked, ${rest}`;
+  const judged = t.lookups - t.unknown;
+  const one = t.lookups === 1;
+  if (!judged) return one ? 'The one look-up could not be judged.' : `None of the ${fmtInt(t.lookups)} look-ups could be judged.`;
+  const head = one ? 'The one look-up' : judged === t.lookups ? `All ${fmtInt(t.lookups)} look-ups` : `${fmtInt(judged)} of ${fmtInt(t.lookups)} look-ups`;
+  const share = judged >= ENOUGH && t.first_time ? ` (${Math.round((100 * t.first_time) / judged)}%)` : '';
+  return `${head} could be judged. ${fmtInt(t.first_time)}${share} ${t.first_time === 1 ? 'was' : 'were'} answered in full, ${rest}`;
 }
 
-export function causeHeadline(total: number, causes: { title: string; count: number }[]): string {
+const inSentence = (t: string) => {
+  const s = t.replace(/\.$/, '');
+  return /^(LeanKG|[A-Z]{2})/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1);
+};
+
+export function failuresHeadline(total: number, top?: { title: string; count: number }): string {
   if (!total) return 'No look-up failed in this period';
-  const top = [...causes].sort((a, b) => b.count - a.count)[0];
-  const first = `${plural(total, 'look-up')} failed.`;
-  return top ? `${first} The most common reason: ${top.title.charAt(0).toLowerCase()}${top.title.slice(1)}.` : first;
+  const first = `${plural(total, 'look-up')} failed`;
+  if (!top) return first;
+  if (total === 1) return `${first}: ${inSentence(top.title)}`;
+  if (top.count >= total) return `${first}, all of them: ${inSentence(top.title)}`;
+  return `${first}, ${fmtInt(top.count)} of them for one reason: ${inSentence(top.title)}`;
+}
+
+/** The typical wait, and the slowest 5% in words. */
+export function waitSentence(p50: number | null, p95: number | null) {
+  return { value: p50 === null ? 'Not measured' : fmtMs(p50), note: p95 === null ? '' : `the slowest 5% take ${fmtMs(p95)} or more` };
 }

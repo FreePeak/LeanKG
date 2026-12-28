@@ -1,22 +1,10 @@
 // How one metric of GET overview is written. A null is "Not measured", never 0.
 import type { Metric } from '@/api/types';
-import { compact, fmtInt } from './format';
 
 export const GROUPS: [string, string][] = [
   ['answers', 'Answers'], ['speed', 'Speed'], ['tokens', 'Tokens'], ['usage', 'Usage'], ['quality', 'Answer quality signals'],
   ['memory', 'Memory'], ['index', 'Index'], ['benchmark', 'Benchmark'], ['recording', 'Recording'],
 ];
-
-export function fmtValue(value: number | null, unit: string): string {
-  if (value === null) return 'Not measured';
-  const n = Math.round(value * 100) / 100;
-  if (unit === 'percent') return `${n}%`;
-  if (unit === 'ms') return `${fmtInt(n)} ms`;
-  if (unit === 'usd') return `$${n.toFixed(2)}`;
-  if (unit === 'bytes') return n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
-  if (unit === 'days') return `${n} ${n === 1 ? 'day' : 'days'}`;
-  return compact(n);
-}
 
 export const BENCH_COMMAND = 'leankg telemetry import-ab <dir>';
 
@@ -36,7 +24,7 @@ export function linkState(link: string) {
   const [page, query = ''] = head.split('?');
   const q = new URLSearchParams(query);
   return {
-    page: page as 'overview' | 'sessions' | 'failures',
+    page: (page === 'overview' && section ? 'measurements' : page) as 'overview' | 'sessions' | 'failures' | 'measurements',
     section,
     verdict: q.get('verdict') ?? undefined,
     again: q.get('searched_again') ?? undefined,

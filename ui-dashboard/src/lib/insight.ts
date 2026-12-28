@@ -1,6 +1,6 @@
 // Wording of the session insight. The server sends numbers from fixed rules; no sentence without them.
 import type { Insight } from '@/api/types';
-import { fmtInt, plural } from './format';
+import { fmtInt, fmtMs, plural } from './format';
 
 const join = (parts: string[]) => (parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : (parts[0] ?? ''));
 
@@ -21,7 +21,7 @@ export function insightSentence(i: Insight): string {
     const ms = num('time_ms'), tokens = num('tokens'), plain = num('plain_tokens');
     if (ms === undefined || tokens === undefined) return '';
     const tail = plain ? ` The plain searches that followed cost about ${plural(plain, 'token')} (estimate).` : '';
-    return `It spent ${fmtInt(ms)} ms in LeanKG and received ${plural(tokens, 'token')}.${tail}`;
+    return `It spent ${fmtMs(ms)} in LeanKG and received ${plural(tokens, 'token')}.${tail}`;
   }
   if (i.key === 'action' && v.title) return `Most frequent problem, ${plural(num('count') ?? 1, 'time')}: ${v.title}. ${v.text ?? ''}`.trim();
   return '';

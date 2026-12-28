@@ -4,14 +4,14 @@ import { benchValue, costs, measured, metricName } from './bench';
 import { noCompare } from './compare';
 import { clientName } from './format';
 import { indexRows, projectName } from './projects';
-import { overviewHeadline } from './verdict';
+import { judgedSentence } from './verdict';
 
 const project = (name: string, lookups: number, state = 'unknown') => ({ id: name, name, path_label: `~/synthetic/${name}`, lookups, index: { state: state as 'unknown', indexed_at: null, files_changed: null } });
 
 describe('real shaped data', () => {
   it('never counts a look-up that was not checked as answered', () => {
-    expect(overviewHeadline({ lookups: 52, first_time: 0, second_search: 2, failed: 14, unknown: 36 }))
-      .toBe('Agents looked things up 52 times. 0% were answered the first time, 36 were not checked.');
+    expect(judgedSentence({ lookups: 52, first_time: 0, second_search: 2, failed: 14, unknown: 36 }))
+      .toBe('16 of 52 look-ups could be judged. 0 were answered in full, 2 in part, 14 failed.');
   });
 
   it('labels and rounds benchmark figures', () => {
