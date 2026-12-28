@@ -46,6 +46,8 @@ type parser struct {
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	sites    siteState
+	// writes is, by name, where it is written (writes.go); nil until asked.
+	writes map[string][]int
 	budget
 }
 
@@ -793,6 +795,10 @@ func (p *parser) pattern(open int, s span, from *Binding, made int) {
 				key = name
 			}
 			p.skip[i] = true
+			set := made
+			if set > 0 && p.rewritten(s, name, i) {
+				set = 0
+			}
 			switch {
 			case !object:
 				p.add(s, name, Binding{Kind: Local})
@@ -801,7 +807,7 @@ func (p *parser) pattern(open int, s span, from *Binding, made int) {
 				b.Name = key
 				p.add(s, name, b)
 			default:
-				p.add(s, name, Binding{Kind: Loose, Name: key, Made: int32(made)})
+				p.add(s, name, Binding{Kind: Loose, Name: key, Made: int32(set)})
 				p.ref(Ref{Line: p.line(i), Name: key, RecvKind: Unknown}, i, "")
 			}
 		}
@@ -1239,7 +1245,7 @@ func (p *parser) variables(i int) {
 	p.skip[i] = true
 	for j := i + 1; j < len(p.t); {
 		var name string
-		pattern := -1
+		pattern, nameAt := -1, j
 		switch {
 		case p.is(j, "{"), p.is(j, "["):
 			pattern, j = j, p.end(j)+1
@@ -1282,7 +1288,13 @@ func (p *parser) variables(i int) {
 			case p.is(start, "{") && p.hasMethods(start):
 				d := p.define("constant", name, "", from, end)
 				value = &Binding{Kind: Defined, Def: d}
+				first := len(p.f.Defs)
 				p.object(start, name)
+				if p.rewritten(p.declaredIn(i, scope), name, nameAt) {
+					for k := first; k < len(p.f.Defs); k++ {
+						p.f.Defs[k].Replaced = p.f.Defs[k].Replaced || p.f.Defs[k].Owner == name
+					}
+				}
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
 			case p.is(start, "this") && (end == start || p.is(start+1, "as") || p.is(start+1, "satisfies") || p.is(start+1, "!")):
@@ -1295,8 +1307,9 @@ func (p *parser) variables(i int) {
 					made = p.expr(start, end)
 				}
 			}
-			// A name that is given a second value is not the first one.
-			if made > 0 && name != "" && p.t[i].text != "const" && p.reassigned(scope, name, j-1) {
+			// A name that is given a second value, or a member of it another, is
+			// not the first one.
+			if made > 0 && name != "" && p.rewritten(p.declaredIn(i, scope), name, nameAt) {
 				made = 0
 			}
 		}
@@ -1317,6 +1330,15 @@ func (p *parser) variables(i int) {
 		}
 		j = end + 2
 	}
+}
+
+// declaredIn is where a write can reach what the keyword at i declares in scope:
+// a "var" lives beyond its block.
+func (p *parser) declaredIn(i int, scope span) span {
+	if p.t[i].text == "var" {
+		return p.module()
+	}
+	return scope
 }
 
 // reassigned reports that name is given a value in s by another token than decl.

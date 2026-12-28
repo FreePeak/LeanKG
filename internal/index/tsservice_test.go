@@ -114,6 +114,16 @@ func TestScriptReturnedObjectNotProven(t *testing.T) {
 		"a variable given twice":           {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(x) { let p = makePush(); p = x; p.save() }\n"},
 		"a parameter under an inner const": {"push.ts": "function fake() {}\nexport function makePush(api) {\n  if (api) { const api = { save: fake } }\n  return api\n}\n"},
 		"a const of another function":      {"push.ts": "function fake() {}\nconst api = load()\nexport function makePush() {\n  const f = () => { const api = { save: fake } }\n  return api\n}\n"},
+		"a member written later":           {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const api = { save: real }\n  api.save = fake\n  return api\n}\n"},
+		"a computed member written later":  {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const api = { save: real }\n  api['save'] = fake\n  return api\n}\n"},
+		"a member given by Object.assign":  {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const api = { save: real }\n  Object.assign(api, { save: fake })\n  return api\n}\n"},
+		"a variable destructured again":    {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run() { let p = makePush()\n  ;[p] = [alt()]\n  p.save() }\n"},
+		"a variable destructured by name":  {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run() { let p = makePush(); ({ p } = alt()); p.save() }\n"},
+		"a member of the variable written": {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run() { const p = makePush(); p.save = other; p.save() }\n"},
+		"a member of the field written":    {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport class A { p: any\n  run() { this.p = makePush(); this.p.save = other; this.p.save() } }\n"},
+		"a destructured name given again":  {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run() { let { save } = makePush(); save = other; save() }\n"},
+		"a var given outside its block":    {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(x) { if (x) { var p = makePush() } else { p = other }\n  p.save() }\n"},
+		"a variable of a loop":             {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(list) { let p = makePush(); for (p of list) p.save() }\n"},
 		"one name or another":              {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const x = { save: real }, y = { save: fake }\n  return x ?? y\n}\n"},
 		"one name or another, below":       {"push.ts": "function real() {}\nexport function makePush(y) {\n  const x = { save: real }\n  return x\n    || y\n}\n"},
 		"a name or an object":              {"push.ts": "function real() {}\nexport function makePush() {\n  const c = { save: real }\n  return c ? { save() {} } : { save: real }\n}\n"},
@@ -128,7 +138,7 @@ func TestScriptReturnedObjectNotProven(t *testing.T) {
 			}
 			putFiles(t, dir, files)
 			indexTree(t, st, dir)
-			if got := targetsFrom(t, st, "app.ts::run", "calls"); slices.ContainsFunc(got, func(q string) bool { return q != "push.ts::makePush" }) {
+			if got := append(targetsFrom(t, st, "app.ts::run", "calls"), targetsFrom(t, st, "app.ts::A.run", "calls")...); slices.ContainsFunc(got, func(q string) bool { return q != "push.ts::makePush" }) {
 				t.Fatalf("calls = %v, want the maker only", got)
 			}
 		})
@@ -199,6 +209,10 @@ func TestScriptServiceNotProven(t *testing.T) {
 			"push.ts":  "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
 			"impl.ts":  "const overrides = { get: () => 2 }\nexport const impl = { get: () => 1, ...overrides }\n",
 			"layer.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { impl } from './impl'\nexport const layer = Layer.succeed(Push.Service, impl)\n",
+		},
+		"a member of the given constant written": {
+			"push.ts": "import { Context } from 'effect'\nexport class Service extends Context.Tag('p')<Service, {}>() {}\nexport * as Push from './push'\n",
+			"impl.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nconst impl = { get: () => 1 }\nimpl.get = () => 2\nexport const layer = Layer.succeed(Push.Service, impl)\n",
 		},
 		"no tag of the library": {
 			"push.ts": "import { Context } from './context'\nexport class Service extends Context.Service() {}\nimport { Layer } from 'effect'\nexport const l = Layer.succeed(Service, { get: () => 1 })\nexport * as Push from './push'\n",

@@ -263,7 +263,7 @@ func (p *parser) literal(v int, b fnBody, of []int, depth int) (int, []int, bool
 	if len(path) > 0 || !p.whole(v) {
 		return 0, nil, false
 	}
-	if k, ok := p.constOf(v, b); ok {
+	if k, ok := p.constOf(v, b); ok && !p.rewritten(p.block(k), p.t[v].text, k+1) {
 		j := k + 2
 		if p.is(j, ":") {
 			j = p.typeEnd(j + 1)
@@ -442,8 +442,18 @@ func (p *parser) shapes() {
 // of each class, once the definitions are nested.
 func (p *parser) fieldValues() {
 	for i := range p.t {
-		if p.t[i].text == "this" && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
-			p.fieldValue(i)
+		if p.t[i].text != "this" || !p.is(i+1, ".") || !p.ident(i+2) {
+			continue
+		}
+		if last := p.accessEnd(i + 2); last == i+2 {
+			if p.is(i+3, "=") {
+				p.fieldValue(i)
+			}
+		} else if last+1 < len(p.t) && assigns[p.t[last+1].text] {
+			// A member of what the field holds is another.
+			if class := p.classAt(i); class != "" {
+				p.setField([2]string{class, p.t[i+2].text}, 0)
+			}
 		}
 	}
 	for key, at := range p.obj.inits {
