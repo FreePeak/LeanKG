@@ -28,9 +28,5 @@ func (e *Engine) IndexIncomplete(ctx context.Context) (bool, error) {
 // Indexed reports whether this store holds an index: code, or a run that did
 // not finish.
 func (e *Engine) Indexed(ctx context.Context) (bool, error) {
-	n, err := e.st.ElementPresence(ctx)
-	if err != nil || n > 0 {
-		return n > 0, err
-	}
-	return e.IndexIncomplete(ctx)
+	return store.HoldsIndex(ctx, e.st)
 }

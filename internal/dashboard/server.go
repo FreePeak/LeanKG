@@ -54,9 +54,12 @@ type Options struct {
 	Open    func(ctx context.Context, dir string) (Code, func(), error)
 	Harness *harnesssource.Options // nil = no knowledge page; Sources is filled per request
 
-	// Only projects with an index are listed. Known names further directories
-	// that may hold one; Add lets Open serve dir and reports whether it may.
+	// Only projects with an index are listed; Probe says which have one, opening
+	// none, and done ends one round of questions. A server that lists more than
+	// it serves sets Add, which lets Open serve dir and reports whether it may:
+	// it then lists the Known and the recorded directories too.
 	Known func(context.Context) []string
+	Probe func() (indexed func(ctx context.Context, dir string) bool, done func())
 	Add   func(ctx context.Context, dir string) bool
 	Index IndexFunc // runs an index for the Projects panel; nil offers no actions
 

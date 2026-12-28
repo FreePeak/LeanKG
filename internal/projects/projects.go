@@ -697,6 +697,27 @@ func (r *Router) OpenAs(ctx context.Context, selector string, visible func(dir s
 	return p, func() { once.Do(func() { r.release(p) }) }, nil
 }
 
+// Probe answers which directories hold an index, by reading their stores only:
+// no project is opened. done closes what was read.
+func (r *Router) Probe() (indexed func(ctx context.Context, dir string) (bool, error), done func()) {
+	probe := store.NewProbe(r.cfg.engineName())
+	return func(ctx context.Context, dir string) (bool, error) {
+		dir = canonical(dir)
+		if dir == r.def {
+			r.mu.Lock()
+			p := r.entries[dir]
+			r.mu.Unlock()
+			if p != nil { // the seeded default: never evicted, and opened its own way
+				return p.Engine.Indexed(ctx)
+			}
+		} else {
+			// Read as Add leaves it: a project served next to others chooses no store.
+			setupcfg.MarkShared(dir)
+		}
+		return probe.Indexed(ctx, storeDir(dir), r.cfg.PGURL)
+	}, probe.Close
+}
+
 // makeRoomLocked closes idle least-recently-used projects until one more can
 // open under the cap, and returns their dirs.
 func (r *Router) makeRoomLocked() []string {

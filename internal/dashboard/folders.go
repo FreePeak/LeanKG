@@ -92,7 +92,9 @@ func (s *Server) folder(ctx context.Context, path string) (folderFacts, int) {
 		f.Refusal = "The home folder is not indexed as one project. Choose a folder inside it."
 		return f, http.StatusConflict
 	}
-	f.Indexed = s.indexed(ctx, dir)
+	has, done := s.probe()
+	f.Indexed = has(ctx, dir)
+	done()
 	if gitobj.IsRepoRoot(ctx, dir) {
 		if blobs, err := gitobj.ListHEAD(ctx, dir); err == nil {
 			f.Git, f.Files = true, len(blobs)

@@ -67,7 +67,18 @@ func (f *fakeIndex) seen() []string {
 	return append([]string(nil), f.runs...)
 }
 
+// probeOf answers the index probe of the fake codes.
+func probeOf(codes map[string]stateCode) func() (func(context.Context, string) bool, func()) {
+	return func() (func(context.Context, string) bool, func()) {
+		return func(ctx context.Context, dir string) bool {
+			yes, _ := codes[dir].Indexed(ctx)
+			return yes
+		}, func() {}
+	}
+}
+
 type indexFixture struct {
+	opened              map[string]bool
 	srv                 *Server
 	idx                 *fakeIndex
 	home, root          string
@@ -86,7 +97,7 @@ func indexSetup(t *testing.T, mutate func(*Options)) indexFixture {
 		t.Fatal(err)
 	}
 	at := func(name string) string { return filepath.Join(root, "home", name) }
-	f := indexFixture{idx: &fakeIndex{next: make(chan error)}, root: root, home: at(""), repo: at("repo"), parent: at("parent"), plain: at("plain"), leankg: at("leankg-home")}
+	f := indexFixture{opened: map[string]bool{}, idx: &fakeIndex{next: make(chan error)}, root: root, home: at(""), repo: at("repo"), parent: at("parent"), plain: at("plain"), leankg: at("leankg-home")}
 	for _, dir := range []string{f.repo, filepath.Join(f.parent, "one"), filepath.Join(f.parent, "deep", "two")} {
 		gittest.WriteFile(t, dir, "a.go", "package a\n")
 		gittest.WriteFile(t, dir, "b.go", "package a\n")
@@ -122,8 +133,12 @@ func indexSetup(t *testing.T, mutate func(*Options)) indexFixture {
 		}
 	}
 	opts := Options{Home: f.leankg, UserHome: f.home,
-		Dirs:  func() []string { return served },
-		Open:  func(_ context.Context, dir string) (Code, func(), error) { return codes[dir], func() {}, nil },
+		Dirs: func() []string { return served },
+		Open: func(_ context.Context, dir string) (Code, func(), error) {
+			f.opened[dir] = true
+			return codes[dir], func() {}, nil
+		},
+		Probe: probeOf(codes),
 		Index: f.idx.run,
 	}
 	if mutate != nil {
@@ -266,6 +281,20 @@ func TestOnlyProjectsWithAnIndexAreListed(t *testing.T) {
 	over := getJSON(t, f.srv, apiPrefix+"overview").(map[string]any)
 	if n := over["totals"].(map[string]any)["lookups"]; n != float64(2) {
 		t.Errorf("look-ups in the totals: %v", n)
+	}
+}
+
+func TestOnlyListedProjectsAreOpened(t *testing.T) {
+	f := indexSetup(t, nil)
+	var facts folderFacts
+	var list folderListing
+	for _, dir := range []string{f.repo, f.plain, filepath.Join(f.home, "empty")} {
+		f.decode(t, "index/folder", dir, &facts)
+		f.decode(t, "index/folders", dir, &list)
+	}
+	getJSON(t, f.srv, apiPrefix+"capabilities")
+	if len(f.opened) != 2 || !f.opened[filepath.Join(f.home, "alpha")] || !f.opened[filepath.Join(f.home, "beta")] {
+		t.Errorf("opened %v", f.opened)
 	}
 }
 

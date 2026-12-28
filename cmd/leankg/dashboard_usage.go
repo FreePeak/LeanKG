@@ -33,8 +33,16 @@ func newUsageServer(router *projects.Router, opts dashboard.Options) (*dashboard
 	}
 	if router != nil {
 		opts.Dirs = router.List
-		opts.Known = registeredDirs
-		opts.Add = func(ctx context.Context, dir string) bool { return addIndexed(ctx, router, dir) }
+		opts.Probe = func() (func(context.Context, string) bool, func()) {
+			has, done := router.Probe()
+			return func(ctx context.Context, dir string) bool {
+				yes, err := has(ctx, dir)
+				if err != nil {
+					log.Printf("dashboard: project index: %v", err)
+				}
+				return yes
+			}, done
+		}
 		opts.Open = func(ctx context.Context, dir string) (dashboard.Code, func(), error) {
 			p, release, err := router.Open(ctx, dir)
 			if err != nil {
@@ -44,6 +52,17 @@ func newUsageServer(router *projects.Router, opts dashboard.Options) (*dashboard
 		}
 	}
 	return dashboard.New(opts)
+}
+
+// listRegistered lets `leankg dashboard` list every project that has an index,
+// not only the one it was started in. `serve` does not: it routes MCP and REST
+// calls by the same router, so a page view would add projects to them.
+func listRegistered(router *projects.Router, opts *dashboard.Options) {
+	if router == nil {
+		return
+	}
+	opts.Known = registeredDirs
+	opts.Add = func(ctx context.Context, dir string) bool { return addIndexed(ctx, router, dir) }
 }
 
 // registeredDirs are the directories `leankg index` has registered.
@@ -114,6 +133,7 @@ func openCodeReadOnly(ctx context.Context, dir string) (readCode, error) {
 		Mode:       store.RO,
 		EngineName: eng,
 		PGURL:      url,
+		MaxOpen:    64, // the page can list any number of projects
 		Logf:       log.Printf,
 	}
 	if !ok {

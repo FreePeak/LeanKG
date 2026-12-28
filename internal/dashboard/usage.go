@@ -69,8 +69,8 @@ func (s *Server) pathLabel(p string) string {
 	return p
 }
 
-// projects are the projects with an index, among the served ones, the known
-// ones and those the ledger recorded look-ups in. The id is the directory name,
+// projects are the projects with an index among the served ones and, with Add,
+// the known ones and those the ledger recorded look-ups in. The id is the directory name,
 // with a path hash when two share it.
 func (s *Server) projects(ctx context.Context, st telemetry.Store) ([]project, error) {
 	calls, err := st.Calls(ctx, telemetry.CallFilter{})
@@ -89,10 +89,14 @@ func (s *Server) projects(ctx context.Context, st telemetry.Store) ([]project, e
 	if s.opts.Dirs != nil {
 		candidates = s.opts.Dirs()
 	}
-	if s.opts.Known != nil {
-		candidates = append(candidates, s.opts.Known(ctx)...)
+	if s.opts.Add != nil {
+		if s.opts.Known != nil {
+			candidates = append(candidates, s.opts.Known(ctx)...)
+		}
+		candidates = append(candidates, slices.Sorted(maps.Keys(recorded))...)
 	}
-	candidates = append(candidates, slices.Sorted(maps.Keys(recorded))...)
+	has, done := s.probe()
+	defer done()
 	seen, names := map[string]bool{}, map[string]int{}
 	out := []project{}
 	for _, c := range candidates {
@@ -101,7 +105,7 @@ func (s *Server) projects(ctx context.Context, st telemetry.Store) ([]project, e
 			continue
 		}
 		seen[dir] = true
-		if !s.indexed(ctx, dir) {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() || !has(ctx, dir) || s.opts.Add != nil && !s.opts.Add(ctx, dir) {
 			continue
 		}
 		p := project{Name: metrics.ProjectName(dir), PathLabel: s.pathLabel(dir), Index: projectIndex{State: "unknown"}, Lookups: lookups[dir], path: cmp.Or(recorded[dir], dir), dir: dir}
@@ -118,31 +122,12 @@ func (s *Server) projects(ctx context.Context, st telemetry.Store) ([]project, e
 	return out, nil
 }
 
-// indexed reports whether dir has an index this server can read.
-func (s *Server) indexed(ctx context.Context, dir string) bool {
-	if s.opts.Open == nil {
-		return false
+// probe opens one round of index questions; without one no folder has an index.
+func (s *Server) probe() (func(context.Context, string) bool, func()) {
+	if s.opts.Probe == nil {
+		return func(context.Context, string) bool { return false }, func() {}
 	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return false
-	}
-	if s.opts.Add != nil && !s.opts.Add(ctx, dir) {
-		return false
-	}
-	code, release, err := s.opts.Open(ctx, dir)
-	if err != nil {
-		return false
-	}
-	defer release()
-	c, ok := code.(interface {
-		Indexed(context.Context) (bool, error)
-	})
-	if !ok {
-		return true
-	}
-	// A store that cannot say is listed, with its state unknown.
-	yes, err := c.Indexed(ctx)
-	return err != nil || yes
+	return s.opts.Probe()
 }
 
 // index reads the state of one served project; a project that cannot be opened

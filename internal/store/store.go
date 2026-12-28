@@ -77,6 +77,9 @@ func (e missingStore) Error() string { return e.coded.Error() }
 
 func (e missingStore) Unwrap() []error { return []error{e.coded, os.ErrNotExist} }
 
+// errOlderLayout is the read-only refusal of a store only a writer can rebuild.
+var errOlderLayout = errors.New("has the layout of an older leankg")
+
 // openSQLiteProject opens (creating if needed in RW mode) the store at path
 // for one project. project is the tenant key (ProjectID) every row of
 // project-owned data is scoped to.
@@ -147,7 +150,7 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		var old int
 		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('code_elements', 'edge')`).Scan(&old); err == nil && old > 0 {
 			db.Close()
-			return nil, fmt.Errorf("store: %s has the layout of an older leankg: run `leankg index` to rebuild it", path)
+			return nil, fmt.Errorf("store: %s %w: run `leankg index` to rebuild it", path, errOlderLayout)
 		}
 	}
 	return s, nil

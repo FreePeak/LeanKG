@@ -137,6 +137,7 @@ func TestLocalRootOnlyForThisMachine(t *testing.T) {
 	dir := index.CanonicalRoot(t.TempDir())
 	srv.opts.Dirs = func() []string { return []string{dir} }
 	srv.opts.Open = func(context.Context, string) (Code, func(), error) { return stateCode{elements: 1}, func() {}, nil }
+	srv.opts.Probe = probeOf(map[string]stateCode{index.CanonicalRoot(dir): {elements: 1}})
 	for _, c := range []struct {
 		remote, host, forwarded string
 		want                    bool
