@@ -63,15 +63,20 @@ type wantedName struct {
 // renamedPackage reports whether the package of file is imported under a name
 // that its import path does not give.
 func (e *Engine) renamedPackage(file string) bool {
+	name := strings.TrimSuffix(e.packageName(file), "_test")
+	return name != "" && name != "main" && name != path.Base(path.Dir(file))
+}
+
+// packageName is the name in the package clause of file, "" when it has none.
+func (e *Engine) packageName(file string) string {
 	if e.projectDir == "" || !filepath.IsLocal(filepath.FromSlash(file)) {
-		return false
+		return ""
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(e.projectDir, filepath.FromSlash(file)), nil, parser.PackageClauseOnly)
 	if err != nil {
-		return false
+		return ""
 	}
-	name := strings.TrimSuffix(f.Name.Name, "_test")
-	return name != "main" && name != path.Base(path.Dir(file))
+	return f.Name.Name
 }
 
 type useKey struct {
@@ -170,6 +175,7 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 	wanted := map[string]*wantedName{}
 	var foreign []string      // names of targets no open-use check covers
 	var named []store.Element // targets whose calls are found by name
+	var types []namedGoType   // Go type targets, whose uses are found by syntax
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
 		if err != nil {
@@ -180,6 +186,11 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 			continue
 		}
 		if !ok || el.ElementType != "function" && el.ElementType != "method" {
+			if ok {
+				if t, known := e.namedGoTypeOf(el); known {
+					types = append(types, t)
+				}
+			}
 			continue
 		}
 		if path.Ext(el.FilePath) != ".go" {
@@ -200,6 +211,9 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 			w.dirs[path.Dir(el.FilePath)] = true
 			w.renamed = w.renamed || e.renamedPackage(el.FilePath)
 		}
+	}
+	if len(types) > 0 && len(types) == len(targets) {
+		return e.goTypeSites(ctx, targets, types, keep)
 	}
 	if len(named) > 0 || len(foreign) > 0 || len(wanted) == 0 {
 		var err error

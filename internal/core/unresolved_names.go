@@ -34,59 +34,11 @@ func (e *Engine) nameCallers(ctx context.Context, targets []string, named []stor
 			wanted[family] = append(wanted[family], n)
 		}
 	}
-	// An edge explains the sites it has lines for, and one without lines those
-	// inside the function that holds it.
-	reads := e.graphReads()
-	attributed := map[useKey]bool{}
-	inside := map[string]bool{}
-	if err := eachSite(ctx, reads, targets, true, func(s graph.Site) {
-		if s.Line > 0 {
-			attributed[useKey{file: s.File, line: s.Line}] = true
-		} else {
-			inside[s.QN] = true
-		}
-	}); err != nil {
-		return out, err
-	}
-	type span struct{ from, to int }
-	listed := map[string][]span{}
-	for qn := range inside {
-		el, ok, err := elementByQN(ctx, reads, qn)
-		if err != nil {
-			return out, err
-		}
-		if ok && runs(el.ElementType) {
-			listed[el.FilePath] = append(listed[el.FilePath], span{el.LineStart, el.LineEnd})
-		}
-	}
-	records, err := e.st.Files(ctx)
+	found, err := e.unboundSites(ctx, targets,
+		func(file string) bool { return wanted[index.NameFamily(file)] != nil && keep(file) },
+		func(file string, src []byte) []int { return index.CallLines(file, src, wanted[index.NameFamily(file)]) })
 	if err != nil {
 		return out, err
-	}
-	records = slices.DeleteFunc(records, func(f store.FileRecord) bool {
-		return wanted[index.NameFamily(f.Path)] == nil || !keep(f.Path)
-	})
-	uses := make([][]int, len(records))
-	sideBySide(ctx, len(records), func(i int) {
-		file := records[i].Path
-		if !filepath.IsLocal(filepath.FromSlash(file)) {
-			return
-		}
-		// A file gone since it was indexed holds no call.
-		if src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file))); err == nil {
-			uses[i] = index.CallLines(file, src, wanted[index.NameFamily(file)])
-		}
-	})
-	if err := ctx.Err(); err != nil {
-		return out, err
-	}
-	found := map[string]string{}
-	for i, record := range records {
-		file := record.Path
-		addSites(found, file, slices.DeleteFunc(uses[i], func(line int) bool {
-			return attributed[useKey{file: file, line: line}] ||
-				slices.ContainsFunc(listed[file], func(s span) bool { return s.from <= line && line <= s.to })
-		}))
 	}
 	out = e.listSites(out, found)
 	// The files left out of the index may call them too.
@@ -130,4 +82,64 @@ func (e *Engine) calledName(el store.Element) index.CalledName {
 		}
 	}
 	return index.CalledName{Name: name, Constructor: ctor}
+}
+
+// unboundSites is the lines, of the indexed files that match, on which lines
+// finds a use and no edge to one of targets accounts for it.
+func (e *Engine) unboundSites(ctx context.Context, targets []string, match func(file string) bool, lines func(file string, src []byte) []int) (map[string]string, error) {
+	// An edge explains the sites it has lines for, and one without lines those
+	// inside the function that holds it.
+	reads := e.graphReads()
+	attributed := map[useKey]bool{}
+	inside := map[string]bool{}
+	if err := eachSite(ctx, reads, targets, true, func(s graph.Site) {
+		if s.Line > 0 {
+			attributed[useKey{file: s.File, line: s.Line}] = true
+		} else {
+			inside[s.QN] = true
+		}
+	}); err != nil {
+		return nil, err
+	}
+	type span struct{ from, to int }
+	listed := map[string][]span{}
+	for qn := range inside {
+		el, ok, err := elementByQN(ctx, reads, qn)
+		if err != nil {
+			return nil, err
+		}
+		if ok && runs(el.ElementType) {
+			listed[el.FilePath] = append(listed[el.FilePath], span{el.LineStart, el.LineEnd})
+		}
+	}
+	records, err := e.st.Files(ctx)
+	if err != nil {
+		return nil, err
+	}
+	records = slices.DeleteFunc(records, func(f store.FileRecord) bool {
+		return !match(f.Path)
+	})
+	uses := make([][]int, len(records))
+	sideBySide(ctx, len(records), func(i int) {
+		file := records[i].Path
+		if !filepath.IsLocal(filepath.FromSlash(file)) {
+			return
+		}
+		// A file gone since it was indexed holds no call.
+		if src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file))); err == nil {
+			uses[i] = lines(file, src)
+		}
+	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	found := map[string]string{}
+	for i, record := range records {
+		file := record.Path
+		addSites(found, file, slices.DeleteFunc(uses[i], func(line int) bool {
+			return attributed[useKey{file: file, line: line}] ||
+				slices.ContainsFunc(listed[file], func(s span) bool { return s.from <= line && line <= s.to })
+		}))
+	}
+	return found, nil
 }
