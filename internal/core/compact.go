@@ -259,6 +259,28 @@ func fitRelations(verb, symbol string, style CompactStyle, res Relations) string
 	return text
 }
 
+// filesNamed is how many files fileCounts names.
+const filesNamed = 5
+
+// fileCounts is "file n, file n, N more files n" for rows, the fullest first.
+func fileCounts(rows []Relation) string {
+	count := map[string]int{}
+	for _, r := range rows {
+		count[r.File]++
+	}
+	files := slices.SortedFunc(maps.Keys(count), func(a, b string) int { return cmp.Or(count[b]-count[a], cmp.Compare(a, b)) })
+	var parts []string
+	rest := len(rows)
+	for _, f := range files[:min(len(files), filesNamed)] {
+		parts = append(parts, fmt.Sprintf("%s %d", OneLine(f), count[f]))
+		rest -= count[f]
+	}
+	if n := len(files) - filesNamed; n > 0 {
+		parts = append(parts, fmt.Sprintf("%d more files %d", n, rest))
+	}
+	return strings.Join(parts, ", ")
+}
+
 // cutRows drops rows from the end of res until it renders within the budget;
 // full is what the answer takes uncut.
 func cutRows(verb, symbol string, style CompactStyle, res Relations, full int) Relations {
@@ -283,7 +305,9 @@ func cutRows(verb, symbol string, style CompactStyle, res Relations, full int) R
 			continue
 		}
 		keep := len(res.Rows) * style.maxBytes / len(text)
-		res.Rows, res.Cut = res.Rows[:min(keep, len(res.Rows)-1)], true
+		n := min(keep, len(res.Rows)-1)
+		res.leftOut = append(slices.Clone(res.Rows[n:]), res.leftOut...)
+		res.Rows, res.Cut = res.Rows[:n], true
 	}
 }
 
@@ -983,6 +1007,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		}
 		b.line("%s not listed here: %s", plural(n, "implementer")+unsure+" "+map[bool]string{true: "is", false: "are"}[n == 1], ask)
 	}
+	if len(res.leftOut) > 0 {
+		b.line("left out, by file: %s", fileCounts(res.leftOut))
+	}
 	// Nothing found where it was looked for: name where to look next.
 	if res.unread != nil && res.Total == 0 && res.PossibleTotal == 0 {
 		b.line("not read, nearest first: %s", strings.Join(res.unread.best, ", "))
@@ -1036,8 +1063,17 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			next = style.tokenBudget(res.fullBytes) + " for all"
 		}
 		words = append(words, fmt.Sprintf("cut to %d (%s)", len(res.Rows), next))
-	case res.Partial:
-		words = append(words, "cut (traversal budget)")
+	}
+	if res.Partial {
+		word := "cut (traversal budget"
+		if n := res.WholeDepth; n > 0 {
+			ask := "depth=" + strconv.Itoa(n)
+			if style.CLI {
+				ask = "--depth " + strconv.Itoa(n)
+			}
+			word += fmt.Sprintf("; whole to depth %d: %s", n, ask)
+		}
+		words = append(words, word+")")
 	}
 	words = append(words, res.openWords(style)...)
 	if res.Every {
