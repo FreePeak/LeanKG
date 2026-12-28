@@ -5,7 +5,6 @@ package jsts
 // resolver proves the names (internal/index/tsservice.go).
 
 import (
-	"maps"
 	"slices"
 	"strings"
 )
@@ -67,6 +66,7 @@ type objects struct {
 	defAt  map[int]int       // first token of a definition -> index
 	fields map[[2]string]int // class, field -> 1-based Expr, -1: several
 	inits  map[[2]string]int // class, field -> first token of its value
+	order  []fieldInit       // of inits, as written
 	tags   []int             // definitions that are service tags
 	// decls is the keyword that declares each name by its scope, built when a
 	// name is first looked up.
@@ -77,6 +77,11 @@ type objects struct {
 type declared struct {
 	in   span
 	name string
+}
+
+type fieldInit struct {
+	key [2]string
+	at  int
 }
 
 // found is an object literal read once: its members, and whether it may hold
@@ -117,6 +122,9 @@ func (p *parser) chainEnd(i int) int {
 // after the first.
 func (p *parser) nameChain(i int) (last int, path []string) {
 	last = p.chainEnd(i)
+	if last > i {
+		path = make([]string, 0, (last-i)/2)
+	}
 	for k := i + 2; k <= last; k += 2 {
 		path = append(path, p.t[k].text)
 	}
@@ -172,10 +180,24 @@ func (p *parser) madeBy(i, end int) int {
 // name records the chain at i itself, as an alias or a tag.
 func (p *parser) name(i int, path []string) int { return p.addExpr(i, Expr{Path: path}) }
 
+// sortBodies puts the bodies in the order of their heads and indexes them by
+// their first token, once, when a body is first looked for.
+func (p *parser) sortBodies() {
+	if p.obj.starts != nil {
+		return
+	}
+	slices.SortStableFunc(p.obj.bodies, func(a, b fnBody) int { return a.head - b.head })
+	p.obj.starts = make(map[int]int, len(p.obj.bodies))
+	for i, b := range p.obj.bodies {
+		p.obj.starts[b.at] = i
+	}
+}
+
 // mainBody is the largest function body between from and to.
 func (p *parser) mainBody(from, to int) (fnBody, bool) {
 	var best fnBody
 	ok := false
+	p.sortBodies()
 	for k, _ := slices.BinarySearchFunc(p.obj.bodies, from, func(b fnBody, at int) int { return b.head - at }); k < len(p.obj.bodies); k++ {
 		b := p.obj.bodies[k]
 		p.spend(1)
@@ -222,6 +244,7 @@ func (p *parser) returned(b fnBody, out []int) []int {
 	if !p.is(b.at, "{") {
 		return append(out, b.at)
 	}
+	p.sortBodies()
 	for k := b.at + 1; k < b.end; k++ {
 		p.spend(1)
 		// A body is a block or follows "=>": only there is one looked up.
@@ -272,14 +295,14 @@ func (p *parser) literal(v int, b fnBody, of []int, depth int) (int, []int, bool
 	if !p.ident(v) || depth > 2 {
 		return 0, nil, false
 	}
-	last, path := p.nameChain(v)
-	if n := len(path); n > 0 && path[n-1] == "of" && p.is(last+1, "(") {
+	if p.ofCall(v) {
+		last, path := p.nameChain(v)
 		if !p.whole(p.end(last + 1)) {
 			return 0, nil, false
 		}
-		return p.literal(last+2, b, append(of, p.name(v, path[:n-1])), depth+1)
+		return p.literal(last+2, b, append(of, p.name(v, path[:len(path)-1])), depth+1)
 	}
-	if len(path) > 0 || !p.whole(v) {
+	if p.chainEnd(v) != v || !p.whole(v) {
 		return 0, nil, false
 	}
 	if k, ok := p.constOf(v, b); ok && !p.rewritten(p.block(k), p.t[v].text, k+1) {
@@ -297,42 +320,45 @@ func (p *parser) literal(v int, b fnBody, of []int, depth int) (int, []int, bool
 // constOf is the "const" token that declares the name at v, as seen there: ok
 // when the declaration v sees is a constant written in the body b.
 func (p *parser) constOf(v int, b fnBody) (int, bool) {
-	k, in, ok := p.declOf(v)
-	return k, ok && p.t[k].text == "const" && in.from >= b.at
+	k, _, ok := p.declOf(v, b.at)
+	return k, ok && p.t[k].text == "const"
 }
 
 // declOf is the keyword that declares the name at v, as seen there, and the
-// scope of the declaration; not ok for a parameter or an import.
-func (p *parser) declOf(v int) (int, span, bool) {
+// scope of the declaration, which starts at from or later; not ok for a
+// parameter or an import.
+func (p *parser) declOf(v, from int) (int, span, bool) {
 	p.nestScopes(p.inScope)
+	name := p.t[v].text
+	for k := p.nest.at[v]; k >= 0; k = p.nest.parent[k] {
+		p.spend(1)
+		in := p.nest.spans[k]
+		if _, ok := p.scopes[in][name]; ok {
+			if in.from < from {
+				break
+			}
+			at, ok := p.declarations()[declared{in, name}]
+			return at, in, ok
+		}
+	}
+	return 0, span{}, false
+}
+
+// declarations is the keyword that declares each name by its scope.
+func (p *parser) declarations() map[declared]int {
 	if p.obj.decls == nil {
-		p.obj.decls = map[declared]int{}
-		for i := range p.t {
+		p.obj.decls = make(map[declared]int, len(p.marks.decls))
+		for _, i := range p.marks.decls {
 			name := i + 1
-			switch p.t[i].text {
-			case "const", "let", "var", "class":
-			case "function":
-				if p.is(name, "*") {
-					name++
-				}
-			default:
-				continue
+			if p.t[i].text == "function" && p.is(name, "*") {
+				name++
 			}
 			if p.ident(name) {
 				p.obj.decls[declared{p.block(i), p.t[name].text}] = i
 			}
 		}
 	}
-	name := p.t[v].text
-	for k := p.nest.at[v]; k >= 0; k = p.nest.parent[k] {
-		p.spend(1)
-		in := p.nest.spans[k]
-		if _, ok := p.scopes[in][name]; ok {
-			at, ok := p.obj.decls[declared{in, name}]
-			return at, in, ok
-		}
-	}
-	return 0, span{}, false
+	return p.obj.decls
 }
 
 // objectMembers reads the object at open, defining under owner the functions written
@@ -384,7 +410,8 @@ func (p *parser) objectMembers(open int, owner string) []Member {
 			if p.fnValue(v, end) || p.effectName(v, "Effect") && p.is(v+2, "gen") {
 				written()
 			} else if p.ident(v) && !reserved[p.t[v].text] {
-				if last, path := p.nameChain(v); last == end {
+				if p.chainEnd(v) == end {
+					_, path := p.nameChain(v)
 					out = append(out, Member{Name: key, Def: -1, Alias: p.name(v, path)})
 				}
 			}
@@ -455,31 +482,42 @@ func (p *parser) keepObject(o Object) int {
 // shapes reads, once every declaration is known, what the functions return, what
 // the tags are given and what the parameter of "X.use" is.
 func (p *parser) shapes() {
-	slices.SortStableFunc(p.obj.bodies, func(a, b fnBody) int { return a.head - b.head })
-	p.obj.starts = make(map[int]int, len(p.obj.bodies))
-	for i, b := range p.obj.bodies {
-		p.obj.starts[b.at] = i
-	}
 	makers := len(p.f.Defs)
-	for i := range p.t {
-		if p.t[i].text == "const" && p.ident(i+1) {
-			p.constant(i)
+	if p.effects {
+		for _, i := range p.marks.decls {
+			if p.t[i].text == "const" && p.ident(i+1) {
+				p.constant(i)
+			}
 		}
 	}
 	for d := range len(p.f.Defs) {
 		def := p.f.Defs[d]
-		if def.Kind != "function" || def.Owner != "" || d >= makers && def.Returned {
+		if def.Kind != "function" || def.Owner != "" || d >= makers && def.Returned ||
+			!p.mayReturnObject(p.spans[d].from, p.spans[d].to, nil) {
 			continue
 		}
-		if b, ok := p.mainBody(p.spans[d].from, p.spans[d].to); ok {
+		if b, ok := p.mainBody(p.spans[d].from, p.spans[d].to); ok && p.mayReturnObject(b.at, b.end, &b) {
 			if o, ok := p.returns(b, def.Name); ok && len(o.Members) > 0 {
 				p.returnsOf(d, o)
 			}
 		}
 	}
 	calls := false // the file may give a tag an object by a call
-	for _, b := range p.scopes[p.module()] {
-		calls = calls || effectImport(b)
+	if p.effects {
+		for _, b := range p.scopes[p.module()] {
+			calls = calls || effectImport(b)
+		}
+	}
+	if !calls {
+		// Only "X.of" and "X.use" are left.
+		for _, i := range p.marks.ofUse {
+			if p.t[i].text == "of" {
+				p.provision(i)
+			} else {
+				p.used(i)
+			}
+		}
+		return
 	}
 	for i, t := range p.t {
 		if t.kind != tIdent {
@@ -491,7 +529,7 @@ func (p *parser) shapes() {
 		case "use":
 			p.used(i)
 		}
-		if calls && (p.is(i+1, "(") || p.is(i+1, "<")) {
+		if p.is(i+1, "(") || p.is(i+1, "<") {
 			p.giving(i)
 		}
 	}
@@ -500,8 +538,8 @@ func (p *parser) shapes() {
 // fieldValues reads what "this.x = …" and a field's initializer give the fields
 // of each class, once the definitions are nested.
 func (p *parser) fieldValues() {
-	for i := range p.t {
-		if p.t[i].text != "this" || !p.is(i+1, ".") || !p.ident(i+2) {
+	for _, i := range p.marks.this {
+		if !p.is(i+1, ".") || !p.ident(i+2) {
 			continue
 		}
 		if last := p.accessEnd(i + 2); last == i+2 {
@@ -515,9 +553,12 @@ func (p *parser) fieldValues() {
 			}
 		}
 	}
-	for _, key := range slices.SortedFunc(maps.Keys(p.obj.inits), func(a, b [2]string) int { return p.obj.inits[a] - p.obj.inits[b] }) {
-		at := p.obj.inits[key]
-		p.setField(key, p.madeBy(at, p.exprEnd(at)))
+	// In the order written, not that of the map: File.Exprs is then the same on
+	// every parse.
+	for _, f := range p.obj.order {
+		if p.obj.inits[f.key] == f.at {
+			p.setField(f.key, p.madeBy(f.at, p.exprEnd(f.at)))
+		}
 	}
 }
 
@@ -578,9 +619,13 @@ func (p *parser) provision(i int) {
 			return
 		}
 		_, path := p.nameChain(first)
-		b, ok := p.enclosingBody(first)
-		if !ok {
-			b = fnBody{at: 0, end: len(p.t) - 1}
+		// Only an object that is not written in the call is looked for in the
+		// function around.
+		b := fnBody{at: 0, end: len(p.t) - 1}
+		if !p.is(i+2, "{") {
+			if around, ok := p.enclosingBody(first); ok {
+				b = around
+			}
 		}
 		out := Provide{Tag: p.name(first, path[:len(path)-1]), Object: -1}
 		if open, of, ok := p.literal(i+2, b, nil, 0); ok {
@@ -602,12 +647,14 @@ func (e Expr) last(root string) string {
 
 // enclosingBody is the innermost function body around token i.
 func (p *parser) enclosingBody(i int) (fnBody, bool) {
+	p.sortBodies()
 	if p.obj.around.at == nil {
 		spans := make([]span, len(p.obj.bodies))
 		for k, b := range p.obj.bodies {
 			spans[k] = span{b.at, b.end}
 		}
-		p.obj.around = nest(spans, make([]int, len(p.t)+1))
+		p.around = sized(p.around, len(p.t)+1)
+		p.obj.around = nest(spans, p.around)
 	}
 	if k := p.obj.around.at[i]; k >= 0 {
 		return p.obj.bodies[k], true
@@ -786,12 +833,12 @@ func (f *File) compact() {
 		return
 	}
 	var out []Expr
-	moved := map[int]int{}
+	moved := make([]int, len(f.Exprs)) // 1-based into out, 0: not moved
 	keep := func(n int) int {
 		if n == 0 {
 			return 0
 		}
-		if to, ok := moved[n]; ok {
+		if to := moved[n-1]; to > 0 {
 			return to
 		}
 		e := f.Exprs[n-1]
@@ -803,7 +850,7 @@ func (f *File) compact() {
 			}
 		}
 		out = append(out, e)
-		moved[n] = len(out)
+		moved[n-1] = len(out)
 		return len(out)
 	}
 	for i := range f.Objects {
@@ -818,11 +865,17 @@ func (f *File) compact() {
 	for i := range f.Provides {
 		f.Provides[i].Tag, f.Provides[i].Value = keep(f.Provides[i].Tag), keep(f.Provides[i].Value)
 	}
-	for _, name := range slices.Sorted(maps.Keys(f.Exports)) {
-		if b := f.Exports[name]; b.Made > 0 {
-			b.Made = int32(keep(int(b.Made)))
-			f.Exports[name] = b
+	var made []string
+	for name, b := range f.Exports {
+		if b.Made > 0 {
+			made = append(made, name)
 		}
+	}
+	slices.Sort(made)
+	for _, name := range made {
+		b := f.Exports[name]
+		b.Made = int32(keep(int(b.Made)))
+		f.Exports[name] = b
 	}
 	f.Exprs = slices.Clip(out)
 }

@@ -33,58 +33,106 @@ func (p *parser) rewritten(s span, name string, decl int) bool {
 	return false
 }
 
-// findWrites is, by name, the tokens that name what is written.
+// findWrites is, by name, the tokens that name what is written. It starts at
+// what gives a value (marks.writes) and goes to the name written.
 func (p *parser) findWrites() map[string][]int {
 	out := map[string][]int{}
 	add := func(i int) { out[p.t[i].text] = append(out[p.t[i].text], i) }
-	aliases := map[string][]alias{}
 	var inside []int // the written names of which a member is written
-	for i, t := range p.t {
+	write := func(i int) {
+		if !p.ident(i) || !p.mayBeWritten(i) || p.is(i-1, ".") || p.is(i-1, "?.") ||
+			p.is(i-1, "const") || p.is(i-1, "let") || p.is(i-1, "var") { // declared here
+			return
+		}
+		last := p.accessEnd(i)
+		// "(a as T).b = c" writes a member of a.
+		if last == i && p.is(i-1, "(") && (p.is(i+1, "as") || p.is(i+1, "satisfies") || p.is(i+1, ")")) {
+			last = p.accessEnd(p.end(i - 1))
+		}
+		assigned := last+1 < len(p.t) && p.t[last+1].kind == tPunct && assigns[p.t[last+1].text]
+		handed := p.is(i-1, "(") && (p.is(i-4, "Object") || p.is(i-4, "Reflect")) && writers[p.t[i-2].text]
+		if assigned || handed || p.is(i-1, "delete") ||
+			p.is(i-1, "(") && p.is(i-2, "for") && (p.is(i+1, "of") || p.is(i+1, "in")) {
+			add(i)
+			if handed || last != i {
+				inside = append(inside, i)
+			}
+		}
+	}
+	for _, i := range p.marks.writes {
 		p.spend(1)
-		switch {
-		case t.kind == tPunct && (t.text == "]" || t.text == "}") && p.is(i+1, "="):
-			p.targets(p.match[i], i, add)
-		case t.kind != tIdent || !p.mayBeWritten(i) || p.is(i-1, ".") || p.is(i-1, "?."):
-		case p.is(i-1, "const") || p.is(i-1, "let") || p.is(i-1, "var"): // declared here
+		switch p.t[i].text {
+		case "delete":
+			write(i + 1)
+		case "for":
+			write(i + 2)
+		case "Object", "Reflect":
+			write(i + 4)
+		default:
+			if p.is(i, "=") && (p.is(i-1, "]") || p.is(i-1, "}")) {
+				p.targets(p.match[i-1], i-1, add)
+			}
+			write(p.accessStart(i - 1))
+		}
+	}
+	if len(inside) > 0 {
+		aliases := p.aliases()
+		for _, i := range inside {
+			name := p.t[i].text
+			for range 4 { // an alias of an alias
+				k := slices.IndexFunc(aliases[name], func(a alias) bool { return a.in.from <= i && i <= a.in.to })
+				if k < 0 {
+					break
+				}
+				name = aliases[name][k].of
+				out[name] = append(out[name], i)
+			}
+		}
+	}
+	for _, at := range out {
+		slices.Sort(at) // the names are not added in the order written
+	}
+	return out
+}
+
+// aliases is, by the name declared, each "const same = of".
+func (p *parser) aliases() map[string][]alias {
+	out := map[string][]alias{}
+	for _, d := range p.marks.decls {
+		if i := d + 1; (p.is(d, "const") || p.is(d, "let") || p.is(d, "var")) && p.ident(i) && p.mayBeWritten(i) {
 			eq := i + 1
 			if p.is(eq, ":") {
 				eq = p.typeEnd(eq + 1)
 			}
 			if p.is(eq, "=") && p.ident(eq+1) && p.whole(eq+1) {
-				aliases[t.text] = append(aliases[t.text], alias{p.t[eq+1].text, p.block(i)})
-			}
-		default:
-			last := p.accessEnd(i)
-			// "(a as T).b = c" writes a member of a.
-			if last == i && p.is(i-1, "(") && (p.is(i+1, "as") || p.is(i+1, "satisfies") || p.is(i+1, ")")) {
-				last = p.accessEnd(p.end(i - 1))
-			}
-			assigned := last+1 < len(p.t) && p.t[last+1].kind == tPunct && assigns[p.t[last+1].text]
-			handed := p.is(i-1, "(") && (p.is(i-4, "Object") || p.is(i-4, "Reflect")) && writers[p.t[i-2].text]
-			if assigned || handed || p.is(i-1, "delete") ||
-				p.is(i-1, "(") && p.is(i-2, "for") && (p.is(i+1, "of") || p.is(i+1, "in")) {
-				add(i)
-				if handed || last != i {
-					inside = append(inside, i)
-				}
+				out[p.t[i].text] = append(out[p.t[i].text], alias{p.t[eq+1].text, p.block(i)})
 			}
 		}
-	}
-	for _, i := range inside {
-		name := p.t[i].text
-		for range 4 { // an alias of an alias
-			k := slices.IndexFunc(aliases[name], func(a alias) bool { return a.in.from <= i && i <= a.in.to })
-			if k < 0 {
-				break
-			}
-			name = aliases[name][k].of
-			out[name] = append(out[name], i)
-		}
-	}
-	for _, at := range out {
-		slices.Sort(at) // a pattern's names are added after what follows them
 	}
 	return out
+}
+
+// accessStart is the name that the access ending at e starts at, -1 when there
+// is none: accessEnd backwards, a type cast in parentheses aside.
+func (p *parser) accessStart(e int) int {
+	for e >= 0 {
+		p.spend(1)
+		switch {
+		case p.is(e, "!"):
+			e--
+		case p.is(e, "]"):
+			e = p.match[e] - 1
+		case p.ident(e) && p.is(e-1, "."):
+			e -= 2
+		case p.ident(e):
+			return e
+		case p.is(e, ")") && p.match[e] >= 0:
+			return p.match[e] + 1
+		default:
+			return -1
+		}
+	}
+	return -1
 }
 
 // mayBeWritten rules out most names at the cost of a look at each neighbour.
@@ -132,9 +180,10 @@ func (p *parser) closesCondition(i int) bool {
 // selfWritten is the names that the code of the object at open sets as "this.x":
 // the member x is then not what the object was written with.
 func (p *parser) selfWritten(open int) (names []string) {
-	for k := open + 1; k+3 < p.end(open); k++ {
+	at, _ := slices.BinarySearch(p.marks.this, open+1)
+	for close := p.end(open); at < len(p.marks.this) && p.marks.this[at]+3 < close; at++ {
 		p.spend(1)
-		if p.t[k].text == "this" && p.is(k+1, ".") && p.ident(k+2) && p.t[k+3].kind == tPunct && assigns[p.t[k+3].text] {
+		if k := p.marks.this[at]; p.is(k+1, ".") && p.ident(k+2) && p.t[k+3].kind == tPunct && assigns[p.t[k+3].text] {
 			names = append(names, p.t[k+2].text)
 		}
 	}

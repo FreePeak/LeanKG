@@ -6,6 +6,7 @@ package jsts
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -77,21 +78,23 @@ func (p *parser) giving(i int) {
 		// nothing that could implement the tag has nothing to give it.
 		a := p.argSpans(open)
 		if c := p.end(open) + 1; p.is(c, "(") {
-			a = append(a, p.argSpans(c)...)
+			p.argBuf = p.addArgs(a, c)
+			a = p.argBuf
 		}
-		if len(a) < 2 {
+		// What could implement is looked for only when a tag may be named.
+		if len(a) < 2 || !slices.ContainsFunc(a, p.namesTag) {
 			return
 		}
-		var impls []span
+		impls, impl := 0, span{}
 		for _, s := range a {
 			if p.couldImplement(s, 0) {
-				impls = append(impls, s)
+				impls, impl = impls+1, s
 			}
 		}
-		for _, tag := range a {
+		for k, tag := range a {
 			// A tag is not what implements itself.
-			if len(impls) > 1 || len(impls) == 1 && impls[0] != tag {
-				p.unseen([]span{tag})
+			if impls > 1 || impls == 1 && impl != tag {
+				p.unseen(a[k : k+1])
 			}
 		}
 	}
@@ -110,7 +113,7 @@ func (p *parser) couldImplement(a span, depth int) bool {
 	if depth > 2 || !p.ident(v) || reserved[p.t[v].text] || v != a.to && !p.is(v+1, "as") && !p.is(v+1, "satisfies") && !p.is(v+1, "!") {
 		return false
 	}
-	k, in, ok := p.declOf(v)
+	k, in, ok := p.declOf(v, 0)
 	if !ok {
 		return false
 	}
@@ -131,8 +134,15 @@ func (p *parser) couldImplement(a span, depth int) bool {
 	return p.is(j, "=") && p.couldImplement(span{j + 1, p.exprEnd(j + 1)}, depth+1)
 }
 
-// argSpans is the arguments of the call whose parenthesis is at open.
-func (p *parser) argSpans(open int) (out []span) {
+// argSpans is the arguments of the call whose parenthesis is at open, good until
+// it is asked again.
+func (p *parser) argSpans(open int) []span {
+	p.argBuf = p.addArgs(p.argBuf[:0], open)
+	return p.argBuf
+}
+
+// addArgs adds to out the arguments of the call whose parenthesis is at open.
+func (p *parser) addArgs(out []span, open int) []span {
 	from, close := open+1, p.end(open)
 	for k := from; k <= close; k++ {
 		switch {
@@ -161,11 +171,14 @@ func (p *parser) isChain(a span) bool {
 	return last == a.to || p.is(last+1, "as")
 }
 
+// namesTag reports that the argument a is a chain that may name a tag.
+func (p *parser) namesTag(a span) bool { return p.isChain(a) && p.mayNameTag(a.from) }
+
 // unseen records a place for each argument that may name a tag: it may be given
 // anything there.
 func (p *parser) unseen(args []span) {
 	for _, a := range args {
-		if !p.isChain(a) || !p.mayNameTag(a.from) {
+		if !p.namesTag(a) {
 			continue
 		}
 		_, names := p.nameChain(a.from)

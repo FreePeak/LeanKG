@@ -19,6 +19,7 @@ type span struct{ from, to int }
 
 type parser struct {
 	obj    objects
+	marks  marks
 	t      []token
 	plain  map[int]string // see lexer
 	match  []int          // bracket partner, -1 when unmatched
@@ -46,8 +47,12 @@ type parser struct {
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	sites    siteState
-	// inScope is the storage of nest.
-	inScope []int
+	// inScope is the storage of nest, around that of obj.around.
+	inScope, around []int
+	// argBuf is the storage of argSpans.
+	argBuf []span
+	// effects is set once a name of the "effect" library is bound.
+	effects bool
 	// writes is, by name, where it is written (writes.go); nil until asked.
 	writes map[string][]int
 	budget
@@ -84,8 +89,13 @@ type scratch struct {
 	blocks    []span
 	pend      []pending
 	inScope   []int
+	around    []int
+	argBuf    []span
 	bodies    []fnBody
 	roots     []exprAt
+	exprs     []Expr
+	order     []fieldInit
+	marks     marks
 }
 
 var scratches = sync.Pool{New: func() any { return new(scratch) }}
@@ -149,6 +159,8 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	sc.match, sc.skip, sc.blocks, sc.at = sized(sc.match, n), sized(sc.skip, n), sized(sc.blocks, n), sized(sc.at, n+1)
 	clear(sc.skip)
 	p.match, p.skip, p.blocks = sc.match, sc.skip, sc.blocks
+	sc.marks.reset()
+	p.marks, p.around, p.argBuf = sc.marks, sc.around, sc.argBuf
 	p.pend = sc.pend[:0]
 	if n > keptTokens {
 		// A huge file is given its room at once: a list that grows is held twice.
@@ -164,7 +176,8 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 		p.sites.want, p.sites.anywhere = want, want("")
 		p.interest(allCalls)
 	}
-	p.obj.bodies, p.obj.roots = sc.bodies[:0], sc.roots[:0]
+	p.obj.bodies, p.obj.roots, p.f.Exprs = sc.bodies[:0], sc.roots[:0], sc.exprs[:0]
+	p.obj.order = sc.order[:0]
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
@@ -189,6 +202,15 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.bindExprs()
 	p.collectSites()
 	sc.pend, sc.bodies, sc.roots = p.pend, p.obj.bodies, p.obj.roots
+	sc.marks, sc.around, sc.argBuf, sc.exprs = p.marks, p.around, p.argBuf, p.f.Exprs
+	sc.order = p.obj.order
+	clear(sc.order)
+	// The File keeps a copy of its own size.
+	p.f.Exprs = nil
+	if len(sc.exprs) > 0 {
+		p.f.Exprs = slices.Clone(sc.exprs)
+		clear(sc.exprs)
+	}
 	p.f.own()
 	return p.f
 }
@@ -230,6 +252,7 @@ func (p *parser) brackets() {
 		if t.text == "{" && t.kind == tPunct {
 			stack = append(stack, span{i, p.end(i)})
 		}
+		p.note(i)
 	}
 }
 
@@ -432,6 +455,7 @@ func (p *parser) add(s span, name string, b Binding) {
 		p.scopes[s] = map[string]Binding{}
 	}
 	p.scopes[s][name] = b
+	p.effects = p.effects || effectImport(b)
 	if contextual[name] {
 		p.declared[name] = true
 	}
@@ -681,7 +705,7 @@ func (p *parser) body(from, i int) span {
 	if n := len(p.obj.bodies); n == 0 || p.obj.bodies[n-1].at != i {
 		p.fnBodyAt(from, i)
 	}
-	return p.bodySpan(from, i)
+	return span{from, p.obj.bodies[len(p.obj.bodies)-1].end}
 }
 
 // bodySpan is body of a function that is already read: shapes may not add one,
@@ -1072,6 +1096,7 @@ func (p *parser) members(open int, class string) {
 				p.obj.inits = map[[2]string]int{}
 			}
 			p.obj.inits[[2]string{class, name}] = j + 1
+			p.obj.order = append(p.obj.order, fieldInit{[2]string{class, name}, j + 1})
 			i = end
 			continue
 		}
@@ -2055,9 +2080,10 @@ func (p *parser) member(i int) {
 			}
 		}
 		// A written type that the file declares nothing for says less than the value.
-		_, typed := p.visible(i, recv)
-		if n := p.obj.fields[[2]string{class, p.t[o].text}]; !typed && n > 0 {
-			r.RecvKind, recv, r.Bind = Named, "", Binding{Kind: Local, Made: int32(n)}
+		if n := p.obj.fields[[2]string{class, p.t[o].text}]; n > 0 {
+			if _, typed := p.visible(i, recv); !typed {
+				r.RecvKind, recv, r.Bind = Named, "", Binding{Kind: Local, Made: int32(n)}
+			}
 		}
 	case p.is(o, ")") && p.is(o-3, "require") && p.is(o-2, "(") && p.t[o-1].kind == tString:
 		r.RecvKind, r.Bind = Named, Binding{Kind: Imported, Spec: p.t[o-1].text, Name: "*"}
