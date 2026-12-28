@@ -147,16 +147,26 @@ func (d deepWords) level(res Relations, whole bool) string {
 	return ""
 }
 
+// wholeAnswer reports that nothing of res is left open.
+func wholeAnswer(res Relations) bool {
+	return !res.Partial && len(res.openWords(CompactStyle{})) == 0 && res.indexState() == indexFresh
+}
+
 // deepWords says, for a callers answer with a depth, which listed functions
-// each row calls, and whether level one is whole where the answer is not.
-func (e *Engine) deepWords(ctx context.Context, verb, scope, relType string, limit int, res Relations) (deepWords, error) {
+// each row calls, and whether level one is whole where the answer is not. It
+// opens an answer whose upper row is no function and is not whole on its own:
+// the walk's one check of all levels does not settle such a row.
+func (e *Engine) deepWords(ctx context.Context, verb, scope, relType string, limit int, res *Relations) (deepWords, error) {
 	out := deepWords{rows: map[rowKey]string{}, oneWhole: map[string]bool{}}
 	if verb != "callers" {
 		return out, nil
 	}
-	answers := res.Groups
-	if len(answers) == 0 {
-		answers = []Relations{res}
+	answers := []*Relations{res}
+	if len(res.Groups) > 0 {
+		answers = nil
+		for i := range res.Groups {
+			answers = append(answers, &res.Groups[i])
+		}
 	}
 	reads := e.graphReads()
 	for _, a := range answers {
@@ -218,18 +228,40 @@ func (e *Engine) deepWords(ctx context.Context, verb, scope, relType string, lim
 			}
 			out.rows[rowKey{a.Seed, r.File, short[r.Symbol]}] += said
 		}
-		one, err := e.Relations(ctx, "callers", a.Seed, 1, limit, scope, relType)
-		if err != nil {
-			return out, err
+		alone := func(qn string) (bool, error) {
+			one, err := e.Relations(ctx, "callers", qn, 1, limit, scope, relType)
+			return err == nil && wholeAnswer(one), err
 		}
-		out.oneWhole[a.Seed] = !one.Partial && len(one.openWords(CompactStyle{})) == 0 && one.indexState() == indexFresh
+		for _, r := range a.Rows {
+			if !wholeAnswer(*a) || r.Depth >= a.Depth || r.Rel == relImplements {
+				continue
+			}
+			el, ok, err := elementByQN(ctx, reads, r.Symbol)
+			if err != nil {
+				return out, err
+			}
+			if ok && !slices.Contains([]string{"function", "method", "class"}, el.ElementType) {
+				whole, err := alone(r.Symbol)
+				if err != nil {
+					return out, err
+				}
+				a.Unverified = !whole
+			}
+		}
+		if !wholeAnswer(*a) {
+			whole, err := alone(a.Seed)
+			if err != nil {
+				return out, err
+			}
+			out.oneWhole[a.Seed] = whole
+		}
 	}
 	return out, nil
 }
 
-// relConstructs is how a callee row reads when every call it lists is a new
+// wordNew is how a callee row reads when every call it lists is a new
 // expression of it.
-const relConstructs = "new"
+const wordNew = "new"
 
 // markConstructed says new on the script callee rows that construct.
 func (e *Engine) markConstructed(ctx context.Context, res *Relations) error {
@@ -253,7 +285,7 @@ func (e *Engine) markConstructed(ctx context.Context, res *Relations) error {
 			every = every && built.MatchString(text)
 		}
 		if every {
-			r.Rel = relConstructs
+			r.Rel = wordNew
 		}
 	}
 	return nil

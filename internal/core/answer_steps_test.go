@@ -170,3 +170,22 @@ func TestSourceLineOfALongDocumentedClass(t *testing.T) {
 		}
 	}
 }
+
+// Two levels are not whole when a level one row's own answer is not: here a
+// variable with two build variants, the only user of the target.
+func TestDepthTwoIsOpenWhereALevelOneRowIs(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod":       "module ex\n\ngo 1.24\n",
+		"a/a.go":       "package a\n\nfunc Target() {}\n\nfunc Run() { table[0]() }\n",
+		"a/t_linux.go": "package a\n\nvar table = []func(){Target}\n",
+		"a/t_other.go": "//go:build !linux\n\npackage a\n\nvar table = []func(){}\n",
+	})
+	one := compactText(t, e, core.QueryRequest{Action: "callers", Query: "a/t_linux.go::table"})
+	if strings.Contains(one, "complete; index") {
+		t.Skipf("the level one answer is whole here:\n%s", one)
+	}
+	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "Target", Args: map[string]any{"depth": 2}})
+	if strings.Contains(text, "both levels") || !strings.Contains(text, "not verified; index fresh; level 1 complete") {
+		t.Errorf("two levels claimed whole:\n%s", text)
+	}
+}

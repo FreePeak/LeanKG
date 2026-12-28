@@ -32,7 +32,11 @@ func TestRelationStateLine(t *testing.T) {
 		tc.change(&res)
 		out := renderRelations("callers", "s", CompactStyle{CLI: true}, res)
 		lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-		if got, want := lines[len(lines)-1], "-- callers of s: "+tc.want; got != want {
+		want := "-- callers of s: " + tc.want
+		if strings.HasSuffix(tc.want, "complete; index fresh") {
+			want += "; every indexed file naming it checked, tests included"
+		}
+		if got := lines[len(lines)-1]; got != want {
 			t.Errorf("%s:\n got %q\nwant %q", name, got, want)
 		}
 	}

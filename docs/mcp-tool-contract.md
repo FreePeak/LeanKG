@@ -59,7 +59,7 @@ Name it with the absolute path of the repository you are working in (a path insi
 
 | Tool | Description | Input properties |
 |---|---|---|
-| `authenticate` | Site-admin login; returns a 24h bearer token for the Authorization header. | password, username |
+| `authenticate` | Site-admin login; returns a 24h bearer token. | password, username |
 | `import` | Index a repository or directory (action=repo|dir, path), docs, a PRD, git history or an ontology, or write agent memory (action=memory). To save a fact agent_recall returns later: command=remember; correct with supersede, drop with forget. create overwrites a file. Store: ~/.leankg/leankg.db, or LEANKG_DB_PATH, db.standalone_db_path, or <project>/.leankg/leankg.db (LEANKG_STORE_LAYOUT=project); status shows it. Query before grep. | action, args, bank, command, content, cwd, description, document_id, file, id, insert_line, name, new, new_path, node_id, old, path, payload, project, scope, session_id, summary, tags, text, type |
-| `query` | Code search, graph and memory (agent_recall). Actions: empty=find by words, callers=who calls X, implementers=who implements X, callees=what X calls, impact=what breaks if X or a file changes, path=how A reaches B. A shown line needs no reopening, `complete` no check. Query before grep. | action, args, format, limit, project, query |
+| `query` | Code search, graph and memory (agent_recall). Actions: empty=find by words, callers=who calls X (theirs: depth 2), implementers=who implements X, callees=what X calls, impact=what breaks if X or a file changes, path=how A reaches B. A shown line needs no reopening, `complete` no check. Query before grep. | action, args, format, limit, project, query |
 | `status` | Index health: inventory, freshness, backend, embeddings, uncommitted changes. Query before grep. | project |

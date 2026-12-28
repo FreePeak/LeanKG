@@ -13,7 +13,7 @@ type Question struct{ Ask, Action string }
 // `leankg query -h` are both written from it.
 var Questions = []Question{
 	{"find by words", ""},
-	{"who calls X", "callers"},
+	{"who calls X (theirs: depth 2)", "callers"},
 	{"who implements X", "implementers"},
 	{"what X calls", "callees"},
 	{"what breaks if X or a file changes", "impact"},
@@ -31,10 +31,7 @@ func QuestionTable() string {
 }
 
 // ReadRule is what an agent may take from an answer without looking again.
-const ReadRule = "A shown line needs no reopening, `complete` no check or search."
-
-// DepthRule is how an agent asks two levels of callers in one call.
-const DepthRule = "Callers of the callers too: one call, callers with depth 2, no call per caller."
+const ReadRule = "A shown line needs no reopening, `complete` no check."
 
 // BehaviourRule is how an agent searches for what code does, taught by the MCP
 // instructions and `leankg query -h`: the agent's model is the semantic part.

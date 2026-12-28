@@ -188,7 +188,7 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 		return text, raw, err
 	}
 	if err == nil {
-		req.Style.deep, err = e.deepWords(ctx, req.Action, a.Scope, a.RelType, req.Limit, res)
+		req.Style.deep, err = e.deepWords(ctx, req.Action, a.Scope, a.RelType, req.Limit, &res)
 	}
 	if err == nil {
 		err = e.nameRows(ctx, req.Action, &res)
