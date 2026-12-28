@@ -91,8 +91,9 @@ type Memory struct {
 }
 
 // GlobalRoot is the global memory root under home: <home>/.leankg/memory.
+// LEANKG_HOME does not move it (docs/harness-index.md, Privacy).
 func GlobalRoot(home string) string {
-	return filepath.Join(home, ".leankg", "memory")
+	return filepath.Join(leankghome.Under(home), "memory")
 }
 
 // Open opens (creating if needed) the memory tree for projectDir, or the

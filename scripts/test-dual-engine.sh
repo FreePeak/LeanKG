@@ -46,6 +46,8 @@ LEANKG_TEST_PG_URL="$PG_URL" go test ./internal/store/ -run 'TestPG|TestElements
 
 echo "== e2e fixture =="
 go build -o "$SMOKE" ./cmd/leankg ./cmd/leankg-embed
+# The binaries run below keep their store and registry here, not in the real home.
+export LEANKG_HOME="$SMOKE/home"
 mkdir -p "$SMOKE/proj"
 printf 'package demo\n\n// Hello greets.\nfunc Hello() string { return "hi" }\n' > "$SMOKE/proj/demo.go"
 
