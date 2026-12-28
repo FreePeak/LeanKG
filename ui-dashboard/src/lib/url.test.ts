@@ -35,3 +35,11 @@ describe('url state', () => {
     expect(patch(from, { session: 't' }).lookup).toBeUndefined();
   });
 });
+
+describe('links from before Measurements', () => {
+  it('opens a section of the old overview at Measurements', () => {
+    expect(parseHash('#/overview?section=usage')).toMatchObject({ page: 'measurements', section: 'usage' });
+    expect(parseHash('#/overview?day=2026-01-15').page).toBe('overview');
+    expect(parseHash('#/knowledge').page).toBe('knowledge');
+  });
+});

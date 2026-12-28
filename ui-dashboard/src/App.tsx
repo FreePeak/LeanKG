@@ -1,20 +1,23 @@
 import { Component, useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { ApiError, apiGet, codeGet, setToken } from '@/api/client';
-import type { Capabilities } from '@/api/types';
-import { useLoad } from '@/api/use-load';
+import type { Capabilities, Failures } from '@/api/types';
+import { refresh, useAutoRefresh, useLoad } from '@/api/use-load';
 import { Search } from '@/components/search';
+import { StatusLine } from '@/components/status';
 import { Problem } from '@/components/ui';
+import { clientName, fmtInt } from '@/lib/format';
+import { keyAction, NAV } from '@/lib/keys';
 import { projectName } from '@/lib/projects';
-import { parseHash, patch, toHash, type Page, type UrlState } from '@/lib/url';
+import { parseHash, patch, toHash, type UrlState } from '@/lib/url';
 import { FailuresPage } from '@/pages/failures';
 import { KnowledgePage } from '@/pages/knowledge';
 import { MapPage } from '@/pages/map';
+import { MeasurementsPage } from '@/pages/measurements';
 import { OverviewPage } from '@/pages/overview';
 import { SessionsPage } from '@/pages/sessions';
-import type { View } from '@/view';
+import { scopeOf, windowKey, windowParams, type View } from '@/view';
 
-const NAV: [Page, string][] = [['overview', 'Overview'], ['sessions', 'Sessions'], ['map', 'Code map'], ['failures', 'Failures'], ['knowledge', 'Knowledge']];
-const SCREENS = { overview: OverviewPage, sessions: SessionsPage, map: MapPage, failures: FailuresPage, knowledge: KnowledgePage };
+const SCREENS = { overview: OverviewPage, sessions: SessionsPage, map: MapPage, failures: FailuresPage, knowledge: KnowledgePage, measurements: MeasurementsPage };
 
 /** A page that fails to draw says so, instead of leaving the window blank. */
 class Boundary extends Component<{ children: ReactNode }, { error?: Error }> {
@@ -56,8 +59,23 @@ export default function App() {
     }
   };
   useEffect(() => { window.scrollTo(0, 0); }, [url.page]);
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      const action = keyAction(e);
+      if (!action) return;
+      e.preventDefault();
+      if (action === 'find') document.getElementById('find')?.focus();
+      else if (action === 'reload') void refresh();
+      else window.location.hash = toHash(patch(parseHash(window.location.hash), { page: action }));
+    };
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, []);
+
+  useAutoRefresh(!!caps.data && caps.data.recording !== 'off');
 
   const view: View = { url, go, href, caps: caps.data, reloadCaps: caps.reload };
+  const failed = useLoad(caps.data ? `failures ${windowKey(view)}` : null, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal)).data?.total;
   const Screen = SCREENS[url.page];
   const unauthorized = caps.error instanceof ApiError && caps.error.status === 401;
   const saveToken = (e: FormEvent<HTMLFormElement>) => {
@@ -67,34 +85,43 @@ export default function App() {
   };
   return (
     <>
-      <header className="bar">
-        <span className="brand">LeanKG</span>
-        <select aria-label="Project" aria-busy={wanted !== null} value={url.project ?? projects[0]?.id ?? ''} onChange={(e) => open(e.target.value)} disabled={!projects.length}>
-          {url.project && !projects.some((p) => p.id === url.project) ? <option value={url.project}>{url.project} (not found)</option> : null}
-          {projects.map((p) => <option key={p.id} value={p.id} title={url.hide ? undefined : p.path_label}>{projectName(projects, p.name, !!url.hide)}</option>)}
-        </select>
-        <Search view={view} />
-        <button type="button" className="hide" aria-pressed={!!url.hide} onClick={() => go({ hide: url.hide ? undefined : '1' })}>Hide names</button>
-        <nav className="main" aria-label="Pages">
-          {NAV.map(([p, t]) => <a key={p} href={href({ page: p })} aria-current={url.page === p ? 'page' : undefined}>{t}</a>)}
-        </nav>
-      </header>
-      <main>
-        {wanted !== null ? <p className="muted" role="status">Opening the project</p> : null}
-        {switchError ? <Problem what={`the project ${switchError.name}; the page still shows the earlier one`} error={switchError.error} retry={() => setSwitchError(null)} /> : null}
-        {unauthorized ? (
-          <form className="plate" onSubmit={saveToken}>
-            <h1>This server needs a token</h1>
-            <p className="sub">Paste the token the server was started with. It stays in this browser tab.</p>
-            <input name="token" type="password" aria-label="Token" autoComplete="off" required /> <button type="submit" className="go">Open the dashboard</button>
-          </form>
-        ) : (
-          <>
-            {caps.error ? <Problem what="the server's capabilities" error={caps.error} retry={caps.reload} /> : null}
-            {caps.data || caps.error ? <Boundary key={`${url.page} ${url.project ?? ''}`}><Screen view={view} /></Boundary> : <p className="muted" role="status">Loading</p>}
-          </>
-        )}
-      </main>
+      <div className="app">
+        <header className="rail">
+          <div className="in">
+            <div className="name">leankg</div>
+            <select aria-label="Project" aria-busy={wanted !== null} value={url.project ?? projects[0]?.id ?? ''} onChange={(e) => open(e.target.value)} disabled={!projects.length}>
+              {url.project && !projects.some((p) => p.id === url.project) ? <option value={url.project}>{url.project} (not found)</option> : null}
+              {projects.map((p) => <option key={p.id} value={p.id} title={url.hide ? undefined : p.path_label}>{projectName(projects, p.name, !!url.hide)}</option>)}
+            </select>
+            <nav aria-label="Pages">
+              {NAV.map(([p, t], i) => (
+                <a key={p} href={href({ page: p })} aria-current={url.page === p ? 'page' : undefined}>
+                  <i aria-hidden="true">{i + 1}</i><span>{t}</span>{p === 'failures' && failed ? <span className="count"> {fmtInt(failed)}</span> : null}
+                </a>
+              ))}
+            </nav>
+          </div>
+        </header>
+        <main>
+          <Search view={view} />
+          {url.client ? <p className="dim s">Only look-ups by {clientName(url.client)}. <a href={href({ client: undefined })}>show all agents</a></p> : null}
+          {wanted !== null ? <p className="dim" role="status">Opening the project</p> : null}
+          {switchError ? <Problem what={`the project ${switchError.name}; the page still shows the earlier one`} error={switchError.error} retry={() => setSwitchError(null)} /> : null}
+          {unauthorized ? (
+            <form onSubmit={saveToken}>
+              <h1>This server needs a token.</h1>
+              <p>Paste the token the server was started with. It stays in this browser tab.</p>
+              <input name="token" type="password" aria-label="Token" autoComplete="off" required /> <button type="submit" className="btn k">Open the dashboard</button>
+            </form>
+          ) : (
+            <>
+              {caps.error ? <Problem what="the server's capabilities" error={caps.error} retry={caps.reload} /> : null}
+              {caps.data || caps.error ? <Boundary key={`${url.page} ${url.project ?? ''}`}><Screen view={view} /></Boundary> : <p className="dim" role="status">Loading</p>}
+            </>
+          )}
+        </main>
+      </div>
+      <StatusLine view={view} />
     </>
   );
 }

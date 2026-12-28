@@ -88,18 +88,19 @@ test.afterAll(async () => {
   if (root) rmSync(root, { recursive: true, force: true });
 });
 
-test('the real binary: all five pages show their main figure, with no error', async ({ page }) => {
+test('the real binary: all six pages show their main figure, with no error', async ({ page }) => {
   const problems: string[] = [];
   page.on('pageerror', (e) => problems.push(e.message));
   page.on('console', (m) => m.type() === 'error' && problems.push(m.text()));
   page.on('requestfailed', (r) => problems.push(`${r.url()} ${r.failure()?.errorText}`));
   page.on('response', (r) => r.status() >= 400 && problems.push(`${r.url()} ${r.status()}`));
   const pages: [string, RegExp][] = [
-    ['overview', /^Agents looked things up 3 times\./],
-    ['sessions', /^LeanKG fully answered \d+ of 3 questions in this session/],
+    ['overview', /(judged look-ups? (was|were) answered in full|could (not )?be judged)/],
+    ['sessions', /^Sessions\./],
     ['map?symbol=orders%2Fparse.go%3A%3AParseOrder', /^Changing ParseOrder reaches [1-9]/],
     ['failures', /^1 look-up failed\./],
-    ['knowledge', /^Claude Code has none of them yet\.$/],
+    ['knowledge', /Claude Code has none of them yet\.$/],
+    ['measurements', /^Measurements\./],
   ];
   for (const [hash, figure] of pages) {
     // A fresh load each time, so networkidle means this page's requests are done.

@@ -1,50 +1,63 @@
 import { apiGet } from '@/api/client';
-import type { Failures } from '@/api/types';
+import type { Failures, Overview } from '@/api/types';
 import { useLoad } from '@/api/use-load';
-import { Copy, Loading } from '@/components/ui';
-import { clientName, fmtInt } from '@/lib/format';
-import { causeHeadline } from '@/lib/verdict';
+import { Columns } from '@/components/columns';
+import { Bars, Box, Command, Head, Loading, Period, useKept } from '@/components/ui';
+import { perDay } from '@/lib/chart';
+import { groupFailures, safePaths, type Group } from '@/lib/errors';
+import { clientName, fmtInt, fmtWhen, plural } from '@/lib/format';
+import { failuresHeadline } from '@/lib/verdict';
+import { questionWords } from '@/lib/words';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
-import { WindowFilters } from './overview';
+
+function Cause({ view, group, dates }: { view: View; group: Group; dates: string[] }) {
+  const safe = (t: string) => safePaths(t, !!view.url.hide);
+  return (
+    <Box title={group.title}>
+      {dates.length ? <Columns mini height={66} days={perDay(dates, group.calls).map((n, i) => ({ date: dates[i], values: [0, 0, n, 0] }))} /> : null}
+      <p className="s dim">{plural(group.count, 'look-up')}{group.sampled ? ' among the latest listed' : ''}, last on {fmtWhen(group.last)}</p>
+      <p>{safe(group.explanation)}</p>
+      {group.command ? <><h3>To fix it, run</h3><Command text={group.command} /></> : <p className="dim">{group.help}</p>}
+      <h3>What LeanKG recorded</h3>
+      <div className="term">{safe(group.example.saw)}</div>
+      <details className="astable" key={group.key}>
+        <summary>Show the {plural(group.calls.length, 'look-up')}</summary>
+        <div className="scroll">
+          <table>
+            <thead><tr><th scope="col">What was asked</th><th scope="col">Agent</th><th scope="col">When</th><th scope="col">What LeanKG saw</th></tr></thead>
+            <tbody>{group.calls.map((c) => (
+              <tr key={c.id}><td><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{safe(questionWords(c.question))}</a></td><td>{clientName(c.client)}</td><td>{fmtWhen(c.at)}</td><td>{safe(c.saw)}</td></tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </details>
+    </Box>
+  );
+}
 
 export function FailuresPage({ view }: { view: View }) {
   const state = useLoad(`failures ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal));
+  const overview = useLoad(`days ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Overview>('overview', windowParams(view), signal));
+  const dates = overview.data?.daily.map((d) => d.date) ?? [];
+  const groups = state.data ? groupFailures(state.data, !!view.url.hide) : [];
+  const first = useKept(`${windowKey(view)} ${scopeOf(view)}`, groups[0]?.key, groups.map((g) => g.key));
   return (
     <Loading state={state} what="the failures">
       {(data) => {
-        const causes = [...data.causes].sort((a, b) => b.count - a.count);
-        const current = causes.find((c) => c.key === view.url.cause) ?? causes[0];
+        const wanted = view.url.cause;
+        const current = groups.find((g) => g.key === wanted) ?? groups.find((g) => g.causes.includes(wanted ?? '')) ?? groups.find((g) => g.key === first) ?? groups[0];
         return (
           <>
-            <h1>{view.caps?.recording === 'off' && !data.total ? 'No data yet: recording is off' : causeHeadline(data.total, causes)}</h1>
-            <p className="sub">{current ? 'Select a reason to see the look-ups behind it and how to fix it.' : <a href={view.href({ page: 'overview' })}>Back to the overview</a>}</p>
-            <div className="filters"><WindowFilters view={view} clients={data.causes.flatMap((c) => c.calls.map((x) => x.client))} /></div>
+            <Head {...failuresHeadline(data.total, groups)} />
+            <div><Period view={view} /></div>
             {current ? (
-              <div className="row fail">
-                <div>
-                  {causes.map((c) => (
-                    <a key={c.key} className="pick" aria-current={c === current || undefined} href={view.href({ cause: c.key })}>
-                      <span className="t"><span>{c.title}</span><span>{fmtInt(c.count)}</span></span>
-                      <i style={{ width: `${(c.count / causes[0].count) * 100}%` }} />
-                    </a>
-                  ))}
-                </div>
-                <section className="plate">
-                  <h2>{current.title}</h2>
-                  <div className="muted">{current.explanation}</div>
-                  <div className="fix"><span>{current.fix.text}</span>{current.fix.command ? <Copy primary text={current.fix.command} /> : null}</div>
-                  <div className="scroll">
-                    <table className="stack">
-                      <thead><tr><th scope="col">What was asked</th><th scope="col">Agent</th><th scope="col">What LeanKG saw</th></tr></thead>
-                      <tbody>{current.calls.map((c) => (
-                        <tr key={c.id}><td><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{c.question}</a></td><td data-label="Agent">{clientName(c.client)}</td><td data-label="LeanKG saw">{c.saw}</td></tr>
-                      ))}</tbody>
-                    </table>
-                  </div>
-                  <p className="muted">Showing {current.calls.length} of {fmtInt(current.count)}</p>
-                </section>
+              <div className="split causes">
+                <Box title="Causes">
+                  <Bars rows={groups.map((g) => ({ key: g.key, label: g.title, value: g.count, shown: fmtInt(g.count), href: view.href({ cause: g.key }), current: g === current }))} />
+                </Box>
+                <Cause view={view} group={current} dates={dates} />
               </div>
-            ) : null}
+            ) : <p>Nothing to fix. <a href={view.href({ page: 'sessions' })}>The sessions</a> show what was asked.</p>}
           </>
         );
       }}

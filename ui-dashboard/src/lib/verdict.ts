@@ -3,7 +3,8 @@ import { fmtInt, plural } from './format';
 
 export type Verdict = 'full' | 'partial' | 'none' | 'unknown';
 
-const LABELS: Record<Verdict, string> = { full: 'Full answer', partial: 'Incomplete', none: 'No answer', unknown: 'Not checked' };
+export const VERDICTS: Verdict[] = ['full', 'partial', 'none', 'unknown'];
+const LABELS: Record<Verdict, string> = { full: 'Answered in full', partial: 'Answered in part', none: 'Failed', unknown: 'Not checked' };
 
 /** Anything the server did not call full, partial or none is unknown, never success. */
 export function verdictKind(v: string): Verdict {
@@ -29,32 +30,38 @@ export function sessionSummary(verdicts: string[]): string {
   return `${t.full} of ${t.total} in full${notChecked(t.unknown)}`;
 }
 
-export function sessionHeadline(verdicts: string[]): string {
-  const t = tally(verdicts);
-  if (!t.total) return 'No look-ups in this session';
-  return `LeanKG fully answered ${t.full} of ${plural(t.total, 'question')} in this session${notChecked(t.unknown)}`;
-}
-
 export interface Totals {
   lookups: number;
   first_time: number;
   second_search: number;
   failed: number;
-  /** Look-ups inside first_time with nothing to judge them by. Absent: not known. */
+  /** Look-ups with nothing to judge them by. Absent: not known. */
   unknown?: number;
 }
 
-export function overviewHeadline(t: Totals): string {
-  if (!t.lookups) return 'No data yet: no look-ups in this period';
-  const known = t.unknown !== undefined;
-  const pct = Math.round((100 * t.first_time) / t.lookups);
-  const tail = t.unknown ? `, ${fmtInt(t.unknown)} ${t.unknown === 1 ? 'was' : 'were'} not checked` : '';
-  return `Agents looked things up ${plural(t.lookups, 'time')}. ${pct}% were answered${known ? ' the first time' : ''}${tail}.`;
+/** A page heading: the finding first, the rest of it in second ink. */
+export interface Headline { lead: string; rest: string }
+
+const only = (lead: string): Headline => ({ lead, rest: '' });
+
+/** How good the answers were, counted over the look-ups that could be judged. */
+export function overviewHeadline(t: Totals): Headline {
+  if (!t.lookups) return only('No look-ups in this period.');
+  const after = `${fmtInt(t.second_search)} in part, ${fmtInt(t.failed)} failed.`;
+  if (t.unknown === undefined) return { lead: `${plural(t.lookups, 'look-up')}.`, rest: `${fmtInt(t.first_time)} answered or not checked, ${after}` };
+  const judged = t.lookups - t.unknown;
+  if (!judged) return only(t.lookups === 1 ? 'The one look-up could not be judged.' : `None of the ${fmtInt(t.lookups)} look-ups could be judged.`);
+  return { lead: `${fmtInt(t.first_time)} of ${plural(judged, 'judged look-up')} ${t.first_time === 1 ? 'was' : 'were'} answered in full,`, rest: after };
 }
 
-export function causeHeadline(total: number, causes: { title: string; count: number }[]): string {
-  if (!total) return 'No look-up failed in this period';
-  const top = [...causes].sort((a, b) => b.count - a.count)[0];
-  const first = `${plural(total, 'look-up')} failed.`;
-  return top ? `${first} The most common reason: ${top.title.charAt(0).toLowerCase()}${top.title.slice(1)}.` : first;
+const inSentence = (t: string) => (/^(LeanKG|[A-Z]{2})/.test(t) ? t : t.charAt(0).toLowerCase() + t.slice(1));
+
+/** Names the reason, or the two reasons, with the most failures. */
+export function failuresHeadline(total: number, groups: { title: string; count: number }[]): Headline {
+  if (!total) return only('No look-up failed in this period.');
+  const lead = `${plural(total, 'look-up')} failed.`;
+  if (!groups.length) return only(lead);
+  const top = groups.filter((g) => g.count === groups[0].count).slice(0, 2);
+  const names = top.map((g) => inSentence(g.title)).join(' or ');
+  return { lead, rest: `${groups[0].count >= total ? 'In every case' : 'Most often'}, ${names}.` };
 }

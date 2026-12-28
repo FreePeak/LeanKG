@@ -55,6 +55,8 @@ type DayLookup struct {
 	SessionID string `json:"session_id"`
 	Question  string `json:"question"`
 	Verdict   string `json:"verdict"`
+	Action    string `json:"action"`
+	LatencyMS int64  `json:"latency_ms"`
 }
 
 // ClientLookups is one client's share of the window.

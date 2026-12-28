@@ -1,6 +1,6 @@
 // All view state lives in the hash, so back, reload and shared links work and
 // the Go server needs no fallback route.
-export const PAGES = ['overview', 'sessions', 'map', 'failures', 'knowledge'] as const;
+export const PAGES = ['overview', 'sessions', 'map', 'failures', 'knowledge', 'measurements'] as const;
 export type Page = (typeof PAGES)[number];
 export type Days = 7 | 30 | 90;
 export type Depth = 1 | 2 | 3;
@@ -43,6 +43,8 @@ export function parseHash(hash: string): UrlState {
     const v = q.get(k);
     if (v) state[k] = v;
   }
+  // Links from before Measurements had a page of its own.
+  if (state.page === 'overview' && state.section) state.page = 'measurements';
   return state;
 }
 

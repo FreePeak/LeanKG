@@ -42,7 +42,7 @@ export function compareView(c: Compare, filter: RowFilter, verdict = 'unknown') 
 /** The words for a look-up that has no comparison, from the server's reason. */
 export function nothingToCompare(reason: string): string {
   if (reason.includes('not recorded')) {
-    return 'No question was recorded for this look-up, so there is nothing to compare. To keep questions, set the capture level to Bodies under Recording.';
+    return 'No question was recorded for this look-up, so there is nothing to compare.';
   }
   return `Nothing to compare: ${reason.replace(/\.$/, '')}.`;
 }

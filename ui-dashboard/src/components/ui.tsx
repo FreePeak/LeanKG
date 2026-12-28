@@ -1,121 +1,139 @@
-import { useState, type ReactNode, type PointerEvent, type FocusEvent } from 'react';
-import { compact } from '@/lib/format';
-import { verdictKind } from '@/lib/verdict';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Headline } from '@/lib/verdict';
+import type { View } from '@/view';
+
+/** A panel with its title in the border line. */
+export function Box({ title, act, id, children }: { title: string; act?: ReactNode; id?: string; children: ReactNode }) {
+  return (
+    <section className="box" id={id} aria-label={title}>
+      <h2>{title}</h2>
+      {act ? <div className="act">{act}</div> : null}
+      {children}
+    </section>
+  );
+}
+
+export function Head({ lead, rest }: Headline) {
+  return <h1>{lead} {rest ? <span>{rest}</span> : null}</h1>;
+}
 
 export function Seg<T extends string | number | boolean>({ label, options, value, onPick }: { label: string; options: [T, string][]; value: T; onPick: (v: T) => void }) {
   return (
-    <div className="seg" role="group" aria-label={label}>
+    <span className="seg" role="group" aria-label={label}>
       {options.map(([v, text]) => (
         <button key={String(v)} type="button" aria-pressed={v === value} onClick={() => onPick(v)}>{text}</button>
       ))}
-    </div>
+    </span>
   );
+}
+
+export function Period({ view }: { view: View }) {
+  return <Seg label="Period" value={view.url.days} options={[[7, '7 days'], [30, '30 days'], [90, '90 days']]} onPick={(days) => view.go({ days, day: undefined })} />;
 }
 
 /** Every failure says what failed and what to do. */
 export function Problem({ what, error, retry }: { what: string; error: Error; retry: () => void }) {
   return (
     <div className="problem" role="alert">
-      <span>Could not load {what}. {error.message.replace(/\.$/, '')}. Check that LeanKG is running, then try again.</span>
-      <button type="button" className="quiet" onClick={retry}>Try again</button>
+      <span>Could not load {what}. {error.message.charAt(0).toUpperCase() + error.message.slice(1).replace(/\.$/, '')}. Check that LeanKG is running, then try again.</span>
+      <button type="button" className="t" onClick={retry}>Try again</button>
     </div>
   );
 }
 
 /** Keeps the earlier result on screen, dimmed, while the next one loads. */
-export function Loading<T>({ state, what, children }: { state: { data?: T; error?: Error; loading: boolean; reload: () => void }; what: string; children: (data: T) => ReactNode }) {
+export function Loading<T>({ state, what, children, frame }: { state: { data?: T; error?: Error; loading: boolean; reload: () => void }; what: string; children: (data: T) => ReactNode; frame?: ReactNode }) {
   return (
     <>
       {state.error ? <Problem what={what} error={state.error} retry={state.reload} /> : null}
       {state.data !== undefined && state.data !== null ? (
-        <div className={state.loading || state.error ? 'stale' : undefined} aria-busy={state.loading}>{children(state.data)}</div>
+        <div className={state.loading || state.error ? 'stack stale' : 'stack'} aria-busy={state.loading}>{children(state.data)}</div>
       ) : state.error ? null : (
-        <p className="muted" role="status">Loading {what}</p>
+        frame ?? <p className="dim" role="status">Loading {what}</p>
       )}
     </>
   );
 }
 
-export function Icon({ kind }: { kind: 'ok' | 'diff' | 'miss' | 'no' | 'unknown' }) {
-  return (
-    <svg className={`icon ${kind}`} viewBox="0 0 18 18" aria-hidden="true">
-      {kind === 'ok' && (<><circle cx="9" cy="9" r="8" className="fill" /><path d="M5 9.2l2.8 2.8L13 6.6" className="tick" /></>)}
-      {kind === 'diff' && <path d="M9 1l8 8-8 8-8-8z" className="fill" />}
-      {kind === 'miss' && <circle cx="9" cy="9" r="7" className="ring" />}
-      {kind === 'unknown' && <circle cx="9" cy="9" r="7" className="ring dash" />}
-      {kind === 'no' && <line x1="4" x2="14" y1="9" y2="9" className="ring" />}
-    </svg>
-  );
-}
-export const VERDICT_ICON = { full: 'ok', partial: 'diff', none: 'miss', unknown: 'unknown' } as const;
-export const verdictIcon = (v: string) => VERDICT_ICON[verdictKind(v)];
-
-export function Copy({ text, label = 'Copy command', show = true, primary }: { text: string; label?: string; show?: boolean; primary?: boolean }) {
+export function Copy({ text, label = 'copy' }: { text: string; label?: string }) {
   const [done, setDone] = useState('');
   return (
-    <span className="copy">
-      {show ? <code>{text}</code> : null}
-      <button type="button" className={primary ? 'go' : 'quiet'} onClick={() => navigator.clipboard.writeText(text).then(() => setDone('Copied'), () => setDone('Copy failed: select the text and copy it'))}>{label}</button>
-      <span role="status" className="muted">{done}</span>
-    </span>
+    <>
+      <button type="button" className="t" onClick={() => navigator.clipboard.writeText(text).then(() => setDone('copied'), () => setDone('select the text and copy it'))}>{label}</button>
+      <span role="status" className="dim">{done}</span>
+    </>
   );
 }
 
-export interface HBar { key: string; label: string; value: number; shown?: string; tone?: string; href?: string; title?: string }
-export function HBars({ rows, empty = 'No data yet' }: { rows: HBar[]; empty?: string }) {
-  if (!rows.length) return <p className="muted">{empty}</p>;
+/** A command to run in a terminal. */
+export function Command({ text }: { text: string }) {
+  return <div className="term row"><span><b>$</b> <code>{text}</code></span><span><Copy text={text} /></span></div>;
+}
+
+export interface Bar { key: string; label: string; value: number; shown: string; href?: string; title?: string; current?: boolean; extra?: ReactNode }
+/** Ranked rows, each with its share of the largest drawn behind it. */
+export function Bars({ rows }: { rows: Bar[] }) {
   const max = Math.max(1, ...rows.map((r) => r.value));
   return (
-    <ul className="hbars">
+    <ol className="bars">
       {rows.map((r) => {
-        const body = (<><span>{r.label}</span><span className="track"><i className={r.tone} style={{ width: `${(r.value / max) * 100}%` }} /></span><span className="n">{r.shown ?? compact(r.value)}</span></>);
-        return <li key={r.key} title={r.title}>{r.href ? <a className="hbrow" href={r.href}>{body}</a> : <div className="hbrow">{body}</div>}</li>;
+        const body = (<><i style={{ width: `${(r.value / max) * 100}%` }} /><span>{r.label}</span><b>{r.shown}</b></>);
+        return (
+          <li key={r.key} title={r.title}>
+            {r.href ? <a className="row" aria-current={r.current || undefined} href={r.href}>{body}</a> : <div className="row">{body}</div>}
+            {r.extra}
+          </li>
+        );
       })}
-    </ul>
+    </ol>
   );
 }
 
-export function Pair({ title, a, b, note, show = compact }: { title: string; a: number; b: number; note?: string; show?: (v: number) => string }) {
+export function Pair({ title, a, b, note, show }: { title: string; a: number; b: number; note?: string; show: (v: number) => string }) {
   const max = Math.max(1, a, b);
   return (
     <div>
-      <div className="strong">{title}</div>
+      <b>{title}</b>
       {([['LeanKG', a, ''], ['Plain search', b, 'plain']] as const).map(([name, v, tone]) => (
-        <div className="pr" key={name}><span>{name}</span><span className="track"><i className={tone} style={{ width: `${Math.max(1, (v / max) * 100)}%` }} /></span><b>{show(v)}</b></div>
+        <div className="pr" key={name}><span>{name}</span><span><i className={tone} style={{ width: `${Math.max(1, (v / max) * 100)}%` }} /></span><b>{show(v)}</b></div>
       ))}
-      {note ? <div className="muted">{note}</div> : null}
+      {note ? <div className="dim s">{note}</div> : null}
     </div>
   );
 }
 
-/** A tooltip that follows the pointer and also opens on keyboard focus. */
-export function useTip() {
-  const [tip, setTip] = useState<{ x: number; y: number; lines: string[] } | null>(null);
-  const bind = (lines: string[]) => ({
-    onPointerMove: (e: PointerEvent) => setTip({ x: e.clientX, y: e.clientY, lines }),
-    onPointerLeave: () => setTip(null),
-    onFocus: (e: FocusEvent) => { const r = e.currentTarget.getBoundingClientRect(); setTip({ x: r.left + r.width / 2, y: r.top, lines }); },
-    onBlur: () => setTip(null),
-  });
-  const node = tip ? (
-    <div id="tip" role="status" style={{ left: Math.min(tip.x + 14, window.innerWidth - 270), top: tip.y + 16 }}>
-      {tip.lines.map((l) => <div key={l}>{l}</div>)}
-    </div>
-  ) : null;
-  return { bind, node };
-}
-
-export function DataTable({ caption, head, rows }: { caption: string; head: string[]; rows: (string | number)[][] }) {
+export function DataTable({ caption, head, rows }: { caption: string; head: string[]; rows: ReactNode[][] }) {
   return (
     <details className="astable">
       <summary>Show as table</summary>
       <div className="scroll">
         <table>
           <caption className="sr">{caption}</caption>
-          <thead><tr>{head.map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
-          <tbody>{rows.map((r) => <tr key={String(r[0])}>{r.map((c, i) => <td key={i}>{c}</td>)}</tr>)}</tbody>
+          <thead><tr>{head.map((h, i) => <th key={h} scope="col" className={i ? 'r' : undefined}>{h}</th>)}</tr></thead>
+          <tbody>{rows.map((r, j) => <tr key={j}>{r.map((c, i) => <td key={i} className={i ? 'r' : undefined}>{c}</td>)}</tr>)}</tbody>
         </table>
       </div>
     </details>
   );
+}
+
+/** The width of a chart's container, so that it is drawn at its real size. */
+export function useWidth(start = 640) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(start);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const watch = new ResizeObserver(([e]) => e.contentRect.width && setWidth(Math.floor(e.contentRect.width)));
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
+/** A choice made by default stays while it still exists, so a reload does not move the reader. */
+export function useKept(by: string, first: string | undefined, all: string[]) {
+  const kept = useRef({ by, id: first });
+  if (kept.current.by !== by || !kept.current.id || !all.includes(kept.current.id)) kept.current = { by, id: first };
+  return kept.current.id;
 }

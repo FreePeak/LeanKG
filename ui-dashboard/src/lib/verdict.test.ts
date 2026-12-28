@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { basisText, overviewHeadline, sessionHeadline, sessionSummary, verdictLabel, verdictKind, causeHeadline } from './verdict';
+import { basisText, failuresHeadline, overviewHeadline, sessionSummary, verdictKind, verdictLabel } from './verdict';
+
+const totals = (lookups: number, first_time: number, second_search: number, failed: number, unknown?: number) => ({ lookups, first_time, second_search, failed, unknown });
 
 describe('verdict text', () => {
   it('names each verdict and never shows unknown as success', () => {
-    expect(['full', 'partial', 'none', 'unknown'].map(verdictLabel)).toEqual(['Full answer', 'Incomplete', 'No answer', 'Not checked']);
-    expect(verdictKind('unknown')).toBe('unknown');
+    expect(['full', 'partial', 'none', 'unknown'].map(verdictLabel)).toEqual(['Answered in full', 'Answered in part', 'Failed', 'Not checked']);
     expect(verdictLabel('something new')).toBe('Not checked');
     expect(verdictKind('something new')).toBe('unknown');
   });
@@ -18,29 +19,23 @@ describe('verdict text', () => {
   it('counts full answers and names the unknown ones', () => {
     expect(sessionSummary(['full', 'partial', 'none'])).toBe('1 of 3 in full');
     expect(sessionSummary(['full', 'unknown', 'unknown'])).toBe('1 of 3 in full, 2 not checked');
-    expect(sessionHeadline(['full', 'partial', 'none'])).toBe('LeanKG fully answered 1 of 3 questions in this session');
-    expect(sessionHeadline(['unknown'])).toBe('LeanKG fully answered 0 of 1 question in this session, 1 not checked');
-    expect(sessionHeadline([])).toBe('No look-ups in this session');
   });
 
-  it('gives no percentage without data', () => {
-    expect(overviewHeadline({ lookups: 0, first_time: 0, second_search: 0, failed: 0 })).toBe('No data yet: no look-ups in this period');
+  it('leads with the judged look-ups and leaves the rest out', () => {
+    expect(overviewHeadline(totals(50, 0, 11, 14, 25))).toEqual({ lead: '0 of 25 judged look-ups were answered in full,', rest: '11 in part, 14 failed.' });
+    expect(overviewHeadline(totals(1, 1, 0, 0, 0))).toEqual({ lead: '1 of 1 judged look-up was answered in full,', rest: '0 in part, 0 failed.' });
+    expect(overviewHeadline(totals(0, 0, 0, 0, 0))).toEqual({ lead: 'No look-ups in this period.', rest: '' });
+    expect(overviewHeadline(totals(3, 0, 0, 0, 3))).toEqual({ lead: 'None of the 3 look-ups could be judged.', rest: '' });
+    expect(overviewHeadline(totals(1, 0, 0, 0, 1))).toEqual({ lead: 'The one look-up could not be judged.', rest: '' });
+    expect(overviewHeadline(totals(10, 5, 1, 1))).toEqual({ lead: '10 look-ups.', rest: '5 answered or not checked, 1 in part, 1 failed.' });
   });
 
-  it('says first time only when the basis is known', () => {
-    expect(overviewHeadline({ lookups: 1000, first_time: 770, second_search: 130, failed: 100 }))
-      .toBe('Agents looked things up 1,000 times. 77% were answered.');
-    expect(overviewHeadline({ lookups: 1000, first_time: 770, second_search: 130, failed: 100, unknown: 0 }))
-      .toBe('Agents looked things up 1,000 times. 77% were answered the first time.');
-    expect(overviewHeadline({ lookups: 10, first_time: 5, second_search: 1, failed: 1, unknown: 3 }))
-      .toBe('Agents looked things up 10 times. 50% were answered the first time, 3 were not checked.');
-    expect(overviewHeadline({ lookups: 1, first_time: 1, second_search: 0, failed: 0, unknown: 0 }))
-      .toBe('Agents looked things up 1 time. 100% were answered the first time.');
-  });
-
-  it('names the most common failure', () => {
-    expect(causeHeadline(88, [{ title: 'The answer was cut short', count: 10 }, { title: 'The index was out of date', count: 37 }]))
-      .toBe('88 look-ups failed. The most common reason: the index was out of date.');
-    expect(causeHeadline(0, [])).toBe('No look-up failed in this period');
+  it('names the reasons that share the top of the failures', () => {
+    const g = (title: string, count: number) => ({ title, count });
+    expect(failuresHeadline(14, [g('Memory was searched without a question', 4), g('The project was not indexed', 4), g('Nothing was found', 2)]))
+      .toEqual({ lead: '14 look-ups failed.', rest: 'Most often, memory was searched without a question or the project was not indexed.' });
+    expect(failuresHeadline(5, [g('The project was not indexed', 3), g('Nothing was found', 2)]).rest).toBe('Most often, the project was not indexed.');
+    expect(failuresHeadline(3, [g('LeanKG refused the call', 3)]).rest).toBe('In every case, LeanKG refused the call.');
+    expect(failuresHeadline(0, [])).toEqual({ lead: 'No look-up failed in this period.', rest: '' });
   });
 });

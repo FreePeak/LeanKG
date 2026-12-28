@@ -11,7 +11,7 @@ const project = (name: string, lookups: number, state = 'unknown') => ({ id: nam
 describe('real shaped data', () => {
   it('never counts a look-up that was not checked as answered', () => {
     expect(overviewHeadline({ lookups: 52, first_time: 0, second_search: 2, failed: 14, unknown: 36 }))
-      .toBe('Agents looked things up 52 times. 0% were answered the first time, 36 were not checked.');
+      .toEqual({ lead: '0 of 16 judged look-ups were answered in full,', rest: '2 in part, 14 failed.' });
   });
 
   it('labels and rounds benchmark figures', () => {
@@ -25,7 +25,7 @@ describe('real shaped data', () => {
 
   it('says calmly that no question was recorded', () => {
     expect(noCompare(new ApiError(422, 'the question was not recorded; capture level bodies records it')))
-      .toBe('No question was recorded for this look-up, so there is nothing to compare. To keep questions, set the capture level to Bodies under Recording.');
+      .toBe('No question was recorded for this look-up, so there is nothing to compare.');
     expect(noCompare(new ApiError(409, "the code of this look-up's project is not served here"))).toBe("Nothing to compare: the code of this look-up's project is not served here.");
     expect(noCompare(new ApiError(500, 'boom'))).toBeNull();
   });

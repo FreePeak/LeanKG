@@ -30,37 +30,37 @@
           "id": "call-0001",
           "session_id": "claude-code:synthetic-1",
           "question": "Who calls ParseOrder?",
-          "verdict": "full"
+          "verdict": "full", "action": "callers", "latency_ms": 42
         },
         {
           "id": "call-0002",
           "session_id": "claude-code:synthetic-1",
           "question": "Who calls ParseOrder?",
-          "verdict": "partial"
+          "verdict": "partial", "action": "callers", "latency_ms": 38
         },
         {
           "id": "call-0003",
           "session_id": "claude-code:synthetic-1",
           "question": "Find RefundOrder",
-          "verdict": "none"
+          "verdict": "none", "action": "search", "latency_ms": 120
         },
         {
           "id": "call-0004",
           "session_id": "claude-code:synthetic-1",
           "question": "What does Create call?",
-          "verdict": "full"
+          "verdict": "full", "action": "callees", "latency_ms": 51
         },
         {
           "id": "call-0005",
           "session_id": "codex:synthetic-2",
           "question": "Find Order",
-          "verdict": "unknown"
+          "verdict": "unknown", "action": "search", "latency_ms": 9
         },
         {
           "id": "call-0006",
           "session_id": "codex:synthetic-2",
           "question": "Who calls Create?",
-          "verdict": "unknown"
+          "verdict": "unknown", "action": "callers", "latency_ms": 27
         }
       ],
       "unknown": 2

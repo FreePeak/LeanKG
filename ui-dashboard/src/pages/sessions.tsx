@@ -1,17 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiGet } from '@/api/client';
 import type { Compare, Lookup, Overview, SessionDetail, SessionRow, Transcript } from '@/api/types';
-import { useLoad } from '@/api/use-load';
-import { BenchPairs } from '@/components/charts';
-import { Icon, Loading, Pair, Seg, verdictIcon } from '@/components/ui';
+import { useLoad, type Loaded } from '@/api/use-load';
+import { setCapture } from '@/components/consent';
+import { Box, Head, Loading, Pair, Seg, useKept } from '@/components/ui';
 import { compareView, noCompare, nothingToCompare, type RowFilter } from '@/lib/compare';
-import { clientName, fmtDay, fmtInt, fmtWhen, plural } from '@/lib/format';
-import { insightSentence } from '@/lib/insight';
-import { basisText, sessionHeadline, sessionSummary, verdictKind, verdictLabel } from '@/lib/verdict';
+import { safePaths } from '@/lib/errors';
+import { clientName, fmtDay, fmtInt, fmtMs, fmtWhen, plural } from '@/lib/format';
+import { actionsBySession, foldSessions, localDay, sessionLine, sessionName } from '@/lib/sessions';
+import { timeline } from '@/lib/timeline';
+import { basisText, sessionSummary, verdictKind, verdictLabel } from '@/lib/verdict';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
 
 const PAGE = 50;
-const NEXT: Record<string, string> = { searched_again: 'Searched again', searched_elsewhere: 'Searched elsewhere', used_result: 'Used the result', moved_on: 'Moved on' };
 
 /** The comparison of one look-up. The server is not asked for one it has said it cannot make. */
 export function Comparison({ view, lookup }: { view: View; lookup: Pick<Lookup, 'id' | 'no_compare' | 'verdict'> }) {
@@ -19,13 +20,13 @@ export function Comparison({ view, lookup }: { view: View; lookup: Pick<Lookup, 
 }
 
 function NothingToCompare({ view, why }: { view: View; why: string }) {
-  return <p className="muted">{why} <a href={view.href({ page: 'overview', section: 'recording' })}>Recording</a></p>;
+  return <p className="dim">{why} <a href={view.href({ page: 'measurements', section: 'recording' })}>Recording</a></p>;
 }
 
 function CompareBlock({ view, id, verdict }: { view: View; id: string; verdict: string }) {
   const [filter, setFilter] = useState<RowFilter>('all');
   const [all, setAll] = useState(false);
-  const state = useLoad(`compare ${id}`, scopeOf(view), (signal) => apiGet<Compare>(`calls/${encodeURIComponent(id)}/compare`, { project: view.url.project }, signal));
+  const state = useLoad(`compare ${id}`, scopeOf(view), (signal) => apiGet<Compare>(`calls/${encodeURIComponent(id)}/compare`, { project: view.url.project }, signal), { still: true });
   const why = state.error ? noCompare(state.error) : null;
   if (why) return <NothingToCompare view={view} why={why} />;
   return (
@@ -33,27 +34,27 @@ function CompareBlock({ view, id, verdict }: { view: View; id: string; verdict: 
       {(c) => {
         const t = compareView(c, filter, verdict);
         const shown = all ? t.rows : t.rows.slice(0, 8);
-        const found = (yes: boolean) => <span className="state"><Icon kind={yes ? 'ok' : 'miss'} />{yes ? 'Found' : 'Missed'}</span>;
+        const found = (yes: boolean) => <span className="state"><i className={`sq ${yes ? 'full' : 'none'}`} />{yes ? 'Found' : 'Missed'}</span>;
         return (
           <>
-            <h2 style={{ marginTop: 22 }}>{t.heading}</h2>
+            <h3 className="cmp">{t.heading}</h3>
             <div className="pairs">
-              <Pair title={t.unit} a={c.leankg.found} b={c.plain.found} note={c.leankg.source === 'run again' ? 'LeanKG was asked again for this comparison' : 'From the recorded answer'} />
-              <Pair title="Lines to read" a={c.leankg.lines} b={c.plain.lines} note={c.noise_lines ? `${plural(c.noise_lines, 'plain search line is', 'plain search lines are')} not a match` : 'Every line is relevant'} />
-              <Pair title="Tokens" a={c.leankg.tokens} b={c.plain.tokens} note="Estimated from the size of the answer" />
+              <Pair show={fmtInt} title={t.unit} a={c.leankg.found} b={c.plain.found} note={c.leankg.source === 'run again' ? 'LeanKG was asked again for this comparison' : 'From the recorded answer'} />
+              <Pair show={fmtInt} title="Lines to read" a={c.leankg.lines} b={c.plain.lines} note={c.noise_lines ? `${plural(c.noise_lines, 'plain search line is', 'plain search lines are')} not a match` : 'Every line is relevant'} />
+              <Pair show={fmtInt} title="Tokens" a={c.leankg.tokens} b={c.plain.tokens} note="Estimated from the size of the answer" />
             </div>
             <div className="filters"><Seg label="Rows" value={filter} options={[['all', `All ${t.total}`], ['missed', `Missed by LeanKG ${t.missed}`]]} onPick={setFilter} /></div>
             {shown.length ? (
               <div className="scroll">
-                <table className="stack">
+                <table>
                   <thead><tr>{['Place', 'Code', 'LeanKG', 'Plain search'].map((h) => <th key={h} scope="col">{h}</th>)}</tr></thead>
                   <tbody>{shown.map((r) => (
-                    <tr key={`${r.path}:${r.line}`}><td className="strong">{r.path}{r.line ? `:${r.line}` : ''}</td><td data-label="Code"><code>{r.text}</code></td><td data-label="LeanKG">{found(r.leankg)}</td><td data-label="Plain search">{found(r.plain)}</td></tr>
+                    <tr key={`${r.path}:${r.line}`}><td className="path">{r.path}{r.line ? `:${r.line}` : ''}</td><td><code>{r.text}</code></td><td>{found(r.leankg)}</td><td>{found(r.plain)}</td></tr>
                   ))}</tbody>
                 </table>
               </div>
             ) : <p>Plain search found no further places here.</p>}
-            <p className="muted">Showing {shown.length} of {t.rows.length}. {c.truncated ? 'The plain search stopped at its limit. ' : ''}{t.rows.length > shown.length ? <button type="button" className="quiet" onClick={() => setAll(true)}>Show all</button> : null}</p>
+            <p className="dim">Showing {shown.length} of {t.rows.length}. {c.truncated ? 'The plain search stopped at its limit. ' : ''}{t.rows.length > shown.length ? <button type="button" className="t" onClick={() => setAll(true)}>Show all</button> : null}</p>
           </>
         );
       }}
@@ -61,66 +62,100 @@ function CompareBlock({ view, id, verdict }: { view: View; id: string; verdict: 
   );
 }
 
-function Conversation({ view, session }: { view: View; session: SessionRow }) {
-  const [open, setOpen] = useState(false);
-  const state = useLoad(open ? `transcript ${session.id}` : null, scopeOf(view), (signal) => apiGet<Transcript>(`sessions/${encodeURIComponent(session.id)}/transcript`, { project: view.url.project }, signal));
+function Conversation({ view, session, transcript }: { view: View; session: SessionRow; transcript: Loaded<Transcript> }) {
+  if (view.caps && !view.caps.transcripts[session.client]) {
+    return <p className="s dim">LeanKG may not read {clientName(session.client)} sessions, so what the agent did between look-ups is not shown. <a href={view.href({ page: 'measurements', section: 'recording' })}>Recording settings</a></p>;
+  }
   return (
-    <details className="astable" onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details className="astable">
       <summary>Full conversation</summary>
-      {view.caps && !view.caps.transcripts[session.client] ? <p className="muted">Allow reading {clientName(session.client)} sessions under <a href={view.href({ page: 'overview', section: 'recording' })}>Recording</a> to see the conversation.</p> : (
-        <Loading state={state} what="the conversation">
-          {(t) => t.messages.length ? (
-            <>{t.messages.map((m) => (
-              <div className="turn" key={m.id}>
-                <b>{m.role === 'user' ? 'You' : clientName(session.client)}</b>{' '}
-                {m.content.map((p, i) => p.tool ? <div key={i}><code>{p.tool.toolName} {p.tool.argsText}</code><div className="muted">{p.tool.isError ? 'Failed: ' : ''}{typeof p.tool.result === 'string' ? p.tool.result : JSON.stringify(p.tool.result ?? '')}</div></div> : <div key={i}>{p.text}</div>)}
-              </div>
-            ))}</>
-          ) : <p>No conversation was recorded.</p>}
-        </Loading>
-      )}
+      <Loading state={transcript} what="the conversation">
+        {(t) => t.messages.length ? (
+          <>{t.messages.map((m) => (
+            <div className="turn" key={m.id}>
+              <b>{m.role === 'user' ? 'You' : clientName(session.client)}</b>{' '}
+              {m.content.map((p, i) => p.tool ? <div key={i}><code>{p.tool.toolName} {p.tool.argsText}</code><div className="dim">{p.tool.isError ? 'Failed: ' : ''}{typeof p.tool.result === 'string' ? p.tool.result : JSON.stringify(p.tool.result ?? '')}</div></div> : <div key={i}>{p.text}</div>)}
+            </div>
+          ))}</>
+        ) : <p>No conversation was recorded.</p>}
+      </Loading>
     </details>
   );
 }
 
-function Detail({ view, detail }: { view: View; detail: SessionDetail }) {
-  const [picked, setPicked] = useState<string[]>([]);
+/** Offers to keep questions, which is the recording level that stores them. */
+function KeepQuestions({ view }: { view: View }) {
+  const [error, setError] = useState('');
+  if (!view.caps || view.caps.recording === 'bodies') return <p className="s dim">The question of this session was not recorded.</p>;
+  const keep = () => setCapture('bodies').then(view.reloadCaps, (e: Error) => setError(`The level was not changed. ${e.message}.`));
+  return (
+    <p className="s dim">
+      Questions are not kept at this recording level. <button type="button" className="t" onClick={keep}>Keep questions and answers from now on</button>, on this computer only.
+      {error ? <span role="alert"> {error}</span> : null}
+    </p>
+  );
+}
+
+function Detail({ view, detail, name }: { view: View; detail: SessionDetail; name: string }) {
   const { session, lookups, prompts } = detail;
   const current = lookups.find((l) => l.id === view.url.lookup) ?? lookups[0];
-  const sentences = (detail.insight ?? []).map((i) => ({ ...i, text: insightSentence(i) })).filter((i) => i.text).slice(0, 4);
-  const card = (l: Lookup) => (
-    <a key={l.id} aria-current={l.id === current?.id || undefined} className={picked.includes(l.id) ? 'picked' : undefined} href={view.href({ session: session.id, lookup: l.id })}>
-      <span className="state"><Icon kind={verdictIcon(l.verdict)} /><b>{verdictLabel(l.verdict)}</b></span>
-      <span className="q">{l.question}</span>
-      <span>{l.result.summary}</span>
-      <span className="muted">{NEXT[l.next_step.kind] ?? 'Next step not known'}{l.next_step.detail ? `: ${l.next_step.detail}` : ''}</span>
-    </a>
-  );
+  const allowed = !!view.caps?.transcripts[session.client];
+  const transcript = useLoad(allowed ? `transcript ${session.id}` : null, scopeOf(view), (signal) => apiGet<Transcript>(`sessions/${encodeURIComponent(session.id)}/transcript`, { project: view.url.project }, signal));
+  const line = timeline(lookups, transcript.data);
+  const asked = prompts[0]?.text || session.title;
+  const safe = (t: string) => safePaths(t, !!view.url.hide);
+  // On a narrow screen the detail takes the place of the list, so the cursor goes to it.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const opened = !!view.url.session;
+  useEffect(() => {
+    if (opened && narrow()) heading.current?.focus();
+  }, [opened]);
   return (
-    <section className="plate">
-      <div className="said"><span className="muted">You asked the agent</span><div>{prompts[0]?.text || session.title || 'The question was not recorded'}</div></div>
-      {sentences.length ? (
-        <div className="insight">
-          <h2>What happened in this session</h2>
-          {sentences.map((s) => (
-            <p key={s.key}>
-              <button type="button" aria-pressed={picked === s.lookup_ids} onClick={() => { setPicked(s.lookup_ids); if (s.lookup_ids[0]) view.go({ session: session.id, lookup: s.lookup_ids[0] }); }}>{s.text}</button>
-              {s.key === 'action' && s.text_values.command ? <code>{s.text_values.command}</code> : null}
-            </p>
+    <Box title={session.title ? `${clientName(session.client)}, ${fmtWhen(session.started_at)}` : `${fmtWhen(session.started_at)}, ${plural(lookups.length, 'look-up')}`}>
+      <h3 className="asked" ref={heading} tabIndex={-1}>{asked || name}</h3>
+      {asked ? null : <KeepQuestions view={view} />}
+      {line.steps.length ? (
+        <div className="wf">
+          <span className="ax">Step</span>
+          <span className="ax track-ax"><span>0 s</span><span>{fmtMs(line.span)}</span></span>
+          <span className="ax r">Took</span>
+          {line.steps.map((s) => (
+            <div className="step" key={s.id}>
+              <div className={s.verdict ? undefined : 'dim'}>
+                {s.verdict ? <a aria-current={s.id === current?.id || undefined} href={view.href({ session: session.id, lookup: s.id })}>{safe(s.label)}</a> : safe(s.label)}
+                {s.verdict ? <div className="s dim">{verdictLabel(s.verdict)}{s.note ? `, ${safe(s.note)}` : ''}</div> : s.note ? <div className="s">{s.note}</div> : null}
+              </div>
+              <div className="tk" aria-hidden="true"><i className={s.verdict ? verdictKind(s.verdict) : 'agent'} style={{ left: `min(${s.left}%, calc(100% - 5px))`, width: `${s.width}%` }} /></div>
+              <div className="r">{s.took === null ? <span className="dim">not known</span> : fmtMs(s.took)}</div>
+            </div>
           ))}
-          {view.caps && !view.caps.transcripts[session.client] ? <p className="muted">Allow reading {clientName(session.client)} sessions to also see what the agent did with each answer.</p> : null}
         </div>
-      ) : null}
-      <div className="steps" role="group" aria-label="Look-ups in this session">{lookups.map(card)}</div>
+      ) : <p>No look-ups were recorded in this session.</p>}
       {current ? (
         <>
-          <p className="muted">{basisText(current.verdict_basis)}{verdictKind(current.verdict) === 'unknown' ? ', so it is not counted as answered' : ''}. Asked {fmtWhen(current.at)}, answered in {fmtInt(current.latency_ms)} ms.</p>
+          <p className="s dim">The selected look-up: {basisText(current.verdict_basis).toLowerCase()}{verdictKind(current.verdict) === 'unknown' ? ', so it is not counted as answered' : ''}. {plural(current.tokens, 'token')} returned.</p>
           <Comparison key={current.id} view={view} lookup={current} />
         </>
-      ) : <p>No look-ups were recorded in this session.</p>}
-      {detail.answer ? <><h3>What the agent answered</h3><p>{detail.answer}</p></> : null}
-      <Conversation key={session.id} view={view} session={session} />
-    </section>
+      ) : null}
+      {detail.answer ? <><h3>What the agent answered</h3><p>{safe(detail.answer)}</p></> : null}
+      <Conversation key={session.id} view={view} session={session} transcript={transcript} />
+    </Box>
+  );
+}
+
+const MARKS = 12;
+const narrow = () => !!window.matchMedia?.('(max-width: 960px)').matches;
+
+function Row({ view, session, name, current }: { view: View; session: SessionRow; name: string; current: boolean }) {
+  return (
+    <a className="pick" data-session={session.id} aria-current={current || undefined} href={view.href({ session: session.id })}>
+      {name}
+      <span className="s dim">{sessionLine(session)}</span>
+      <span className="b" title={sessionSummary(session.lookups)}>
+        {session.lookups.slice(0, MARKS).map((v, i) => <i key={i} className={verdictKind(v)} />)}
+        <span className="sr">{sessionSummary(session.lookups)}</span>
+      </span>
+    </a>
   );
 }
 
@@ -130,52 +165,60 @@ export function SessionsPage({ view }: { view: View }) {
   const [pages, setPages] = useState(1);
   const limit = day || verdict || again ? 200 : PAGE * pages;
   const list = useLoad(`sessions ${windowKey(view)} ${limit}`, scope, (signal) => apiGet<SessionRow[]>('sessions', { ...windowParams(view), limit }, signal));
-  const shown = (list.data ?? []).filter((s) => (!day || new Date(s.started_at).toLocaleDateString('en-CA') === day) && (!verdict || s.lookups.includes(verdict)) && (!again || s.searched_again > 0));
-  const id = view.url.session ?? shown[0]?.id;
+  const shown = (list.data ?? []).filter((s) => (!day || localDay(s.started_at) === day) && (!verdict || s.lookups.includes(verdict)) && (!again || s.searched_again > 0));
+  const first = useKept(`${windowKey(view)} ${scope} ${verdict} ${again} ${day}`, shown[0]?.id, shown.map((s) => s.id));
+  const id = view.url.session ?? first;
   const detail = useLoad(id ? `session ${id}` : null, scope, (signal) => apiGet<SessionDetail>(`sessions/${encodeURIComponent(id!)}`, { project: view.url.project }, signal));
-  const bench = useLoad(`bench ${windowKey(view)}`, scope, (signal) => apiGet<Overview>('overview', windowParams(view), signal)).data?.benchmark;
-  const clients = [...new Set([...(list.data ?? []).map((s) => s.client), ...(view.url.client ? [view.url.client] : [])])];
+  const overview = useLoad(`day lookups ${windowKey(view)}`, scope, (signal) => apiGet<Overview>('overview', windowParams(view), signal));
+  const actions = actionsBySession(overview.data?.daily ?? []);
   const filtered = verdict || again || day;
-  const matches = verdict ? shown.reduce((a, s) => a + s.lookups.filter((v) => v === verdict).length, 0) : again ? shown.reduce((a, s) => a + s.searched_again, 0) : 0;
+  const picked = view.url.session;
+  const [last, setLast] = useState(picked);
+  if (picked && picked !== last) setLast(picked);
+  // Back on the list, the cursor returns to the row that was open.
+  useEffect(() => {
+    if (!picked && last && narrow()) document.querySelector<HTMLElement>(`[data-session="${last.replace(/["\\]/g, '\\$&')}"]`)?.focus();
+  }, [picked, last]);
   return (
     <>
-      <h1>{detail.data && detail.data.session.id === id ? sessionHeadline(detail.data.lookups.map((l) => l.verdict)) : list.data && !shown.length ? 'No data yet: no sessions in this period' : 'Sessions'}</h1>
-      <p className="sub">See what was asked, what LeanKG returned, what the agent did next, and what a plain search finds for the same question.</p>
-      <div className="row ses">
-        <div>
-          <div className="filters"><Seg label="Agent" value={view.url.client ?? ''} options={[['', 'All'], ...clients.map((c): [string, string] => [c, clientName(c)])]} onPick={(c) => view.go({ client: c || undefined, session: undefined })} /></div>
-          {filtered ? (
-            <p className="muted">
-              {verdict ? `${plural(matches, 'look-up')} with "${verdictLabel(verdict)}" in ` : again ? `${plural(matches, 'repeated search', 'repeated searches')} in ` : ''}{plural(shown.length, 'session')}{day ? ` on ${fmtDay(day)}` : ''}.{' '}
-              <a href={view.href({ verdict: undefined, again: undefined, day: undefined })}>Show all</a>
-            </p>
-          ) : null}
-          <Loading state={list} what="the sessions">
-            {() => (
-              <>
-                {shown.map((s) => (
-                  <a key={s.id} className="pick" aria-current={s.id === id || undefined} href={view.href({ session: s.id })}>
-                    <span className="strong" style={{ display: 'block' }}>{s.title || 'No question recorded'}</span>
-                    <span className="muted">{clientName(s.client)}, {fmtWhen(s.started_at)}</span>
-                    <span className="vs">{s.lookups.map((v, i) => <span key={i} title={verdictLabel(v)}><Icon kind={verdictIcon(v)} /><span className="sr">{verdictLabel(v)}</span></span>)}<span className="sum">{sessionSummary(s.lookups)}</span></span>
-                  </a>
+      <Head lead="Sessions." rest="What was asked, what came back, and what the agent did next." />
+      <Loading state={list} what="the sessions">
+        {() => (
+          <>
+            {filtered ? (
+              <p className="s dim">
+                {verdict ? `Sessions with a look-up "${verdictLabel(verdict)}"` : again ? 'Sessions with a repeated search' : 'Sessions'}{day ? ` on ${fmtDay(day)}` : ''}: {fmtInt(shown.length)}. <a href={view.href({ verdict: undefined, again: undefined, day: undefined })}>show all</a>
+              </p>
+            ) : null}
+            {!shown.length && !id ? <p>No sessions in this period. Ask your agent about this code, or choose a longer period.</p> : null}
+            <div className={picked ? 'split sessions open' : 'split sessions'}>
+              <div className="lst">
+                <div><Seg label="Period" value={view.url.days} options={[[7, '7 days'], [30, '30 days'], [90, '90 days']]} onPick={(days) => view.go({ days, session: undefined })} /></div>
+                {foldSessions(shown, actions).map((d) => (
+                  <section key={d.day}>
+                    <h2>{fmtDay(d.day)}</h2>
+                    {d.rows.map((r) => r.sessions.length === 1 ? (
+                      <Row key={r.sessions[0].id} view={view} session={r.sessions[0]} name={r.name} current={r.sessions[0].id === id} />
+                    ) : (
+                      <details key={r.sessions[r.sessions.length - 1].id} open={r.sessions.some((s) => s.id === last) || undefined}>
+                        <summary>{r.name}, {fmtInt(r.sessions.length)} sessions within a minute</summary>
+                        {r.sessions.map((s) => <Row key={s.id} view={view} session={s} name={r.name} current={s.id === id} />)}
+                      </details>
+                    ))}
+                  </section>
                 ))}
-                {!shown.length ? <p>No data yet.</p> : null}
-                {!filtered && list.data?.length === limit ? <button type="button" className="quiet" onClick={() => setPages(pages + 1)}>Load more</button> : null}
-              </>
-            )}
-          </Loading>
-        </div>
-        {id ? <Loading state={detail} what="this session">{(d) => <Detail key={d.session.id} view={view} detail={d} />}</Loading> : <div />}
-      </div>
-      {bench ? (
-        <section style={{ marginTop: 30 }}>
-          <h2>The same questions, with and without LeanKG</h2>
-          <div className="muted">Benchmark{bench.date ? ` of ${fmtDay(bench.date)}` : ''}, {plural(bench.questions, 'question')}, {plural(bench.runs, 'run')}. It shows cost only.</div>
-          {bench.enough_runs ? null : <p className="warn">Too few runs to conclude anything.</p>}
-          <BenchPairs bench={bench} />
-        </section>
-      ) : null}
+                {!filtered && list.data?.length === limit ? <button type="button" className="t" onClick={() => setPages(pages + 1)}>Load more</button> : null}
+              </div>
+              {id ? (
+                <div className="pane" key={id}>
+                  <button type="button" className="t back" onClick={() => view.go({ session: undefined, lookup: undefined })}>Back to sessions</button>
+                  <Loading state={detail} what="this session">{(d) => <Detail key={d.session.id} view={view} detail={d} name={sessionName(d.session, actions[d.session.id] ?? [])} />}</Loading>
+                </div>
+              ) : null}
+            </div>
+          </>
+        )}
+      </Loading>
     </>
   );
 }

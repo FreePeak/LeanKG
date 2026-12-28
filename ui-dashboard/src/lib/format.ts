@@ -16,14 +16,30 @@ export function fmtDay(day: string): string {
   return Number.isNaN(d.getTime()) ? day : d.toLocaleDateString('en-GB', DAY);
 }
 
+export const fmtTime = (at: string | number) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+
 export function fmtWhen(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('en-GB', { ...DAY, hour: '2-digit', minute: '2-digit' });
 }
 
-export function fmtDuration(s: number): string {
-  if (s < 90) return `${Math.round(s)} seconds`;
-  return s < 5400 ? `${Math.round(s / 60)} minutes` : `${(s / 3600).toFixed(1)} hours`;
+/** A wait as people write it. */
+export function fmtMs(ms: number): string {
+  if (ms < 1) return '<1 ms';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 10000) return `${(ms / 1000).toFixed(1).replace(/\.0$/, '')} s`;
+  return ms < 90000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60000)} min`;
+}
+
+export function fmtValue(value: number | null, unit: string): string {
+  if (value === null) return 'Not measured';
+  const n = Math.round(value * 100) / 100;
+  if (unit === 'percent') return `${n}%`;
+  if (unit === 'ms') return fmtMs(value);
+  if (unit === 'usd') return `$${n.toFixed(2)}`;
+  if (unit === 'bytes') return n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+  if (unit === 'days') return `${n} ${n === 1 ? 'day' : 'days'}`;
+  return unit === 'tokens' ? `${compact(n)} tokens` : compact(n);
 }
 
 const CLIENTS: Record<string, string> = { 'claude-code': 'Claude Code', claude: 'Claude Code', opencode: 'opencode', agy: 'agy', antigravity: 'agy', codex: 'Codex', scripts: 'Scripts' };
