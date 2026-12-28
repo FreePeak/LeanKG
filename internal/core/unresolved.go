@@ -4,13 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -73,11 +70,21 @@ func (e *Engine) packageName(file string) string {
 	if e.projectDir == "" || !filepath.IsLocal(filepath.FromSlash(file)) {
 		return ""
 	}
-	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(e.projectDir, filepath.FromSlash(file)), nil, parser.PackageClauseOnly)
+	name, _ := e.packageClause(file)
+	return name
+}
+
+// packageClause is packageName with the error of reading file.
+func (e *Engine) packageClause(file string) (string, error) {
+	src, err := e.readFile(file)
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return f.Name.Name
+	f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.PackageClauseOnly)
+	if err != nil {
+		return "", nil
+	}
+	return f.Name.Name, nil
 }
 
 type useKey struct {
@@ -178,8 +185,9 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 }
 
 // findIndexed is findCallers over the indexed files.
-func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string) bool) (unresolvedSites, error) {
-	var out unresolvedSites
+func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string) bool) (out unresolvedSites, err error) {
+	var lost notRead
+	defer func() { out.notChecked(lost.note()) }()
 	targets := ask.targets
 	if scriptTargets(targets) {
 		found, err := e.scriptCallers(ctx, keep, ask)
@@ -213,7 +221,12 @@ func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string)
 		}
 		if !ok || el.ElementType != "function" && el.ElementType != "method" {
 			// A declaration of the root package, or one asked by itself.
-			unchecked = unchecked || ok && el.ElementType != "file" && path.Ext(el.FilePath) == ".go"
+			if ok && el.ElementType != "file" && path.Ext(el.FilePath) == ".go" {
+				unchecked = true
+				// A type whose file was not read comes here.
+				_, err := e.packageClause(el.FilePath)
+				lost.add(el.FilePath, err)
+			}
 			continue
 		}
 		if path.Ext(el.FilePath) != ".go" {
@@ -270,7 +283,7 @@ func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string)
 		return out, err
 	}
 	// The recursion of a target is no possible caller of it.
-	own, err := e.selfCalls(ctx, reads, targets)
+	own, err := e.selfCalls(ctx, reads, targets, &lost)
 	if err != nil {
 		return out, err
 	}
@@ -285,7 +298,7 @@ func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string)
 	if err != nil {
 		return out, err
 	}
-	known, err := e.importedAs(records, wanted)
+	known, err := e.importedAs(records, wanted, &lost)
 	if err != nil {
 		return out, err
 	}
@@ -343,7 +356,9 @@ func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string)
 		return out, err
 	}
 	// Nothing open in the indexed files: "complete" also needs the others.
-	out.Unsearched, err = e.unsearched(ctx, names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
+	var left string
+	left, err = e.unsearched(ctx, names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
+	out.Unsearched = joinLines([]string{out.Unsearched, left})
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
 }
@@ -351,13 +366,15 @@ func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string)
 // importedAs gives each function of wanted the import paths of its package, and
 // marks it renamed where one of them does not name the package. known is false
 // when go.mod does not say the path of one.
-func (e *Engine) importedAs(records []store.FileRecord, wanted map[string]*wantedName) (known bool, err error) {
+func (e *Engine) importedAs(records []store.FileRecord, wanted map[string]*wantedName, lost *notRead) (known bool, err error) {
 	var lookup func(string) ([]string, bool)
 	known = true
 	for _, w := range wanted {
 		for _, file := range w.files {
 			dir := path.Dir(file)
-			name := e.packageName(file)
+			name, err := e.packageClause(file)
+			lost.add(file, err)
+			known = known && !refused(err)
 			// Nothing imports a main package.
 			if !w.dirs[dir] || name == "main" {
 				continue
@@ -538,6 +555,7 @@ func sideBySide(ctx context.Context, n int, do func(int)) {
 // file opens; match runs one call at a time.
 func (e *Engine) scanUses(ctx context.Context, files, names []string, stored storedFiles, match func(string, index.GoUse) bool) (unresolvedSites, error) {
 	var out unresolvedSites
+	var lost notRead
 	// A file indexed in part may miss an edge even when its text parses now.
 	part, err := index.PartialSet(ctx, e.st)
 	if err != nil {
@@ -556,9 +574,10 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 			unverified()
 			return
 		}
-		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file)))
+		src, err := e.readFile(file)
 		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
+			if refused(err) {
+				lost.add(file, err)
 				unverified()
 			}
 			return
@@ -601,6 +620,7 @@ func (e *Engine) scanUses(ctx context.Context, files, names []string, stored sto
 		}
 	}
 	out.Unverified = out.Unverified || read+stored.files == 0
+	out.notChecked(lost.note())
 	return e.listSites(out, found), nil
 }
 
@@ -701,6 +721,7 @@ func (e *Engine) listed(u *unresolvedSites, limit, rows int, nearest bool) []str
 		}
 	}
 	out := make([]string, 0, len(sites))
+	var lost notRead
 	text := e.sourceLines()
 	for _, site := range sites {
 		src := u.found[site]
@@ -708,11 +729,13 @@ func (e *Engine) listed(u *unresolvedSites, limit, rows int, nearest bool) []str
 			file, line := splitSite(site)
 			var err error
 			if src, err = text(file, line); err != nil {
+				lost.add(file, err)
 				u.Unverified = true
 			}
 		}
 		out = append(out, site+" | "+src)
 	}
+	u.notChecked(lost.note())
 	return out
 }
 

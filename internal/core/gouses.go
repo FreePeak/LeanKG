@@ -144,7 +144,7 @@ func (e *Engine) sourceLines() func(file string, n int) (string, error) {
 	return func(file string, n int) (string, error) {
 		lines, ok := read[file]
 		if !ok {
-			src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file)))
+			src, err := e.readFile(file)
 			if err != nil {
 				return "", err
 			}

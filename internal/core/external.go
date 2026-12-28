@@ -2,7 +2,6 @@ package core
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -338,16 +337,18 @@ func (e *Engine) holding(ctx context.Context, label string, files, names []strin
 		has := func(name string) bool { return bytes.Contains(src, []byte(name)) }
 		spelt[i] = slices.ContainsFunc(names, has) && word.Match(src) && runsCode(files[i], src)
 	})
-	if err := cmp.Or(ctx.Err(), cmp.Or(failed...)); err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	var hit []string
+	var lost notRead
 	for i, rel := range files {
+		lost.add(rel, failed[i])
 		if spelt[i] {
 			hit = append(hit, rel)
 		}
 	}
-	return someFiles(label, hit), nil
+	return joinLines([]string{someFiles(label, hit), lost.note()}), nil
 }
 
 // someFiles is label and the first files, with a count of the others.

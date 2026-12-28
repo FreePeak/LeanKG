@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -34,9 +33,10 @@ func (e *Engine) nameCallers(ctx context.Context, targets []string, named []stor
 			wanted[family] = append(wanted[family], n)
 		}
 	}
+	var lost notRead
 	found, err := e.unboundSites(ctx, targets,
 		func(file string) bool { return wanted[index.NameFamily(file)] != nil && keep(file) },
-		func(file string, src []byte) []int { return index.CallLines(file, src, wanted[index.NameFamily(file)]) })
+		func(file string, src []byte) []int { return index.CallLines(file, src, wanted[index.NameFamily(file)]) }, &lost)
 	if err != nil {
 		return out, err
 	}
@@ -56,6 +56,7 @@ func (e *Engine) nameCallers(ctx context.Context, targets []string, named []stor
 	}
 	slices.Sort(left)
 	out.Unsearched = joinLines(left)
+	out.notChecked(lost.note())
 	return out, nil
 }
 
@@ -86,7 +87,7 @@ func (e *Engine) calledName(el store.Element) index.CalledName {
 
 // unboundSites is the lines, of the indexed files that match, on which lines
 // finds a use and no edge to one of targets accounts for it.
-func (e *Engine) unboundSites(ctx context.Context, targets []string, match func(file string) bool, lines func(file string, src []byte) []int) (map[string]string, error) {
+func (e *Engine) unboundSites(ctx context.Context, targets []string, match func(file string) bool, lines func(file string, src []byte) []int, lost *notRead) (map[string]string, error) {
 	// An edge explains the sites it has lines for, and one without lines those
 	// inside the function that holds it.
 	reads := e.graphReads()
@@ -126,9 +127,11 @@ func (e *Engine) unboundSites(ctx context.Context, targets []string, match func(
 			return
 		}
 		// A file gone since it was indexed holds no call.
-		if src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file))); err == nil {
+		src, err := e.readFile(file)
+		if err == nil {
 			uses[i] = lines(file, src)
 		}
+		lost.add(file, err)
 	})
 	if err := ctx.Err(); err != nil {
 		return nil, err

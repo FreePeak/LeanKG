@@ -480,6 +480,10 @@ func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedS
 	if missed.Note != "" {
 		resp["external"] = missed.Note
 	}
+	var sites []string
+	if missed.Total > 0 {
+		sites = e.listed(&missed, limit, min(limit, lines), false)
+	}
 	left := []string{missed.Unsearched}
 	if u := missed.Unread; u != nil {
 		line := u.words() + " (args.mode=full reads them)"
@@ -494,7 +498,6 @@ func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedS
 	if missed.Total == 0 {
 		return
 	}
-	sites := e.listed(&missed, limit, min(limit, lines), false)
 	resp[key], resp["possible_total"] = sites, missed.Total
 	note := missed.note()
 	if left := missed.Total - len(sites); left > 0 {
@@ -962,13 +965,16 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		shown = shown[:limit]
 	}
 	if incoming {
-		own, err := e.selfCallSites(ctx, e.graphReads(), seeds)
+		var lost notRead
+		own, err := e.selfCallSites(ctx, e.graphReads(), seeds, &lost)
 		if err != nil {
 			return nil, err
 		}
 		if own != nil {
 			resp["self_calls"] = own
 		}
+		lost.into(resp)
+		p.lost().into(resp)
 	}
 	resp["seeds"] = walk
 	resp["resolved"] = true

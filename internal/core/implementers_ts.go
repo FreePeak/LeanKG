@@ -30,7 +30,8 @@ func (e *Engine) isScriptHead(el store.Element) bool {
 	defer words.Save()
 	src, _, err := words.Read(el.FilePath, nil)
 	if err != nil {
-		return false
+		// Looked for as a head, so that the walk says the file was not read.
+		return refused(err)
 	}
 	h, _ := jsts.ReadHeritage(string(src), path.Ext(el.FilePath) != ".ts")
 	return sharesType(h, el)

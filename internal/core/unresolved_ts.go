@@ -49,6 +49,7 @@ func scriptTargets(targets []string) bool {
 // scriptAsk is what one set of targets looks for in the script files, and what
 // the files hold of it.
 type scriptAsk struct {
+	lost notRead // the files that could not be read
 	// types says that a target can be named in a type, values that one is more
 	// than a type: it can be called.
 	types, values bool
@@ -409,6 +410,7 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 	out.Unsearched = strings.TrimPrefix(out.Unsearched+"\n"+left, "\n")
 	out.Unsearched = strings.TrimSuffix(out.Unsearched, "\n")
 	out.Unverified = out.Unverified || out.Unsearched != ""
+	out.notChecked(a.lost.note())
 	return out, err
 }
 
@@ -643,6 +645,11 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 		inOrder(ctx, len(picked), parseAhead, func(i int) (l loaded) {
 			file := picked[i]
 			data, _, err := sets.Read(file, nil)
+			for _, a := range live {
+				if a.pick[file] {
+					a.lost.add(file, err)
+				}
+			}
 			// A file that cannot be read is kept: the scan reports it.
 			if data == nil {
 				data = []byte{}
