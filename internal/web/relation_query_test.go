@@ -52,8 +52,9 @@ func TestQueryGraphSaysWhichFilesWereNotRead(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	files := map[string]string{"lib/pot.ts": "export class Pot {\n  pour() {}\n}\n"}
-	// More files spell the name than one question reads.
-	for i := range 120 {
+	// More files spell the name than one question reads and lists by line: it
+	// reads 100 and lists up to 100 more.
+	for i := range 220 {
 		files[fmt.Sprintf("far/f%03d.ts", i)] = "export function f(x: any) {\n  x.pour()\n}\n"
 	}
 	for name, content := range files {
