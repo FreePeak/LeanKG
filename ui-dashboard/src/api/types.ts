@@ -29,7 +29,8 @@ export interface Benchmark {
   note: string;
   metrics: { metric: string; unit: string; with: Quartiles; without: Quartiles }[];
 }
-export interface Daily { date: string; first_time: number; second_search: number; failed: number; unknown: number; by_client: Record<string, number> }
+export interface DayLookup { id: string; session_id: string; question: string; verdict: string }
+export interface Daily { date: string; first_time: number; second_search: number; failed: number; unknown: number; by_client: Record<string, number>; lookups?: DayLookup[] }
 export interface Overview {
   totals: { lookups: number; first_time: number; second_search: number; failed: number; unknown?: number };
   daily: Daily[];

@@ -8,6 +8,12 @@ export const GROUPS: [string, string][] = [
 
 export const BENCH_COMMAND = 'leankg telemetry import-ab <dir>';
 
+/** One line for the measures of a group that have no value. */
+export function missingText(hints: string[]): string {
+  const need = hints.every((h) => h === 'Turn on recording') ? (hints.length === 1 ? 'needs recording' : 'need recording') : hints.length === 1 ? 'is not measured yet' : 'are not measured yet';
+  return `${hints.length} ${hints.length === 1 ? 'measure' : 'measures'} ${need}`;
+}
+
 /** What to turn on so that a metric gets a value. */
 export function notMeasuredHint(m: Pick<Metric, 'key' | 'group'>, recording: string): string {
   if (m.group === 'benchmark') return `Import a benchmark: ${BENCH_COMMAND}`;

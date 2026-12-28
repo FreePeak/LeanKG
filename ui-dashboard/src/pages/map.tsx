@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { codeGet } from '@/api/client';
 import type { FileImpact, GraphMap, SearchHit } from '@/api/types';
 import { useLoad } from '@/api/use-load';
-import { LevelList, TrackMap } from '@/components/track';
+import { LevelList, MapFrame, TrackMap } from '@/components/track';
 import { Copy, Loading, Seg } from '@/components/ui';
-import { fmtWhen, plural } from '@/lib/format';
+import { plural } from '@/lib/format';
 import { mapHeadline } from '@/lib/map-layout';
 import { scopeOf, type View } from '@/view';
 
@@ -30,7 +30,7 @@ function IndexNote({ view }: { view: View }) {
   if (state === 'stale' || state === 'not_indexed') {
     return <div className="fix"><span>{state === 'stale' ? `${plural(files_changed ?? 0, 'file')} changed since the index, so lines may have moved.` : 'This project is not indexed yet.'}</span><Copy text="leankg index" /></div>;
   }
-  return <p className="muted">{state === 'fresh' && indexed_at ? `Index up to date, made ${fmtWhen(indexed_at)}.` : 'Index state unknown.'}</p>;
+  return state === 'fresh' && indexed_at ? null : <p className="muted">Index state unknown.</p>;
 }
 
 function FileView({ view, file }: { view: View; file: string }) {
@@ -43,8 +43,8 @@ function FileView({ view, file }: { view: View; file: string }) {
         return (
           <>
             <h1>{hits.length ? `Changing ${file} reaches ${plural(hits.length, 'place')}` : `Nothing that depends on ${file} was found`}</h1>
-            <p className="sub">Select a name to see its calls.</p>
-            <section className="plate">
+            <p>Select a name to see its calls.</p>
+            <section>
               <ul className="files">{hits.map((h) => <li key={h.qualified_name}><a href={view.href({ symbol: h.qualified_name, file: undefined })}>{h.qualified_name}</a><span className="muted">{plural(h.depth, 'step')} away</span></li>)}</ul>
               <Source view={view} path={file} line={1} />
               <Copy text={file} label="Copy path" />
@@ -61,11 +61,11 @@ function Start({ view }: { view: View }) {
   return (
     <>
       <h1>Find a function to see who calls it</h1>
-      <p className="sub">Type a name in the search box, or start from one of these.</p>
+      <p>Type a name in the search above, or start from one of these.</p>
       <IndexNote view={view} />
-      <Loading state={state} what="the code index">
+      <Loading state={state} what="the code index" frame={<MapFrame reading="the entry points from the code index" />}>
         {(hits) => hits.length ? (
-          <section className="plate"><ul className="files">{hits.slice(0, 10).map((h) => <li key={h.id}><a href={view.href(h.kind === 'file' ? { file: h.path } : { symbol: h.id })}>{h.name}</a><span className="muted">{h.path}:{h.line}</span></li>)}</ul></section>
+          <ul className="files">{hits.slice(0, 10).map((h) => <li key={h.id}><a href={view.href(h.kind === 'file' ? { file: h.path } : { symbol: h.id })}>{h.name}</a><span className="muted code">{h.path}:{h.line}</span></li>)}</ul>
         ) : <p>No data yet. Index the project with <code>leankg index</code>.</p>}
       </Loading>
     </>
@@ -86,12 +86,12 @@ export function MapPage({ view }: { view: View }) {
     });
   }, [focus?.id, focus?.name, project]);
 
-  if (view.caps && !view.caps.code) return <><h1>This server has no code index to read</h1><p className="sub">Run <code>leankg dashboard</code> inside an indexed project.</p></>;
+  if (view.caps && !view.caps.code) return <><h1>This server has no code index to read</h1><p>Run <code>leankg dashboard</code> inside an indexed project.</p></>;
   if (file) return <FileView view={view} file={file} />;
   if (!symbol) return <Start view={view} />;
   const root = view.caps?.projects.find((p) => p.id === project) ?? view.caps?.projects[0];
   return (
-    <Loading state={state} what={`the call map of ${symbol}`}>
+    <Loading state={state} what={`the call map of ${symbol}`} frame={<MapFrame reading={`the callers and calls of ${symbol.split('::').pop()} from the code index`} />}>
       {(map) => {
         const f = map.focus;
         const entry = !!map.nodes.find((n) => n.id === f.id)?.entry_point;
@@ -99,7 +99,7 @@ export function MapPage({ view }: { view: View }) {
         return (
           <>
             <h1>{mapHeadline(f.name, entry, map.reach, map.unresolved)}</h1>
-            <p className="sub">Calls run left to right. Select a station to centre the map on it; point at one to light its route.</p>
+            <p>Calls run left to right. Select a function to centre the map on it.</p>
             <div className="filters">
               <Seg label="Steps" value={depth} options={[[1, '1 step'], [2, '2 steps'], [3, '3 steps']]} onPick={(d) => view.go({ depth: d })} />
               <span className="muted">from the selected function</span>
@@ -115,7 +115,7 @@ export function MapPage({ view }: { view: View }) {
               </div>
               <aside className="inspect">
                 <h2>{f.name}</h2>
-                <div className="muted">{f.path}:{f.line}</div>
+                <div className="muted code">{f.path}:{f.line}</div>
                 <p className="reach">{map.reach.files.length ? `Check ${plural(map.reach.files.length, 'file')} before you change it` : 'No file that calls it was found'}</p>
                 <ul className="files">{map.reach.files.map((x) => <li key={x.path}><a href={view.href({ file: x.path, symbol: undefined })} aria-label={`Impact of ${x.path}`}>{x.path}</a><span className="muted">{x.relation}</span></li>)}</ul>
                 {map.unresolved ? <p className="muted">{plural(map.unresolved, 'call site')} could not be resolved.</p> : null}

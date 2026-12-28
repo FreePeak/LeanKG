@@ -43,7 +43,7 @@ export function fmtValue(value: number | null, unit: string): string {
   if (unit === 'usd') return `$${n.toFixed(2)}`;
   if (unit === 'bytes') return n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
   if (unit === 'days') return `${n} ${n === 1 ? 'day' : 'days'}`;
-  return compact(n);
+  return unit === 'tokens' ? `${compact(n)} tokens` : compact(n);
 }
 
 const CLIENTS: Record<string, string> = { 'claude-code': 'Claude Code', claude: 'Claude Code', opencode: 'opencode', agy: 'agy', antigravity: 'agy', codex: 'Codex', scripts: 'Scripts' };

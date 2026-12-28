@@ -1,15 +1,11 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import '@fontsource/barlow/latin-400.css';
-import '@fontsource/barlow/latin-500.css';
-import '@fontsource/barlow/latin-600.css';
-import '@fontsource/barlow/vietnamese-400.css';
-import '@fontsource/barlow/vietnamese-500.css';
-import '@fontsource/barlow/vietnamese-600.css';
-import '@fontsource/barlow-semi-condensed/latin-500.css';
-import '@fontsource/barlow-semi-condensed/latin-600.css';
-import '@fontsource/barlow-semi-condensed/vietnamese-500.css';
-import '@fontsource/barlow-semi-condensed/vietnamese-600.css';
+// B612 has no Vietnamese: text written by people is set in the system font (class "own").
+import '@fontsource/b612/latin-400.css';
+import '@fontsource/b612/latin-700.css';
+import '@fontsource/b612/extra-400.css';
+import '@fontsource/b612/extra-700.css';
+import '@fontsource/b612-mono/latin-400.css';
 import './styles.css';
 import App from './App';
 

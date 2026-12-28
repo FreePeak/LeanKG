@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { GraphMap } from '@/api/types';
+import { plural } from '@/lib/format';
 import { layoutMap, levelLabel, litRoute, NODE_H, NODE_W } from '@/lib/map-layout';
 
 const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -29,11 +30,36 @@ export function TrackMap({ map, onFocus, height }: { map: GraphMap; onFocus: (id
           </g>
         );
       })}
+      {map.unresolved ? [...focus].map((id) => {
+        const p = layout.pos[id];
+        const x = p.x + NODE_W / 2;
+        return (
+          <g key={id} className="open">
+            <path className="tk unsure" d={`M${x} ${p.y + NODE_H}v22`} />
+            <text className="col" x={x} y={p.y + NODE_H + 38} textAnchor="middle">{plural(map.unresolved, 'call site')} unresolved</text>
+          </g>
+        );
+      }) : null}
       {layout.columns.filter((c) => c.hidden).map((c) => {
         const last = c.ids.length ? layout.pos[c.ids[c.ids.length - 1]].y + 84 : layout.height / 2;
         return <text key={c.level} className="col" x={c.x + 12} y={last + 20}>{c.hidden} more not drawn</text>;
       })}
     </svg>
+  );
+}
+
+/** The frame of the map while it is read, with how long that has taken. */
+export function MapFrame({ reading }: { reading: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <div className="mapframe">
+      {[levelLabel(-1), levelLabel(0), levelLabel(1)].map((l, i) => <div key={l}><span className="muted">{l}</span><i className={i === 1 ? 'mid' : undefined} /></div>)}
+      <p role="status">Reading {reading}{seconds ? `, ${seconds} s so far` : ''}</p>
+    </div>
   );
 }
 

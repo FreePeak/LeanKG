@@ -1,6 +1,5 @@
 import { useState, type ReactNode, type PointerEvent, type FocusEvent } from 'react';
 import { compact } from '@/lib/format';
-import { verdictKind } from '@/lib/verdict';
 
 export function Seg<T extends string | number | boolean>({ label, options, value, onPick }: { label: string; options: [T, string][]; value: T; onPick: (v: T) => void }) {
   return (
@@ -23,32 +22,18 @@ export function Problem({ what, error, retry }: { what: string; error: Error; re
 }
 
 /** Keeps the earlier result on screen, dimmed, while the next one loads. */
-export function Loading<T>({ state, what, children }: { state: { data?: T; error?: Error; loading: boolean; reload: () => void }; what: string; children: (data: T) => ReactNode }) {
+export function Loading<T>({ state, what, children, frame }: { state: { data?: T; error?: Error; loading: boolean; reload: () => void }; what: string; children: (data: T) => ReactNode; frame?: ReactNode }) {
   return (
     <>
       {state.error ? <Problem what={what} error={state.error} retry={state.reload} /> : null}
       {state.data !== undefined && state.data !== null ? (
         <div className={state.loading || state.error ? 'stale' : undefined} aria-busy={state.loading}>{children(state.data)}</div>
       ) : state.error ? null : (
-        <p className="muted" role="status">Loading {what}</p>
+        frame ?? <p className="muted wait" role="status">Loading {what}</p>
       )}
     </>
   );
 }
-
-export function Icon({ kind }: { kind: 'ok' | 'diff' | 'miss' | 'no' | 'unknown' }) {
-  return (
-    <svg className={`icon ${kind}`} viewBox="0 0 18 18" aria-hidden="true">
-      {kind === 'ok' && (<><circle cx="9" cy="9" r="8" className="fill" /><path d="M5 9.2l2.8 2.8L13 6.6" className="tick" /></>)}
-      {kind === 'diff' && <path d="M9 1l8 8-8 8-8-8z" className="fill" />}
-      {kind === 'miss' && <circle cx="9" cy="9" r="7" className="ring" />}
-      {kind === 'unknown' && <circle cx="9" cy="9" r="7" className="ring dash" />}
-      {kind === 'no' && <line x1="4" x2="14" y1="9" y2="9" className="ring" />}
-    </svg>
-  );
-}
-export const VERDICT_ICON = { full: 'ok', partial: 'diff', none: 'miss', unknown: 'unknown' } as const;
-export const verdictIcon = (v: string) => VERDICT_ICON[verdictKind(v)];
 
 export function Copy({ text, label = 'Copy command', show = true, primary }: { text: string; label?: string; show?: boolean; primary?: boolean }) {
   const [done, setDone] = useState('');
