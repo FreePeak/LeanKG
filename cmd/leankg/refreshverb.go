@@ -23,7 +23,7 @@ func cmdRefresh(ctx context.Context, args []string) error {
 	refName := fs.String("ref-name", "", "git ref for --source git+... (default: main)")
 	authFlag := fs.String("auth", "", "credential for --source (git token or GCS access token)")
 	embed := fs.Bool("embed", false, "embed; without it, only a provider named by LEANKG_EMBED_PROVIDER or LEANKG_EMBED_BASE_URL embeds")
-	full := fs.Bool("full", false, "accepted for Rust CLI parity; refresh always embeds incrementally")
+	full := fs.Bool("full", false, "accepted for Rust CLI parity and ignored; to extract every code fact again use `leankg index --rebuild`")
 	positional, err := parseInterspersed("refresh", fs, args, 1)
 	if err != nil {
 		return err

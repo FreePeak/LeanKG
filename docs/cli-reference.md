@@ -20,6 +20,13 @@ leankg doctor                           # store path, element and file counts, w
 leankg doctor --deep                    # extended checks
 ```
 
+`leankg index --rebuild <dir>` forgets the code facts and extracts every file
+again. Documents, memory, notes, git history, conversations and requirements in
+the same store stay. A rebuild that stops or fails leaves the index marked
+incomplete, and code questions are refused until a run finishes.
+`leankg index --all` runs every registered project that has an index, one after
+the other; it combines with `--rebuild`.
+
 ## Relation queries
 
 | Question | Command (`query -h` prints it) |
@@ -396,6 +403,15 @@ Fail-open: a `scrub.txt` with an invalid line, or one that cannot be read, does
 not stop the server. It logs one line that names the file and the reason, then
 starts with no deny-list, so writes are not masked until the file is fixed and
 `serve` is restarted.
+
+### Projects in the dashboard
+
+`leankg dashboard` lists the projects that have an index. Add project opens a
+folder chooser; the Projects panel (Measurements, Index) updates, rebuilds, or
+updates all of them, one at a time, and Stop ends a run between directories.
+Figures cover all recorded look-ups until a project is chosen. The actions are
+offered only to a browser on the same machine, not with `--allow-remote` and not
+by `serve --ui`.
 
 ## Push and pull
 

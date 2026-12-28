@@ -1,3 +1,4 @@
+import { codeSelector } from '@/lib/projects';
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import { codeGet } from '@/api/client';
 import type { SearchHit } from '@/api/types';
@@ -11,7 +12,7 @@ export function Search({ view }: { view: View }) {
   // The text Enter was pressed on before its results arrived.
   const [pending, setPending] = useState<string | null>(null);
   useEffect(() => { const t = setTimeout(() => setQ(text.trim()), 150); return () => clearTimeout(t); }, [text]);
-  const state = useLoad(q ? `search ${q}` : null, scopeOf(view), (signal) => codeGet<SearchHit[]>('search', { q, project: view.url.project }, signal));
+  const state = useLoad(q ? `search ${q}` : null, scopeOf(view), (signal) => codeGet<SearchHit[]>('search', { q, project: codeSelector(view.project) }, signal));
   const hits = (state.data ?? []).slice(0, 8);
   const target = (h: SearchHit) => (h.kind === 'file' ? { page: 'map' as const, file: h.path, symbol: undefined } : { page: 'map' as const, symbol: h.id, file: undefined });
   const close = () => { setText(''); setQ(''); setAt(0); setPending(null); };

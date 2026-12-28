@@ -122,13 +122,20 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	}
 	defer code.close()
 	rememberGated(ctx, code.st, false)
-	srv, err := newUsageServer(code.router, dashboard.Options{
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	opts := dashboard.Options{
+		Index:       childIndex(exe),
 		Since:       start,
 		Project:     filter,
 		Token:       f.token,
 		AllowRemote: f.allowRemote,
 		AccountGate: accountGate(ctx, code.st),
-	})
+	}
+	listRegistered(code.router, &opts)
+	srv, err := newUsageServer(code.router, opts)
 	if err != nil {
 		return err
 	}

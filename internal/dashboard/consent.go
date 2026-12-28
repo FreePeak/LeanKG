@@ -42,12 +42,7 @@ func (s *Server) consentGet(w http.ResponseWriter, r *http.Request) {
 // same-origin request and the CSRF token, so a page on another origin cannot
 // grant itself capture.
 func (s *Server) consentPost(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
-		httpx.WriteMessage(w, http.StatusForbidden, "cross-origin request refused")
-		return
-	}
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(s.csrf)) != 1 {
-		httpx.WriteMessage(w, http.StatusForbidden, "missing or wrong X-CSRF-Token")
+	if !s.trustedPost(w, r) {
 		return
 	}
 	var req report.ConsentRequest
@@ -106,6 +101,20 @@ func (s *Server) consentPost(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.settings(r.Context(), cfg, st)
 	s.respond(w, out, err)
+}
+
+// trustedPost reports whether a POST comes from this dashboard's own page: same
+// origin and the CSRF token. It writes the refusal.
+func (s *Server) trustedPost(w http.ResponseWriter, r *http.Request) bool {
+	if !sameOrigin(r) {
+		httpx.WriteMessage(w, http.StatusForbidden, "cross-origin request refused")
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(s.csrf)) != 1 {
+		httpx.WriteMessage(w, http.StatusForbidden, "missing or wrong X-CSRF-Token")
+		return false
+	}
+	return true
 }
 
 // knownClients returns the sorted, de-duplicated client allowlist. An unknown

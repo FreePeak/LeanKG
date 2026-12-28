@@ -62,15 +62,15 @@ function Updated() {
 
 export function StatusLine({ view }: { view: View }) {
   const projects = view.caps?.projects ?? [];
-  const project = projects.find((p) => p.id === view.url.project) ?? projects[0];
+  const project = view.project;
   const index = project?.index;
   const made = index?.indexed_at ? `, ${fmtWhen(index.indexed_at)}` : '';
-  const state = !index ? '' : index.state === 'fresh' ? `index up to date${made}` : index.state === 'stale' ? `index behind by ${plural(index.files_changed ?? 0, 'file')}${made}` : index.state === 'not_indexed' ? 'not indexed' : 'index state unknown';
+  const state = !index ? '' : index.state === 'fresh' ? `index up to date${made}` : index.state === 'stale' ? `index behind by ${plural(index.files_changed ?? 0, 'file')}${made}` : index.state === 'incomplete' ? 'index incomplete' : index.state === 'not_indexed' ? 'not indexed' : 'index state unknown';
   return (
     <footer className="line">
       {project ? <span className="m">{projectName(projects, project.name, !!view.url.hide)}</span> : null}
       <Recording view={view} />
-      {state ? <span className="idx">{state}</span> : null}
+      {state ? <a className="idx" href={view.href({ page: 'measurements', section: 'index' })}>{state}</a> : null}
       <Updated />
       <span className="keys">1-6 pages&nbsp;&nbsp; / find&nbsp;&nbsp; r reload</span>
       <button type="button" className="hide" aria-pressed={!!view.url.hide} onClick={() => view.go({ hide: view.url.hide ? undefined : '1' })}>hide names</button>

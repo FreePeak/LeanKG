@@ -16,7 +16,7 @@ const stub = (recalls: number) => {
 };
 const open = (hash: string) => {
   const url = parseHash(hash);
-  const view: View = { url, go: () => {}, href: () => '#', reloadCaps: () => {} };
+  const view: View = { url, go: () => {}, href: () => '#', runs: { error: '', post: async () => undefined }, addProject: () => {}, reloadCaps: () => {} };
   render(<KnowledgePage view={view} />);
 };
 

@@ -426,7 +426,14 @@ func indexStoreDir(project, target string) string {
 // index.ErrBudget. Either way the directories already written stay committed.
 // The summary goes to out: a --stdio server's stdout is the MCP stream, so only
 // the CLI verbs pass os.Stdout. The caller holds the store's index lock.
-func runIndex(ctx context.Context, out io.Writer, project, target, source, refName, auth string, rebaseRoot ...bool) error {
+// indexMode is what `index` asks of runIndex beyond an update.
+type indexMode struct{ rebaseRoot, rebuild bool }
+
+func runIndex(ctx context.Context, out io.Writer, project, target, source, refName, auth string, modes ...indexMode) error {
+	var mode indexMode
+	if len(modes) > 0 {
+		mode = modes[0]
+	}
 	dir := indexStoreDir(project, target)
 	indexTarget := target
 	if source != "" {
@@ -480,13 +487,17 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 	if _, aerr := reg.Activate(ctx, indexTarget); aerr != nil {
 		return fmt.Errorf("language detection: %w", aerr)
 	}
-	if len(rebaseRoot) > 0 && rebaseRoot[0] {
+	if mode.rebaseRoot {
 		// The checkout moved: adopt the new root deliberately (RS-02 tripwire).
 		if err := index.RebaseRoot(ctx, st, indexTarget); err != nil {
 			return fmt.Errorf("rebase root: %w", err)
 		}
 	}
-	res, err := index.IndexDirWith(ctx, st, indexTarget, reg)
+	run := index.IndexDirWith
+	if mode.rebuild {
+		run = index.Rebuild
+	}
+	res, err := run(ctx, st, indexTarget, reg)
 	if err != nil {
 		return fmt.Errorf("index %s: %w", indexTarget, err)
 	}

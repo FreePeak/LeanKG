@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"github.com/FreePeak/LeanKG/internal/portfolioreg"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/core"
@@ -30,6 +33,16 @@ func newUsageServer(router *projects.Router, opts dashboard.Options) (*dashboard
 	}
 	if router != nil {
 		opts.Dirs = router.List
+		opts.Probe = func() (func(context.Context, string) bool, func()) {
+			has, done := router.Probe()
+			return func(ctx context.Context, dir string) bool {
+				yes, err := has(ctx, dir)
+				if err != nil {
+					log.Printf("dashboard: project index: %v", err)
+				}
+				return yes
+			}, done
+		}
 		opts.Open = func(ctx context.Context, dir string) (dashboard.Code, func(), error) {
 			p, release, err := router.Open(ctx, dir)
 			if err != nil {
@@ -41,8 +54,54 @@ func newUsageServer(router *projects.Router, opts dashboard.Options) (*dashboard
 	return dashboard.New(opts)
 }
 
-// readCode is the read-only code side of `leankg dashboard`; all fields are nil
-// for a directory that was never indexed.
+// listRegistered lets `leankg dashboard` list every project that has an index,
+// not only the one it was started in. `serve` does not: it routes MCP and REST
+// calls by the same router, so a page view would add projects to them.
+func listRegistered(router *projects.Router, opts *dashboard.Options) {
+	if router == nil {
+		return
+	}
+	opts.Known = registeredDirs
+	opts.Add = func(ctx context.Context, dir string) bool { return addIndexed(ctx, router, dir) }
+}
+
+// registeredDirs are the directories `leankg index` has registered.
+func registeredDirs(ctx context.Context) []string {
+	rows, err := portfolioreg.Projects(ctx, portfolioOptions("", "."))
+	if err != nil && !errors.Is(err, portfolioreg.ErrNoRegistry) {
+		log.Printf("dashboard: project registry: %v", err)
+	}
+	var dirs []string
+	for _, p := range rows {
+		dirs = append(dirs, p.Dir)
+	}
+	return dirs
+}
+
+// addIndexed lets router serve dir when a store of its own or the shared store
+// is there. A store other than the listener's with accounts on is left out: the
+// listener's gate does not speak for it.
+func addIndexed(ctx context.Context, router *projects.Router, dir string) bool {
+	if slices.Contains(router.List(), dir) {
+		return true
+	}
+	engine := os.Getenv("LEANKG_DB_ENGINE")
+	if engine == store.EnginePostgres {
+		return false // only the served directories
+	}
+	if ok, err := store.Exists(ctx, dir, engine, ""); err != nil || !ok {
+		return false
+	}
+	if path := store.SQLitePath(dir); path != store.SQLitePath(router.Default()) {
+		if on, err := storeAccounts(ctx, path); err != nil || on {
+			return false
+		}
+	}
+	return router.Add(dir) == nil
+}
+
+// readCode is the read-only code side of `leankg dashboard`; st and engine are
+// nil for a directory without a store.
 type readCode struct {
 	st     store.Backend
 	engine *core.Engine
@@ -66,21 +125,26 @@ func openCodeReadOnly(ctx context.Context, dir string) (readCode, error) {
 	}
 	eng, url := os.Getenv("LEANKG_DB_ENGINE"), projectcfg.PGURL(abs)
 	ok, err := store.Exists(ctx, abs, eng, url)
-	if err != nil || !ok {
+	if err != nil {
 		return readCode{}, err
+	}
+	config := projects.Config{
+		ExtraDirs:  projects.ParseDirs(os.Getenv("LEANKG_PROJECT_DIRS")),
+		Mode:       store.RO,
+		EngineName: eng,
+		PGURL:      url,
+		MaxOpen:    64, // the page can list any number of projects
+		Logf:       log.Printf,
+	}
+	if !ok {
+		return readCode{router: projects.NewRouter(abs, config)}, nil
 	}
 	st, err := openStore(ctx, abs, "", store.RO)
 	if err != nil {
 		return readCode{}, fmt.Errorf("open the index of %s: %w", abs, err)
 	}
 	engine := core.New(st, core.Options{ProjectDir: abs})
-	router := projects.NewRouter(abs, projects.Config{
-		ExtraDirs:  projects.ParseDirs(os.Getenv("LEANKG_PROJECT_DIRS")),
-		Mode:       store.RO,
-		EngineName: eng,
-		PGURL:      url,
-		Logf:       log.Printf,
-	})
+	router := projects.NewRouter(abs, config)
 	router.SeedDefault(&projects.Project{Dir: abs, Name: filepath.Base(abs), Store: st, Engine: engine})
 	return readCode{st: st, engine: engine, router: router}, nil
 }

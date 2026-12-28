@@ -428,8 +428,14 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 	// A directory that was never indexed has no code to serve.
 	var dash http.Handler
 	if router != nil {
+		var unnamed http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			httpx.WriteMessage(w, http.StatusNotFound, "choose a project: this folder has no index")
+		})
+		if engine != nil {
+			unnamed = web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher))
+		}
 		dash = routeByProject(router, st, nil,
-			web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),
+			unnamed,
 			func(p *projects.Project) http.Handler {
 				return web.APIHandler(p.Engine, p.Memory, web.WithProjectDir(p.Dir), web.WithProjectSwitcher(switcher))
 			})
@@ -448,7 +454,7 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 	// it is served only on a loopback --ui bind; any other bind refuses it
 	// (uiOpenGate), because the middleware resolves every caller to Admin when
 	// no token exists. The Render demo therefore needs a token for the viewer.
-	if engine != nil {
+	if dash != nil {
 		uiMux.Handle("GET /api/file", auth.Public(uiOpenGate(st, addr, "the dashboard file viewer", auth.MiddlewareWithStore(st, auth.Require(auth.Viewer, dash)))))
 		// The data routes are gated like REST: the gate resolves the caller (401 on
 		// no or unknown token while it is on) and the grant rides the request
@@ -1146,12 +1152,24 @@ func cmdIndex(ctx context.Context, args []string) error {
 	hookBudgetFlag := fs.Duration("hook-budget", 0, "with --hook: time budget for the index and embed (default LEANKG_HOOK_BUDGET, else 10s); once spent, the index stops before its next directory (a started directory always finishes) and the embed stops; prints one line and exits 0")
 	embedFlag := fs.Bool("embed", false, "embed after the index; without it, only a provider named by LEANKG_EMBED_PROVIDER or LEANKG_EMBED_BASE_URL embeds")
 	noEmbed := fs.Bool("no-embed", false, "index only; wins over --embed and the environment")
+	rebuild := fs.Bool("rebuild", false, "forget the code facts and extract every file again; documents, memory, notes, git history, conversations and requirements stay")
+	all := fs.Bool("all", false, "every registered project that has an index, one after the other (see `leankg projects`)")
+	stopOnEOF := fs.Bool("stop-on-eof", false, "for the dashboard: stop between directories when standard input closes; no first-run question, summaries or embedding; fail at once if another process indexes")
 	positional, err := parseInterspersed("index", fs, args, 1)
 	if err != nil {
 		return err
 	}
 	if *auto && *manual {
 		return errors.New("index: --auto and --manual are mutually exclusive")
+	}
+	if *rebuild && *hook {
+		return errors.New("index: --rebuild and --hook are mutually exclusive")
+	}
+	if *all {
+		if len(positional) > 0 || *source != "" || *project != "" || *hook || *stopOnEOF || *rebase {
+			return errors.New("index: --all takes no directory, --project, --source, --hook or --rebase-root")
+		}
+		return indexAll(ctx, args)
 	}
 	if len(positional) == 0 && *source == "" {
 		return errors.New("index requires a directory argument (or --source)")
@@ -1191,6 +1209,9 @@ func cmdIndex(ctx context.Context, args []string) error {
 		defer cancel()
 		indexCtx = index.WithBudget(ctx, hardCtx.Done())
 	}
+	if *stopOnEOF {
+		indexCtx = stopOnClose(ctx)
+	}
 	// The hook's size gate runs before any side effect: no setup-mode
 	// persistence, no .leankg, no store.
 	if *hook && *source == "" {
@@ -1203,8 +1224,11 @@ func cmdIndex(ctx context.Context, args []string) error {
 	// session start never queues behind a running index; a manual run waits.
 	storeDir := indexStoreDir(*project, target)
 	var unlock func()
-	if *hook {
+	if *hook || *stopOnEOF {
 		unlock, err = index.TryLock(storeDir)
+		if *stopOnEOF && errors.Is(err, flock.ErrHeld) {
+			return errors.New("index: another LeanKG process is indexing this project; try again when it is done")
+		}
 		if errors.Is(err, flock.ErrHeld) {
 			fmt.Printf("leankg index --hook: skipped %s: another index of this store is running\n", storeDir)
 			return nil
@@ -1218,6 +1242,19 @@ func cmdIndex(ctx context.Context, args []string) error {
 	// Released before the embed stage, which has its own lock and can run long.
 	unlock = sync.OnceFunc(unlock)
 	defer unlock()
+
+	// Collect sooner than the default while indexing: the peak is one huge
+	// script file parsed on top of the garbage of the files before it.
+	if os.Getenv("GOGC") == "" {
+		defer debug.SetGCPercent(debug.SetGCPercent(indexGCPercent))
+	}
+	mode := indexMode{rebaseRoot: *rebase, rebuild: *rebuild}
+	if *stopOnEOF {
+		if err := runIndex(indexCtx, os.Stdout, *project, target, *source, *refName, sourceAuth(*authFlag), mode); err != nil {
+			return fmt.Errorf("index: %w", err)
+		}
+		return nil
+	}
 
 	// FR-ZCP-13 first-run contract: exactly one auto/manual question per user,
 	// persisted. Precedence: flags > LEANKG_SETUP_MODE > the stored choice >
@@ -1253,21 +1290,14 @@ func cmdIndex(ctx context.Context, args []string) error {
 	} else if decision.Source != setupcfg.SourceStored {
 		log.Printf("setup mode: %s (%s)", decision.Mode, decision.Source)
 	}
-	mode := decision.Mode
-	if err := setupcfg.Save(root, setupcfg.Config{Setup: &mode, Embed: stored.Embed}); err != nil {
+	setup := decision.Mode
+	if err := setupcfg.Save(root, setupcfg.Config{Setup: &setup, Embed: stored.Embed}); err != nil {
 		log.Printf("setup mode: cannot persist choice: %v", err)
 	}
 	// An explicit `index` always indexes, whatever the mode: manual mode governs
 	// the AUTOMATIC paths (serve's auto-index gate, the setup pipeline), not a
 	// command the user typed.
-	_ = mode
-
-	// Collect sooner than the default while indexing: the peak is one huge
-	// script file parsed on top of the garbage of the files before it.
-	if os.Getenv("GOGC") == "" {
-		defer debug.SetGCPercent(debug.SetGCPercent(indexGCPercent))
-	}
-	if err := runIndex(indexCtx, os.Stdout, *project, target, *source, *refName, sourceAuth(*authFlag), *rebase); err != nil {
+	if err := runIndex(indexCtx, os.Stdout, *project, target, *source, *refName, sourceAuth(*authFlag), mode); err != nil {
 		switch {
 		case *hook && errors.Is(err, index.ErrBudget):
 			fmt.Printf("leankg index --hook: paused %s after its %s time budget: every directory it started is finished and kept, none was rolled back, and the next session start indexes the remaining directories\n", storeDir, budget)

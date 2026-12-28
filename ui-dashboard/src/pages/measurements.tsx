@@ -1,5 +1,4 @@
 // Every metric LeanKG measures, one group at a time.
-import { useState } from 'react';
 import { apiGet } from '@/api/client';
 import type { Metric, Overview, Share } from '@/api/types';
 import { useLoad } from '@/api/use-load';
@@ -8,7 +7,8 @@ import { Consent } from '@/components/consent';
 import { Latency } from '@/components/latency';
 import { Bars, Box, Head, Loading, Period, Seg } from '@/components/ui';
 import { clientName, fmtInt, fmtValue, fmtWhen } from '@/lib/format';
-import { indexRows, projectName } from '@/lib/projects';
+import { ProjectsPanel } from '@/components/projects';
+import { indexedShares, projectName } from '@/lib/projects';
 import { serverWords } from '@/lib/words';
 import { BENCH_COMMAND, GROUPS, linkState, missingText, notMeasuredHint } from '@/lib/metrics';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
@@ -55,36 +55,16 @@ const BREAKDOWNS: Record<string, [string, string][]> = {
   recording: [['transcripts', 'Sessions read per agent']],
 };
 
-const ROWS = 8;
-function IndexTable({ view }: { view: View }) {
-  const [all, setAll] = useState(false);
-  const projects = view.caps?.projects ?? [];
-  const rows = indexRows(projects);
-  const hide = !!view.url.hide;
-  if (!rows.length) return <p className="dim">No project has an index or a recorded look-up. Run <code>leankg index</code> in one.</p>;
-  return (
-    <>
-      <table>
-        <thead><tr><th scope="col">Project</th><th scope="col">State</th><th scope="col">Last indexed</th><th scope="col">Files changed since</th></tr></thead>
-        <tbody>{(all ? rows : rows.slice(0, ROWS)).map((p) => (
-          <tr key={p.id}><td title={hide ? undefined : p.path_label}>{projectName(projects, p.name, hide)}</td><td>{p.index.state.replace('_', ' ')}</td><td>{p.index.indexed_at ? fmtWhen(p.index.indexed_at) : 'Not measured'}</td><td>{p.index.files_changed ?? 'Not measured'}</td></tr>
-        ))}</tbody>
-      </table>
-      {!all && rows.length > ROWS ? <button type="button" className="t" onClick={() => setAll(true)}>Show all {rows.length}</button> : null}
-    </>
-  );
-}
-
 function Breakdowns({ view, data, group }: { view: View; data: Overview; group: string }) {
   const shown = (BREAKDOWNS[group] ?? []).filter(([b]) => data.breakdowns?.[b]?.length);
   if (!shown.length) return null;
   return (
     <div className="cols">
       {shown.map(([b, t]) => {
-        const shares = data.breakdowns![b];
+        const shares = b === 'by_project' && view.caps ? indexedShares(view.caps.projects, data.breakdowns![b]) : data.breakdowns![b];
         const label = (x: Share) => {
           if (b === 'by_client' || b === 'transcripts') return clientName(x.key);
-          return b === 'by_project' ? projectName(view.caps?.projects ?? [], x.label, !!view.url.hide) : serverWords(x.label);
+          return b === 'by_project' && x.key !== 'no-index' ? projectName(view.caps?.projects ?? [], x.label, !!view.url.hide) : serverWords(x.label);
         };
         return (
           <div key={b}>
@@ -107,7 +87,6 @@ function Group({ view, data, id }: { view: View; data: Overview; id: string }) {
       <Measured view={view} rows={(data.metrics ?? []).filter((m) => m.group === id)} />
       {id === 'tokens' ? <p className="s dim">The saving is an estimate against reading whole files. The <a href={view.href({ section: 'benchmark' })}>controlled benchmark</a> can contradict it.</p> : null}
       <Breakdowns view={view} data={data} group={id} />
-      {id === 'index' && view.caps ? <IndexTable view={view} /> : null}
       {id === 'benchmark' ? (data.benchmark ? (
         <>
           <p className="s dim">{data.benchmark.date ? `Latest import ${fmtWhen(data.benchmark.date)}.` : ''}</p>
@@ -132,6 +111,7 @@ export function MeasurementsPage({ view }: { view: View }) {
       <Box title={chosen[1]} id={chosen[0]}>
         <Loading state={state} what="the measurements">{(data) => <Group view={view} data={data} id={chosen[0]} />}</Loading>
       </Box>
+      {chosen[0] === 'index' && view.caps ? <ProjectsPanel view={view} /> : null}
     </>
   );
 }

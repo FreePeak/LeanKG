@@ -6,7 +6,7 @@ import { Search } from './search';
 
 let answers: ((names: string[]) => void)[] = [];
 const go = vi.fn();
-const view: View = { url: { page: 'map', project: 'demo' } as View['url'], go, href: () => '#', reloadCaps: () => {} };
+const view: View = { url: { page: 'map', project: 'demo' } as View['url'], go, href: () => '#', runs: { error: '', post: async () => undefined }, addProject: () => {}, reloadCaps: () => {} };
 
 beforeEach(() => {
   vi.useFakeTimers();

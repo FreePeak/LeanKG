@@ -77,6 +77,9 @@ func (e missingStore) Error() string { return e.coded.Error() }
 
 func (e missingStore) Unwrap() []error { return []error{e.coded, os.ErrNotExist} }
 
+// errOlderLayout is the read-only refusal of a store only a writer can rebuild.
+var errOlderLayout = errors.New("has the layout of an older leankg")
+
 // openSQLiteProject opens (creating if needed in RW mode) the store at path
 // for one project. project is the tenant key (ProjectID) every row of
 // project-owned data is scoped to.
@@ -147,7 +150,7 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		var old int
 		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('code_elements', 'edge')`).Scan(&old); err == nil && old > 0 {
 			db.Close()
-			return nil, fmt.Errorf("store: %s has the layout of an older leankg: run `leankg index` to rebuild it", path)
+			return nil, fmt.Errorf("store: %s %w: run `leankg index` to rebuild it", path, errOlderLayout)
 		}
 	}
 	return s, nil
@@ -372,7 +375,7 @@ func (s *Store) hasOtherProjectRows(ctx context.Context, q migrationConn, tables
 const ftsTermsVersion = "1"
 
 // backfillFTSTerms rebuilds every elements_fts row with the current
-// ftsContent once per ftsTermsVersion (RS-13: identifier-split names). Rows
+// ftsContent once per store and ftsTermsVersion (RS-13: identifier-split names). Rows
 // written after this point already carry the terms; an unchanged file is
 // never re-extracted, so without this pass an existing store would keep the
 // old rows until each file changed.
@@ -384,7 +387,7 @@ func (s *Store) backfillFTSTerms(ctx context.Context) error {
 	if n < 3 {
 		return nil // a partial (synthetic upgrade-test) schema: nothing to rebuild
 	}
-	if v, _, err := s.kvGet(ctx, s.db, "fts", "terms_version"); err != nil || v == ftsTermsVersion {
+	if done, err := ftsTermsCurrent(ctx, s.db); err != nil || done {
 		return err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -392,7 +395,7 @@ func (s *Store) backfillFTSTerms(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if v, _, err := s.kvGet(ctx, tx, "fts", "terms_version"); err != nil || v == ftsTermsVersion {
+	if done, err := ftsTermsCurrent(ctx, tx); err != nil || done {
 		return err
 	}
 	if err := reindexFTS(ctx, tx); err != nil {
@@ -405,6 +408,16 @@ func (s *Store) backfillFTSTerms(ctx context.Context) error {
 		return err
 	}
 	return s.BumpWatermark(ctx)
+}
+
+// ftsTermsCurrent reports whether the keyword rows are of this version. The
+// marker is kept under the project whose run rewrote them, and a rewrite covers
+// every project of the store, so the marker of any project answers.
+func ftsTermsCurrent(ctx context.Context, q migrationConn) (bool, error) {
+	var done bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM kv WHERE key = 'fts' || char(31) || 'terms_version' AND value = ?)`,
+		ftsTermsVersion).Scan(&done)
+	return done, err
 }
 
 // MigrationStep is one embedded schema migration, identified by its
