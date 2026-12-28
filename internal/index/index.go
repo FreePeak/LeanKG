@@ -64,6 +64,19 @@ type Result struct {
 	// Failed counts changed files that could not be read or extracted. Each was
 	// logged and left out of the store, so the next run tries it again.
 	Failed int `json:"failed,omitempty"`
+	// NotPresent counts those of Failed whose blob a partial clone does not hold.
+	NotPresent int `json:"not_present,omitempty"`
+}
+
+// NotPresentNote says why files failed when their blobs are not there, else "".
+func (r Result) NotPresentNote() string {
+	switch r.NotPresent {
+	case 0:
+		return ""
+	case 1:
+		return "1 file is not present in this partial clone"
+	}
+	return fmt.Sprintf("%d files are not present in this partial clone", r.NotPresent)
 }
 
 // skipDirs are skipped path components during the walk and for git candidates;
@@ -499,7 +512,6 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	}
 	var cands []candidate
 	var rd *gitobj.Reader // git source only: one cat-file process per run
-	var unheld int        // files whose blob the repository does not hold
 	if fromGit {
 		cands = gitCandidates(blobs, owner, &res)
 		if rd, err = gitobj.NewReader(ctx, dir); err != nil {
@@ -510,11 +522,10 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				err = cerr
 			}
 		}()
-		failed := res.Failed
 		if cands, err = sizeCandidates(cands, rd, &res); err != nil {
 			return res, err
 		}
-		if unheld = res.Failed - failed; unheld > 0 {
+		if res.NotPresent > 0 {
 			headCommit = "" // the store does not mirror the whole commit
 		}
 	} else if cands, err = walkCandidates(ctx, dir, owner, &res); err != nil {
@@ -1113,8 +1124,8 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		return res, err
 	}
 	// A run that could not read every file is not a finished one.
-	if marked || unheld > 0 {
-		if err := store.SetIndexIncomplete(ctx, st, unheld > 0); err != nil {
+	if marked || res.NotPresent > 0 {
+		if err := store.SetIndexIncomplete(ctx, st, res.NotPresent > 0); err != nil {
 			return res, err
 		}
 	}

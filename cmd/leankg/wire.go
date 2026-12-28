@@ -53,8 +53,8 @@ func cmdWriter(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("initial index: %v", err)
 	}
-	log.Printf("writer: initial index %s: files=%d elements=%d relationships=%d skipped=%d failed=%d",
-		dir, res.Files, res.Elements, res.Relationships, res.Skipped, res.Failed)
+	log.Printf("writer: initial index %s: files=%d elements=%d relationships=%d skipped=%d failed=%d %s",
+		dir, res.Files, res.Elements, res.Relationships, res.Skipped, res.Failed, res.NotPresentNote())
 
 	w, err := watch.Start(ctx, st, dir, watch.Options{
 		Registry: langReg,

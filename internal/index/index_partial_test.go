@@ -25,7 +25,8 @@ func TestIndexAPartialClone(t *testing.T) {
 	st := gitIndexStore(t)
 	for range 2 {
 		res := gitIndexRun(t, st, clone)
-		if res.Files != 0 || res.Failed != 3 || res.DeletedFiles != 0 {
+		if res.Files != 0 || res.Failed != 3 || res.DeletedFiles != 0 ||
+			res.NotPresentNote() != "3 files are not present in this partial clone" {
 			t.Fatalf("result %+v", res)
 		}
 		if incomplete, err := store.IndexIncomplete(ctx, st); err != nil || !incomplete {
