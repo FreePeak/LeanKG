@@ -164,8 +164,21 @@ func (e *Engine) nearestFirst(ctx context.Context, targets []string, sites []str
 	return far, nil
 }
 
-// findCallers is possibleCallers in no order but that of the files.
+// findCallers is possibleCallers in no order but that of the files. With no site
+// open, "complete" also needs the vendored code, which is not indexed.
 func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string) bool) (unresolvedSites, error) {
+	out, err := e.findIndexed(ctx, ask, keep)
+	if err != nil || out.Total > 0 || out.Unverified || scriptTargets(ask.targets) {
+		return out, err
+	}
+	line, err := e.vendoredUsers(ctx, ask.targets, keep)
+	out.Unsearched = joinLines([]string{out.Unsearched, line})
+	out.Unverified = line != ""
+	return out, err
+}
+
+// findIndexed is findCallers over the indexed files.
+func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	targets := ask.targets
 	if scriptTargets(targets) {
@@ -230,7 +243,7 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 		// A walk from a type reaches functions too: each kind is checked.
 		others := *ask
 		others.targets = rest
-		out, err = e.findCallers(ctx, &others, keep)
+		out, err = e.findIndexed(ctx, &others, keep)
 		return e.joinSites(out, found), err
 	}
 	if len(named) > 0 || len(foreign) > 0 || len(wanted) == 0 {
@@ -342,7 +355,13 @@ func (e *Engine) importedAs(records []store.FileRecord, wanted map[string]*wante
 	var lookup func(string) ([]string, bool)
 	known = true
 	for _, w := range wanted {
-		for dir := range w.dirs {
+		for _, file := range w.files {
+			dir := path.Dir(file)
+			name := e.packageName(file)
+			// Nothing imports a main package.
+			if !w.dirs[dir] || name == "main" {
+				continue
+			}
 			if lookup == nil {
 				if lookup, err = index.LoadGoImportPaths(e.projectDir, goDirsOf(records)); err != nil {
 					return false, err
@@ -350,13 +369,9 @@ func (e *Engine) importedAs(records []store.FileRecord, wanted map[string]*wante
 			}
 			paths, ok := lookup(dir)
 			w.paths, known = append(w.paths, paths...), known && ok
-		}
-		for _, file := range w.files {
-			if name := e.packageName(file); w.dirs[path.Dir(file)] && name != "" && name != "main" {
-				w.renamed = w.renamed || slices.ContainsFunc(w.paths, func(p string) bool {
-					return name != index.DefaultPackageName(p)
-				})
-			}
+			w.renamed = w.renamed || name != "" && slices.ContainsFunc(paths, func(p string) bool {
+				return name != index.DefaultPackageName(p)
+			})
 		}
 	}
 	return known, nil
