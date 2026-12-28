@@ -4,7 +4,7 @@ import { apiGet, apiPost } from '@/api/client';
 import type { FolderFacts, FolderListing, IndexJob, IndexStatus, Project } from '@/api/types';
 import { fmtInt, fmtWhen, plural } from '@/lib/format';
 import { indexRows, keepProject, projectName } from '@/lib/projects';
-import { jobText, safeReason, waitsText } from '@/lib/runs';
+import { chosenText, jobText, safeReason, waitsText } from '@/lib/runs';
 import type { View } from '@/view';
 import { Box } from './ui';
 
@@ -132,10 +132,12 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
   const ready = !!runs.status?.csrf_token;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (ready) void open(''); }, [ready]);
-  const job = runs.status?.jobs.find((j) => j.root === started);
+  // The run shown is that of the folder on screen, not of the one last started.
+  const jobs = runs.status?.jobs ?? [];
+  const job = jobs.find((j) => j.root === facts?.path);
   const made = view.caps?.projects.find((p) => p.local_root === started);
   useEffect(() => {
-    if (job?.state !== 'done' || !made) return;
+    if (job?.state !== 'done' || facts?.path !== started || !made) return;
     keepProject(made.id);
     view.go({ project: made.id });
     onClose();
@@ -159,11 +161,12 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
       {runs.error ? <p className="problem" role="alert">{runs.error}</p> : null}
       {facts ? (
         <div className="facts">
-          {facts.refusal ? <p role="alert">{facts.refusal}</p> : job ? (
-            <p><Job jobs={[job]} hide={hide} /> <Stop runs={runs} /></p>
+          {facts.refusal ? <p role="alert">{facts.refusal}</p> : job && (busy(job) || job.state === 'done') ? (
+            <p><span role="status" className="dim">{chosenText(job, jobs, hide)}</span> <Stop runs={runs} /></p>
           ) : (
             <>
               <p>{facts.git ? `A git repository with ${files} tracked files.` : `This folder is not a git repository. Indexing reads ${files} files.`}{facts.indexed ? ' It is indexed already.' : ''}</p>
+              {job ? <p role="status" className="problem">{chosenText(job, jobs, hide)}</p> : null}
               <button type="button" className="btn k" onClick={() => void start(facts)}>{facts.git ? 'Index this folder' : `Index all ${files} files`}</button>
             </>
           )}
