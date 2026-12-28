@@ -18,7 +18,7 @@ var scriptShapes = map[string]string{
 
 // The classes that say they implement an interface, directly or through another
 // interface or a base class, are its implementers. TypeScript is structural, so
-// the list never reads as whole; who uses the name does.
+// a whole list says that it is one of what is declared.
 func TestScriptImplementers(t *testing.T) {
 	e := indexed(t, scriptShapes)
 	for _, action := range []string{"implementers", "callers"} {
@@ -30,14 +30,14 @@ func TestScriptImplementers(t *testing.T) {
 		}
 		state := text[strings.LastIndex(strings.TrimRight(text, "\n"), "\n")+1:]
 		switch {
-		case action == "implementers" && (!strings.Contains(state, "not verified") || !strings.Contains(text, "structural")):
+		case action == "implementers" && (!strings.Contains(state, "complete") || !strings.Contains(text, "structural") || !strings.Contains(text, "Solid inherits_from")):
 			t.Errorf("implementers do not say what they cannot know:\n%s", text)
 		case action == "callers" && (!strings.Contains(state, "complete") || strings.Contains(state, "not")):
 			t.Errorf("callers of the interface:\n%s", text)
 		}
 	}
 	// A class that others extend: they are its implementations too.
-	if text := compactText(t, e, core.QueryRequest{Action: "implementers", Query: "box.ts::Box"}); !strings.Contains(text, "Cube inherits_from") || !strings.Contains(text, "not verified") {
+	if text := compactText(t, e, core.QueryRequest{Action: "implementers", Query: "box.ts::Box"}); !strings.Contains(text, "Cube inherits_from") || strings.Contains(text, "not verified") {
 		t.Errorf("implementers of a class:\n%s", text)
 	}
 }
