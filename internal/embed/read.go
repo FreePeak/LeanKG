@@ -2,6 +2,9 @@ package embed
 
 import (
 	"context"
+	"fmt"
+
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // elementText is one embeddable code element: the file it came from (the
@@ -48,6 +51,9 @@ func readElements(ctx context.Context, st Store) ([]elementText, error) {
 	for _, e := range els {
 		if e.ElementType == "package" {
 			continue // a directory's package element (index.packageElementType): no embeddable text of its own
+		}
+		if store.SourceMissing(e.Content) {
+			return nil, fmt.Errorf("embed: %s: %s", e.QualifiedName, e.Content)
 		}
 		out = append(out, elementText{File: e.FilePath, QN: e.QualifiedName, Type: e.ElementType, Name: e.Name, Content: e.Content})
 	}

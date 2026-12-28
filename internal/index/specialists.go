@@ -113,6 +113,7 @@ func indexSpecialistFile(ctx context.Context, st store.IndexWriter, rel string, 
 		return false, nil
 	}
 	els = uniqueStoreElems(map[string]bool{}, els)
+	markBlob(els, hash, src)
 	rels = dedupeRelationships(rels)
 	if err := st.DeleteByFile(ctx, rel); err != nil {
 		return true, err

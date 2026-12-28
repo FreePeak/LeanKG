@@ -49,6 +49,7 @@ type Store struct {
 	decoded decodedEdges // the edge blobs read
 	noted   atomic.Int64 // new (target, prefix) pairs since the last fold
 	used    atomic.Int64 // and bytes of uses
+	gitText gitText      // the text read from git, not the store
 	db      *sql.DB
 	mode    Mode
 	path    string
@@ -152,8 +153,11 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 	return s, nil
 }
 
-// Close closes the underlying database.
-func (s *Store) Close() error { return s.db.Close() }
+// Close closes the underlying database and the git process, if one started.
+func (s *Store) Close() error {
+	s.gitText.close()
+	return s.db.Close()
+}
 
 // Path returns the store file path.
 func (s *Store) Path() string { return s.path }
@@ -391,35 +395,8 @@ func (s *Store) backfillFTSTerms(ctx context.Context) error {
 	if v, _, err := s.kvGet(ctx, tx, "fts", "terms_version"); err != nil || v == ftsTermsVersion {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, name, qualified_name, COALESCE(content,'') FROM code_elements`)
-	if err != nil {
-		return fmt.Errorf("store: fts backfill read: %w", err)
-	}
-	type row struct {
-		id int64
-		e  Element
-	}
-	var all []row
-	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.id, &r.e.Name, &r.e.QualifiedName, &r.e.Content); err != nil {
-			rows.Close()
-			return err
-		}
-		all = append(all, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if err := reindexFTS(ctx, tx); err != nil {
 		return err
-	}
-	for _, r := range all {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid = ?`, r.id); err != nil {
-			return fmt.Errorf("store: fts backfill delete: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO elements_fts (rowid, name, qualified_name, content) VALUES (?, ?, ?, ?)`,
-			r.id, r.e.Name, r.e.QualifiedName, ftsContent(r.e)); err != nil {
-			return fmt.Errorf("store: fts backfill insert: %w", err)
-		}
 	}
 	if err := s.kvPut(ctx, tx, "fts", "terms_version", ftsTermsVersion); err != nil {
 		return err

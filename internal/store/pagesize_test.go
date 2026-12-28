@@ -139,7 +139,9 @@ func TestUpgradePageSizePreservesEveryVector(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write stamp: %v", err)
 	}
-	const n = 300
+	// Enough vectors that their saving is far above what one page more for each
+	// near-empty table costs.
+	const n = 600
 	vec := make([]float32, 512)
 	for i := range n {
 		for j := range vec {

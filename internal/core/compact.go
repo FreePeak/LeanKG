@@ -122,6 +122,25 @@ func (a *answerText) line(format string, args ...any) {
 // Compact answers req in the compact form. raw is the structured answer behind
 // the text, for accounting.
 func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, raw map[string]any, err error) {
+	ctx, misses := store.CollectMisses(ctx)
+	text, raw, err = e.compact(ctx, req)
+	if why := sourceMissed(misses); why != "" && err == nil {
+		text += "-- source not available: " + why + "\n"
+	}
+	return text, raw, err
+}
+
+// sourceMissed is why an answer lacks source, with what to do about it; ""
+// when it lacks none.
+func sourceMissed(misses *store.Misses) string {
+	why := misses.Reason()
+	if why == "" {
+		return ""
+	}
+	return why + "; index behind, run `leankg index`"
+}
+
+func (e *Engine) compact(ctx context.Context, req QueryRequest) (text string, raw map[string]any, err error) {
 	req.Action = CanonicalAction(req.Action)
 	switch {
 	case !Compactable(req.Action):
@@ -286,13 +305,19 @@ func shares(sizes []int, room int) []int {
 
 // SearchElements is the whole elements behind a search's hits, and the line
 // that says what else there is to know: not found, cut, or a stale index.
-func (e *Engine) SearchElements(ctx context.Context, req QueryRequest) ([]store.Element, string, error) {
+func (e *Engine) SearchElements(ctx context.Context, req QueryRequest) (els []store.Element, notice string, err error) {
+	ctx, misses := store.CollectMisses(ctx)
+	defer func() {
+		if why := sourceMissed(misses); why != "" && err == nil {
+			notice += "-- source not available: " + why + "\n"
+		}
+	}()
 	req.Format = FormatCompact // the notice is the compact state line
 	resp, err := e.Query(ctx, req)
 	if err != nil {
 		return nil, "", err
 	}
-	els, err := e.HitElements(ctx, hitsOf(resp), true)
+	els, err = e.HitElements(ctx, hitsOf(resp), true)
 	if err != nil {
 		return nil, "", err
 	}

@@ -100,7 +100,7 @@ func (s *Store) rankFuzzy(ctx context.Context, query string, limit int) ([]Fuzzy
 	}
 	matches, err := s.matchElements(ctx, strings.Join(all, " OR "), max(limit, rankPool), ElementFilter{})
 	if err != nil || len(terms) < 2 {
-		return matches[:min(limit, len(matches))], ArmFTS5, err
+		return s.filled(ctx, matches, limit, err)
 	}
 	n, err := s.ElementCount(ctx)
 	if err != nil {
@@ -135,7 +135,16 @@ func (s *Store) rankFuzzy(ctx context.Context, query string, limit int) ([]Fuzzy
 		}
 		return 0
 	})
-	return matches[:min(limit, len(matches))], ArmFTS5, nil
+	return s.filled(ctx, matches, limit, nil)
+}
+
+// filled is the first limit matches of rankFuzzy, their text read.
+func (s *Store) filled(ctx context.Context, matches []FuzzyMatch, limit int, err error) ([]FuzzyMatch, Arm, error) {
+	matches = matches[:min(limit, len(matches))]
+	if err == nil {
+		err = s.fillMatches(ctx, matches)
+	}
+	return matches, ArmFTS5, err
 }
 
 // holders is the qualified names of this project's elements matching expr.

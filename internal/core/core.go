@@ -846,6 +846,7 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	} else if search {
 		req.Limit = limit + 1
 	}
+	ctx, misses := store.CollectMisses(ctx)
 	// git status takes as long as the rest of a search: run it beside.
 	tree := func() treeState { return e.worktreeState(ctx) }
 	if readsIndex(req.Action) {
@@ -903,6 +904,9 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	if out != nil {
 		out, _ = emptyLists(out).(map[string]any)
+		if why := sourceMissed(misses); why != "" {
+			out["source_unavailable"] = why
+		}
 	}
 	// Only an index-backed answer carries freshness, and so the tree signal.
 	if _, ok := out["freshness"]; ok && err == nil {

@@ -24,6 +24,10 @@ type Element struct {
 	ParentQualified string         `json:"parent_qualified,omitempty"`
 	Content         string         `json:"content,omitempty"`
 	Metadata        map[string]any `json:"metadata,omitempty"`
+	// BlobID and BlobOps say where Content lies in a git blob (MarkBlob); the
+	// SQLite store keeps them in place of the text.
+	BlobID  string `json:"-"`
+	BlobOps []byte `json:"-"`
 }
 
 // Relationship is one directed edge between elements.
@@ -71,7 +75,7 @@ func (s *Store) UpsertElements(ctx context.Context, els []Element) error {
 
 // elements writes a batch of elements with their keyword rows and their text.
 func (w *graphWriter) elements(ctx context.Context, els []Element) error {
-	texts := map[int64]map[int64]string{} // file -> element -> content
+	texts := map[int64]map[int64]elemText{} // file -> element id -> its text
 	for _, e := range els {
 		e = e.sanitize()
 		id, file, err := w.element(ctx, e)
@@ -79,9 +83,12 @@ func (w *graphWriter) elements(ctx context.Context, els []Element) error {
 			return fmt.Errorf("store: upsert element %s: %w", e.QualifiedName, err)
 		}
 		if texts[file] == nil {
-			texts[file] = map[int64]string{}
+			texts[file] = map[int64]elemText{}
 		}
-		texts[file][id] = e.Content
+		if SourceMissing(e.Content) {
+			continue // a notice is not the text: what is stored stays
+		}
+		texts[file][id] = elemText{e.Content, e.BlobID, e.BlobOps}
 		if err := ftsSync(ctx, w, id, e); err != nil {
 			return err
 		}
@@ -705,7 +712,7 @@ func (s *Store) FindByNameToken(ctx context.Context, query string, limit int, f 
 		return nil, err
 	}
 	defer rows.Close()
-	return scanFuzzyMatches(rows)
+	return s.readMatches(ctx, rows)
 }
 
 // GoElementsNamed returns every Go element named exactly name, without content,
@@ -806,7 +813,7 @@ func (s *Store) FindQualified(ctx context.Context, name, suffix, dir string) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	return scanElements(rows)
+	return s.readElements(ctx, rows)
 }
 
 func (s *Store) findExact(ctx context.Context, query, name string) ([]Element, error) {
@@ -818,7 +825,7 @@ func (s *Store) findExact(ctx context.Context, query, name string) ([]Element, e
 		return nil, err
 	}
 	defer rows.Close()
-	return scanElements(rows)
+	return s.readElements(ctx, rows)
 }
 
 const elementCols = `ce.qualified_name, ce.element_type, ce.name, ce.file_path, ce.line_start, ce.line_end, ce.language, COALESCE(ce.parent_qualified,''), ce.content, COALESCE(ce.metadata,'{}')`
@@ -865,10 +872,14 @@ func (s *Store) findFuzzy(ctx context.Context, query string, limit int, f Elemen
 		limit = 50
 	}
 	out, err := s.matchElements(ctx, q, limit, f)
+	if err == nil {
+		err = s.fillMatches(ctx, out)
+	}
 	return out, ArmFTS5, err
 }
 
-// matchElements is the bm25-ordered elements of an FTS5 expression.
+// matchElements is the bm25-ordered elements of an FTS5 expression. The text git
+// holds is not read yet: the caller fills the matches it keeps.
 func (s *Store) matchElements(ctx context.Context, q string, limit int, f ElementFilter) ([]FuzzyMatch, error) {
 	args := []any{q, s.project}
 	filter := andWhere(f.whereSQLite("ce.qualified_name", "ce.file_path", &args))
@@ -1067,9 +1078,11 @@ func (s *Store) GoTypeSources(ctx context.Context) ([]Element, error) {
 	}
 	out := make([]Element, 0, len(spans))
 	var text []byte
+	read := s.textRead()
 	for i, v := range spans {
 		if i == 0 || v.file != spans[i-1].file {
-			if text, err = s.fileData(ctx, v.file); err != nil {
+			// A file that cannot be read gives none of its types; the read notes why.
+			if text, _, err = s.storedText(ctx, read, v.el.FilePath, `SELECT * FROM source_text WHERE file = ?`, v.file); err != nil {
 				return nil, err
 			}
 		}
@@ -1079,23 +1092,4 @@ func (s *Store) GoTypeSources(ctx context.Context) ([]Element, error) {
 		}
 	}
 	return out, nil
-}
-
-// fileData is the text of the file with id file.
-func (s *Store) fileData(ctx context.Context, file int64) ([]byte, error) {
-	rows, err := s.read(ctx, `SELECT data FROM source_text WHERE file = ?`, file)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var data []byte
-	if rows.Next() {
-		if err := rows.Scan(&data); err != nil {
-			return nil, err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return inflate(data)
 }

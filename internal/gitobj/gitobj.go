@@ -8,6 +8,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -403,6 +406,22 @@ func gitErr(what, stderr string, err error) error {
 	return fmt.Errorf("gitobj: %s: %s", what, msg)
 }
 
+// ErrMissing is the error of Read for an object the repository does not hold.
+// The reader stays usable.
+var ErrMissing = errors.New("missing")
+
+// IsBlob reports whether content is the blob oid names, by the hash of the
+// repository's format: SHA-256 for 64 digits, else SHA-1.
+func IsBlob(oid string, content []byte) bool {
+	h := sha1.New()
+	if len(oid) == hex.EncodedLen(sha256.Size) {
+		h = sha256.New()
+	}
+	fmt.Fprintf(h, "blob %d\x00", len(content))
+	_, _ = h.Write(content)
+	return hex.EncodeToString(h.Sum(nil)) == oid
+}
+
 // Reader streams blob contents through one long-lived `git cat-file --batch`
 // process. It is not safe for concurrent use.
 type Reader struct {
@@ -415,8 +434,19 @@ type Reader struct {
 // NewReader starts `git cat-file --batch` in root. The process lives until
 // Close is called or ctx is cancelled.
 func NewReader(ctx context.Context, root string) (*Reader, error) {
+	return newReader(ctx, root, gitEnv())
+}
+
+// NewLocalReader is NewReader for the objects the repository already holds: no
+// object is fetched, so a partial clone answers "missing" and no protocol is
+// allowed.
+func NewLocalReader(ctx context.Context, root string) (*Reader, error) {
+	return newReader(ctx, root, append(gitEnv(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0"))
+}
+
+func newReader(ctx context.Context, root string, env []string) (*Reader, error) {
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "cat-file", "--batch")
-	cmd.Env = gitEnv()
+	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("gitobj: cat-file stdin: %w", err)
@@ -455,6 +485,9 @@ func (r *Reader) Read(oid string) ([]byte, error) {
 	}
 	fields := strings.Fields(header)
 	if len(fields) == 2 && (fields[1] == "missing" || fields[1] == "ambiguous") {
+		if fields[1] == "missing" {
+			return nil, fmt.Errorf("gitobj: object %s is %w", oid, ErrMissing)
+		}
 		return nil, fmt.Errorf("gitobj: object %s is %s", oid, fields[1])
 	}
 	if len(fields) != 3 {
@@ -473,6 +506,9 @@ func (r *Reader) Read(oid string) ([]byte, error) {
 	}
 	return body[:size], nil
 }
+
+// Kill ends the process at once, so a blocked Read returns. Close it after.
+func (r *Reader) Kill() { _ = r.cmd.Process.Kill() }
 
 // Close stops the cat-file process by closing its stdin, then returns its exit
 // error, if any.
