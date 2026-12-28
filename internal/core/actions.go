@@ -1670,8 +1670,10 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 	if err != nil {
 		return nil, err
 	}
+	unlock = sync.OnceFunc(unlock)
 	defer unlock()
-	res, err := index.IndexDirWith(ctx, e.st, target, e.langsReg)
+	// The extraction frees the lock in process too, before the inventory.
+	res, err := e.extract(ctx, unlock, target, e.langsReg)
 	if err != nil {
 		return nil, fmt.Errorf("index %s: %w", target, err)
 	}

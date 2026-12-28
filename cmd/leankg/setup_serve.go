@@ -27,7 +27,7 @@ import (
 // listener binds immediately (Rust spawned it for exactly that reason — a
 // freshness reindex over a polyrepo used to block /health for tens of
 // minutes).
-func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool) {
+func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool, run index.Runner) {
 	if info, err := os.Stat(filepath.Join(dir, ".leankg")); err != nil || !info.IsDir() {
 		return
 	}
@@ -85,7 +85,22 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool) {
 	if !decision.Go() {
 		return
 	}
-	if err := runIndex(ctx, log.Writer(), "", dir, "", "", ""); err != nil {
+	if run != nil {
+		// The run takes the index lock itself, so a second lock, taken while
+		// that one is held, keeps every other server from starting a run too.
+		done, err := flock.TryLock(filepath.Join(dir, ".leankg", "autoindex.lock"))
+		if errors.Is(err, flock.ErrHeld) {
+			log.Printf("auto-index on start: skipped: another server is indexing this project")
+			return
+		}
+		if err != nil {
+			log.Printf("auto-index failed: %v", err)
+			return
+		}
+		defer done()
+		release()
+	}
+	if err := runIndex(ctx, log.Writer(), "", dir, "", "", "", indexMode{run: run}); err != nil {
 		log.Printf("auto-index failed: %v", err)
 		return
 	}
@@ -96,7 +111,7 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool) {
 // maybeRunServeSetup ports the Rust LEANKG_SETUP=1 trigger (main.rs:462-494):
 // once the server is up, run the setup pipeline (clone -> index -> embed) once
 // per clone root, gated on the setup.done marker.
-func maybeRunServeSetup(ctx context.Context, dir string) {
+func maybeRunServeSetup(ctx context.Context, dir string, runner func(string) index.Runner) {
 	v := os.Getenv("LEANKG_SETUP")
 	if v == "" || v == "0" || strings.EqualFold(v, "false") {
 		return
@@ -117,7 +132,7 @@ func maybeRunServeSetup(ctx context.Context, dir string) {
 	}
 	res, err := setup.RunSetup(ctx, setup.Options{
 		Clone: true, Index: true, Embed: embedAsked(), Status: false,
-		Stages: cliStages{out: log.Writer()}, Logf: log.Printf,
+		Stages: cliStages{out: log.Writer(), runner: runner}, Logf: log.Printf,
 	})
 	if err != nil {
 		log.Printf("LEANKG_SETUP: pipeline failed: %v", err)

@@ -61,6 +61,8 @@ type Options struct {
 	Start func(context.Context) (embed.Provider, func(), error)
 	// Policy decides whether the embed stage calls Start at all.
 	Policy EmbedPolicy
+	// Index does the extraction of the code stage; nil extracts in this process.
+	Index index.Runner
 }
 
 // EmbedPolicy is what EmbedStage weighs before it starts a provider.
@@ -120,6 +122,20 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, fmt.Errorf("refresh: migrate: %w", err)
 	}
 
+	// 1. Index code — lazy language activation governs what gets indexed.
+	code := func(ctx context.Context, dir string) (index.Result, error) {
+		reg := langs.DefaultRegistry()
+		if _, err := reg.Activate(ctx, dir); err != nil {
+			return index.Result{}, fmt.Errorf("language detection: %w", err)
+		}
+		return index.IndexDirWith(ctx, st, dir, reg)
+	}
+	if opts.Index != nil { // it takes the lock itself, so before this one
+		if res.Code, err = opts.Index(ctx, indexPath); err != nil {
+			return res, fmt.Errorf("refresh: index %s: %w", indexPath, err)
+		}
+	}
+
 	// The index stages wait for another writer of this store and release it
 	// before the embed stage, which has its own lock.
 	unlock, err := index.Lock(ctx, project)
@@ -129,14 +145,10 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	unlock = sync.OnceFunc(unlock)
 	defer unlock()
 
-	// 1. Index code — lazy language activation governs what gets indexed.
-	reg := langs.DefaultRegistry()
-	if _, err := reg.Activate(ctx, indexPath); err != nil {
-		return res, fmt.Errorf("refresh: language detection: %w", err)
-	}
-	res.Code, err = index.IndexDirWith(ctx, st, indexPath, reg)
-	if err != nil {
-		return res, fmt.Errorf("refresh: index %s: %w", indexPath, err)
+	if opts.Index == nil {
+		if res.Code, err = code(ctx, indexPath); err != nil {
+			return res, fmt.Errorf("refresh: index %s: %w", indexPath, err)
+		}
 	}
 
 	// 2. Index docs — explicit --docs, else <project>/docs when it exists.

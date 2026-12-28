@@ -17,6 +17,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/httpx"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/refresh"
 )
@@ -69,6 +70,7 @@ type config struct {
 	jobs        *Jobs
 	embedStart  func(context.Context) (embed.Provider, func(), error)
 	embedPolicy refresh.EmbedPolicy
+	index       func(dir string) index.Runner
 }
 
 // run starts fn on the jobs' server-lifetime context. Without a wired Jobs it
@@ -134,6 +136,11 @@ func WithJobs(j *Jobs) Option { return func(c *config) { c.jobs = j } }
 // auto-embed request is skipped with a reason.
 func WithEmbedStart(start func(context.Context) (embed.Provider, func(), error), policy refresh.EmbedPolicy) Option {
 	return func(c *config) { c.embedStart, c.embedPolicy = start, policy }
+}
+
+// WithIndex gives the runner the auto-embed job's refresh of dir extracts with.
+func WithIndex(runner func(dir string) index.Runner) Option {
+	return func(c *config) { c.index = runner }
 }
 
 // RegisterAutoConfig mounts POST /api/v1/mcp/auto-config on the mux.
@@ -214,7 +221,11 @@ func handleAutoConfig(w http.ResponseWriter, r *http.Request, engine *core.Engin
 	}
 	if req.EmbedEnabled {
 		cfg.run(r, func(ctx context.Context) {
-			startAutoEmbed(ctx, projectDir, req.EmbedDebounceSecs, cfg.embedStart, cfg.embedPolicy)
+			var run index.Runner
+			if cfg.index != nil {
+				run = cfg.index(projectDir)
+			}
+			startAutoEmbed(ctx, projectDir, req.EmbedDebounceSecs, cfg.embedStart, cfg.embedPolicy, run)
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
@@ -282,7 +293,7 @@ var embedDebounce = func(ctx context.Context, d time.Duration) bool {
 // startAutoEmbed waits the debounce window for index to settle, then runs
 // the embedding pipeline in a background goroutine (single-flight per process).
 func startAutoEmbed(ctx context.Context, dir string, debounceSecs int,
-	start func(context.Context) (embed.Provider, func(), error), policy refresh.EmbedPolicy) {
+	start func(context.Context) (embed.Provider, func(), error), policy refresh.EmbedPolicy, run index.Runner) {
 	autoEmbedMu.Lock()
 	if autoEmbedRunning {
 		autoEmbedMu.Unlock()
@@ -306,7 +317,7 @@ func startAutoEmbed(ctx context.Context, dir string, debounceSecs int,
 		return
 	}
 	// refresh starts the provider, so its policy can decide not to.
-	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy})
+	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy, Index: run})
 	if err != nil {
 		log.Printf("auto-config: embed failed: %v", err)
 		return

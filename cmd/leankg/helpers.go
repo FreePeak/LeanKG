@@ -427,7 +427,11 @@ func indexStoreDir(project, target string) string {
 // The summary goes to out: a --stdio server's stdout is the MCP stream, so only
 // the CLI verbs pass os.Stdout. The caller holds the store's index lock.
 // indexMode is what `index` asks of runIndex beyond an update.
-type indexMode struct{ rebaseRoot, rebuild bool }
+type indexMode struct {
+	rebaseRoot, rebuild bool
+	// run does the extraction in place of this process; nil extracts here.
+	run index.Runner
+}
 
 func runIndex(ctx context.Context, out io.Writer, project, target, source, refName, auth string, modes ...indexMode) error {
 	var mode indexMode
@@ -497,7 +501,12 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 	if mode.rebuild {
 		run = index.Rebuild
 	}
-	res, err := run(ctx, st, indexTarget, reg)
+	var res index.Result
+	if mode.run != nil {
+		res, err = mode.run(ctx, indexTarget)
+	} else {
+		res, err = run(ctx, st, indexTarget, reg)
+	}
 	if err != nil {
 		return fmt.Errorf("index %s: %w", indexTarget, err)
 	}

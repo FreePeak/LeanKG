@@ -96,7 +96,7 @@ func TestAutoIndexSkipsWhileIndexLockHeld(t *testing.T) {
 	defer unlock()
 	logs := captureLog(t)
 
-	maybeAutoIndexOnStart(context.Background(), dir, false)
+	maybeAutoIndexOnStart(context.Background(), dir, false, nil)
 
 	if got := graphCounts(t, dir); got != before {
 		t.Fatalf("auto-index wrote while the lock was held: %v -> %v", before, got)
@@ -122,7 +122,7 @@ func TestConcurrentAutoIndexMatchesSingleRun(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			maybeAutoIndexOnStart(context.Background(), dir, false)
+			maybeAutoIndexOnStart(context.Background(), dir, false, nil)
 		}()
 	}
 	wg.Wait()
@@ -139,10 +139,10 @@ func TestConcurrentAutoIndexMatchesSingleRun(t *testing.T) {
 // run, even when the commit time alone still reads as newer than the store.
 func TestAutoIndexSkipsAStoreThatMirrorsHead(t *testing.T) {
 	dir := staleRepo(t)
-	maybeAutoIndexOnStart(context.Background(), dir, false)
+	maybeAutoIndexOnStart(context.Background(), dir, false, nil)
 	logs := captureLog(t)
 
-	maybeAutoIndexOnStart(context.Background(), dir, false)
+	maybeAutoIndexOnStart(context.Background(), dir, false, nil)
 
 	if !strings.Contains(logs.String(), "skipped_fresh") {
 		t.Fatalf("want skipped_fresh:\n%s", logs)

@@ -76,6 +76,7 @@ type Engine struct {
 	embedProbe embedHealth                // cached reachability of the embedder (status)
 	compressor *compress.LeanKGCompressor // context compression (reader/cmd/response paths, Rust parity)
 	hosted     bool                       // hosted mode: no portfolio fan-out
+	runner     index.Runner               // Options.Index
 	worktree   worktreeCache              // uncommitted changes of a git-backed project
 	words      func() *wordset.Cache      // which files may spell a name; read on first use
 
@@ -113,6 +114,9 @@ type Options struct {
 	// AgentMemory is the central memory root query{action:"memory",
 	// command:"agent_recall"} reads; nil makes that command error.
 	AgentMemory *ccmemory.Handle
+	// Index does the extraction for an engine that serves; nil extracts in
+	// this process.
+	Index index.Runner
 }
 
 // wireMemoryVectors gives the engine's memory layer the dense recall arm (RS-19).
@@ -151,7 +155,7 @@ func New(st store.Backend, opts Options) *Engine {
 	e := &Engine{
 		st: st, mem: opts.Memory, agentMem: opts.AgentMemory, embedder: opts.Embedder, langsReg: opts.Langs,
 		projectDir: projectDir, compressor: compress.New(), hosted: opts.Hosted,
-		worktree: newWorktreeCache(),
+		worktree: newWorktreeCache(), runner: opts.Index,
 	}
 	e.words = sync.OnceValue(func() *wordset.Cache { return wordset.Open(e.projectDir) })
 	if e.embedder != nil {
@@ -230,6 +234,15 @@ func (e *Engine) IndexDir(ctx context.Context, dir string, reg *langs.Registry) 
 	unlock, err := index.TryLock(e.lockDir(dir))
 	if err != nil {
 		return index.Result{}, err
+	}
+	return e.extract(ctx, sync.OnceFunc(unlock), dir, reg)
+}
+
+// extract indexes dir under the index lock the caller took and unlock frees.
+func (e *Engine) extract(ctx context.Context, unlock func(), dir string, reg *langs.Registry) (index.Result, error) {
+	if e.runner != nil {
+		unlock() // the runner takes the lock itself
+		return e.runner(ctx, dir)
 	}
 	defer unlock()
 	return index.IndexDirWith(ctx, e.st, dir, reg)

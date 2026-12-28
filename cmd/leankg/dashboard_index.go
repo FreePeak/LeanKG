@@ -8,14 +8,11 @@ package main
 
 import (
 	"context"
-	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/dashboard"
@@ -76,26 +73,12 @@ func childIndex(exe, own string) dashboard.IndexFunc {
 		}
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 		cmd.Env = append(os.Environ(), runEnv(dir, own)...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C reaches it as a stop
-		stdin, err := cmd.StdinPipe()
+		out, err := runStoppable(cmd)
 		if err != nil {
 			return 0, err
 		}
-		cmd.Cancel = func() error {
-			_ = stdin.Close()
-			return os.ErrProcessDone // Wait reports how the child ended
-		}
-		cmd.WaitDelay = stopGrace
-		var out, errOut tailBuffer
-		cmd.Stdout, cmd.Stderr = &out, io.MultiWriter(os.Stderr, &errOut)
-		if err := cmd.Run(); err != nil {
-			if line := errOut.lastLine(); line != "" {
-				return 0, errors.New(line)
-			}
-			return 0, err
-		}
 		n := 0
-		if m := filesRead.FindSubmatch(out.b); m != nil {
+		if m := filesRead.FindSubmatch(out); m != nil {
 			n, _ = strconv.Atoi(string(m[1]))
 		}
 		return n, nil

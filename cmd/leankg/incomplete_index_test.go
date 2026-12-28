@@ -60,7 +60,7 @@ func TestAutoIndexResumesAnInterruptedFirstIndex(t *testing.T) {
 		t.Fatalf("freshness of a half-indexed store = %q", got)
 	}
 
-	maybeAutoIndexOnStart(ctx, dir, false)
+	maybeAutoIndexOnStart(ctx, dir, false, nil)
 
 	if got, want := graphCounts(t, dir), graphCounts(t, full); got != want {
 		t.Fatalf("after resume: elements, relationships = %v, want %v", got, want)
@@ -69,7 +69,7 @@ func TestAutoIndexResumesAnInterruptedFirstIndex(t *testing.T) {
 		t.Fatalf("freshness after resume = %q", got)
 	}
 	logs := captureLog(t)
-	maybeAutoIndexOnStart(ctx, dir, false)
+	maybeAutoIndexOnStart(ctx, dir, false, nil)
 	if !strings.Contains(logs.String(), "skipped_fresh") {
 		t.Fatalf("a finished store indexed again:\n%s", logs)
 	}

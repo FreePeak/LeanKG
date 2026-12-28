@@ -86,6 +86,15 @@ func cmdSetup(ctx context.Context, args []string) error {
 type cliStages struct {
 	out            io.Writer // the index summary: stderr inside a serving process
 	embedRequested bool
+	// runner is set in a serving process: the extraction runs where it says.
+	runner func(dir string) index.Runner
+}
+
+func (c cliStages) run(dir string) index.Runner {
+	if c.runner == nil {
+		return nil
+	}
+	return c.runner(dir)
 }
 
 func (c cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool) (int, error) {
@@ -97,7 +106,11 @@ func (c cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool
 	}
 	unlock = sync.OnceFunc(unlock)
 	defer unlock()
-	if err := runIndex(ctx, c.out, "", dir, "", "", ""); err != nil {
+	run := c.run(dir)
+	if run != nil {
+		unlock() // the run takes the lock itself
+	}
+	if err := runIndex(ctx, c.out, "", dir, "", "", "", indexMode{run: run}); err != nil {
 		return 0, err
 	}
 	unlock()
@@ -116,7 +129,7 @@ func (c cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool
 
 func (s cliStages) EmbedOne(ctx context.Context, dir string) error {
 	start, policy := embedFromEnv(s.embedRequested)
-	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy})
+	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy, Index: s.run(dir)})
 	if err != nil {
 		return err
 	}
