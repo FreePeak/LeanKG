@@ -135,6 +135,9 @@ func cmdQuery(ctx context.Context, args []string) error {
 			if provided["scope"] {
 				relArgs["scope"] = *scope
 			}
+			if provided["mode"] {
+				relArgs["mode"] = *mode
+			}
 			return compactRelations(ctx, dir, core.QueryRequest{Action: *action, Query: q, Limit: *limit, Args: relArgs,
 				Style: core.CompactStyle{CLI: true, Suffix: suffix}})
 		}

@@ -156,6 +156,9 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	if a.Depth != nil {
 		depth = *a.Depth
 	}
+	if ctx, err = a.scanned(ctx); err != nil {
+		return "", nil, err
+	}
 	res, err := e.Relations(ctx, req.Action, req.Query, depth, req.Limit, a.Scope, a.RelType)
 	var unknown *UnknownSymbolError
 	if errors.As(err, &unknown) || errors.Is(err, ErrFileNotIndexed) {
@@ -511,8 +514,9 @@ func (e *Engine) compactContext(ctx context.Context, req QueryRequest) (string, 
 		words = append(words, "cut ("+strings.Join(cuts, "; ")+")")
 	}
 	open := Relations{PossibleTotal: in.PossibleTotal + out.PossibleTotal, PossibleTests: in.PossibleTests + out.PossibleTests,
-		PossibleAtLeast: in.PossibleAtLeast || out.PossibleAtLeast, Unverified: folded || in.unverified() || out.unverified()}
-	words = append(words, open.openWords()...)
+		PossibleAtLeast: in.PossibleAtLeast || out.PossibleAtLeast,
+		Unverified:      folded || in.unverified() || out.unverified() || in.unread != nil || out.unread != nil}
+	words = append(words, open.openWords(req.Style)...)
 	seed, detail := el.QualifiedName, ""
 	if scope != ScopeAll {
 		seed += " (tests left out)"
@@ -740,15 +744,40 @@ func (res Relations) unverified() bool {
 
 // openWords is what the walk could not settle: the possible sites, which may
 // not be all of them either, and whether the rest could be checked at all.
-func (res Relations) openWords() []string {
+func (res Relations) openWords(style CompactStyle) []string {
 	var words []string
 	if res.PossibleTotal > 0 {
-		words = append(words, fmt.Sprintf("possible%s=%d%s", atLeast(res.PossibleAtLeast, ">"), res.PossibleTotal, InTests(res.PossibleTests)))
+		near := ""
+		if res.unread != nil {
+			near = " near"
+		}
+		words = append(words, fmt.Sprintf("possible%s=%d%s%s", atLeast(res.PossibleAtLeast, ">"), res.PossibleTotal, near, InTests(res.PossibleTests)))
 	}
-	if res.unverified() {
+	// With no site found, unread files leave the question open.
+	if res.unverified() || res.unread != nil && res.PossibleTotal == 0 {
 		words = append(words, stateUnverified)
 	}
+	if res.unread != nil {
+		words = append(words, res.unread.words()+" ("+style.fullScan()+" reads them)")
+	}
 	return words
+}
+
+// words says what a bounded question did not read.
+func (u *unreadFiles) words() string {
+	name := u.names[0]
+	if n := len(u.names) - 1; n > 0 {
+		name += " and " + plural(n, "more name")
+	}
+	return fmt.Sprintf("%s also in up to %s, not read", name, plural(u.count, "other file"))
+}
+
+// fullScan is how a question asks for every file to be read.
+func (c CompactStyle) fullScan() string {
+	if c.CLI {
+		return "--mode full"
+	}
+	return "mode=full"
 }
 
 // indexState is the state of the index behind the answer.
@@ -892,6 +921,10 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		}
 		b.line("%s not listed here: %s", plural(n, "implementer")+unsure+" "+map[bool]string{true: "is", false: "are"}[n == 1], ask)
 	}
+	// Nothing found where it was looked for: name where to look next.
+	if res.unread != nil && res.Total == 0 && res.PossibleTotal == 0 {
+		b.line("not read, nearest first: %s", strings.Join(res.unread.best, ", "))
+	}
 	if res.Note != "" {
 		for note := range strings.SplitSeq(res.Note, "\n") {
 			b.line("%s", note)
@@ -944,7 +977,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	case res.Partial:
 		words = append(words, "cut (traversal budget)")
 	}
-	words = append(words, res.openWords()...)
+	words = append(words, res.openWords(style)...)
 	if res.Every {
 		counted = fmt.Sprintf("-- %s of %s: every type (none listed), ", verb, seed)
 	}

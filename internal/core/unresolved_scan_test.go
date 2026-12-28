@@ -60,7 +60,7 @@ func TestScriptUsesKeepsOnlyUsesThatCanMatter(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask := askForBrew()
-	if err := e.scriptUses(ctx, scan, files, func(string) bool { return true }, []*scriptAsk{ask}); err != nil {
+	if _, err := e.scriptUses(ctx, scan, files, func(string) bool { return true }, []*scriptAsk{ask}); err != nil {
 		t.Fatal(err)
 	}
 	uses := ask.uses
@@ -103,7 +103,7 @@ func TestScriptUsesLeavesNoFileHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	ask := askForBrew()
-	err = e.scriptUses(ctx, scan, files, func(string) bool { return true }, []*scriptAsk{ask})
+	_, err = e.scriptUses(ctx, scan, files, func(string) bool { return true }, []*scriptAsk{ask})
 	if err != nil || len(ask.holds) != 3 {
 		t.Fatalf("read %v: %v", ask.holds, err)
 	}

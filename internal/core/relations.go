@@ -37,9 +37,13 @@ type Relations struct {
 
 	Possible      []string // "<file>:<line> | <source>" sites no edge explains, to the limit
 	PossibleTotal int
-	PossibleTests int  // sites of PossibleTotal in test files
-	PossibleFar   int  // sites of PossibleTotal near no asked symbol
-	Unverified    bool // unresolved sites could not be checked
+	PossibleTests int // sites of PossibleTotal in test files
+	PossibleFar   int // sites of PossibleTotal near no asked symbol
+	// unread is set when the sources hold a name in more files than were read:
+	// the possible sites are those of the files read, so the answer is not
+	// complete.
+	unread     *unreadFiles
+	Unverified bool // unresolved sites could not be checked
 	// PossibleAtLeast says PossibleTotal is a lower bound; Partial says the
 	// same of Total.
 	PossibleAtLeast bool
@@ -73,6 +77,17 @@ type Relations struct {
 	// rows, listed or not.
 	doubt   map[string]string
 	relType string // args.rel_type, the sites asked for
+}
+
+// UnreadFiles is how many other files may hold the name and were not read, 0
+// when all that may were.
+func (res Relations) UnreadFiles() (n int) {
+	for _, g := range append([]Relations{res}, res.Groups...) {
+		if g.unread != nil {
+			n = max(n, g.unread.count)
+		}
+	}
+	return n
 }
 
 // Relation is one result: Symbol stands in Rel to the seed, at File:Lines.
@@ -370,12 +385,12 @@ type sought struct {
 // once for all of them.
 func (e *Engine) searchSites(ctx context.Context, keep func(string) bool, walks []*seedWalk) (err error) {
 	var scripts []*seedWalk
-	var sets [][]string
+	var sets, asked [][]string
 	for _, w := range walks {
 		switch {
 		case w.sought == nil:
 		case scriptTargets(w.sought.targets):
-			scripts, sets = append(scripts, w), append(sets, w.sought.targets)
+			scripts, sets, asked = append(scripts, w), append(sets, w.sought.targets), append(asked, w.sought.asked)
 		default:
 			if w.missed, err = e.findCallers(ctx, w.sought.targets, keep); err != nil {
 				return err
@@ -383,7 +398,7 @@ func (e *Engine) searchSites(ctx context.Context, keep func(string) bool, walks 
 		}
 	}
 	if len(scripts) > 0 {
-		found, err := e.scriptCallers(ctx, keep, sets...)
+		found, err := e.scriptCallers(ctx, keep, asked, sets...)
 		if err != nil {
 			return err
 		}
@@ -488,6 +503,7 @@ func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w 
 	rows = slices.DeleteFunc(rows, func(r Relation) bool { return !keep(r.File) })
 	out.PossibleTotal = missed.Total
 	out.PossibleFar, out.far = len(missed.far), missed.far
+	out.unread = missed.Unread
 	for _, site := range missed.Sites {
 		out.possibleBytes += len(site) + len(" possible | \n") + sourceWidth + len("...")
 	}

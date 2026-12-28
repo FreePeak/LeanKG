@@ -109,6 +109,40 @@ func (c *Cache) Read(rel string, names []string) (src []byte, skip bool, err err
 	return src, false, err
 }
 
+// Holder reports, for the file rel of the project, whether it may spell one of
+// the names asked of it, without its content when that is known. The answer is
+// the word set's in either case, so it does not depend on what is cached. A
+// file that cannot be read may spell anything.
+func (c *Cache) Holder(rel string) func(names []string) bool {
+	any := func([]string) bool { return true }
+	if !filepath.IsLocal(filepath.FromSlash(rel)) {
+		return any
+	}
+	full := filepath.Join(c.root, filepath.FromSlash(rel))
+	info, err := os.Stat(full)
+	if err != nil {
+		return any
+	}
+	now := entry{stamp: stampOf(info)}
+	c.mu.RLock()
+	was, known := c.files[rel]
+	c.mu.RUnlock()
+	if !known || was.stamp != now.stamp {
+		src, err := os.ReadFile(full)
+		if err != nil {
+			return any
+		}
+		now.bits = setOf(src)
+		if now.settledAt(time.Now()) {
+			c.mu.Lock()
+			c.files[rel], c.dirty = now, true
+			c.mu.Unlock()
+		}
+		was = now
+	}
+	return func(names []string) bool { return slices.ContainsFunc(names, was.has) }
+}
+
 // Dir is the names in the directory rel of the project ("" is its root) in the
 // order os.ReadDir gives, those of directories ending in "/". Only files and
 // directories are listed. Reading a directory is many times what asking for its

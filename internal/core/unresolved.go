@@ -46,6 +46,7 @@ type unresolvedSites struct {
 	Unverified bool
 	Note       string // the calls that leave the repository, on one line
 	Unsearched string // files that hold an asked name and are not indexed
+	Unread     *unreadFiles
 }
 
 func (u unresolvedSites) note() string {
@@ -161,7 +162,7 @@ func (e *Engine) nearestFirst(ctx context.Context, targets []string, sites []str
 func (e *Engine) findCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	if scriptTargets(targets) {
-		found, err := e.scriptCallers(ctx, keep, targets)
+		found, err := e.scriptCallers(ctx, keep, nil, targets)
 		return found[0], err
 	}
 	reads := e.graphReads()

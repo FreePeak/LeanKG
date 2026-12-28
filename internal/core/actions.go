@@ -358,6 +358,19 @@ type graphArgs struct {
 	Depth   *int   `json:"depth"`
 	To      string `json:"to"`
 	RelType string `json:"rel_type"`
+	// Mode "full" reads every script file that may hold the name.
+	Mode string `json:"mode"`
+}
+
+// scanned is ctx as args.mode asks the sources to be searched.
+func (a graphArgs) scanned(ctx context.Context) (context.Context, error) {
+	switch a.Mode {
+	case "":
+		return ctx, nil
+	case "full":
+		return withFullScan(ctx), nil
+	}
+	return ctx, invalidParam("args.mode", `"full"`)
 }
 
 // graphQuery adapts a connection verb to the registry: the shared envelope,
@@ -408,6 +421,10 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 				return nil, err
 			}
 		}
+		ctx, err := a.scanned(ctx)
+		if err != nil {
+			return nil, err
+		}
 		if err := checkRelType(a.RelType); err != nil {
 			return nil, err
 		}
@@ -451,8 +468,16 @@ func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedS
 	if missed.Note != "" {
 		resp["external"] = missed.Note
 	}
-	if missed.Unsearched != "" {
-		resp["not_searched"] = missed.Unsearched
+	left := []string{missed.Unsearched}
+	if u := missed.Unread; u != nil {
+		line := u.words() + " (args.mode=full reads them)"
+		if missed.Total == 0 && lines == 0 {
+			line += "; nearest first: " + strings.Join(u.best, ", ")
+		}
+		left = append(left, line)
+	}
+	if text := joinLines(left); text != "" {
+		resp["not_searched"] = text
 	}
 	if missed.Total == 0 {
 		return

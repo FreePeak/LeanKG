@@ -83,6 +83,9 @@ type Engine struct {
 	// script files.
 	onGit  func()
 	onScan func(parses int)
+	// nearFiles is how many script files of a name a question reads, 0 for the
+	// default.
+	nearFiles int
 
 	// lspMu guards the LSP pool and the closed flag. The pool is created on
 	// the first lsp query and shut down by Close (CX-45).
