@@ -347,6 +347,8 @@ type tsValue struct {
 	mod  *tsModule
 	def  int  // definition of mod; -1 means mod itself
 	open bool // unknown: it may be anything, including a target
+	// made: what a variable of mod was set from, 1-based into its Exprs.
+	made int32
 }
 
 var (
@@ -355,7 +357,8 @@ var (
 )
 
 func (v tsValue) isDef() bool    { return v.mod != nil && v.def >= 0 }
-func (v tsValue) isModule() bool { return v.mod != nil && v.def < 0 }
+func (v tsValue) isModule() bool { return v.mod != nil && v.def < 0 && v.made == 0 }
+func (v tsValue) isMade() bool   { return v.made > 0 }
 func (v tsValue) qn() string     { return v.mod.qns[v.def] }
 
 func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
@@ -380,7 +383,14 @@ func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
 		}
 		return p.export(target, b.Name, depth+1)
 	case jsts.Loose:
+		if b.Made > 0 {
+			return p.given(m, b.Made, b.Name, depth+1)
+		}
 		return tsOpen
+	case jsts.Local:
+		if b.Made > 0 {
+			return tsValue{mod: m, def: -1, made: b.Made}
+		}
 	}
 	return tsNothing
 }
@@ -405,7 +415,11 @@ func (p *tsProject) export(m *tsModule, name string, depth int) tsValue {
 	}
 	p.asked = map[tsKey]tsValue{k: tsNothing}
 	v := p.exportOf(m, name, depth)
-	p.asked, p.found[k] = nil, v
+	p.asked = nil
+	// A made value counts into a list that is cut down once the uses are dropped.
+	if !v.isMade() {
+		p.found[k] = v
+	}
 	return v
 }
 
@@ -447,13 +461,16 @@ func (p *tsProject) member(v tsValue, name string, depth int) tsValue {
 	switch {
 	case v.open || depth > tsMaxFollows:
 		return tsOpen
+	case v.isMade():
+		return p.given(v.mod, v.made, name, depth+1)
 	case v.isModule():
 		return p.export(v.mod, name, depth+1)
 	case !v.isDef():
 		return tsNothing
 	}
 	d := v.mod.file.Defs[v.def]
-	if i, ok := v.mod.own(d.Name, v.def, name); ok {
+	// A member of the object it returns is no member of the function.
+	if i, ok := v.mod.own(d.Name, v.def, name); ok && !v.mod.file.Defs[i].Returned {
 		return tsValue{mod: v.mod, def: i}
 	}
 	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
@@ -491,15 +508,18 @@ func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
 			}
 			return tsOpen, 0
 		case jsts.Local:
-			return tsOpen, 0
+			if r.Bind.Made == 0 {
+				return tsOpen, 0
+			}
+			conf = tsTypedConf
 		}
 		v := p.value(m, r.Bind, 0)
-		if r.Via != "" && (v.isDef() || v.isModule()) {
+		if r.Via != "" && (v.isDef() || v.isModule() || v.isMade()) {
 			if v = p.member(v, r.Via, 0); !v.isDef() && !v.isModule() {
 				return tsOpen, 0
 			}
 		}
-		if v.isDef() || v.isModule() {
+		if v.isDef() || v.isModule() || v.isMade() {
 			return p.member(v, r.Name, 0), conf
 		}
 		// An imported name that is no definition: an external package is not the
@@ -659,6 +679,7 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 		set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
 	}
+	m.returnedEdges(set)
 	p.records[m.rel] = p.entries(m, fe.unread, made, seen)
 	// What other files still ask of m is its wrappers and its Made: the sites,
 	// which hold every argument, are dropped with the uses.

@@ -1,0 +1,539 @@
+package jsts
+
+// The objects that a function returns or a service tag is given: what a
+// variable set from the function or the tag holds. Recorded as written; the
+// resolver proves the names (internal/index/tsservice.go).
+
+import (
+	"maps"
+	"slices"
+	"strings"
+)
+
+// Expr is "root.a.b", called, awaited or behind "yield*".
+type Expr struct {
+	Root                     Binding
+	Path                     []string
+	Called, Awaited, Yielded bool
+}
+
+// Mode is how the object of a function is had.
+type Mode uint8
+
+const (
+	ModeCall      Mode = iota // f()
+	ModeAwait                 // await f()
+	ModeYieldCall             // yield* f()
+	ModeYield                 // yield* f
+)
+
+// Member is a property that is certainly a function, or may be one.
+type Member struct {
+	Name  string
+	Def   int // the definition written in the object, -1 for another name of one
+	Alias int // 1-based into File.Exprs
+}
+
+// Object is what an object literal, or every one a function returns, holds:
+// only the members that all of them name alike.
+type Object struct {
+	Mode    Mode
+	Members []Member
+	Of      []int // 1-based into File.Exprs: the "X.of" around it, each a tag
+}
+
+// Provide is one place that gives a service tag its object.
+type Provide struct {
+	Tag    int // 1-based into File.Exprs
+	Object int // index into File.Objects, -1
+	Value  int // 1-based into File.Exprs: the name the object comes from, 0
+}
+
+type fnBody struct {
+	head, at, end int // the parameters, the first token of the body and its last
+}
+
+// exprAt is where the Root of an Expr is looked up.
+type exprAt struct {
+	at   int
+	name string
+}
+
+type objects struct {
+	bodies []fnBody
+	starts map[int]int // first token of a body -> index into bodies
+	roots  []exprAt    // by File.Exprs
+	found  map[int]found
+	defAt  map[int]int       // first token of a definition -> index
+	fields map[[2]string]int // class, field -> 1-based Expr, -1: several
+	inits  map[[2]string]int // class, field -> first token of its value
+	tags   []int             // definitions that are service tags
+}
+
+// found is an object literal read once: its members, and whether it may hold
+// more than them.
+type found struct{ members []Member }
+
+func (p *parser) fnBodyAt(head, at int) {
+	b := fnBody{head, at, 0}
+	if p.is(at, "{") {
+		b.end = p.end(at)
+	} else {
+		b.end = p.exprEnd(at)
+	}
+	p.obj.bodies = append(p.obj.bodies, b)
+}
+
+// effectName reports that the name at i is one of the "effect" library.
+func (p *parser) effectName(i int, names ...string) bool {
+	if !p.ident(i) || p.is(i-1, ".") || !slices.Contains(names, p.t[i].text) {
+		return false
+	}
+	return effectImport(p.scopes[p.module()][p.t[i].text])
+}
+
+func effectImport(b Binding) bool {
+	return b.Kind == Imported && (b.Spec == "effect" || strings.HasPrefix(b.Spec, "effect/"))
+}
+
+// nameChain is the name chain at i: the token of its last name.
+func (p *parser) nameChain(i int) (last int, path []string) {
+	for last = i; p.is(last+1, ".") && p.ident(last+2); last += 2 {
+		path = append(path, p.t[last+2].text)
+	}
+	return last, path
+}
+
+func (p *parser) addExpr(at int, e Expr) int {
+	p.f.Exprs = append(p.f.Exprs, e)
+	p.obj.roots = append(p.obj.roots, exprAt{at, p.t[at].text})
+	return len(p.f.Exprs)
+}
+
+// expr records the value from i to end when it is a name chain, called or not,
+// and returns it 1-based, else 0.
+func (p *parser) expr(i, end int) int {
+	var e Expr
+	switch {
+	case p.is(i, "await"):
+		e.Awaited, i = true, i+1
+	case p.is(i, "yield") && p.is(i+1, "*"):
+		e.Yielded, i = true, i+2
+	}
+	if !p.ident(i) || reserved[p.t[i].text] {
+		return 0
+	}
+	last, path := p.nameChain(i)
+	e.Path = path
+	j := last + 1
+	if p.is(j, "<") {
+		if c := p.typeArgs(j); c >= 0 {
+			j = c + 1
+		}
+	}
+	if p.is(j, "(") {
+		e.Called, last = true, p.end(j)
+	}
+	if last != end || !e.Called && !e.Yielded && len(path) == 0 {
+		return 0
+	}
+	return p.addExpr(i, e)
+}
+
+// name records the chain at i itself, as an alias or a tag.
+func (p *parser) name(i int, path []string) int { return p.addExpr(i, Expr{Path: path}) }
+
+// mainBody is the largest function body between from and to.
+func (p *parser) mainBody(from, to int) (fnBody, bool) {
+	var best fnBody
+	ok := false
+	for k, _ := slices.BinarySearchFunc(p.obj.bodies, from, func(b fnBody, at int) int { return b.head - at }); k < len(p.obj.bodies); k++ {
+		b := p.obj.bodies[k]
+		p.spend(1)
+		if b.head > to {
+			break
+		}
+		if b.end <= to && (!ok || b.end-b.at > best.end-best.at) {
+			best, ok = b, true
+		}
+	}
+	return best, ok
+}
+
+// mode is how the value of the function b is had.
+func (p *parser) mode(b fnBody) Mode {
+	k := b.head - 1
+	if p.ident(k) && !p.is(k, "function") && !p.is(k, "async") {
+		k--
+	}
+	gen := p.is(k, "*")
+	if gen {
+		k--
+	}
+	if p.is(k, "function") {
+		k--
+	}
+	async := p.is(k, "async")
+	if async {
+		k--
+	}
+	switch {
+	case gen && p.is(k, "(") && p.is(k-1, "gen") && p.effectName(k-3, "Effect"):
+		return ModeYield
+	case gen:
+		return ModeYieldCall
+	case async:
+		return ModeAwait
+	}
+	return ModeCall
+}
+
+// returned is the value of each return of the body b itself.
+func (p *parser) returned(b fnBody) []int {
+	if !p.is(b.at, "{") {
+		return []int{b.at}
+	}
+	var out []int
+	for k := b.at + 1; k < b.end; k++ {
+		p.spend(1)
+		if i, ok := p.obj.starts[k]; ok {
+			k = max(k, p.obj.bodies[i].end)
+			continue
+		}
+		if !p.is(k, "return") || p.is(k-1, ".") || p.is(k+1, ":") {
+			continue
+		}
+		v := k + 1
+		// Nothing, or a failure that is raised: no value comes back.
+		if p.t[v].nl || p.is(v, ";") || p.is(v, "}") || p.is(v, "undefined") || p.is(v, "null") ||
+			p.is(v, "yield") && p.is(v+1, "*") && (p.is(v+2, "new") ||
+				p.effectName(v+2, "Effect") && (p.is(v+4, "fail") || p.is(v+4, "die") || p.is(v+4, "interrupt"))) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// literal is the "{" of the object that the value at v is: written there, given
+// to "X.of", or held by a constant of the body b. of is the "X.of" chains.
+func (p *parser) literal(v int, b fnBody, of []int, depth int) (int, []int, bool) {
+	if p.is(v, "(") && p.is(v+1, "{") {
+		v++
+	}
+	if p.is(v, "{") {
+		e := p.end(v) + 1
+		return v, of, e >= len(p.t) || p.t[e].nl || p.is(e, ";") || p.is(e, "}") || p.is(e, ")") || p.is(e, ",") || p.is(e, "as") || p.is(e, "satisfies")
+	}
+	if !p.ident(v) || depth > 2 {
+		return 0, nil, false
+	}
+	last, path := p.nameChain(v)
+	if n := len(path); n > 0 && path[n-1] == "of" && p.is(last+1, "(") {
+		return p.literal(last+2, b, append(of, p.name(v, path[:n-1])), depth+1)
+	}
+	if len(path) > 0 || p.is(v+1, "(") {
+		return 0, nil, false
+	}
+	for k := b.at; k < b.end; k++ {
+		if i, ok := p.obj.starts[k]; ok && k != b.at {
+			k = max(k, p.obj.bodies[i].end)
+			continue
+		}
+		if p.is(k, "const") && p.is(k+1, p.t[v].text) {
+			j := k + 2
+			if p.is(j, ":") {
+				j = p.typeEnd(j + 1)
+			}
+			if p.is(j, "=") {
+				return p.literal(j+1, b, of, depth+1)
+			}
+		}
+	}
+	return 0, nil, false
+}
+
+// objectMembers reads the object at open, defining under owner the functions written
+// in it. An object is read once.
+func (p *parser) objectMembers(open int, owner string) []Member {
+	if f, ok := p.obj.found[open]; ok {
+		return f.members
+	}
+	var out []Member
+	drop := func(name string) {
+		out = slices.DeleteFunc(out, func(m Member) bool { return m.Name == name })
+	}
+	p.properties(open, func(from, name, after, end int) {
+		if name >= len(p.t) {
+			return
+		}
+		if p.is(name, "...") || p.is(name, "[") {
+			out = out[:0] // it may replace any property before it
+			return
+		}
+		if p.t[name].kind == tPunct {
+			return
+		}
+		key := p.t[name].text
+		drop(key)
+		if (p.is(from, "get") || p.is(from, "set")) && from != name {
+			return
+		}
+		written := func() {
+			d, ok := p.obj.defAt[from]
+			if !ok {
+				d = p.define("method", key, owner, from, end)
+				p.f.Defs[d].Returned = true
+				p.obj.defAt[from] = d
+			}
+			out = append(out, Member{Name: key, Def: d})
+		}
+		switch {
+		case after > end: // { name }
+			if p.ident(name) {
+				out = append(out, Member{Name: key, Def: -1, Alias: p.name(name, nil)})
+			}
+		case p.is(after, "(") || p.is(after, "<"):
+			if p.is(end, "}") {
+				written()
+			}
+		case p.is(after, ":"):
+			v := after + 1
+			if p.fnValue(v, end) || p.effectName(v, "Effect") && p.is(v+2, "gen") {
+				written()
+			} else if p.ident(v) && !reserved[p.t[v].text] {
+				if last, path := p.nameChain(v); last == end {
+					out = append(out, Member{Name: key, Def: -1, Alias: p.name(v, path)})
+				}
+			}
+		}
+	})
+	p.obj.found[open] = found{out}
+	return out
+}
+
+// returns is the object that every return of b gives, ok when each one is seen.
+func (p *parser) returns(b fnBody, owner string) (Object, bool) {
+	o := Object{Mode: p.mode(b)}
+	var opens []int
+	for _, v := range p.returned(b) {
+		open, of, ok := p.literal(v, b, nil, 0)
+		if !ok {
+			return Object{}, false
+		}
+		opens, o.Of = append(opens, open), append(o.Of, of...)
+	}
+	for n, open := range opens {
+		got := p.objectMembers(open, owner)
+		if n == 0 {
+			o.Members = slices.Clone(got)
+			continue
+		}
+		o.Members = slices.DeleteFunc(o.Members, func(m Member) bool {
+			return !slices.ContainsFunc(got, func(x Member) bool {
+				return x.Name == m.Name && x.Def == m.Def && p.sameExpr(x.Alias, m.Alias)
+			})
+		})
+	}
+	return o, len(opens) > 0
+}
+
+func (p *parser) sameExpr(a, b int) bool {
+	if a == 0 || b == 0 {
+		return a == b
+	}
+	return p.obj.roots[a-1].name == p.obj.roots[b-1].name && slices.Equal(p.f.Exprs[a-1].Path, p.f.Exprs[b-1].Path)
+}
+
+// keepObject adds o and returns its index.
+func (p *parser) keepObject(o Object) int {
+	p.f.Objects = append(p.f.Objects, o)
+	return len(p.f.Objects) - 1
+}
+
+// shapes reads, once every declaration is known, what the functions return, what
+// the tags are given and what the parameter of "X.use" is.
+func (p *parser) shapes() {
+	slices.SortStableFunc(p.obj.bodies, func(a, b fnBody) int { return a.head - b.head })
+	p.obj.starts, p.obj.found, p.obj.defAt = map[int]int{}, map[int]found{}, map[int]int{}
+	for i, b := range p.obj.bodies {
+		p.obj.starts[b.at] = i
+	}
+	for i, s := range p.spans {
+		p.obj.defAt[s.from] = i
+	}
+	makers := len(p.f.Defs)
+	for i := range p.t {
+		if p.is(i, "const") && p.ident(i+1) {
+			p.constant(i)
+		}
+	}
+	for d := range len(p.f.Defs) {
+		def := p.f.Defs[d]
+		if def.Kind != "function" || def.Owner != "" || d >= makers && def.Returned {
+			continue
+		}
+		if b, ok := p.mainBody(p.spans[d].from, p.spans[d].to); ok {
+			if o, ok := p.returns(b, def.Name); ok && len(o.Members) > 0 {
+				p.returnsOf(d, o)
+			}
+		}
+	}
+	for i := range p.t {
+		if p.t[i].kind == tIdent {
+		}
+		if p.is(i, "this") && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
+			p.fieldValue(i)
+		}
+	}
+	for key, at := range p.obj.inits {
+		p.setField(key, p.expr(at, p.exprEnd(at)))
+	}
+}
+
+func (p *parser) returnsOf(d int, o Object) {
+	if p.f.Returns == nil {
+		p.f.Returns = map[int]int{}
+	}
+	p.f.Returns[d] = p.keepObject(o)
+}
+
+// constant defines "const x = Effect.gen(…)" whose object has functions.
+func (p *parser) constant(i int) {
+	name, j := p.t[i+1].text, i+2
+	if p.is(j, ":") {
+		j = p.typeEnd(j + 1)
+	}
+	if !p.is(j, "=") || !p.ident(j+1) || !p.is(j+2, ".") {
+		return
+	}
+	v, scope, from := j+1, p.block(i), p.stmtStart(i)
+	end := p.exprEnd(v)
+	switch {
+	case p.effectName(v, "Effect") && p.is(v+2, "gen") && p.is(v+3, "(") && p.end(v+3) == end:
+		b, ok := p.mainBody(v, end)
+		if !ok {
+			return
+		}
+		o, ok := p.returns(b, name)
+		if !ok || len(o.Members) == 0 {
+			return
+		}
+		d := p.define("function", name, "", from, end)
+		p.f.Defs[d].Returned = true
+		p.add(scope, name, Binding{Kind: Defined, Def: d})
+		p.returnsOf(d, o)
+	}
+}
+
+// fieldValue notes what "this.x = …" gives the field x of the class.
+func (p *parser) fieldValue(i int) {
+	class := ""
+	for k := p.enclosing(i); k >= 0 && class == ""; k-- {
+		if d := p.f.Defs[k]; d.Kind == "method" && p.spans[k].from <= i && i <= p.spans[k].to {
+			class = d.Owner
+		}
+	}
+	v := i + 4
+	if class == "" || p.is(v, "undefined") || p.is(v, "null") {
+		return
+	}
+	p.setField([2]string{class, p.t[i+2].text}, p.expr(v, p.exprEnd(v)))
+}
+
+func (p *parser) setField(key [2]string, n int) {
+	if p.obj.fields == nil {
+		p.obj.fields = map[[2]string]int{}
+	}
+	if old, ok := p.obj.fields[key]; ok && !(old > 0 && n > 0 && p.sameExpr(old, n)) {
+		n = -1
+	}
+	p.obj.fields[key] = n
+}
+
+// bindExprs says what each Expr starts at, once every declaration is read.
+func (p *parser) bindExprs() {
+	for n, r := range p.obj.roots {
+		b := p.lookup(r.at, r.name)
+		if b.Type != "" {
+			t := p.lookup(r.at, b.Type)
+			t.Type = b.Type
+			b = t
+		}
+		p.f.Exprs[n].Root = b
+	}
+	for _, d := range p.obj.tags {
+		p.f.Defs[d].Tag = true
+	}
+}
+
+// compact keeps of f.Exprs what is asked once the uses are dropped: by the
+// objects, the tags' places and the exports.
+func (f *File) compact() {
+	if len(f.Exprs) == 0 {
+		return
+	}
+	var out []Expr
+	moved := map[int]int{}
+	keep := func(n int) int {
+		if n == 0 {
+			return 0
+		}
+		if to, ok := moved[n]; ok {
+			return to
+		}
+		e := f.Exprs[n-1]
+		if m := int(e.Root.Made); m > 0 && m != n {
+			e.Root.Made = 0
+			if r := f.Exprs[m-1]; r.Root.Made == 0 {
+				out = append(out, r)
+				e.Root.Made = int32(len(out))
+			}
+		}
+		out = append(out, e)
+		moved[n] = len(out)
+		return len(out)
+	}
+	for i := range f.Objects {
+		o := &f.Objects[i]
+		for j := range o.Members {
+			o.Members[j].Alias = keep(o.Members[j].Alias)
+		}
+		for j := range o.Of {
+			o.Of[j] = keep(o.Of[j])
+		}
+	}
+	for i := range f.Provides {
+		f.Provides[i].Tag, f.Provides[i].Value = keep(f.Provides[i].Tag), keep(f.Provides[i].Value)
+	}
+	for _, name := range slices.Sorted(maps.Keys(f.Exports)) {
+		if b := f.Exports[name]; b.Made > 0 {
+			b.Made = int32(keep(int(b.Made)))
+			f.Exports[name] = b
+		}
+	}
+	f.Exprs = slices.Clip(out)
+}
+
+// receiverExpr is the value of the parentheses that close at o: "(yield* X)" or
+// the call "f()".
+func (p *parser) receiverExpr(o int) int {
+	k := p.match[o]
+	if k < 0 {
+		return 0
+	}
+	if p.is(k+1, "yield") || p.is(k+1, "await") {
+		return p.expr(k+1, o-1)
+	}
+	first := k - 1
+	if !p.ident(first) {
+		return 0
+	}
+	for p.is(first-1, ".") && p.ident(first-2) {
+		first -= 2
+	}
+	if p.is(first-1, ".") || p.is(first-1, "?.") || p.is(first-1, "new") {
+		return 0
+	}
+	return p.expr(first, o)
+}

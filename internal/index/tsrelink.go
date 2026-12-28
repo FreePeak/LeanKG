@@ -44,10 +44,11 @@ func (m *tsModule) surface() string {
 		bind(class, m.file.Extends[class])
 	}
 	for i, d := range m.file.Defs {
-		if (d.Owner != "" || d.Kind == "class") && i < len(m.qns) {
-			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind)
+		if (d.Owner != "" || d.Kind == "class" || d.Tag) && i < len(m.qns) {
+			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind, d.Returned, d.Tag)
 		}
 	}
+	m.shapes(&b)
 	// What another file takes an application from, or registers by calling.
 	for _, name := range slices.Sorted(maps.Keys(m.file.Made)) {
 		fmt.Fprint(&b, name)

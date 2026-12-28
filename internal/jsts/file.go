@@ -36,12 +36,18 @@ type Binding struct {
 	Spec string // Imported: the module specifier
 	Name string // Imported: the exported name ("default", "*" for the module); Loose: the property
 	Type string // Local: the class named by an annotation or "new"
+	// Made is, 1-based, the File.Exprs a variable was set from (Local), or that
+	// it was destructured from (Loose).
+	Made int32
 }
 
 // Def is one definition.
 type Def struct {
 	Kind, Name, Owner string // Kind: function, method, class or constant; Owner: class or object of a member
 	Start, End        int    // lines
+	// Returned: a member of an object that Owner returns or a tag is given, not
+	// of Owner itself. Tag: a service tag of the "effect" library.
+	Returned, Tag bool
 }
 
 // RecvKind says what stands before the dot of a member use.
@@ -113,6 +119,11 @@ type File struct {
 	// by "Class.field"; Supers the calls of a base constructor with a constant.
 	Props  map[string]int
 	Supers []Super
+	// See returned.go. Returns is by definition, into Objects.
+	Exprs    []Expr
+	Objects  []Object
+	Returns  map[int]int
+	Provides []Provide
 	// Incomplete: text was not read, so anything above may be missing.
 	Incomplete bool
 }

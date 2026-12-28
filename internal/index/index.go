@@ -393,8 +393,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // gives; a name bound in an ended block no longer types a later use of it.
 // 36: the entry points of each TypeScript and JavaScript file are stored
 // (tsentry.go).
+// 37: the functions of an object that a TypeScript function returns or a
+// service tag is given are elements, and their members resolve (tsservice.go).
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "36" + extractorTier
+const extractorVersion = "37" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
