@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/dashboard"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // stopGrace is how long a stopped child may take to finish its directory.
@@ -46,7 +48,23 @@ func (t *tailBuffer) lastLine() string {
 	return line
 }
 
-func childIndex(exe string) dashboard.IndexFunc {
+// runEnv is what the run of dir gets besides the dashboard's environment. own,
+// the project the dashboard was started in, keeps its settings, as it is read
+// with them. Any other folder chooses neither where its index is written, which
+// stays where the dashboard reads it, nor what runs, unless the operator trusts
+// repositories.
+func runEnv(dir, own string) []string {
+	switch {
+	case own != "" && index.SameFolder(dir, own):
+	case os.Getenv(setupcfg.TrustRepoEnv) != "1":
+		return []string{setupcfg.NoRepoExecEnv + "=1"}
+	case os.Getenv(store.StandalonePathEnv) == "":
+		return []string{store.StandalonePathEnv + "=" + store.DefaultStorePath(dir)}
+	}
+	return nil
+}
+
+func childIndex(exe, own string) dashboard.IndexFunc {
 	return func(ctx context.Context, dir string, rebuild bool) (int, error) {
 		args := []string{exe, "index", "--stop-on-eof"}
 		if rebuild {
@@ -57,9 +75,7 @@ func childIndex(exe string) dashboard.IndexFunc {
 			args = append([]string{nice, "-n", "10"}, args...)
 		}
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-		// A folder chosen on the page does not choose where its index is written,
-		// nor what runs: its repository's settings for that are ignored.
-		cmd.Env = append(os.Environ(), setupcfg.NoRepoExecEnv+"=1")
+		cmd.Env = append(os.Environ(), runEnv(dir, own)...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C reaches it as a stop
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
