@@ -49,7 +49,10 @@ type Report struct {
 	NoiseFloor  float64 `json:"NoiseFloor,omitempty"` // measured off-topic similarity ceiling (calibrate.go)
 	Coverage    float64
 	Duration    time.Duration
-	Notes       []string `json:"notes,omitempty"` // one-line operator notes (e.g. a kept stored text cap)
+	// UnreadableFiles counts the files left out because their indexed text
+	// cannot be read.
+	UnreadableFiles int      `json:"unreadable_files,omitempty"`
+	Notes           []string `json:"notes,omitempty"` // one-line operator notes (e.g. a kept stored text cap)
 }
 
 // dirtyItem is one element queued for embedding: the file it came from (the
@@ -310,10 +313,11 @@ func Run(ctx context.Context, st Store, p Provider, mode string) (Report, error)
 	// Plan: dirty = elements whose content hash differs from embedding_state
 	// (incremental) or all elements (full). The hash is of the raw content; the
 	// redaction is deterministic, so an edited secret re-embeds once, never repeatedly.
-	elems, err := readElements(ctx, st)
+	elems, missed, err := readElements(ctx, st)
 	if err != nil {
 		return stop(err)
 	}
+	missed.report(&rep)
 	states, err := st.EmbeddingStateMap(ctx, modelID)
 	if err != nil {
 		return stop(err)
@@ -360,7 +364,7 @@ func Run(ctx context.Context, st Store, p Provider, mode string) (Report, error)
 		return rep, err
 	}
 	rep.Orphans = orphans
-	rep.Coverage = coverage(covered, len(elems))
+	rep.Coverage = coverage(covered, len(elems)+len(missed.elements))
 	if rep.Failed > 0 {
 		status = "partial"
 	}
@@ -434,7 +438,7 @@ func needsVector(qn, hash string, states map[string]string) bool {
 // p would embed. It reads the store and never calls the provider, so a caller can
 // size the embed before it starts one.
 func IncrementalBacklog(ctx context.Context, st Store, p Provider) (int, error) {
-	elems, err := readElements(ctx, st)
+	elems, _, err := readElements(ctx, st)
 	if err != nil {
 		return 0, err
 	}
