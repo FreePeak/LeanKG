@@ -315,6 +315,7 @@ type fileElements struct {
 	// cli: a script file imports a command line library; onProcess: it listens
 	// to the process.
 	cli, onProcess bool
+	gives          bool // see gives in tsservice.go
 }
 
 // setPackage records the Go package clause of fe and of each of its elements.

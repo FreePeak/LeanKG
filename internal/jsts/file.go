@@ -32,6 +32,9 @@ const (
 // Binding is the declaration behind a name.
 type Binding struct {
 	Kind BindKind
+	// Made is, 1-based, the File.Exprs a variable was set from (Local), or that
+	// it was destructured from (Loose).
+	Made int32  // beside Kind, so that a use grows by nothing
 	Def  int    // Defined: index into File.Defs. Local, Loose: 1 + index into File.Built, 0 for none
 	Spec string // Imported: the module specifier
 	Name string // Imported: the exported name ("default", "*" for the module); Loose: the property
@@ -42,6 +45,10 @@ type Binding struct {
 type Def struct {
 	Kind, Name, Owner string // Kind: function, method, class or constant; Owner: class or object of a member
 	Start, End        int    // lines
+	// Returned: a member of an object that Owner returns or a tag is given, not
+	// of Owner itself. Tag: a service tag of the "effect" library. Replaced: the
+	// object it is written in may hold another value under its name.
+	Returned, Tag, Replaced bool
 }
 
 // RecvKind says what stands before the dot of a member use.
@@ -117,6 +124,11 @@ type File struct {
 	// no definition holds and whose call may run code of the project: the
 	// modules its value takes names from, nil when it may whatever they are.
 	Built [][]string
+	// See returned.go. Returns is by definition, into Objects.
+	Exprs    []Expr
+	Objects  []Object
+	Returns  map[int]int
+	Provides []Provide
 	// Incomplete: text was not read, so anything above may be missing.
 	Incomplete bool
 }

@@ -47,10 +47,11 @@ func (m *tsModule) surface() string {
 		bind(class, m.file.Extends[class])
 	}
 	for i, d := range m.file.Defs {
-		if (d.Owner != "" || d.Kind == "class") && i < len(m.qns) {
-			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind)
+		if (d.Owner != "" || d.Kind == "class" || d.Tag) && i < len(m.qns) {
+			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind, d.Returned, d.Tag, d.Replaced)
 		}
 	}
+	m.shapes(&b)
 	// What another file takes an application from, or registers by calling.
 	for _, name := range slices.Sorted(maps.Keys(m.file.Made)) {
 		fmt.Fprint(&b, name)
@@ -182,6 +183,16 @@ func ScriptAliases(ctx context.Context, kv store.KV, qns map[string]bool) ([]str
 // saveScriptState records, at the end of a run, what the next one compares
 // against and what a query looks up.
 func saveScriptState(ctx context.Context, st Store, p *tsProject, gone []string, all bool) error {
+	// A run that did not load the tags' places links every file: it records them
+	// all, also when no use asked, so that a later run finds them.
+	if p.services == nil {
+		p.collectServices()
+	}
+	if p.places != nil {
+		if err := putRecords(ctx, st, tsServiceKVKey, p.places, true); err != nil {
+			return err
+		}
+	}
 	aliases := map[string][]string{}
 	for _, rel := range slices.Sorted(maps.Keys(p.mods)) {
 		if m := p.mods[rel]; m != nil {

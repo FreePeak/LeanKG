@@ -18,6 +18,8 @@ import (
 type span struct{ from, to int }
 
 type parser struct {
+	obj    objects
+	marks  marks
 	t      []token
 	plain  map[int]string // see lexer
 	match  []int          // bracket partner, -1 when unmatched
@@ -46,6 +48,14 @@ type parser struct {
 	declared map[string]bool
 	unheld   []unheld // the variables of the module that no definition holds
 	sites    siteState
+	// inScope is the storage of nest, around that of obj.around.
+	inScope, around []int
+	// argBuf is the storage of argSpans.
+	argBuf []span
+	// effects is set once a name of the "effect" library is bound.
+	effects bool
+	// writes is, by name, where it is written (writes.go); nil until asked.
+	writes map[string][]int
 	budget
 }
 
@@ -79,6 +89,14 @@ type scratch struct {
 	skip      []bool
 	blocks    []span
 	pend      []pending
+	inScope   []int
+	around    []int
+	argBuf    []span
+	bodies    []fnBody
+	roots     []exprAt
+	exprs     []Expr
+	order     []fieldInit
+	marks     marks
 }
 
 var scratches = sync.Pool{New: func() any { return new(scratch) }}
@@ -96,6 +114,7 @@ const (
 // Release drops the uses of f, for a run that has read them: their storage goes
 // to a later Parse.
 func (f *File) Release() {
+	f.compact()
 	if n := cap(f.Refs); n > 0 && n <= keptRefs {
 		clear(f.Refs)
 		refs := f.Refs[:0]
@@ -141,6 +160,8 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	sc.match, sc.skip, sc.blocks, sc.at = sized(sc.match, n), sized(sc.skip, n), sized(sc.blocks, n), sized(sc.at, n+1)
 	clear(sc.skip)
 	p.match, p.skip, p.blocks = sc.match, sc.skip, sc.blocks
+	sc.marks.reset()
+	p.marks, p.around, p.argBuf = sc.marks, sc.around, sc.argBuf
 	p.pend = sc.pend[:0]
 	if n > keptTokens {
 		// A huge file is given its room at once: a list that grows is held twice.
@@ -156,10 +177,16 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 		p.sites.want, p.sites.anywhere = want, want("")
 		p.interest(allCalls)
 	}
+	p.obj.bodies, p.obj.roots, p.f.Exprs = sc.bodies[:0], sc.roots[:0], sc.exprs[:0]
+	p.obj.order = sc.order[:0]
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
+	sc.inScope = sized(sc.inScope, n+1)
+	p.inScope = sc.inScope
+	p.shapes()
 	p.defs = nest(p.spans, sc.at)
+	p.fieldValues()
 	for _, a := range attrs {
 		from := a.group + 1
 		if a.name == "..." {
@@ -168,13 +195,23 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 		p.hand(from, p.end(a.group)-1, handed{a.tag, a.name})
 	}
 	// Every name is declared by now: a use asks what its receiver is bound to.
-	p.nest = nest(slices.Collect(maps.Keys(p.scopes)), make([]int, len(p.t)+1))
+	p.nestScopes(p.inScope)
 	for i := 0; i < n; i++ {
 		p.use(i)
 	}
 	p.bind()
+	p.bindExprs()
 	p.collectSites()
-	sc.pend = p.pend
+	sc.pend, sc.bodies, sc.roots = p.pend, p.obj.bodies, p.obj.roots
+	sc.marks, sc.around, sc.argBuf, sc.exprs = p.marks, p.around, p.argBuf, p.f.Exprs
+	sc.order = p.obj.order
+	clear(sc.order)
+	// The File keeps a copy of its own size.
+	p.f.Exprs = nil
+	if len(sc.exprs) > 0 {
+		p.f.Exprs = slices.Clone(sc.exprs)
+		clear(sc.exprs)
+	}
 	p.f.own()
 	return p.f
 }
@@ -191,7 +228,13 @@ func (p *parser) brackets() {
 			open = append(open, i)
 			bound(len(open), maxDepth)
 		case ")", "]", "}":
-			want := map[string]string{")": "(", "]": "[", "}": "{"}[t.text]
+			want := "{"
+			switch t.text {
+			case ")":
+				want = "("
+			case "]":
+				want = "["
+			}
 			for len(open) > 0 {
 				j := open[len(open)-1]
 				open = open[:len(open)-1]
@@ -202,20 +245,22 @@ func (p *parser) brackets() {
 			}
 		}
 	}
-	for i, t := range p.t {
-		if t.kind == tPunct && len(t.text) == 1 && strings.Contains("()[]{}", t.text) && p.match[i] < 0 {
-			p.f.Incomplete = true
-		}
-	}
 	stack := []span{{0, len(p.t)}}
 	for i, t := range p.t {
 		for len(stack) > 1 && stack[len(stack)-1].to < i {
 			stack = stack[:len(stack)-1]
 		}
 		p.blocks[i] = stack[len(stack)-1]
-		if t.text == "{" && t.kind == tPunct {
-			stack = append(stack, span{i, p.end(i)})
+		if t.kind == tPunct {
+			switch t.text {
+			case "{":
+				stack = append(stack, span{i, p.end(i)})
+				fallthrough
+			case "(", ")", "[", "]", "}":
+				p.f.Incomplete = p.f.Incomplete || p.match[i] < 0
+			}
 		}
+		p.note(i)
 	}
 }
 
@@ -418,6 +463,7 @@ func (p *parser) add(s span, name string, b Binding) {
 		p.scopes[s] = map[string]Binding{}
 	}
 	p.scopes[s][name] = b
+	p.effects = p.effects || effectImport(b)
 	if contextual[name] {
 		p.declared[name] = true
 	}
@@ -464,6 +510,13 @@ func nest(spans []span, at []int) nesting {
 		}
 	}
 	return n
+}
+
+// nestScopes nests the scopes into p.nest, again only when one was added.
+func (p *parser) nestScopes(at []int) {
+	if len(p.nest.spans) != len(p.scopes) || p.nest.at == nil {
+		p.nest = nest(slices.Collect(maps.Keys(p.scopes)), at)
+	}
 }
 
 // module is the scope of the whole file.
@@ -657,6 +710,15 @@ func (p *parser) typeBody(i int) {
 // body is the scope of a function whose head starts at from and whose body
 // starts at i.
 func (p *parser) body(from, i int) span {
+	if n := len(p.obj.bodies); n == 0 || p.obj.bodies[n-1].at != i {
+		p.fnBodyAt(from, i)
+	}
+	return span{from, p.obj.bodies[len(p.obj.bodies)-1].end}
+}
+
+// bodySpan is body of a function that is already read: shapes may not add one,
+// as the bodies are searched in order.
+func (p *parser) bodySpan(from, i int) span {
 	if p.is(i, "{") {
 		return span{from, p.end(i)}
 	}
@@ -693,7 +755,7 @@ func (p *parser) params(open, close int, s span, class string) {
 		var names []string
 		switch {
 		case p.is(i, "{"), p.is(i, "["):
-			p.pattern(i, s, p.loaded[open])
+			p.pattern(i, s, p.loaded[open], 0)
 			i = p.end(i) + 1
 		case p.ident(i):
 			p.skip[i] = true
@@ -757,7 +819,7 @@ func (p *parser) typeName(i int) string {
 
 // pattern binds a destructuring pattern. from is nil when the destructured value
 // cannot be seen into.
-func (p *parser) pattern(open int, s span, from *Binding) {
+func (p *parser) pattern(open int, s span, from *Binding, made int) {
 	object := p.is(open, "{")
 	p.skip[open] = true
 	for i := open + 1; i < p.end(open); i++ {
@@ -772,7 +834,7 @@ func (p *parser) pattern(open int, s span, from *Binding) {
 		}
 		switch {
 		case p.is(i, "{"), p.is(i, "["):
-			p.pattern(i, s, nil)
+			p.pattern(i, s, nil, 0)
 			i = p.end(i)
 		case p.ident(i):
 			name := p.t[i].text
@@ -780,6 +842,10 @@ func (p *parser) pattern(open int, s span, from *Binding) {
 				key = name
 			}
 			p.skip[i] = true
+			set := made
+			if set > 0 && p.rewritten(s, name, i) {
+				set = 0
+			}
 			switch {
 			case !object:
 				p.add(s, name, Binding{Kind: Local})
@@ -788,7 +854,7 @@ func (p *parser) pattern(open int, s span, from *Binding) {
 				b.Name = key
 				p.add(s, name, b)
 			default:
-				p.add(s, name, Binding{Kind: Loose, Name: key})
+				p.add(s, name, Binding{Kind: Loose, Name: key, Made: int32(set)})
 				p.ref(Ref{Line: p.line(i), Name: key, RecvKind: Unknown}, i, "")
 			}
 		}
@@ -826,6 +892,7 @@ func (p *parser) head(i, from int, class string) (int, bool) {
 		return max(j, c+1) - 1, false
 	}
 	p.skip[i] = true
+	p.fnBodyAt(i, j)
 	p.params(i, c, span{from, p.end(j)}, class)
 	return p.end(j), true
 }
@@ -1033,6 +1100,11 @@ func (p *parser) members(open int, class string) {
 			if p.sites.wanted != nil {
 				p.sites.finits[[2]string{class, name}] = j + 1
 			}
+			if p.obj.inits == nil {
+				p.obj.inits = map[[2]string]int{}
+			}
+			p.obj.inits[[2]string{class, name}] = j + 1
+			p.obj.order = append(p.obj.order, fieldInit{[2]string{class, name}, j + 1})
 			i = end
 			continue
 		}
@@ -1221,7 +1293,7 @@ func (p *parser) variables(i int) {
 	p.skip[i] = true
 	for j := i + 1; j < len(p.t); {
 		var name string
-		pattern := -1
+		pattern, nameAt := -1, j
 		switch {
 		case p.is(j, "{"), p.is(j, "["):
 			pattern, j = j, p.end(j)+1
@@ -1242,6 +1314,7 @@ func (p *parser) variables(i int) {
 		}
 		start, end := j, j-1
 		var value *Binding
+		made := 0
 		if p.is(j, "=") {
 			start = j + 1
 			end = p.exprEnd(start)
@@ -1252,7 +1325,8 @@ func (p *parser) variables(i int) {
 			case ok:
 				value = &Binding{Kind: Imported, Spec: spec, Name: imported}
 				p.interest(spec)
-			case name == "":
+			case name == "": // a pattern
+				made = p.madeBy(start, end)
 			case p.fnValue(start, end):
 				d := p.define("function", name, "", from, end)
 				value = &Binding{Kind: Defined, Def: d}
@@ -1262,7 +1336,14 @@ func (p *parser) variables(i int) {
 			case p.is(start, "{") && p.hasMethods(start):
 				d := p.define("constant", name, "", from, end)
 				value = &Binding{Kind: Defined, Def: d}
+				first := len(p.f.Defs)
 				p.object(start, name)
+				all, written := p.writtenOf(p.declaredIn(i, scope), name, nameAt)
+				written = append(written, p.selfWritten(start)...)
+				for k := first; k < len(p.f.Defs); k++ {
+					d := &p.f.Defs[k]
+					d.Replaced = d.Replaced || d.Owner == name && (all || slices.Contains(written, d.Name))
+				}
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
 			case p.is(start, "this") && (end == start || p.is(start+1, "as") || p.is(start+1, "satisfies") || p.is(start+1, "!")):
@@ -1271,16 +1352,27 @@ func (p *parser) variables(i int) {
 					typ = "this"
 				}
 			default:
-				value, _ = p.alias(start, end)
+				if value, _ = p.alias(start, end); value == nil {
+					made = p.madeBy(start, end)
+				}
+			}
+			// A name that is given a second value is not the first one, and a
+			// member of it that is given another is not that of the value.
+			if made > 0 && name != "" {
+				if all, written := p.writtenOf(p.declaredIn(i, scope), name, nameAt); all {
+					made = 0
+				} else {
+					p.f.Exprs[made-1].Written = written
+				}
 			}
 		}
 		switch {
 		case pattern >= 0:
-			p.pattern(pattern, scope, value)
+			p.pattern(pattern, scope, value, made)
 		case value != nil:
 			p.add(scope, name, *value)
 		default:
-			p.add(scope, name, Binding{Kind: Local, Type: typ})
+			p.add(scope, name, Binding{Kind: Local, Type: typ, Made: int32(made)})
 		}
 		if value == nil && scope == p.module() && !p.is(i-1, "declare") {
 			names := p.declaredUnheld(pattern, name, start, end, p.t[i].text == "const")
@@ -1299,6 +1391,15 @@ func (p *parser) variables(i int) {
 		}
 		j = end + 2
 	}
+}
+
+// declaredIn is where a write can reach what the keyword at i declares in scope:
+// a "var" lives beyond its block.
+func (p *parser) declaredIn(i int, scope span) span {
+	if p.t[i].text == "var" {
+		return p.module()
+	}
+	return scope
 }
 
 // reassigned reports that name is given a value in s by another token than decl.
@@ -1346,6 +1447,27 @@ func (p *parser) store(i, end int, name string) {
 		p.under[at] = name
 	} else if p.ident(end) {
 		p.under[end] = name
+	}
+}
+
+// storedByName reads "defineProperty(o, 'name', { value: fn })" and
+// "set(o, 'name', fn)", whose parenthesis is at open: fn is stored as name.
+func (p *parser) storedByName(open int) {
+	a := p.argSpans(open)
+	if len(a) < 3 || p.t[a[1].from].kind != tString {
+		return
+	}
+	name, value := p.t[a[1].from].text, a[2]
+	if p.is(open-1, "set") {
+		p.store(value.from, value.to, name)
+		return
+	}
+	if p.is(value.from, "{") {
+		p.properties(value.from, func(_, key, after, end int) {
+			if p.is(key, "value") && p.is(after, ":") {
+				p.store(after+1, end, name)
+			}
+		})
 	}
 }
 
@@ -1488,8 +1610,15 @@ func (p *parser) hasMethods(open int) bool {
 // one are its methods.
 func (p *parser) object(open int, owner string) {
 	p.skip[open] = true
+	first := len(p.f.Defs)
 	p.properties(open, func(from, name, after, end int) {
 		if name >= len(p.t) || p.t[name].kind == tPunct {
+			// A spread or a computed key may replace any member before it.
+			if p.is(name, "...") || p.is(name, "[") {
+				for d := first; d < len(p.f.Defs); d++ {
+					p.f.Defs[d].Replaced = p.f.Defs[d].Replaced || p.f.Defs[d].Owner == owner
+				}
+			}
 			return
 		}
 		switch {
@@ -1778,16 +1907,21 @@ func (p *parser) enclosing(at int) int {
 
 // class of the definition that holds token i.
 func (p *parser) classAt(i int) string {
+	// "this" in a function of a returned object is that of the class around the
+	// object, and the object itself only where there is none.
+	object := ""
 	for k := p.enclosing(i); k >= 0; k = p.defs.parent[k] {
 		p.spend(1)
 		switch d := p.f.Defs[k]; {
 		case d.Kind == "class":
 			return d.Name
+		case d.Returned:
+			object = cmp.Or(object, d.Owner)
 		case d.Owner != "":
 			return d.Owner
 		}
 	}
-	return ""
+	return object
 }
 
 func (p *parser) called(i int) bool {
@@ -1850,6 +1984,9 @@ func (p *parser) use(i int) {
 	if t.kind == tString && p.is(i-1, "[") && p.is(i+1, "]") && i >= 2 && (p.ident(i-2) || p.is(i-2, ")") || p.is(i-2, "]")) && !p.skip[i] {
 		call := p.is(i+2, "(") || p.is(i+2, "?.") && p.is(i+3, "(")
 		p.ref(Ref{Line: int(t.line), Name: t.text, Call: call, RecvKind: Unknown}, i, "")
+		if p.is(i+2, "=") { // "api['save'] = fn" is read back as "api.save"
+			p.store(i+3, p.exprEnd(i+3), t.text)
+		}
 		return
 	}
 	if t.kind != tIdent || p.skip[i] {
@@ -1967,15 +2104,26 @@ func (p *parser) member(i int) {
 				r.RecvKind, recv = Field, f.typ
 			}
 		}
+		// A written type that the file declares nothing for says less than the value.
+		if n := p.obj.fields[[2]string{class, p.t[o].text}]; n > 0 {
+			if _, typed := p.visible(i, recv); !typed {
+				r.RecvKind, recv, r.Bind = Named, "", Binding{Kind: Local, Made: int32(n)}
+			}
+		}
 	case p.is(o, ")") && p.is(o-3, "require") && p.is(o-2, "(") && p.t[o-1].kind == tString:
 		r.RecvKind, r.Bind = Named, Binding{Kind: Imported, Spec: p.t[o-1].text, Name: "*"}
 	case p.is(o, ")"):
 		if k := p.match[o]; k >= 2 && p.is(k-2, "new") && p.ident(k-1) {
 			r.RecvKind, recv = Typed, p.t[k-1].text
+		} else if n := p.receiverExpr(o); n > 0 {
+			r.RecvKind, r.Bind = Named, Binding{Kind: Local, Made: int32(n)}
 		}
 	}
 	p.ref(r, i, recv)
 	p.arguments(i, r.Call)
+	if (t.text == "defineProperty" || t.text == "set") && (p.is(i-2, "Object") || p.is(i-2, "Reflect")) && p.is(i+1, "(") {
+		p.storedByName(i + 1)
+	}
 	// Fastify: "app.decorate('name', fn)" is read back as "app.name".
 	if strings.HasPrefix(t.text, "decorate") && p.is(i+1, "(") && i+3 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ",") {
 		p.store(i+4, p.exprEnd(i+4), p.t[i+2].text)
@@ -2064,6 +2212,9 @@ func (p *parser) bind() {
 				}
 			}
 			p.f.Extends[q.recvName] = b
+			if dotted {
+				p.serviceTag(q, name, member)
+			}
 		}
 	}
 	p.handedOn()

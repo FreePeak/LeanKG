@@ -89,8 +89,10 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 		defs = append(defs, indexDef{Kind: tsModuleKind, Name: tsModuleName, StartLine: 1, EndLine: len(lines)})
 	}
 	fe := indexDefsToElements(rel, lang, defs)
+	keepNames(rel, lang, file.Defs, defs, fe)
 	if lines != nil {
 		boundContent(fe.elements, lines)
+		declarationsOnly(file.Defs, fe)
 	}
 	if top > 0 {
 		// The file's text is its definitions'; the module element repeats none.
@@ -102,7 +104,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 			}
 		}
 	}
-	fe.script, fe.unread, fe.cli, fe.onProcess = file, unread, cli, onProcess
+	fe.script, fe.unread, fe.cli, fe.onProcess, fe.gives = file, unread, cli, onProcess, gives(src)
 	if file.Incomplete {
 		fe.fallbackErr = errors.New("not parsed to its end, so no answer about a name in it is complete")
 	}
@@ -124,6 +126,7 @@ type tsModule struct {
 	cli     bool              // imports a command line library
 	// onProcess: the text calls process.on or process.once.
 	onProcess bool
+	gives     bool // the text may give a tag an object, see gives
 }
 
 // A member is told apart by its owner's definition, at: two objects of one
@@ -171,11 +174,16 @@ type tsProject struct {
 	// Of a TSScan: want says that a file's uses will be asked, so that a parse
 	// for another file's import keeps them; shared then holds the one parse of
 	// such a file for both, and parses counts all.
-	want   func(rel string, src []byte) bool
-	ahead  map[string]bool // files kept with their uses before being asked for
-	mu     sync.Mutex
-	shared map[string]func() ParsedScript
-	parses atomic.Int64
+	want func(rel string, src []byte) bool
+	// services is what each service tag is given (tsservice.go); places the
+	// lines it was read from, nil when it was loaded from the index.
+	services map[string]map[string]string
+	places   map[string][]string
+	tagged   bool            // a file added declares a service tag
+	ahead    map[string]bool // files kept with their uses before being asked for
+	mu       sync.Mutex
+	shared   map[string]func() ParsedScript
+	parses   atomic.Int64
 }
 
 func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
@@ -214,7 +222,7 @@ func scriptFiles(dirCands map[string][]candidate) map[string]string {
 }
 
 func (p *tsProject) add(rel string, fe fileElements) *tsModule {
-	m := &tsModule{rel: rel, file: fe.script, cli: fe.cli, onProcess: fe.onProcess}
+	m := &tsModule{rel: rel, file: fe.script, cli: fe.cli, onProcess: fe.onProcess, gives: fe.gives}
 	for i := range fe.elements {
 		if fe.elements[i].etype == tsModuleKind {
 			m.top = fe.elements[i].qn
@@ -224,6 +232,7 @@ func (p *tsProject) add(rel string, fe fileElements) *tsModule {
 	}
 	m.members, m.named = map[tsMember]int{}, map[string][]int{}
 	for i, d := range m.file.Defs {
+		p.tagged = p.tagged || d.Tag
 		if d.Kind != "method" && i < len(m.qns) {
 			m.named[d.Name] = append(m.named[d.Name], i)
 		}
@@ -350,6 +359,11 @@ type tsValue struct {
 	// built: a variable of the project that holds no definition and whose call
 	// may run its code.
 	built bool
+	// instance: a variable of the class def, whose members are the class's but
+	// which is not the class.
+	instance bool
+	// made: what a variable of mod was set from, 1-based into its Exprs.
+	made int32
 }
 
 var (
@@ -358,7 +372,8 @@ var (
 )
 
 func (v tsValue) isDef() bool    { return v.mod != nil && v.def >= 0 }
-func (v tsValue) isModule() bool { return v.mod != nil && v.def < 0 }
+func (v tsValue) isModule() bool { return v.mod != nil && v.def < 0 && v.made == 0 }
+func (v tsValue) isMade() bool   { return v.made > 0 }
 func (v tsValue) qn() string     { return v.mod.qns[v.def] }
 
 func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
@@ -383,8 +398,18 @@ func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
 		}
 		return p.export(target, b.Name, depth+1)
 	case jsts.Loose:
-		return tsValue{def: -1, open: true, built: p.built(m, b)}
+		v := tsOpen
+		if b.Made > 0 {
+			v = p.given(m, b.Made, b.Name, depth+1)
+		}
+		if !v.isDef() {
+			v.built = p.built(m, b)
+		}
+		return v
 	case jsts.Local:
+		if b.Made > 0 {
+			return tsValue{mod: m, def: -1, made: b.Made, built: p.built(m, b)}
+		}
 		return tsValue{def: -1, built: p.built(m, b)}
 	}
 	return tsNothing
@@ -420,7 +445,11 @@ func (p *tsProject) export(m *tsModule, name string, depth int) tsValue {
 	}
 	p.asked = map[tsKey]tsValue{k: tsNothing}
 	v := p.exportOf(m, name, depth)
-	p.asked, p.found[k] = nil, v
+	p.asked = nil
+	// A made value counts into a list that is cut down once the uses are dropped.
+	if !v.isMade() {
+		p.found[k] = v
+	}
 	return v
 }
 
@@ -462,13 +491,16 @@ func (p *tsProject) member(v tsValue, name string, depth int) tsValue {
 	switch {
 	case v.open || depth > tsMaxFollows:
 		return tsOpen
+	case v.isMade():
+		return p.given(v.mod, v.made, name, depth+1)
 	case v.isModule():
 		return p.export(v.mod, name, depth+1)
 	case !v.isDef():
 		return tsNothing
 	}
 	d := v.mod.file.Defs[v.def]
-	if i, ok := v.mod.own(d.Name, v.def, name); ok {
+	// A member of the object it returns is no member of the function.
+	if i, ok := v.mod.own(d.Name, v.def, name); ok && !v.mod.file.Defs[i].Returned {
 		return tsValue{mod: v.mod, def: i}
 	}
 	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
@@ -483,6 +515,14 @@ var wellKnown = map[string]bool{"console": true, "Math": true, "JSON": true, "Ob
 
 // ref resolves one use of module m.
 func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
+	v, conf := p.useOf(m, r)
+	if v.instance {
+		return tsOpen, 0
+	}
+	return v, conf
+}
+
+func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	switch r.RecvKind {
 	case jsts.Bare:
 		return p.value(m, r.Bind, 0), tsConf
@@ -506,15 +546,18 @@ func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
 			}
 			return tsOpen, 0
 		case jsts.Local:
-			return tsOpen, 0
+			if r.Bind.Made == 0 {
+				return tsOpen, 0
+			}
+			conf = tsTypedConf
 		}
 		v := p.value(m, r.Bind, 0)
-		if r.Via != "" && (v.isDef() || v.isModule()) {
+		if r.Via != "" && (v.isDef() || v.isModule() || v.isMade()) {
 			if v = p.member(v, r.Via, 0); !v.isDef() && !v.isModule() {
 				return tsOpen, 0
 			}
 		}
-		if v.isDef() || v.isModule() {
+		if v.isDef() || v.isModule() || v.isMade() {
 			return p.member(v, r.Name, 0), conf
 		}
 		// An imported name that is no definition: an external package is not the
@@ -674,6 +717,7 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 		set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
 	}
+	m.returnedEdges(set)
 	p.records[m.rel] = p.entries(m, fe.unread, made, seen)
 	// What other files still ask of m is its wrappers and its Made: the sites,
 	// which hold every argument, are dropped with the uses.
