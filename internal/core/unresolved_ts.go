@@ -189,6 +189,7 @@ func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[
 			continue
 		}
 		uses, _ := scan.Uses(el.FilePath)
+		scan.Forget(el.FilePath)
 		var calls, others []int
 		for _, u := range uses {
 			if u.Line < el.LineStart || u.Line > el.LineEnd {
@@ -224,12 +225,93 @@ func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[
 	return nil
 }
 
+// parseAhead bounds the parsed files that wait for their uses to be read.
+const parseAhead = 32
+
+// inOrder runs load for 0 to n-1 side by side and take with each result, in that
+// order and one at a time. At most ahead+1 results are loaded and not yet taken.
+// It starts no load once ctx ends, and waits for those it has started.
+func inOrder[T any](ctx context.Context, n, ahead int, load func(int) T, take func(int, T)) {
+	queue := make(chan chan T, ahead)
+	go func() {
+		defer close(queue)
+		for i := 0; i < n && ctx.Err() == nil; i++ {
+			done := make(chan T, 1)
+			queue <- done
+			go func() { done <- load(i) }()
+		}
+	}()
+	i := 0
+	for done := range queue {
+		take(i, <-done)
+		i++
+	}
+}
+
 // storeRounds bounds how often a function is followed from one property name to
 // the next.
 const storeRounds = 3
 
+// matters reports whether u can be a site of the answer or give a target another
+// name: what it uses is asked, or it spells an asked name on what the resolver
+// cannot tell or on a class.
+func matters(u index.TSUse, names, wanted map[string]bool) bool {
+	return wanted[u.Target] || names[u.Name] && (u.Open || u.On != "")
+}
+
+// lateSites is, of the files read, what a name found later would make a site:
+// the name and line of an open use, and nothing else of it. Parsing the files
+// again instead was half the time of a large project's answer.
+type lateSites struct {
+	ids   map[string]uint32 // the names seen
+	files map[string][]nameLine
+}
+
+type nameLine struct{ name, line uint32 }
+
+func newLateSites() *lateSites {
+	return &lateSites{ids: map[string]uint32{}, files: map[string][]nameLine{}}
+}
+
+// note records the open uses of file under the names not asked yet. A property
+// that is only assigned hands on nothing stored under its name.
+func (l *lateSites) note(file string, uses []index.TSUse, names map[string]bool) {
+	var list []nameLine
+	for _, u := range uses {
+		if !u.Open || names[u.Name] || u.Member && !u.Call && u.Write && u.Under == "" {
+			continue
+		}
+		id, ok := l.ids[u.Name]
+		if !ok {
+			id = uint32(len(l.ids))
+			l.ids[u.Name] = id
+		}
+		list = append(list, nameLine{id, uint32(u.Line)})
+	}
+	if len(list) > 0 {
+		l.files[file] = slices.Clone(list)
+	}
+}
+
+// sites is the recorded uses of file under one of names, as open uses.
+func (l *lateSites) sites(file string, names map[string]bool) (out []index.TSUse) {
+	sought := map[uint32]string{}
+	for name := range names {
+		if id, ok := l.ids[name]; ok {
+			sought[id] = name
+		}
+	}
+	for _, at := range l.files[file] {
+		if name, ok := sought[at.name]; ok {
+			out = append(out, index.TSUse{Line: int(at.line), Name: name, Open: true})
+		}
+	}
+	return out
+}
+
 // scriptUses reads the uses of the files that spell one of names or hold an edge
-// to a target. A wanted function that one of them stores under a property name
+// to a target, and keeps those that matter: all of them together are most of a
+// large project's memory. A wanted function that one of them stores under a property name
 // is searched under that name too, which is added to names and stored. holds is
 // the files read; one that could not be read has no entry in uses.
 func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []string, keep func(string) bool,
@@ -242,52 +324,80 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 		bound[k.file] = true
 	}
 	read := map[string]bool{}
+	templates := map[string][]index.TSUse{}
+	later := newLateSites()
+	// keepUses holds of file what matters under the names known now, copied to
+	// its own size: the list it comes from holds every use of the file.
+	keepUses := func(file string) {
+		if found, ok := scan.Uses(file); ok {
+			later.note(file, found, names)
+			found = slices.DeleteFunc(append(found, templates[file]...), func(u index.TSUse) bool { return !matters(u, names, wanted) })
+			uses[file] = append(make([]index.TSUse, 0, len(found)), found...)
+		}
+	}
 	sets := e.words()
 	defer sets.Save()
 	search := names
 	for round := 0; len(search) > 0 && round < storeRounds; round++ {
 		// Reading and parsing are most of the time, so those run side by side.
-		parsed := make([]*index.ParsedScript, len(files)) // the files to read
-		templates := make([][]index.TSUse, len(files))
+		var exported []string
 		sought := slices.Collect(maps.Keys(search))
-		sideBySide(ctx, len(files), func(i int) {
-			if read[files[i]] || !keep(files[i]) {
-				return
+		// Files are parsed side by side and taken one at a time, each to be
+		// dropped before the next: only parseAhead of them wait, parsed.
+		type loaded struct {
+			parsed     *index.ParsedScript
+			inTemplate []index.TSUse
+		}
+		var added []string
+		// read is not written until every load has run.
+		inOrder(ctx, len(files), parseAhead, func(i int) (l loaded) {
+			file := files[i]
+			if read[file] || !keep(file) {
+				return l
 			}
-			all := bound[files[i]] && round == 0 // parsed whatever it spells
+			all := bound[file] && round == 0 // parsed whatever it spells
 			want := sought
 			if all {
 				want = nil // read whatever it spells
 			}
-			data, skip, err := sets.Read(files[i], want)
+			data, skip, err := sets.Read(file, want)
 			if skip {
-				return
+				return l
 			}
 			// A file that cannot be read is kept: the scan reports it.
+			if data == nil {
+				data = []byte{}
+			}
 			if src := string(data); err != nil || all || spells(src, search) {
-				p := scan.Parse(files[i], []byte(src))
-				parsed[i], templates[i] = &p, templateUses(src, search)
+				p := scan.Parse(file, data)
+				l.parsed, l.inTemplate = &p, templateUses(src, search)
 			}
+			return l
+		}, func(i int, l loaded) {
+			if l.parsed == nil {
+				return
+			}
+			file := files[i]
+			added = append(added, file)
+			scan.Add(*l.parsed)
+			if l.inTemplate != nil {
+				templates[file] = l.inTemplate
+			}
+			keepUses(file)
+			for name, target := range scan.Exported(file) {
+				if wanted[target] {
+					exported = append(exported, name)
+				}
+			}
+			scan.Forget(file)
 		})
-		var added []string
-		inTemplate := map[string][]index.TSUse{}
-		for i, file := range files {
-			if parsed[i] != nil {
-				added = append(added, file)
-				read[file] = true
-				scan.Add(*parsed[i])
-				inTemplate[file] = templates[i]
-			}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		for _, file := range added {
+			read[file] = true
 		}
 		holds = append(holds, added...)
-		for _, file := range added {
-			if err := ctx.Err(); err != nil {
-				return nil, nil, nil, err
-			}
-			if found, ok := scan.Uses(file); ok {
-				uses[file] = append(append(make([]index.TSUse, 0, len(found)), found...), inTemplate[file]...)
-			}
-		}
 		next := map[string]bool{}
 		add := func(name string) {
 			if name == "default" { // an import binds a default export
@@ -306,10 +416,14 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 					add(u.Under)
 				}
 			}
-			for name, target := range scan.Exported(file) {
-				if wanted[target] {
-					add(name)
-				}
+		}
+		for _, name := range exported {
+			add(name)
+		}
+		// What was read before a name was found did not keep its uses under it.
+		if len(next) > 0 {
+			for _, file := range holds {
+				uses[file] = append(uses[file], later.sites(file, next)...)
 			}
 		}
 		search = next
