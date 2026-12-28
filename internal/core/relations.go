@@ -994,7 +994,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		confidence  float64
 	}
 	toward := map[string][]edge{}
-	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(reads, seeds), seeds, depth, func(r store.Relationship) {
+	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(reads, seeds, depth), seeds, depth, func(r store.Relationship) {
 		toward[r.Source] = append(toward[r.Source], edge{r.Target, r.RelType, r.Confidence})
 	})
 	if err != nil {

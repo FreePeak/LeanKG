@@ -553,7 +553,7 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if file == "" {
 		seeds = []string{seed}
 	}
-	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(e.graphReads(), seeds), seeds, depth, nil)
+	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(e.graphReads(), seeds, depth), seeds, depth, nil)
 	if errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(req.Query) {
 		resp["hits"], resp["resolved"], resp["reachable"] = []any{}, false, false
 		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", ErrFileNotIndexed, req.Query)

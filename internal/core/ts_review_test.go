@@ -185,3 +185,39 @@ func TestScriptSearchKeepsCodeFirst(t *testing.T) {
 		}
 	}
 }
+
+// A mention is followed through any number of types, fields and typeof, and no
+// further once the walk has climbed to a class or passed a function.
+func TestScriptImpactFollowsMentionChains(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"t.ts": "export interface Deep { n: number }\nexport interface Color { c: string }\nexport class Cls {}\n" +
+			"export class Svc { run() { return 1 } }\n",
+		"a.ts": "import { Deep, Color, Cls, Svc } from './t'\n" +
+			"type Mid = Deep[]\ntype Top = Mid | null\nexport function useTop(t: Top) {}\n" +
+			"export interface Props { color: Color }\nexport interface Outer { props: Props }\nexport function paint(o: Outer) {}\n" +
+			"type One = Cls[]\ntype Two = One | null\nexport function useTwo(t: Two) {}\n" +
+			"export const cfg = build()\ntype Cfg = typeof cfg\nexport function readCfg(c: Cfg) {}\n" +
+			"export function run() { return new Svc().run() }\nexport function held(s: Svc) {}\n" +
+			"export function givesDeep(d: Deep) {}\nexport type Back = typeof givesDeep\n",
+	})
+	for symbol, c := range map[string]struct{ want, not []string }{
+		"t.ts::Deep":    {[]string{"useTop", "givesDeep"}, []string{"Back"}},
+		"t.ts::Color":   {[]string{"paint"}, nil},
+		"t.ts::Cls":     {[]string{"useTwo"}, nil},
+		"a.ts::cfg":     {[]string{"readCfg"}, nil},
+		"t.ts::Svc.run": {[]string{"run"}, []string{"held"}},
+	} {
+		text := compactText(t, e, core.QueryRequest{Action: "impact", Query: symbol, Args: map[string]any{"depth": 3}})
+		rows := text[:strings.LastIndex(strings.TrimRight(text, "\n"), "\n")+1]
+		for _, want := range c.want {
+			if !strings.Contains(rows, want) {
+				t.Errorf("impact of %s: no %q in\n%s", symbol, want, text)
+			}
+		}
+		for _, not := range c.not {
+			if strings.Contains(rows, not) {
+				t.Errorf("impact of %s: %q in\n%s", symbol, not, text)
+			}
+		}
+	}
+}

@@ -106,7 +106,7 @@ func (e *Engine) ImpactHits(ctx context.Context, query string, depth int) (hits 
 		}
 		seeds = seeds[:1]
 	}
-	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(e.graphReads(), seeds), seeds, depth, nil)
+	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(e.graphReads(), seeds, depth), seeds, depth, nil)
 	switch {
 	case errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(query):
 		return nil, false, fmt.Errorf("%w: %s", ErrFileNotIndexed, query)

@@ -87,10 +87,11 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   types and constants of one file are symbols: an answer they can change names
   the file and is `not verified`.
 - `impact` follows a mention in a type (an annotation, `typeof`, `implements`)
-  only into the asked symbol when it is no function or method, and one step
-  further from an asked type, class or enum. After a step from a method up to
-  its class it does not go on to everyone who names that class as a type;
-  `callers` of the class lists them.
+  as long as it has come from the asked symbol by mentions, inheritance and
+  `typeof` alone. After a function or method that mentions a type it goes on by
+  its callers only, and after a step from a method up to its class it does not
+  go on to everyone who names that class as a type; `callers` of the class lists
+  them.
 - `path A --to B` follows calls from A to B, one line per call:
   `file:line caller -> callee | source`, then
   `-- path of A to B: N hops, ...`. It searches from both ends to depth 32

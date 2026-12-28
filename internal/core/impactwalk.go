@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -11,9 +12,9 @@ import (
 // What an impact walk may follow. A type's mentions lead to everyone who names
 // it, so a walk that climbs from a method to its class would list every user of
 // the class as a type. An edge that only a type states (index.InTypeKey) is
-// followed into a seed that is no function or method, and into a type, class or
-// enum that such a type, class or enum seed reached in one step. Nothing else
-// is filtered, so the walk is the plain one wherever no type speaks.
+// followed into a symbol that the seeds are reached from by mentions,
+// inheritance and typeof alone, with no function or method on the way. Nothing
+// else is filtered, so the walk is the plain one wherever no type speaks.
 
 // walkReads is what a walk reads of the store.
 type walkReads interface {
@@ -26,19 +27,19 @@ type walkReads interface {
 
 type typedWalk struct {
 	walkReads
-	seeds map[string]bool
-	// near is what a type, class or enum seed reached in one step: the seeds
-	// are read before anything else.
-	near map[string]bool
+	seeds []string
+	depth int
+	// open is the symbols whose mentions are followed, read when a type first
+	// speaks.
+	open map[string]bool
 }
 
-// impactReads is reads for one impact walk from seeds.
-func impactReads(reads walkReads, seeds []string) walkReads {
-	w := &typedWalk{walkReads: reads, seeds: map[string]bool{}, near: map[string]bool{}}
-	for _, qn := range seeds {
-		w.seeds[qn] = true
+// impactReads is reads for one impact walk of depth steps from seeds.
+func impactReads(reads walkReads, seeds []string, depth int) walkReads {
+	if depth <= 0 {
+		depth = graph.DefaultDepth
 	}
-	return w
+	return &typedWalk{walkReads: reads, seeds: seeds, depth: min(depth, graph.MaxDepth)}
 }
 
 // kind is the element type of qn, "" for none.
@@ -52,7 +53,51 @@ func (w *typedWalk) kind(ctx context.Context, qn string) (string, error) {
 	return "", err
 }
 
-func isTypeKind(kind string) bool { return kind == "type" || kind == "class" || kind == "enum" }
+// opened is what the walk can reach from the seeds by references, implements
+// and inherits_from through symbols that are no function or method. It is read
+// apart from the walk, which may meet a symbol by another way first.
+func (w *typedWalk) opened(ctx context.Context) (map[string]bool, error) {
+	if w.open != nil {
+		return w.open, nil
+	}
+	open := map[string]bool{}
+	var next []string
+	admit := func(qn string) error {
+		if open[qn] || len(open) >= graph.NodeBudget {
+			return nil
+		}
+		kind, err := w.kind(ctx, qn)
+		if kind != "function" && kind != "method" {
+			open[qn], next = true, append(next, qn)
+		}
+		return err
+	}
+	for _, qn := range w.seeds {
+		if err := admit(qn); err != nil {
+			return nil, err
+		}
+	}
+	for d := 1; d < w.depth && len(next) > 0; d++ {
+		frontier := next
+		next = nil
+		for _, qn := range frontier {
+			rels, err := w.walkReads.Incoming(ctx, qn)
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range rels {
+				if r.RelType != "references" && r.RelType != "implements" && r.RelType != "inherits_from" {
+					continue
+				}
+				if err := admit(r.Source); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	w.open = open
+	return open, nil
+}
 
 func (w *typedWalk) Incoming(ctx context.Context, target string) ([]store.Relationship, error) {
 	rels, err := w.walkReads.Incoming(ctx, target)
@@ -60,24 +105,15 @@ func (w *typedWalk) Incoming(ctx context.Context, target string) ([]store.Relati
 		return rels, err
 	}
 	inType := func(r store.Relationship) bool { said, _ := r.Metadata[index.InTypeKey].(bool); return said }
-	seed := w.seeds[target]
-	if !seed && !slices.ContainsFunc(rels, inType) {
+	if !slices.ContainsFunc(rels, inType) {
 		return rels, nil
 	}
-	kind, err := w.kind(ctx, target)
+	open, err := w.opened(ctx)
 	if err != nil {
 		return nil, err
 	}
-	follow := seed && kind != "function" && kind != "method" || w.near[target] && isTypeKind(kind)
-	if !follow {
+	if !open[target] {
 		rels = slices.DeleteFunc(slices.Clone(rels), inType)
-	}
-	if seed && isTypeKind(kind) {
-		for _, r := range rels {
-			if r.RelType != "contains" {
-				w.near[r.Source] = true
-			}
-		}
 	}
 	return rels, nil
 }
