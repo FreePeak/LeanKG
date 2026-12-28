@@ -265,9 +265,18 @@ command line or a model file it names changed since the last embed.
 
 ## Query actions
 
-An empty action tries L1 exact identifier, L2 keyword, then L3 semantic. For
-behaviour, add 4 to 8 likely identifiers and synonyms to the question, in
-English (`retryPolicy maxAttempts backoff`); if that misses, use `rg`.
+An empty action tries L1 exact identifier, L2 keyword, then L3 semantic.
+
+For behaviour the calling agent's model is the semantic part, so do not send the
+question. Send, in English and in one search:
+
+- 4 to 8 likely identifiers (`retryPolicy maxAttempts`),
+- 6 to 10 other words (`backoff jitter attempt delay`),
+- the doc line and signature you expect
+  (`Waits longer after each failed attempt. func retryDelay(attempt int) time.Duration`).
+
+Choose from the one-line rows by meaning. If nothing fits, search again with
+names in the style of the rows; if that misses too, use `rg`.
 
 | Question | Call |
 | --- | --- |
