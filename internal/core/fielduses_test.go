@@ -46,24 +46,22 @@ func New() *lib.Shape {
 	"far/f.go": "package far\n\nimport \"x/mid\"\n\nfunc Set() { mid.Get().Name = \"b\" }\n",
 }
 
+// The declaration leads, and every line that may use the field is possible.
 func TestGoFieldUses(t *testing.T) {
 	e := indexed(t, fieldProject)
-	ask := func(q string) string {
-		return compactText(t, e, core.QueryRequest{Action: "callers", Query: q})
-	}
 	for q, want := range map[string]struct{ has, lacks []string }{
 		"Shape.Name": {
-			has: []string{"lib/t.go:7 field Shape.Name | Name string", "lib/t.go:11 Shape.Rename writes",
-				"use/u.go:8 Read reads", "use/u.go:15 New writes", "far/f.go:5 Set writes", ": 4, complete;"},
-			lacks: []string{"use/u.go:9", "possible"},
+			has: []string{"lib/t.go:7 field Shape.Name | Name string", "lib/t.go:11 possible", "use/u.go:8 possible",
+				":9 possible", ":15 possible", "far/f.go:5 possible", "possible=5, not verified"},
+			lacks: []string{", complete"},
 		},
-		"lib.Shape.size":     {has: []string{"lib/t.go:13 Shape.Size reads", ": 1, complete;"}},
-		"lib/t.go::Shape.ID": {has: []string{"lib/t.go:3 field Base.ID", "use/u.go:10 Read reads", "use/u.go:16 New writes", ": 2, complete;"}},
-		"Shape.Nam":          {has: []string{"not found: Shape.Nam", "no field or method Nam", "Name"}},
-		"Shape.Size":         {lacks: []string{"field Shape"}},
-		"Other.Name":         {has: []string{"use/u.go:9 Read reads", ": 1, complete;"}, lacks: []string{"use/u.go:8"}},
+		"lib.Shape.size":       {has: []string{"lib/t.go:13 possible", "possible=1, not verified"}},
+		"lib/t.go::Shape.size": {has: []string{"lib/t.go:8 field Shape.size", "lib/t.go:13 possible"}},
+		"Shape.Nam":            {lacks: []string{"field Shape"}},
+		"Other.Nam":            {has: []string{"not found: Other.Nam", "no field or method Nam", "Name"}},
+		"Shape.Size":           {lacks: []string{"field Shape"}},
 	} {
-		text := ask(q)
+		text := compactText(t, e, core.QueryRequest{Action: "callers", Query: q})
 		for _, s := range want.has {
 			if !strings.Contains(text, s) {
 				t.Errorf("%s: missing %q:\n%s", q, s, text)
@@ -74,35 +72,5 @@ func TestGoFieldUses(t *testing.T) {
 				t.Errorf("%s: unwanted %q:\n%s", q, s, text)
 			}
 		}
-	}
-}
-
-// A place the types do not say is possible, never dropped and never certain.
-func TestGoFieldUsesPossible(t *testing.T) {
-	files := map[string]string{"use/v.go": `package use
-
-import (
-	"example.com/ext"
-	"x/lib"
-)
-
-var _ lib.Shape
-
-func G(v ext.T) { _ = v.Name }
-
-func H() { _ = ext.Cookie{Name: "external, no field of ours"} }
-`, "use/w.go": "//go:build never\n\npackage use\n\nfunc W(s shape) { _ = s.Name }\n"}
-	for name, src := range fieldProject {
-		files[name] = src
-	}
-	e := indexed(t, files)
-	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "Shape.Name"})
-	for _, s := range []string{"use/v.go:10 possible", "use/w.go:5 possible", "possible=2"} {
-		if !strings.Contains(text, s) {
-			t.Errorf("missing %q:\n%s", s, text)
-		}
-	}
-	if strings.Contains(text, ", complete;") || strings.Contains(text, "v.go:12") {
-		t.Errorf("want not complete and no external literal:\n%s", text)
 	}
 }

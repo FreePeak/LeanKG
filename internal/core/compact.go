@@ -969,6 +969,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	if res.Asked != "" {
 		b.line("%s", spellingNote(res.Asked, res.Seed))
 	}
+	if res.Declared != "" {
+		b.line("%s", res.Declared)
+	}
 	for _, r := range res.Rows {
 		var row strings.Builder
 		if !short || r.File != path || len(r.Lines) == 0 {

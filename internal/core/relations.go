@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -19,6 +20,7 @@ import (
 // query envelope does.
 type Relations struct {
 	Seed       string      // the qualified name answered for
+	Declared   string      // of a field: where it is declared, said first
 	Asked      string      // the name asked for, set when no symbol is spelled so
 	Candidates []string    // set instead of an answer when the symbol names many
 	Groups     []Relations // one answer per symbol, when it names a few
@@ -112,6 +114,7 @@ type Relation struct {
 type UnknownSymbolError struct {
 	Symbol      string
 	Suggestions []string
+	said        string // what there is of the name, when the lookup knows
 }
 
 func (e *UnknownSymbolError) Error() string {
@@ -307,7 +310,28 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		}
 		walks = []*seedWalk{w}
 	} else {
-		if seeds, err = e.relationSeeds(ctx, symbol); err != nil {
+		seeds, err = e.relationSeeds(ctx, symbol)
+		// A struct field is no symbol: a name no symbol is spelled may be one.
+		var unknown *UnknownSymbolError
+		if verb == "callers" && (errors.As(err, &unknown) || err == nil && len(seeds) == 1) {
+			known, kerr := false, error(nil)
+			if err == nil {
+				known, kerr = graph.Known(ctx, reads, seeds[0])
+			}
+			if kerr != nil {
+				return out, kerr
+			}
+			if !known || otherSpelling(symbol, seeds) {
+				out.Asked = ""
+				if walks, kerr = e.goFieldWalk(ctx, out, symbol, keep, tree().files); kerr != nil {
+					return out, kerr
+				}
+				if walks != nil {
+					return e.fieldAnswer(ctx, reads, ask, tree(), walks)
+				}
+			}
+		}
+		if err != nil {
 			return out, err
 		}
 		if otherSpelling(symbol, seeds) {
@@ -359,6 +383,29 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		return walks[0].out, nil
 	}
 	for _, w := range walks {
+		out.Groups = append(out.Groups, w.out)
+	}
+	return out, nil
+}
+
+// fieldAnswer finishes the walks of a field. Their places are read from the
+// working folder, so no uncommitted change is left to lay over them.
+func (e *Engine) fieldAnswer(ctx context.Context, reads qnReads, ask question, tree treeState, walks []*seedWalk) (out Relations, err error) {
+	ask.dirty = func() []string { return nil }
+	head, err := e.headState(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, w := range walks {
+		if !w.done {
+			if err := e.finishWalk(ctx, reads, ask, w); err != nil {
+				return out, err
+			}
+		}
+		w.out.Head, w.out.Unchecked = head, tree.unchecked
+		if len(walks) == 1 {
+			return w.out, nil
+		}
 		out.Groups = append(out.Groups, w.out)
 	}
 	return out, nil
