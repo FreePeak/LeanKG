@@ -91,8 +91,13 @@ func (p *tsProject) objectMember(m *tsModule, o jsts.Object, name string, depth 
 		if x.Def < len(m.qns) {
 			return tsValue{mod: m, def: x.Def}
 		}
-	} else if v := p.expr(m, m.file.Exprs[x.Alias-1], depth+1); v.isDef() {
-		return v
+	} else {
+		e := m.file.Exprs[x.Alias-1]
+		if v := p.expr(m, e, depth+1); v.isDef() {
+			// The name of a variable of a class gives its type here.
+			v.instance = len(e.Path) == 0 && e.Root.Type != ""
+			return v
+		}
 	}
 	return tsOpen
 }
@@ -171,7 +176,7 @@ func (p *tsProject) provided(m *tsModule, pr jsts.Provide) (map[string]string, b
 	out := map[string]string{}
 	all := func(from *tsModule, o jsts.Object) {
 		for _, x := range o.Members {
-			if v := p.objectMember(from, o, x.Name, 0); v.isDef() {
+			if v := p.objectMember(from, o, x.Name, 0); v.isDef() && !v.instance {
 				out[x.Name] = v.qn()
 			}
 		}

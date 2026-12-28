@@ -257,3 +257,19 @@ func TestScriptLayerHandsOnItsMembers(t *testing.T) {
 		t.Fatalf("references = %v", got)
 	}
 }
+
+// An object that holds an instance gives the instance, not its class.
+func TestScriptReturnedInstanceIsNotItsClass(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"make.ts": "export class Job {\n  run() {}\n}\nexport function make() {\n  const job = new Job()\n  return { job }\n}\n",
+		"app.ts":  "import { make } from './make'\nexport function use(x: unknown) {}\nexport function run() {\n  const { job } = make()\n  use(job)\n}\nexport function go() {\n  const { job } = make()\n  job.run()\n}\n",
+	})
+	indexTree(t, st, dir)
+	if got := targetsFrom(t, st, "app.ts::run", "references"); slices.Contains(got, "make.ts::Job") {
+		t.Fatalf("references = %v", got)
+	}
+	if got := targetsFrom(t, st, "app.ts::go", "calls"); !slices.Contains(got, "make.ts::Job.run") {
+		t.Fatalf("calls = %v", got)
+	}
+}

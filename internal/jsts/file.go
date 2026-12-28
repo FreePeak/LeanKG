@@ -32,13 +32,13 @@ const (
 // Binding is the declaration behind a name.
 type Binding struct {
 	Kind BindKind
+	// Made is, 1-based, the File.Exprs a variable was set from (Local), or that
+	// it was destructured from (Loose).
+	Made int32  // beside Kind, so that a use grows by nothing
 	Def  int    // Defined: index into File.Defs
 	Spec string // Imported: the module specifier
 	Name string // Imported: the exported name ("default", "*" for the module); Loose: the property
 	Type string // Local: the class named by an annotation or "new"
-	// Made is, 1-based, the File.Exprs a variable was set from (Local), or that
-	// it was destructured from (Loose).
-	Made int32
 }
 
 // Def is one definition.

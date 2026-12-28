@@ -355,6 +355,9 @@ type tsValue struct {
 	mod  *tsModule
 	def  int  // definition of mod; -1 means mod itself
 	open bool // unknown: it may be anything, including a target
+	// instance: a variable of the class def, whose members are the class's but
+	// which is not the class.
+	instance bool
 	// made: what a variable of mod was set from, 1-based into its Exprs.
 	made int32
 }
@@ -493,6 +496,14 @@ var wellKnown = map[string]bool{"console": true, "Math": true, "JSON": true, "Ob
 
 // ref resolves one use of module m.
 func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
+	v, conf := p.useOf(m, r)
+	if v.instance {
+		return tsOpen, 0
+	}
+	return v, conf
+}
+
+func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	switch r.RecvKind {
 	case jsts.Bare:
 		return p.value(m, r.Bind, 0), tsConf
