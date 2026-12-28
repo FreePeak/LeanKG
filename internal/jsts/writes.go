@@ -33,7 +33,7 @@ func (p *parser) findWrites() map[string][]int {
 		switch {
 		case t.kind == tPunct && (t.text == "]" || t.text == "}") && p.is(i+1, "="):
 			p.targets(p.match[i], i, add)
-		case t.kind != tIdent || p.is(i-1, ".") || p.is(i-1, "?."):
+		case t.kind != tIdent || !p.mayBeWritten(i) || p.is(i-1, ".") || p.is(i-1, "?."):
 		case p.is(i-1, "const") || p.is(i-1, "let") || p.is(i-1, "var"): // declared here
 		default:
 			last := p.accessEnd(i)
@@ -53,6 +53,22 @@ func (p *parser) findWrites() map[string][]int {
 		slices.Sort(at) // a pattern's names are added after what follows them
 	}
 	return out
+}
+
+// mayBeWritten rules out most names at the cost of a look at each neighbour.
+func (p *parser) mayBeWritten(i int) bool {
+	if i > 0 && (p.t[i-1].text == "(" || p.t[i-1].text == "delete") {
+		return true
+	}
+	if i+1 >= len(p.t) {
+		return false
+	}
+	switch next := p.t[i+1].text; next {
+	case ".", "[", "!":
+		return true
+	default:
+		return p.t[i+1].kind == tPunct && assigns[next]
+	}
 }
 
 // accessEnd is the last token of "a.b[c]!", which starts at the name at i.
