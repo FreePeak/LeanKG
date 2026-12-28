@@ -124,6 +124,9 @@ func tsStandIn(rel string) bool {
 // that spells one is parsed.
 func (p *tsProject) collectServices() {
 	p.services, p.places = map[string]map[string]string{}, map[string][]string{} // a tag asked for meanwhile is open
+	if !p.tagged {
+		return
+	}
 	var lines []string
 	for _, rel := range slices.Sorted(maps.Keys(p.files)) {
 		p.places[rel] = nil
@@ -306,6 +309,32 @@ func (m *tsModule) returnedEdges(set *edgeSet) {
 			}
 		}
 	}
+	// A layer hands on what it gives its tag, as the function around does.
+	for _, pr := range m.file.Provides {
+		if pr.Object < 0 {
+			continue
+		}
+		for _, x := range m.file.Objects[pr.Object].Members {
+			if x.Def < 0 || x.Def >= len(m.qns) {
+				continue
+			}
+			if d := m.around(x.Def); d >= 0 && d < len(m.qns) {
+				set.addAt(store.Relationship{Source: m.qns[d], Target: m.qns[x.Def], RelType: "references", Confidence: tsConf}, m.file.Defs[x.Def].Start)
+			}
+		}
+	}
+}
+
+// around is the innermost definition of m that holds the definition at, -1
+// without one.
+func (m *tsModule) around(at int) int {
+	d, best := m.file.Defs[at], -1
+	for i, x := range m.file.Defs {
+		if i != at && !x.Returned && x.Start <= d.Start && x.End >= d.End && (best < 0 || x.Start >= m.file.Defs[best].Start) {
+			best = i
+		}
+	}
+	return best
 }
 
 // addReached adds the elements of fe that only its own rules resolve: what a
@@ -359,5 +388,19 @@ func keepNames(rel, lang string, read []jsts.Def, defs []indexDef, fe fileElemen
 	}
 	for k, q := range uniqueQNs(map[string]bool{}, list) {
 		fe.elements[order[k]].qn = q
+	}
+}
+
+// declarationsOnly leaves a member of a returned object its comment and first
+// line: its text is its maker's, and stored once.
+func declarationsOnly(read []jsts.Def, fe fileElements) {
+	for i, d := range read {
+		if !d.Returned || d.Owner == "" || i >= len(fe.elements) {
+			continue
+		}
+		e := &fe.elements[i]
+		if k := strings.IndexByte(e.content[min(e.docLen, len(e.content)):], '\n'); k >= 0 {
+			e.content = e.content[:e.docLen+k]
+		}
 	}
 }

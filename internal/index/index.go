@@ -838,7 +838,11 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		}
 		// The members of a returned object are reached through the object, never
 		// by a name another file of the directory spells.
-		names := nameTableOf(slices.DeleteFunc(slices.Clone(dirEls), func(e indexedElem) bool { return reached[e.qn] }))
+		named := dirEls
+		if len(reached) > 0 {
+			named = slices.DeleteFunc(slices.Clone(dirEls), func(e indexedElem) bool { return reached[e.qn] })
+		}
+		names := nameTableOf(named)
 		if err := cx.prefetch(ctx, st, dirEls); err != nil {
 			return res, err
 		}

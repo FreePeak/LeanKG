@@ -245,3 +245,15 @@ func TestScriptThisInAReturnedObjectIsTheClass(t *testing.T) {
 		t.Fatalf("calls = %v", got)
 	}
 }
+
+// The definition that gives a tag its object hands its functions on.
+func TestScriptLayerHandsOnItsMembers(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"push.ts": "import { Context, Effect, Layer } from 'effect'\nexport class Service extends Context.Service<Service, {}>()('p') {}\nexport function makeLayer() {\n  return Layer.succeed(Service, {\n    get: () => 1,\n  })\n}\n",
+	})
+	indexTree(t, st, dir)
+	if got := targetsFrom(t, st, "push.ts::makeLayer", "references"); !slices.Contains(got, "push.ts::Service.get") {
+		t.Fatalf("references = %v", got)
+	}
+}

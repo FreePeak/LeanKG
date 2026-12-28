@@ -196,9 +196,12 @@ func (p *parser) returned(b fnBody) []int {
 	var out []int
 	for k := b.at + 1; k < b.end; k++ {
 		p.spend(1)
-		if i, ok := p.obj.starts[k]; ok {
-			k = max(k, p.obj.bodies[i].end)
-			continue
+		// A body is a block or follows "=>": only there is one looked up.
+		if p.t[k].text == "{" || p.t[k-1].text == "=>" {
+			if i, ok := p.obj.starts[k]; ok {
+				k = max(k, p.obj.bodies[i].end)
+				continue
+			}
 		}
 		if !p.is(k, "return") || p.is(k-1, ".") || p.is(k+1, ":") {
 			continue
@@ -364,7 +367,7 @@ func (p *parser) shapes() {
 	}
 	makers := len(p.f.Defs)
 	for i := range p.t {
-		if p.is(i, "const") && p.ident(i+1) {
+		if p.t[i].text == "const" && p.ident(i+1) {
 			p.constant(i)
 		}
 	}
@@ -379,9 +382,14 @@ func (p *parser) shapes() {
 			}
 		}
 	}
-	for i := range p.t {
-		if p.t[i].kind == tIdent {
+	for i, t := range p.t {
+		if t.kind != tIdent {
+			continue
+		}
+		switch t.text {
+		case "Layer", "Effect", "of":
 			p.provision(i)
+		case "use":
 			p.used(i)
 		}
 	}

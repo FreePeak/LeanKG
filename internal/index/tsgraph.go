@@ -92,6 +92,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 	keepNames(rel, lang, file.Defs, defs, fe)
 	if lines != nil {
 		boundContent(fe.elements, lines)
+		declarationsOnly(file.Defs, fe)
 	}
 	if top > 0 {
 		// The file's text is its definitions'; the module element repeats none.
@@ -177,6 +178,7 @@ type tsProject struct {
 	// lines it was read from, nil when it was loaded from the index.
 	services map[string]map[string]string
 	places   map[string][]string
+	tagged   bool            // a file added declares a service tag
 	ahead    map[string]bool // files kept with their uses before being asked for
 	mu       sync.Mutex
 	shared   map[string]func() ParsedScript
@@ -229,6 +231,7 @@ func (p *tsProject) add(rel string, fe fileElements) *tsModule {
 	}
 	m.members, m.named = map[tsMember]int{}, map[string][]int{}
 	for i, d := range m.file.Defs {
+		p.tagged = p.tagged || d.Tag
 		if d.Kind != "method" && i < len(m.qns) {
 			m.named[d.Name] = append(m.named[d.Name], i)
 		}
