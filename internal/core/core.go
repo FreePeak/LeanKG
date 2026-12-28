@@ -151,7 +151,7 @@ func New(st store.Backend, opts Options) *Engine {
 	e := &Engine{
 		st: st, mem: opts.Memory, agentMem: opts.AgentMemory, embedder: opts.Embedder, langsReg: opts.Langs,
 		projectDir: projectDir, compressor: compress.New(), hosted: opts.Hosted,
-		worktree: worktreeCache{check: indexableChanges, ttl: worktreeTTL, backoff: worktreeBackoff},
+		worktree: newWorktreeCache(),
 	}
 	e.words = sync.OnceValue(func() *wordset.Cache { return wordset.Open(e.projectDir) })
 	if e.embedder != nil {

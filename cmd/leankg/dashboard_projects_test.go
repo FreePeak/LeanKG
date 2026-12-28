@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/dashboard"
+	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
 	"github.com/FreePeak/LeanKG/internal/projects"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
@@ -109,5 +111,55 @@ func TestDashboardOpensOnlyProjectsWithAnIndex(t *testing.T) {
 	}
 	if slices.Contains(router.List(), canon(registered)) || slices.Contains(opened, any(canon(registered))) {
 		t.Errorf("a folder without an index was added or opened: %v, %v", router.List(), opened)
+	}
+}
+
+// A page view reads each project's state from its store and opens none.
+func TestTheProjectListOpensNoProject(t *testing.T) {
+	isolateIndex(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(store.StoreLayoutEnv, "")
+	var dirs []string
+	for range 100 {
+		dir := t.TempDir()
+		gittest.WriteFile(t, dir, "a.go", "package a\n\nfunc A() {}\n")
+		gittest.Git(t, dir, "init", "-q")
+		gittest.Git(t, dir, "add", ".")
+		gittest.Git(t, dir, "commit", "-qm", "init")
+		if err := cmdIndex(context.Background(), []string{dir}); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, dir)
+	}
+	gittest.WriteFile(t, dirs[1], "a.go", "package a\n\nfunc B() {}\n") // uncommitted
+	var mu sync.Mutex
+	var logged []string
+	router := projects.NewRouter(dirs[0], projects.Config{Mode: store.RO, MaxOpen: 64, Logf: func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logged = append(logged, fmt.Sprintf(format, args...))
+	}})
+	defer router.Close()
+	opts := dashboard.Options{UserHome: t.TempDir()}
+	listRegistered(router, &opts)
+	usage, err := newUsageServer(router, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body string
+	for view := range 3 {
+		began := time.Now()
+		_, body = get(t, usage.API(), "", "/api/dashboard/v1/capabilities")
+		t.Logf("view %d: %v", view, time.Since(began))
+	}
+	time.Sleep(3100 * time.Millisecond) // the tree checks have expired
+	began := time.Now()
+	_, body = get(t, usage.API(), "", "/api/dashboard/v1/capabilities")
+	t.Logf("view after 3 s: %v", time.Since(began))
+	if len(logged) != 0 {
+		t.Errorf("%d log lines, first: %s", len(logged), logged[0])
+	}
+	if fresh, stale := strings.Count(body, `"state":"fresh"`), strings.Count(body, `"state":"stale"`); fresh != 99 || stale != 1 {
+		t.Errorf("%d fresh and %d stale of 100", fresh, stale)
 	}
 }

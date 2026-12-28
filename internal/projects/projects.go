@@ -121,6 +121,7 @@ type Config struct {
 
 // Router is the multi-project registry.
 type Router struct {
+	trees   core.Trees // working-tree checks of States
 	cfg     Config
 	def     string   // canonical default project dir
 	dirs    []string // registered extra dirs, canonical, sorted

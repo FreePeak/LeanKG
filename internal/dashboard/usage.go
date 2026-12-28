@@ -130,6 +130,27 @@ func (s *Server) probe() (func(context.Context, string) bool, func()) {
 	return s.opts.Probe()
 }
 
+// states is the index state of each of ps: read from their stores when States
+// is set, else by opening each.
+func (s *Server) states(ctx context.Context, ps []project) func(dir string) projectIndex {
+	if s.opts.States == nil {
+		return func(dir string) projectIndex { return s.index(ctx, dir) }
+	}
+	dirs := make([]string, len(ps))
+	for i, p := range ps {
+		dirs[i] = p.dir
+	}
+	all := s.opts.States(ctx, dirs)
+	return func(dir string) projectIndex {
+		status, ok := all[dir]
+		if !ok {
+			return projectIndex{State: "unknown"}
+		}
+		incomplete, _ := status["incomplete"].(bool)
+		return indexOf(status, incomplete)
+	}
+}
+
 // index reads the state of one served project; a project that cannot be opened
 // stays unknown.
 func (s *Server) index(ctx context.Context, dir string) projectIndex {
@@ -159,6 +180,12 @@ func (s *Server) index(ctx context.Context, dir string) projectIndex {
 			return out
 		}
 	}
+	return indexOf(status, incomplete)
+}
+
+// indexOf reads a status answer.
+func indexOf(status map[string]any, incomplete bool) projectIndex {
+	out := projectIndex{State: "unknown"}
 	if n, ok := status["elements"].(int); ok && n == 0 && !incomplete {
 		out.State = "not_indexed"
 		return out
@@ -251,12 +278,13 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 		out.Transcripts[a.Client()] = telemetry.SessionsGranted(rc.cfg, a.Client())
 	}
 	local := localRequest(r)
+	state := s.states(r.Context(), out.Projects)
 	for i := range out.Projects {
 		if local {
 			out.Projects[i].LocalRoot = out.Projects[i].dir
 		}
 		out.Code = true
-		out.Projects[i].Index = s.index(r.Context(), out.Projects[i].dir)
+		out.Projects[i].Index = state(out.Projects[i].dir)
 	}
 	respondJSON(w, http.StatusOK, out)
 }

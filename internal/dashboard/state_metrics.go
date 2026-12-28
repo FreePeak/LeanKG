@@ -22,11 +22,12 @@ func (s *Server) stateMetrics(ctx context.Context, rc reqCtx, level telemetry.Le
 	}
 	var indexed, known, changedKnown, changed int
 	var age *float64
+	state := s.states(ctx, projects)
 	for _, p := range projects {
 		if rc.opts.Project != "" && p.path != rc.opts.Project {
 			continue
 		}
-		idx := s.index(ctx, p.dir)
+		idx := state(p.dir)
 		if idx.State != "unknown" {
 			known++
 			if idx.State != "not_indexed" {

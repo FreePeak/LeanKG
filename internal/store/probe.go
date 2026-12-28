@@ -19,7 +19,14 @@ func HoldsIndex(ctx context.Context, st interface {
 	if err != nil || n > 0 {
 		return n > 0, err
 	}
-	return IndexIncomplete(ctx, st)
+	if incomplete, err := IndexIncomplete(ctx, st); err != nil || incomplete {
+		return incomplete, err
+	}
+	if _, ok, err := RecordedRoot(ctx, st); err != nil || ok {
+		return ok, err
+	}
+	_, ok, err := Head(ctx, st)
+	return ok, err
 }
 
 // Probe answers "has an index" for many project directories with one read-only
@@ -32,43 +39,53 @@ type Probe struct {
 // NewProbe starts a round of questions to the stores of engine; Close ends it.
 func NewProbe(engine string) *Probe { return &Probe{engine: engine, files: map[string]*Store{}} }
 
-// Indexed reports whether the store a reader of projectDir opens holds an index
-// of it.
-func (p *Probe) Indexed(ctx context.Context, projectDir, pgURL string) (bool, error) {
+// Store is what a reader of projectDir opens, for reading only; nil when there
+// is none. The projects of one file share its handle until Close; done releases
+// what is projectDir's alone.
+func (p *Probe) Store(ctx context.Context, projectDir, pgURL string) (st Backend, done func(), err error) {
+	none := func() {}
 	switch p.engine {
 	case "", EngineSQLite:
 	case EnginePostgres:
-		st, err := openPG(ctx, pgURL, projectDir, RO)
+		pg, err := openPG(ctx, pgURL, projectDir, RO)
 		if errors.Is(err, ErrSchemaMissing) {
-			return false, nil
+			return nil, none, nil
 		}
 		if err != nil {
-			return false, err
+			return nil, none, err
 		}
-		defer st.Close()
-		return HoldsIndex(ctx, st)
+		return pg, func() { _ = pg.Close() }, nil
 	default:
-		return false, fmt.Errorf("store: unknown engine %q", p.engine)
+		return nil, none, fmt.Errorf("store: unknown engine %q", p.engine)
 	}
 	path := SQLitePath(projectDir)
 	f, seen := p.files[path]
 	if !seen {
-		var err error
 		f, err = openSQLiteProject(ctx, path, RO, StandaloneProjectID)
 		if errors.Is(err, errOlderLayout) {
 			f, err = openOlderLayout(path)
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return false, err
+			return nil, none, err
 		}
 		p.files[path] = f
 	}
 	if f == nil {
-		return false, nil
+		return nil, none, nil
 	}
-	s := &Store{db: f.db, mode: RO, project: ProjectID(projectDir)}
-	yes, err := HoldsIndex(ctx, s)
-	if isNoSuchTable(err) {
+	return &Store{db: f.db, mode: RO, project: ProjectID(projectDir)}, none, nil
+}
+
+// Indexed reports whether the store a reader of projectDir opens holds an index
+// of it.
+func (p *Probe) Indexed(ctx context.Context, projectDir, pgURL string) (bool, error) {
+	st, done, err := p.Store(ctx, projectDir, pgURL)
+	if err != nil || st == nil {
+		return false, err
+	}
+	defer done()
+	yes, err := HoldsIndex(ctx, st)
+	if s, ok := st.(*Store); ok && isNoSuchTable(err) {
 		return s.holdsOldRows(ctx)
 	}
 	return yes, err

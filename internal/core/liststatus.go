@@ -1,0 +1,44 @@
+package core
+
+import (
+	"context"
+	"sync"
+
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// ListStatus is the part of Status that a list of projects shows, read without
+// an engine: "elements" is 0 when the store holds no index. root is the git
+// tree to look at before "fresh" can be said, "" when there is none.
+func ListStatus(ctx context.Context, st store.Backend) (status map[string]any, root string, err error) {
+	held, err := store.HoldsIndex(ctx, st)
+	if err != nil || !held {
+		return map[string]any{"elements": 0}, "", err
+	}
+	incomplete, err := store.IndexIncomplete(ctx, st)
+	if err != nil {
+		return nil, "", err
+	}
+	_, at, err := st.Watermark(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	fresh := store.Freshness(ctx, st, 1)
+	if fresh == store.FreshnessFresh {
+		_, root, _ = store.GitSource(ctx, st)
+	}
+	return map[string]any{"elements": 1, "incomplete": incomplete, "freshness": fresh, "watermark": map[string]any{"at": at}}, root, nil
+}
+
+// Trees remembers the working-tree checks of projects that have no engine.
+type Trees struct{ byRoot sync.Map }
+
+// Demote takes "fresh" back from status when the tree at root has changes or
+// cannot be checked.
+func (t *Trees) Demote(ctx context.Context, status map[string]any, root string) {
+	fresh := newWorktreeCache()
+	c, _ := t.byRoot.LoadOrStore(root, &fresh)
+	if s := c.(*worktreeCache).at(ctx, root); len(s.files) > 0 || s.unchecked != "" {
+		demoteFreshness(status)
+	}
+}

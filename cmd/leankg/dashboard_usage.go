@@ -33,6 +33,7 @@ func newUsageServer(router *projects.Router, opts dashboard.Options) (*dashboard
 	}
 	if router != nil {
 		opts.Dirs = router.List
+		opts.States = router.States
 		opts.Probe = func() (func(context.Context, string) bool, func()) {
 			has, done := router.Probe()
 			return func(ctx context.Context, dir string) bool {
