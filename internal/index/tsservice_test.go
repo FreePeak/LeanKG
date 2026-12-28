@@ -108,6 +108,12 @@ func TestScriptReturnedObjectNotProven(t *testing.T) {
 		"an async function not awaited": {"push.ts": "export async function makePush() {\n  return { save() {} }\n}\n"},
 		"the member of the function":    {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run() { makePush.save() }\n"},
 		"a variable given twice":        {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(x) { let p = makePush(); p = x; p.save() }\n"},
+		"one name or another":           {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const x = { save: real }, y = { save: fake }\n  return x ?? y\n}\n"},
+		"one name or another, below":    {"push.ts": "function real() {}\nexport function makePush(y) {\n  const x = { save: real }\n  return x\n    || y\n}\n"},
+		"a name or an object":           {"push.ts": "function real() {}\nexport function makePush() {\n  const c = { save: real }\n  return c ? { save() {} } : { save: real }\n}\n"},
+		"an object or another value":    {"push.ts": "export function makePush(y) {\n  return { save() {} } && y\n}\n"},
+		"a parenthesized object or not": {"push.ts": "export function makePush(y) {\n  return ({ save() {} }) ?? y\n}\n"},
+		"the object of X.of or another": {"push.ts": "import { Context } from 'effect'\nexport class Api extends Context.Tag('a')<Api, {}>() {}\nexport function makePush(y) {\n  return Api.of({ save() {} }) ?? y\n}\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, dir := newCrossTree(t)

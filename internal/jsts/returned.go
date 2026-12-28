@@ -218,24 +218,40 @@ func (p *parser) returned(b fnBody) []int {
 	return out
 }
 
+// whole reports that the value ending at last is all of its expression, a type
+// assertion aside: it is neither side of "x ?? y" nor the test of "c ? x : y".
+func (p *parser) whole(last int) bool {
+	e := last + 1
+	for p.is(e, "as") || p.is(e, "satisfies") {
+		e = p.typeEnd(e + 1)
+	}
+	return e >= len(p.t) || p.is(e, ";") || p.is(e, "}") || p.is(e, ")") || p.is(e, ",") ||
+		p.t[e].nl && p.ident(e) && !p.is(e, "in") && !p.is(e, "instanceof")
+}
+
 // literal is the "{" of the object that the value at v is: written there, given
 // to "X.of", or held by a constant of the body b. of is the "X.of" chains.
 func (p *parser) literal(v int, b fnBody, of []int, depth int) (int, []int, bool) {
 	if p.is(v, "(") && p.is(v+1, "{") {
+		if !p.whole(p.end(v)) || p.is(p.end(v+1)+1, ",") {
+			return 0, nil, false
+		}
 		v++
 	}
 	if p.is(v, "{") {
-		e := p.end(v) + 1
-		return v, of, e >= len(p.t) || p.t[e].nl || p.is(e, ";") || p.is(e, "}") || p.is(e, ")") || p.is(e, ",") || p.is(e, "as") || p.is(e, "satisfies")
+		return v, of, p.whole(p.end(v))
 	}
 	if !p.ident(v) || depth > 2 {
 		return 0, nil, false
 	}
 	last, path := p.nameChain(v)
 	if n := len(path); n > 0 && path[n-1] == "of" && p.is(last+1, "(") {
+		if !p.whole(p.end(last + 1)) {
+			return 0, nil, false
+		}
 		return p.literal(last+2, b, append(of, p.name(v, path[:n-1])), depth+1)
 	}
-	if len(path) > 0 || p.is(v+1, "(") {
+	if len(path) > 0 || !p.whole(v) {
 		return 0, nil, false
 	}
 	for k := b.at; k < b.end; k++ {
