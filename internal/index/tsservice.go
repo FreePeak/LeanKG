@@ -90,10 +90,8 @@ func (p *tsProject) objectMember(m *tsModule, o jsts.Object, name string, depth 
 	if i < 0 || depth > tsMaxFollows {
 		return tsOpen
 	}
-	for _, of := range o.Of {
-		if v := p.expr(m, m.file.Exprs[of-1], depth+1); !v.isDef() || !v.mod.file.Defs[v.def].Tag {
-			return tsOpen
-		}
+	if !p.tagsAround(m, o, depth) {
+		return tsOpen
 	}
 	if x := o.Members[i]; x.Def >= 0 {
 		if x.Def < len(m.qns) {
@@ -108,6 +106,36 @@ func (p *tsProject) objectMember(m *tsModule, o jsts.Object, name string, depth 
 		}
 	}
 	return tsOpen
+}
+
+// tsOfKey is the "X.of" chains of one object, checked at one depth.
+type tsOfKey struct {
+	of    *int
+	depth int
+}
+
+// tagsAround reports that every "X.of" around o names a tag. An object has one per
+// return, and each may lead back through another such object, so one lookup
+// checks an object once at each depth.
+func (p *tsProject) tagsAround(m *tsModule, o jsts.Object, depth int) bool {
+	if len(o.Of) == 0 {
+		return true
+	}
+	k := tsOfKey{&o.Of[0], depth}
+	if ok, done := p.ofTags[k]; done {
+		return ok
+	}
+	if p.ofTags == nil {
+		p.ofTags = map[tsOfKey]bool{}
+		defer func() { p.ofTags = nil }()
+	}
+	all := !slices.ContainsFunc(o.Of, func(of int) bool {
+		p.ofChecks++
+		v := p.expr(m, m.file.Exprs[of-1], depth+1)
+		return !v.isDef() || !v.mod.file.Defs[v.def].Tag
+	})
+	p.ofTags[k] = all
+	return all
 }
 
 // service is name of the object the tag of qn is given.
