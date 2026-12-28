@@ -6,9 +6,9 @@ import { DataTable, useWidth } from './ui';
 const AXIS: [number, string][] = [[1, '1 ms'], [10, '10'], [100, '100'], [1000, '1 s'], [10000, '10 s']];
 const ROW = 38;
 
-export function Latency({ lookups }: { lookups: { action?: string; latency_ms?: number }[] }) {
+export function Latency({ lookups, least }: { lookups: { action?: string; latency_ms?: number }[]; least?: number }) {
   const [ref, width] = useWidth(480);
-  const rows = latencyRows(lookups);
+  const rows = latencyRows(lookups, least);
   if (!rows.length) return <p className="dim">No answer times were recorded in this period.</p>;
   const counted = rows.reduce((n, r) => n + r.values.length, 0);
   const max = Math.max(30000, ...rows.flatMap((r) => r.values));

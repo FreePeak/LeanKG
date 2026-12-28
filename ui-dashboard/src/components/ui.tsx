@@ -35,7 +35,7 @@ export function Period({ view }: { view: View }) {
 export function Problem({ what, error, retry }: { what: string; error: Error; retry: () => void }) {
   return (
     <div className="problem" role="alert">
-      <span>Could not load {what}. {error.message.replace(/\.$/, '')}. Check that LeanKG is running, then try again.</span>
+      <span>Could not load {what}. {error.message.charAt(0).toUpperCase() + error.message.slice(1).replace(/\.$/, '')}. Check that LeanKG is running, then try again.</span>
       <button type="button" className="t" onClick={retry}>Try again</button>
     </div>
   );
@@ -129,4 +129,11 @@ export function useWidth(start = 640) {
     return () => watch.disconnect();
   }, []);
   return [ref, width] as const;
+}
+
+/** A choice made by default stays while it still exists, so a reload does not move the reader. */
+export function useKept(by: string, first: string | undefined, all: string[]) {
+  const kept = useRef({ by, id: first });
+  if (kept.current.by !== by || !kept.current.id || !all.includes(kept.current.id)) kept.current = { by, id: first };
+  return kept.current.id;
 }

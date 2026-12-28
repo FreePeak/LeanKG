@@ -25,23 +25,24 @@ export function errorKey(saw: string): string {
     .trim();
 }
 
-interface Reason { id: string; re: RegExp; title: string; explanation: string; command: string }
+/** `help` says what mends a reason that no command does. */
+interface Reason { id: string; re: RegExp; title: string; explanation: string; command: string; help: string }
 
-const reason = (id: string, re: RegExp, title: string, explanation: string, command = ''): Reason => ({ id, re, title, explanation, command });
+const reason = (id: string, re: RegExp, title: string, explanation: string, command = '', help = ''): Reason => ({ id, re, title, explanation, command, help });
 
 /** Reasons recognised by their text. A command is named only when it mends that reason. */
 const KNOWN: Reason[] = [
   reason('not_indexed', /no elements indexed|not indexed|has no index/i, 'The project was not indexed', 'LeanKG had no code to search when it was asked. Run this inside the repository.', 'leankg index'),
   reason('project', /unknown project|MISSING_PARAM.*(project|multiple projects)/i, 'The project was not named, or not known', 'The server holds several projects, so a call has to name the folder it works in. If that folder was never indexed, run this inside it.', 'leankg index'),
-  reason('query_required', /query is required/i, 'Memory was searched without a question', 'The agent asked memory with an empty question. This is mended in how the agent calls LeanKG; no command changes it.'),
-  reason('option', /unknown args? key|unknown (argument|option|flag|scope)/i, 'An unknown option was sent', 'The agent sent an option or value that the action does not take. The message below lists what it takes.'),
-  reason('action', /unknown (action|command)|unsupported action|invalid action/i, 'An unknown action was asked for', 'The agent asked for something LeanKG does not do. This is mended in how the agent calls it.'),
-  reason('argument', /INVALID_PARAM|MISSING_PARAM|must be an absolute|(required|missing) (argument|parameter|field)|is required/i, 'An argument was missing or had the wrong form', 'The message below says which argument the call needs.'),
+  reason('query_required', /query is required/i, 'Memory was searched without a question', 'The agent asked memory with an empty question.', '', 'The agent has to send a question with memory recall.'),
+  reason('option', /unknown args? key|unknown (argument|option|flag|scope)/i, 'An unknown option was sent', 'The agent sent an option or value that the action does not take.', '', 'The agent has to leave it out, or send one the action takes.'),
+  reason('action', /unknown (action|command)|unsupported action|invalid action/i, 'An unknown action was asked for', 'The agent asked for something LeanKG does not do.', '', 'The agent has to ask for an action LeanKG has.'),
+  reason('argument', /INVALID_PARAM|MISSING_PARAM|must be an absolute|(required|missing) (argument|parameter|field)|is required/i, 'An argument was missing or had the wrong form', 'A call was refused because of one of its arguments.', '', 'The agent has to send the argument as the recorded message asks.'),
   reason('timeout', /deadline exceeded|timed? ?out/i, 'The call ran out of time', 'The answer did not arrive in time.', 'leankg status'),
-  reason('stopped', /HTTP_499|context cancell?ed/i, 'The caller stopped waiting', 'The caller closed the request before the answer was ready.'),
-  reason('web', /HTTP_404/, 'The web API was asked for something it does not have', 'A web request named a path or an item that does not exist.'),
-  reason('busy', /database is locked|sqlite_busy/i, 'The store was busy with another writer', 'Ask again when the other write has finished.'),
-  reason('no_rows', /no rows in result set/i, 'The item asked for is not in the store', 'The call named an item that LeanKG has no record of.'),
+  reason('stopped', /HTTP_499|context cancell?ed/i, 'The caller stopped waiting', 'The caller closed the request before the answer was ready.', '', 'The caller has to wait longer, or ask a narrower question.'),
+  reason('web', /HTTP_404/, 'The web API was asked for something it does not have', 'A web request named a path or an item that does not exist.', '', 'The caller has to use a path the web API has.'),
+  reason('busy', /database is locked|sqlite_busy/i, 'The store was busy with another writer', 'Another process was writing when the call came.', '', 'Asking again after that write has finished helps.'),
+  reason('no_rows', /no rows in result set/i, 'The item asked for is not in the store', 'The call named an item that LeanKG has no record of.', '', 'The agent has to name an item that LeanKG has recorded.'),
   reason('denied', /permission denied|unauthori[sz]ed|forbidden|HTTP_40[13]/i, 'LeanKG refused the call', 'The token or the path was not accepted.', 'leankg auth token list'),
 ];
 
@@ -66,6 +67,8 @@ export interface Group {
   title: string;
   explanation: string;
   command: string;
+  /** What helps, when there is no command. */
+  help: string;
   count: number;
   /** The count covers only the calls the server listed, not all of its cause. */
   sampled: boolean;
@@ -76,9 +79,9 @@ export interface Group {
 
 function classify(cause: Cause, saw: string, hide: boolean) {
   const known = cause.key === 'not_indexed' ? KNOWN[0] : KNOWN.find((r) => r.re.test(saw));
-  if (known) return { key: known.id, re: known.re, title: known.title, explanation: known.explanation, command: known.command };
-  if (NAMED[cause.key]) return { key: cause.key, title: NAMED[cause.key], explanation: cause.explanation, command: cause.fix.command };
-  return { key: errorKey(saw), title: plainReason(saw, hide).replace(/\.$/, ''), explanation: 'The call ended with an error. The message below is what the caller got.', command: cause.fix.command };
+  if (known) return { key: known.id, re: known.re, title: known.title, explanation: known.explanation, command: known.command, help: known.help };
+  if (NAMED[cause.key]) return { key: cause.key, title: NAMED[cause.key], explanation: cause.explanation, command: cause.fix.command, help: cause.fix.text };
+  return { key: errorKey(saw), title: plainReason(saw, hide).replace(/\.$/, ''), explanation: 'The call ended with an error. The message below is what the caller got.', command: cause.fix.command, help: cause.fix.text };
 }
 
 export function groupFailures(data: Failures, hide = false): Group[] {

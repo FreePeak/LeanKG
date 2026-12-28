@@ -11,10 +11,11 @@ describe('column chart', () => {
     expect(ticks(5200)).toEqual({ step: 2000, top: 6000 });
   });
 
-  it('labels only as many days as fit', () => {
-    expect(labelEvery(36)).toBe(2);
-    expect(labelEvery(11)).toBe(6);
-    expect(labelEvery(100)).toBe(1);
+  it('labels about every fourth day of a month, and fewer when narrow or long', () => {
+    expect(labelEvery(36, 30)).toBe(4);
+    expect(labelEvery(10, 30)).toBe(7);
+    expect(labelEvery(12, 90)).toBe(10);
+    expect(labelEvery(150, 7)).toBe(1);
   });
 
   it('counts calls on the days of the window', () => {
@@ -27,6 +28,12 @@ describe('answer times', () => {
     const rows = latencyRows([q('callers', 40), q('search', 10), q('search', 30), q('search', 20), q('', 5)]);
     expect(rows.map((r) => [r.label, r.values.length, r.median])).toEqual([['Search', 4, 10], ['Callers', 1, 40]]);
     expect(rows.reduce((n, r) => n + r.values.length, 0)).toBe(5);
+  });
+
+  it('gathers kinds with few look-ups into one row, last, when asked', () => {
+    const lookups = [q('search', 1), q('search', 2), q('search', 3), q('explore', 40), q('context', 10), q('semantic', 5), q('semantic', 6), q('semantic', 7)];
+    expect(latencyRows(lookups, 3).map((r) => [r.label, r.values.length, r.median])).toEqual([['Search', 3, 2], ['Meaning', 3, 6], ['Other', 2, 10]]);
+    expect(latencyRows(lookups).map((r) => r.label)).toEqual(['Search', 'Meaning', 'Context', 'Explore']);
   });
 
   it('gives the middle 90% for a band', () => {

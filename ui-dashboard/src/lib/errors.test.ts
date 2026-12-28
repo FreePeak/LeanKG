@@ -46,6 +46,8 @@ describe('error grouping', () => {
       ['The project was not indexed', 1, 'leankg index'],
       ['Memory was searched without a question', 1, ''],
     ]);
+    expect(g.map((x) => x.help)).toContain('The agent has to send a question with memory recall.');
+    expect(g.every((x) => x.command || x.help)).toBe(true);
     expect(g[0]).toMatchObject({ causes: ['error'], last: '2026-01-16T08:00:00Z', example: { id: 'c' }, sampled: false });
     expect(g[0].calls.map((c) => c.id)).toEqual(['c', 'b']);
   });

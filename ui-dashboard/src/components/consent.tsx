@@ -18,10 +18,10 @@ export async function saveConsent(req: ConsentRequest, csrf?: string) {
   await apiPost('consent', req, token);
 }
 
-/** Sets the capture level and keeps the transcript grants as they are. */
+/** Sets the capture level. Transcript grants stay, except that Off removes them, as revoking does. */
 export async function setCapture(capture: Settings['capture']) {
   const s = await apiGet<Settings>('consent');
-  await saveConsent({ capture, sessions: granted(s), purge: false }, s.csrf_token);
+  await saveConsent({ capture, sessions: capture === 'off' ? [] : granted(s), purge: false }, s.csrf_token);
 }
 
 /** One button per consent step: the level, each client's transcript grant, and revoking. */

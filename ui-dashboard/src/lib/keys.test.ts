@@ -15,3 +15,11 @@ describe('keys', () => {
     for (const m of ['metaKey', 'ctrlKey', 'altKey']) expect(keyAction(press('1', { [m]: true }))).toBeNull();
   });
 });
+
+describe('the reload key', () => {
+  const press = (key: string, tagName = 'BODY') => keyAction({ key, metaKey: false, ctrlKey: false, altKey: false, target: { tagName } });
+  it('reloads with r, but never while typing', () => {
+    expect(['BODY', 'INPUT', 'SELECT', 'TEXTAREA'].map((t) => press('r', t))).toEqual(['reload', null, null, null]);
+    expect(keyAction({ key: 'r', metaKey: true, ctrlKey: false, altKey: false, target: null })).toBeNull();
+  });
+});

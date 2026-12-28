@@ -1,8 +1,10 @@
 // The line at the bottom: what is true on every page.
 import { useEffect, useState } from 'react';
-import { fmtWhen, plural } from '@/lib/format';
+import { refresh, useFreshness } from '@/api/use-load';
+import { fmtTime, fmtWhen, plural } from '@/lib/format';
 import { projectName } from '@/lib/projects';
 import type { View } from '@/view';
+import { setCapture } from './consent';
 import { Seg } from './ui';
 
 type Theme = 'auto' | 'dark' | 'light';
@@ -29,6 +31,35 @@ function ThemeSwitch() {
   return <Seg label="Theme" value={theme} options={[['auto', 'auto'], ['dark', 'dark'], ['light', 'light']]} onPick={setTheme} />;
 }
 
+/** Whether look-ups are being recorded, and the way to stop it. */
+function Recording({ view }: { view: View }) {
+  const [error, setError] = useState('');
+  if (!view.caps) return null;
+  const off = view.caps.recording === 'off';
+  const stop = () => {
+    setError('');
+    setCapture('off').then(view.reloadCaps, (e: Error) => setError(`not stopped: ${e.message}`));
+  };
+  return (
+    <span className="rec">
+      <a href={view.href({ page: 'measurements', section: 'recording' })}>{off ? 'recording off' : 'recording on'}</a>
+      {off ? null : <button type="button" className="t" aria-label="Stop recording" title="Stops recording and reading agent sessions. Recorded data stays." onClick={stop}>stop</button>}
+      {error ? <span role="alert"> {error}</span> : null}
+    </span>
+  );
+}
+
+/** When the figures were loaded, and the way to load them again. */
+function Updated() {
+  const { at, failed } = useFreshness();
+  return (
+    <span className="upd">
+      {at ? failed ? <span role="alert"><span className="word">reload </span>failed<span className="word">, showing {fmtTime(at)}</span></span> : <span><span className="word">updated </span>{fmtTime(at)}</span> : null}
+      <button type="button" className="t" onClick={() => void refresh()}>reload</button>
+    </span>
+  );
+}
+
 export function StatusLine({ view }: { view: View }) {
   const projects = view.caps?.projects ?? [];
   const project = projects.find((p) => p.id === view.url.project) ?? projects[0];
@@ -38,9 +69,10 @@ export function StatusLine({ view }: { view: View }) {
   return (
     <footer className="line">
       {project ? <span className="m">{projectName(projects, project.name, !!view.url.hide)}</span> : null}
-      {view.caps ? <a href={view.href({ page: 'measurements', section: 'recording' })}>{view.caps.recording === 'off' ? 'recording off' : 'recording on'}</a> : null}
-      {state ? <span>{state}</span> : null}
-      <span className="keys">1-6 pages&nbsp;&nbsp; / find</span>
+      <Recording view={view} />
+      {state ? <span className="idx">{state}</span> : null}
+      <Updated />
+      <span className="keys">1-6 pages&nbsp;&nbsp; / find&nbsp;&nbsp; r reload</span>
       <button type="button" className="hide" aria-pressed={!!view.url.hide} onClick={() => view.go({ hide: view.url.hide ? undefined : '1' })}>hide names</button>
       <ThemeSwitch />
     </footer>

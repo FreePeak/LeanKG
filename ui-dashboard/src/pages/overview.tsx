@@ -14,10 +14,14 @@ import { scopeOf, windowKey, windowParams, type View } from '@/view';
 
 const COUNTS = ['first_time', 'second_search', 'failed', 'unknown'] as const;
 
-function RecordingOff({ view, data }: { view: View; data: Overview }) {
+function RecordingNotice({ view, data }: { view: View; data: Overview }) {
   const [error, setError] = useState('');
+  const [started, setStarted] = useState(false);
+  if (view.caps?.recording !== 'off') {
+    return started ? <div className="alert" role="status"><p>Recording is on. New look-ups appear here.</p></div> : null;
+  }
   const last = [...data.daily].reverse().find(dayTotal);
-  const start = () => setCapture('metadata').then(view.reloadCaps, (e: Error) => setError(`Recording did not start. ${e.message}. Reload the page and try again.`));
+  const start = () => setCapture('metadata').then(() => { setStarted(true); view.reloadCaps(); }, (e: Error) => setError(`Recording did not start. ${e.message}. Reload the page and try again.`));
   return (
     <div className="alert">
       <p>
@@ -58,9 +62,9 @@ function Why({ view }: { view: View }) {
     <Box title="Why look-ups failed" act={state.data?.total ? <a href={view.href({ page: 'failures' })}>all {fmtInt(state.data.total)}</a> : undefined}>
       <Loading state={state} what="the failures">
         {(data) => data.total ? (
-          <Bars rows={groupFailures(data, !!view.url.hide).slice(0, 3).map((g) => ({
+          <Bars rows={groupFailures(data, !!view.url.hide).slice(0, 5).map((g) => ({
             key: g.key, label: g.title, value: g.count, shown: fmtInt(g.count), href: view.href({ page: 'failures', cause: g.key }),
-            extra: g.command ? <Command text={g.command} /> : <p className="dim s">No command mends this one.</p>,
+            extra: g.command ? <Command text={g.command} /> : <p className="dim s help">{g.help}</p>,
           }))} />
         ) : <p className="dim">No look-up failed in this period.</p>}
       </Loading>
@@ -101,11 +105,11 @@ export function OverviewPage({ view }: { view: View }) {
       {(data) => (
         <>
           <Head {...overviewHeadline(data.totals)} />
-          {view.caps?.recording === 'off' ? <RecordingOff view={view} data={data} /> : null}
+          <RecordingNotice view={view} data={data} />
           <Days view={view} data={data} />
           <div className="two">
             <Why view={view} />
-            <Box title="How long an answer took"><Latency lookups={data.daily.flatMap((d) => d.lookups ?? [])} /></Box>
+            <Box title="How long an answer took"><Latency least={3} lookups={data.daily.flatMap((d) => d.lookups ?? [])} /></Box>
           </div>
           <div className="two">
             <Tokens data={data} />

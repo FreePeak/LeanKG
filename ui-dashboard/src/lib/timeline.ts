@@ -1,5 +1,6 @@
 // The steps of one session on a shared time axis. Nothing is shown that was not recorded.
 import type { Lookup, Transcript } from '@/api/types';
+import { questionWords } from './words';
 
 export interface Step {
   id: string;
@@ -20,7 +21,7 @@ const MOST = 40;
 const NEXT: Record<string, string> = { searched_again: 'then searched again', searched_elsewhere: 'then searched elsewhere', used_result: 'then used the result', moved_on: 'then moved on' };
 
 export function timeline(lookups: Lookup[], transcript?: Transcript) {
-  const asked = lookups.map((l) => ({ id: l.id, label: l.question, verdict: l.verdict, note: [l.result.summary, NEXT[l.next_step?.kind]].filter(Boolean).join(', '), at: Date.parse(l.at), took: l.latency_ms as number | null }));
+  const asked = lookups.map((l) => ({ id: l.id, label: questionWords(l.question), verdict: l.verdict, note: [l.result.summary, NEXT[l.next_step?.kind]].filter(Boolean).join(', '), at: Date.parse(l.at), took: l.latency_ms as number | null }));
   const first = Math.min(...asked.map((s) => s.at));
   const did = (transcript?.messages ?? []).flatMap((m) =>
     m.content.flatMap((p, i) => {

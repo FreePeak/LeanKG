@@ -2,11 +2,12 @@ import { apiGet } from '@/api/client';
 import type { Failures, Overview } from '@/api/types';
 import { useLoad } from '@/api/use-load';
 import { Columns } from '@/components/columns';
-import { Bars, Box, Command, Head, Loading, Period } from '@/components/ui';
+import { Bars, Box, Command, Head, Loading, Period, useKept } from '@/components/ui';
 import { perDay } from '@/lib/chart';
 import { groupFailures, safePaths, type Group } from '@/lib/errors';
 import { clientName, fmtInt, fmtWhen, plural } from '@/lib/format';
 import { failuresHeadline } from '@/lib/verdict';
+import { questionWords } from '@/lib/words';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
 
 function Cause({ view, group, dates }: { view: View; group: Group; dates: string[] }) {
@@ -16,7 +17,7 @@ function Cause({ view, group, dates }: { view: View; group: Group; dates: string
       {dates.length ? <Columns mini height={66} days={perDay(dates, group.calls).map((n, i) => ({ date: dates[i], values: [0, 0, n, 0] }))} /> : null}
       <p className="s dim">{plural(group.count, 'look-up')}{group.sampled ? ' among the latest listed' : ''}, last on {fmtWhen(group.last)}</p>
       <p>{safe(group.explanation)}</p>
-      {group.command ? <><h3>To fix it, run</h3><Command text={group.command} /></> : <p className="dim">No command mends this one.</p>}
+      {group.command ? <><h3>To fix it, run</h3><Command text={group.command} /></> : <p className="dim">{group.help}</p>}
       <h3>What LeanKG recorded</h3>
       <div className="term">{safe(group.example.saw)}</div>
       <details className="astable" key={group.key}>
@@ -25,7 +26,7 @@ function Cause({ view, group, dates }: { view: View; group: Group; dates: string
           <table>
             <thead><tr><th scope="col">What was asked</th><th scope="col">Agent</th><th scope="col">When</th><th scope="col">What LeanKG saw</th></tr></thead>
             <tbody>{group.calls.map((c) => (
-              <tr key={c.id}><td><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{safe(c.question)}</a></td><td>{clientName(c.client)}</td><td>{fmtWhen(c.at)}</td><td>{safe(c.saw)}</td></tr>
+              <tr key={c.id}><td><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{safe(questionWords(c.question))}</a></td><td>{clientName(c.client)}</td><td>{fmtWhen(c.at)}</td><td>{safe(c.saw)}</td></tr>
             ))}</tbody>
           </table>
         </div>
@@ -38,12 +39,13 @@ export function FailuresPage({ view }: { view: View }) {
   const state = useLoad(`failures ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal));
   const overview = useLoad(`days ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Overview>('overview', windowParams(view), signal));
   const dates = overview.data?.daily.map((d) => d.date) ?? [];
+  const groups = state.data ? groupFailures(state.data, !!view.url.hide) : [];
+  const first = useKept(`${windowKey(view)} ${scopeOf(view)}`, groups[0]?.key, groups.map((g) => g.key));
   return (
     <Loading state={state} what="the failures">
       {(data) => {
-        const groups = groupFailures(data, !!view.url.hide);
         const wanted = view.url.cause;
-        const current = groups.find((g) => g.key === wanted) ?? groups.find((g) => g.causes.includes(wanted ?? '')) ?? groups[0];
+        const current = groups.find((g) => g.key === wanted) ?? groups.find((g) => g.causes.includes(wanted ?? '')) ?? groups.find((g) => g.key === first) ?? groups[0];
         return (
           <>
             <Head {...failuresHeadline(data.total, groups)} />

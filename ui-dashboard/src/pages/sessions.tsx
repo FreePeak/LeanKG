@@ -1,13 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiGet } from '@/api/client';
 import type { Compare, Lookup, Overview, SessionDetail, SessionRow, Transcript } from '@/api/types';
 import { useLoad, type Loaded } from '@/api/use-load';
 import { setCapture } from '@/components/consent';
-import { Box, Head, Loading, Pair, Seg } from '@/components/ui';
+import { Box, Head, Loading, Pair, Seg, useKept } from '@/components/ui';
 import { compareView, noCompare, nothingToCompare, type RowFilter } from '@/lib/compare';
 import { safePaths } from '@/lib/errors';
 import { clientName, fmtDay, fmtInt, fmtMs, fmtWhen, plural } from '@/lib/format';
-import { actionsBySession, foldSessions, localDay, sessionName } from '@/lib/sessions';
+import { actionsBySession, foldSessions, localDay, sessionLine, sessionName } from '@/lib/sessions';
 import { timeline } from '@/lib/timeline';
 import { basisText, sessionSummary, verdictKind, verdictLabel } from '@/lib/verdict';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
@@ -26,7 +26,7 @@ function NothingToCompare({ view, why }: { view: View; why: string }) {
 function CompareBlock({ view, id, verdict }: { view: View; id: string; verdict: string }) {
   const [filter, setFilter] = useState<RowFilter>('all');
   const [all, setAll] = useState(false);
-  const state = useLoad(`compare ${id}`, scopeOf(view), (signal) => apiGet<Compare>(`calls/${encodeURIComponent(id)}/compare`, { project: view.url.project }, signal));
+  const state = useLoad(`compare ${id}`, scopeOf(view), (signal) => apiGet<Compare>(`calls/${encodeURIComponent(id)}/compare`, { project: view.url.project }, signal), { still: true });
   const why = state.error ? noCompare(state.error) : null;
   if (why) return <NothingToCompare view={view} why={why} />;
   return (
@@ -104,9 +104,15 @@ function Detail({ view, detail, name }: { view: View; detail: SessionDetail; nam
   const line = timeline(lookups, transcript.data);
   const asked = prompts[0]?.text || session.title;
   const safe = (t: string) => safePaths(t, !!view.url.hide);
+  // On a narrow screen the detail takes the place of the list, so the cursor goes to it.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const opened = !!view.url.session;
+  useEffect(() => {
+    if (opened && narrow()) heading.current?.focus();
+  }, [opened]);
   return (
-    <Box title={`${clientName(session.client)}, ${fmtWhen(session.started_at)}`}>
-      <h3 className="asked">{asked || name}</h3>
+    <Box title={session.title ? `${clientName(session.client)}, ${fmtWhen(session.started_at)}` : `${fmtWhen(session.started_at)}, ${plural(lookups.length, 'look-up')}`}>
+      <h3 className="asked" ref={heading} tabIndex={-1}>{asked || name}</h3>
       {asked ? null : <KeepQuestions view={view} />}
       {line.steps.length ? (
         <div className="wf">
@@ -138,12 +144,13 @@ function Detail({ view, detail, name }: { view: View; detail: SessionDetail; nam
 }
 
 const MARKS = 12;
+const narrow = () => !!window.matchMedia?.('(max-width: 960px)').matches;
 
 function Row({ view, session, name, current }: { view: View; session: SessionRow; name: string; current: boolean }) {
   return (
-    <a className="pick" aria-current={current || undefined} href={view.href({ session: session.id })}>
+    <a className="pick" data-session={session.id} aria-current={current || undefined} href={view.href({ session: session.id })}>
       {name}
-      <span className="s dim">{clientName(session.client)}, {fmtWhen(session.started_at)}</span>
+      <span className="s dim">{sessionLine(session)}</span>
       <span className="b" title={sessionSummary(session.lookups)}>
         {session.lookups.slice(0, MARKS).map((v, i) => <i key={i} className={verdictKind(v)} />)}
         <span className="sr">{sessionSummary(session.lookups)}</span>
@@ -159,11 +166,19 @@ export function SessionsPage({ view }: { view: View }) {
   const limit = day || verdict || again ? 200 : PAGE * pages;
   const list = useLoad(`sessions ${windowKey(view)} ${limit}`, scope, (signal) => apiGet<SessionRow[]>('sessions', { ...windowParams(view), limit }, signal));
   const shown = (list.data ?? []).filter((s) => (!day || localDay(s.started_at) === day) && (!verdict || s.lookups.includes(verdict)) && (!again || s.searched_again > 0));
-  const id = view.url.session ?? shown[0]?.id;
+  const first = useKept(`${windowKey(view)} ${scope} ${verdict} ${again} ${day}`, shown[0]?.id, shown.map((s) => s.id));
+  const id = view.url.session ?? first;
   const detail = useLoad(id ? `session ${id}` : null, scope, (signal) => apiGet<SessionDetail>(`sessions/${encodeURIComponent(id!)}`, { project: view.url.project }, signal));
   const overview = useLoad(`day lookups ${windowKey(view)}`, scope, (signal) => apiGet<Overview>('overview', windowParams(view), signal));
   const actions = actionsBySession(overview.data?.daily ?? []);
   const filtered = verdict || again || day;
+  const picked = view.url.session;
+  const [last, setLast] = useState(picked);
+  if (picked && picked !== last) setLast(picked);
+  // Back on the list, the cursor returns to the row that was open.
+  useEffect(() => {
+    if (!picked && last && narrow()) document.querySelector<HTMLElement>(`[data-session="${last.replace(/["\\]/g, '\\$&')}"]`)?.focus();
+  }, [picked, last]);
   return (
     <>
       <Head lead="Sessions." rest="What was asked, what came back, and what the agent did next." />
@@ -176,7 +191,7 @@ export function SessionsPage({ view }: { view: View }) {
               </p>
             ) : null}
             {!shown.length && !id ? <p>No sessions in this period. Ask your agent about this code, or choose a longer period.</p> : null}
-            <div className="split">
+            <div className={picked ? 'split sessions open' : 'split sessions'}>
               <div className="lst">
                 <div><Seg label="Period" value={view.url.days} options={[[7, '7 days'], [30, '30 days'], [90, '90 days']]} onPick={(days) => view.go({ days, session: undefined })} /></div>
                 {foldSessions(shown, actions).map((d) => (
@@ -185,8 +200,8 @@ export function SessionsPage({ view }: { view: View }) {
                     {d.rows.map((r) => r.sessions.length === 1 ? (
                       <Row key={r.sessions[0].id} view={view} session={r.sessions[0]} name={r.name} current={r.sessions[0].id === id} />
                     ) : (
-                      <details key={r.sessions[0].id} open={r.sessions.some((s) => s.id === view.url.session) || undefined}>
-                        <summary>{fmtInt(r.sessions.length)} times in one minute: {r.name}</summary>
+                      <details key={r.sessions[r.sessions.length - 1].id} open={r.sessions.some((s) => s.id === last) || undefined}>
+                        <summary>{r.name}, {fmtInt(r.sessions.length)} sessions within a minute</summary>
                         {r.sessions.map((s) => <Row key={s.id} view={view} session={s} name={r.name} current={s.id === id} />)}
                       </details>
                     ))}
@@ -194,7 +209,12 @@ export function SessionsPage({ view }: { view: View }) {
                 ))}
                 {!filtered && list.data?.length === limit ? <button type="button" className="t" onClick={() => setPages(pages + 1)}>Load more</button> : null}
               </div>
-              {id ? <Loading state={detail} what="this session">{(d) => <Detail key={d.session.id} view={view} detail={d} name={sessionName(d.session, actions[d.session.id] ?? [])} />}</Loading> : null}
+              {id ? (
+                <div className="pane" key={id}>
+                  <button type="button" className="t back" onClick={() => view.go({ session: undefined, lookup: undefined })}>Back to sessions</button>
+                  <Loading state={detail} what="this session">{(d) => <Detail key={d.session.id} view={view} detail={d} name={sessionName(d.session, actions[d.session.id] ?? [])} />}</Loading>
+                </div>
+              ) : null}
             </div>
           </>
         )}

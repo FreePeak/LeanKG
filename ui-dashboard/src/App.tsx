@@ -1,7 +1,7 @@
 import { Component, useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { ApiError, apiGet, codeGet, setToken } from '@/api/client';
 import type { Capabilities, Failures } from '@/api/types';
-import { useLoad } from '@/api/use-load';
+import { refresh, useAutoRefresh, useLoad } from '@/api/use-load';
 import { Search } from '@/components/search';
 import { StatusLine } from '@/components/status';
 import { Problem } from '@/components/ui';
@@ -65,11 +65,14 @@ export default function App() {
       if (!action) return;
       e.preventDefault();
       if (action === 'find') document.getElementById('find')?.focus();
+      else if (action === 'reload') void refresh();
       else window.location.hash = toHash(patch(parseHash(window.location.hash), { page: action }));
     };
     window.addEventListener('keydown', on);
     return () => window.removeEventListener('keydown', on);
   }, []);
+
+  useAutoRefresh(!!caps.data && caps.data.recording !== 'off');
 
   const view: View = { url, go, href, caps: caps.data, reloadCaps: caps.reload };
   const failed = useLoad(caps.data ? `failures ${windowKey(view)}` : null, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal)).data?.total;

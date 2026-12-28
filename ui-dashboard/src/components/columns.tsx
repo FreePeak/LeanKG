@@ -18,7 +18,7 @@ export function Columns({ days, height, mini, only }: { days: Column[]; height: 
   const scale = ticks(Math.max(0, ...totals));
   const top = mini ? Math.max(1, ...totals) : scale.top;
   const y = (v: number) => (v / top) * (height - 4);
-  const every = labelEvery(slot);
+  const every = labelEvery(slot, days.length);
   const show = (i: number, el: Element) => {
     const r = el.getBoundingClientRect();
     setActive({ i, x: r.right, y: r.top });

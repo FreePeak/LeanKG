@@ -1,6 +1,7 @@
 // Names and grouping of sessions, from what was recorded.
 import type { Daily, SessionRow } from '@/api/types';
-import { clientName, plural } from './format';
+import { clientName, fmtTime, plural } from './format';
+import { actionWord } from './words';
 
 const QUESTIONS: [RegExp, string | null][] = [
   [/^An? (\S+) look-up \(the question was not recorded\)$/, null],
@@ -30,9 +31,17 @@ export function actionsBySession(days: Daily[]): Record<string, string[]> {
   return out;
 }
 
+const agent = (client: string) => (client === 'scripts' ? 'Script' : clientName(client));
+
+/** The question, or who asked and how. The day is left to the list's day heading. */
 export function sessionName(s: SessionRow, actions: string[]): string {
   if (s.title) return s.title;
-  return `${plural(s.lookups.length, 'look-up')} by ${s.client === 'scripts' ? 'a script' : clientName(s.client)}${actions.length ? `: ${actions.join(', ')}` : ''}`;
+  return `${agent(s.client)}${actions.length ? `: ${actions.map(actionWord).join(', ')}` : ''}`;
+}
+
+/** The second line, which says only what the name does not. */
+export function sessionLine(s: SessionRow): string {
+  return `${s.title ? `${agent(s.client)}, ` : ''}${fmtTime(s.started_at)}, ${plural(s.lookups.length, 'look-up')}`;
 }
 
 export interface SessionGroup { name: string; sessions: SessionRow[] }
@@ -49,7 +58,7 @@ export function foldSessions(list: SessionRow[], actions: Record<string, string[
     const rows = days[days.length - 1].rows;
     const name = sessionName(s, actions[s.id] ?? []);
     const last = rows[rows.length - 1];
-    const same = last && !s.title && !last.sessions[0].title && last.name === name && minute(last.sessions[0]) === minute(s);
+    const same = last && !s.title && !last.sessions[0].title && last.name === name && last.sessions[0].lookups.length === s.lookups.length && minute(last.sessions[0]) === minute(s);
     if (same) last.sessions.push(s);
     else rows.push({ name, sessions: [s] });
   }

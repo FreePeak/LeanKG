@@ -9,6 +9,7 @@ import { Latency } from '@/components/latency';
 import { Bars, Box, Head, Loading, Period, Seg } from '@/components/ui';
 import { clientName, fmtInt, fmtValue, fmtWhen } from '@/lib/format';
 import { indexRows, projectName } from '@/lib/projects';
+import { serverWords } from '@/lib/words';
 import { BENCH_COMMAND, GROUPS, linkState, missingText, notMeasuredHint } from '@/lib/metrics';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
 
@@ -29,7 +30,7 @@ function Measured({ view, rows }: { view: View; rows: Metric[] }) {
           <tbody>
             {known.map((m) => (
               <tr key={m.key} data-metric={m.key}>
-                <td><a href={metricHref(view, m.link)} title={m.method || undefined}>{m.label}</a></td>
+                <td><a href={metricHref(view, m.link)} title={m.method || undefined}>{serverWords(m.label)}</a></td>
                 <td className="r">{fmtValue(m.value, m.unit)}</td>
                 <td className="r dim">{m.basis}</td>
               </tr>
@@ -40,7 +41,7 @@ function Measured({ view, rows }: { view: View; rows: Metric[] }) {
       {missing.length ? (
         <details className="astable missing">
           <summary>{missingText(missing.map(hint))}</summary>
-          <ul>{missing.map((m) => <li key={m.key} data-metric={m.key}>{m.label}<span className="s dim"> {hint(m)}</span></li>)}</ul>
+          <ul>{missing.map((m) => <li key={m.key} data-metric={m.key}>{serverWords(m.label)}<span className="s dim"> {hint(m)}</span></li>)}</ul>
         </details>
       ) : null}
     </>
@@ -83,7 +84,7 @@ function Breakdowns({ view, data, group }: { view: View; data: Overview; group: 
         const shares = data.breakdowns![b];
         const label = (x: Share) => {
           if (b === 'by_client' || b === 'transcripts') return clientName(x.key);
-          return b === 'by_project' ? projectName(view.caps?.projects ?? [], x.label, !!view.url.hide) : x.label;
+          return b === 'by_project' ? projectName(view.caps?.projects ?? [], x.label, !!view.url.hide) : serverWords(x.label);
         };
         return (
           <div key={b}>

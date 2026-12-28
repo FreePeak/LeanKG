@@ -16,6 +16,8 @@ export function fmtDay(day: string): string {
   return Number.isNaN(d.getTime()) ? day : d.toLocaleDateString('en-GB', DAY);
 }
 
+export const fmtTime = (at: string | number) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+
 export function fmtWhen(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('en-GB', { ...DAY, hour: '2-digit', minute: '2-digit' });
