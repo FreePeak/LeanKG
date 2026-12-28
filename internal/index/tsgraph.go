@@ -215,9 +215,15 @@ type tsProject struct {
 	pkgs    map[string]tsPackage       // package.json name -> package
 	deps    map[string]map[string]bool // directory -> what its package.json depends on
 	// found holds finished export lookups, asked the ones of the lookup now
-	// running: re-export cycles are walked once, not once per path.
-	found, asked map[tsKey]tsValue
-	probed       map[string]string // configuration file -> hash of what was read
+	// running (while asking): re-export cycles are walked once, not once per
+	// path.
+	found  map[tsKey]tsValue
+	asked  map[tsKey]bool
+	asking bool
+	// named is what an import specifier of a directory names: a run asks once
+	// per use, and every use of a file spells the same few.
+	named  map[tsSpec]tsNamed
+	probed map[string]string // configuration file -> hash of what was read
 	// keepUses keeps each parsed file's uses for TSScan. A run drops them once
 	// linked, so its memory holds definitions and exports only.
 	keepUses bool
@@ -237,7 +243,7 @@ type tsProject struct {
 }
 
 func newTSProject(read func(string) ([]byte, bool), files map[string]string) *tsProject {
-	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, records: map[string]string{}, confs: map[string][]tsConfig{}, found: map[tsKey]tsValue{}, probed: map[string]string{}}
+	return &tsProject{read: read, files: files, mods: map[string]*tsModule{}, records: map[string]string{}, confs: map[string][]tsConfig{}, found: map[tsKey]tsValue{}, asked: map[tsKey]bool{}, named: map[tsSpec]tsNamed{}, probed: map[string]string{}}
 }
 
 // repoReader reads any repo file the way the run reads its candidates.
@@ -548,16 +554,22 @@ func (p *tsProject) export(m *tsModule, name string, depth int) tsValue {
 	if v, ok := p.found[k]; ok {
 		return v
 	}
-	if v, ok := p.asked[k]; ok {
-		return v // an outer step of this lookup is at it, or has been
+	if p.asked[k] {
+		return tsNothing // an outer step of this lookup is at it, or has been
 	}
-	if p.asked != nil {
-		p.asked[k] = tsNothing
+	p.asked[k] = true
+	if p.asking {
 		return p.exportOf(m, name, depth)
 	}
-	p.asked = map[tsKey]tsValue{k: tsNothing}
+	p.asking = true
 	v := p.exportOf(m, name, depth)
-	p.asked = nil
+	p.asking = false
+	// Clearing costs what the map once held, so a large one is not kept.
+	if len(p.asked) > 8 {
+		p.asked = map[tsKey]bool{}
+	} else {
+		clear(p.asked)
+	}
 	// A made value counts into a list that is cut down once the uses are dropped.
 	if !v.isMade() {
 		p.found[k] = v
@@ -1190,6 +1202,38 @@ func (p *tsProject) file(to string) string {
 // resolve is the module spec names from the file from. internal reports a spec
 // that points into the project even when no module was found.
 func (p *tsProject) resolve(from, spec string) (m *tsModule, internal bool) {
+	k := tsSpec{path.Dir(from), spec}
+	n, ok := p.named[k]
+	if !ok {
+		n.file, n.internal = p.locate(from, spec)
+		// The uses that ask again are close together, so old names can go.
+		if len(p.named) == tsMaxNamed {
+			clear(p.named)
+		}
+		p.named[k] = n
+	}
+	if n.file == "" {
+		return nil, n.internal
+	}
+	return p.module(n.file), true
+}
+
+// tsMaxNamed bounds the specifiers whose file is kept.
+const tsMaxNamed = 1 << 12
+
+// tsSpec is an import specifier as the files of dir write it.
+type tsSpec struct{ dir, spec string }
+
+// tsNamed is the file a specifier names, "" without one; internal says of such a
+// one that it may still be of the project.
+type tsNamed struct {
+	file     string
+	internal bool
+}
+
+// locate reads what spec names from the directory of from, and nothing else of
+// from.
+func (p *tsProject) locate(from, spec string) (file string, internal bool) {
 	if strings.HasPrefix(spec, ".") {
 		to := path.Join(path.Dir(from), spec)
 		// "." , ".." and a trailing slash name a directory, never a file beside it.
@@ -1197,11 +1241,11 @@ func (p *tsProject) resolve(from, spec string) (m *tsModule, internal bool) {
 			to = path.Join(to, "index")
 		}
 		if f := p.file(to); f != "" {
-			return p.module(f), true
+			return f, true
 		}
 		// A stylesheet or an image is no module of the project.
 		ext := path.Ext(spec)
-		return nil, ext == "" || IsScriptPath(spec)
+		return "", ext == "" || IsScriptPath(spec)
 	}
 	f, aliased := p.alias(from, spec)
 	if f == "" {
@@ -1211,10 +1255,7 @@ func (p *tsProject) resolve(from, spec string) (m *tsModule, internal bool) {
 		// know: of a bundler, or of a configuration that comes from a package.
 		internal = aliased || named || !p.declared(from, spec)
 	}
-	if f == "" {
-		return nil, internal
-	}
-	return p.module(f), true
+	return f, internal
 }
 
 type tsConfig struct {
