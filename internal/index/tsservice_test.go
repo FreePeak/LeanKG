@@ -476,7 +476,9 @@ func TestScriptStandInProviders(t *testing.T) {
 	for rel, standIn := range map[string]bool{
 		"test/push.ts": true, "src/push.test.tsx": true, "src/spec/push.ts": true,
 		"src/push.mock.ts": true, "src/__mocks__/push.ts": true,
-		"src/mocks/push.ts": false, "src/fake.ts": false, "src/contest.ts": false,
+		"src/mocks/push.ts": true, "src/fake.ts": true, "src/push/mock.ts": true,
+		"Tests/push.ts": true, "src/Mocks/push.ts": true, "fixtures/push.ts": true,
+		"src/contest.ts": false, "src/fakes.ts": false, "src/mockup.ts": false,
 	} {
 		t.Run(rel, func(t *testing.T) {
 			st, dir := newCrossTree(t)
