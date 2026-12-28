@@ -785,10 +785,26 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 	}
 	attributed := map[int]bool{}
 	edged := map[string]bool{}
-	if err := eachSite(ctx, e.graphReads(), []string{seed.QualifiedName}, false, func(s graph.Site) {
-		attributed[s.Line], edged[s.QN] = true, true
+	reads := e.graphReads()
+	var named []graph.Site
+	if err := eachSite(ctx, reads, []string{seed.QualifiedName}, false, func(s graph.Site) {
+		named, edged[s.QN] = append(named, s), true
 	}); err != nil {
 		return out, err
+	}
+	for _, s := range named {
+		// A type or a constant that is only named runs nothing, so it explains
+		// no call of its line.
+		if s.RelType != "calls" {
+			el, ok, err := elementByQN(ctx, reads, s.QN)
+			if err != nil {
+				return out, err
+			}
+			if ok && (el.ElementType == "type" || el.ElementType == "constant") {
+				continue
+			}
+		}
+		attributed[s.Line] = true
 	}
 	uses, ok := scan.Uses(seed.FilePath)
 	if !ok || scan.Partial(seed.FilePath) {

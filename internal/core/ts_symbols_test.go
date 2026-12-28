@@ -85,3 +85,18 @@ func TestScriptStoredConstant(t *testing.T) {
 		}
 	}
 }
+
+// A type or a constant named on the line of an unknown call explains nothing of
+// the call.
+func TestScriptNamedSymbolHidesNoCall(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"lib.ts": "export interface Row { a: string }\nexport const Path = make(1)\nexport class Store { save() {} }\n",
+		"a.ts": "import { Row, Path } from './lib'\nexport function typed(o, r: Row) { o.save() }\n" +
+			"export function named(o) { o.save(Path) }\n",
+	})
+	for _, symbol := range []string{"a.ts::typed", "a.ts::named"} {
+		if text := compactText(t, e, core.QueryRequest{Action: "callees", Query: symbol}); !strings.Contains(text, "possible=1") {
+			t.Errorf("%s:\n%s", symbol, text)
+		}
+	}
+}
