@@ -49,8 +49,11 @@ func scriptTargets(targets []string) bool {
 // scriptAsk is what one set of targets looks for in the script files, and what
 // the files hold of it.
 type scriptAsk struct {
-	targets []string
-	asked   []string // the targets the question names; all of them when nil
+	// types says that a target can be named in a type, values that one is more
+	// than a type: it can be called.
+	types, values bool
+	targets       []string
+	asked         []string // the targets the question names; all of them when nil
 
 	wanted, names map[string]bool
 	methods       map[string]bool // names a property read may reach
@@ -174,6 +177,8 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 		}
 		a.wanted[qn], a.names[el.Name] = true, true
 		a.methods[el.Name] = a.methods[el.Name] || el.ElementType == "method"
+		a.types = a.types || el.ElementType == "type" || el.ElementType == "class"
+		a.values = a.values || el.ElementType != "type"
 	}
 	if len(a.wanted) == 0 {
 		return nil, nil
@@ -193,6 +198,15 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 	}
 	a.search = a.names
 	return a, nil
+}
+
+// may reports that a use of u's form can be one of a target: a name in a type
+// is no function, and a type is not called.
+func (a *scriptAsk) may(u index.TSUse) bool {
+	if u.Type {
+		return a.types
+	}
+	return !u.Call || a.values
 }
 
 // ancestors reads the classes whose method of a target's name may run it.
@@ -287,7 +301,7 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 			// An unknown "x.name" that is only read can hand on a method, or a
 			// function that was stored under that name somewhere. A plain function
 			// nobody stored is not on x.
-			open := u.Open && a.names[u.Name] && (!u.Member || u.Call || a.methods[u.Name] || a.stored[u.Name] && !u.Write || u.Under != "")
+			open := u.Open && a.names[u.Name] && a.may(u) && (!u.Member || u.Call || u.Type || a.methods[u.Name] || a.stored[u.Name] && !u.Write || u.Under != "")
 			virtual := u.Member && u.On != "" && (a.bases[u.Name][u.On] || a.anyBase[u.Name])
 			hit := a.wanted[u.Target] && u.Source != u.Target || open || virtual
 			if hit && !a.attributed[useKey{file: file, line: u.Line}] {
@@ -447,7 +461,7 @@ func newLateSites() *lateSites {
 func (l *lateSites) note(file string, uses []index.TSUse, names map[string]bool) {
 	var list []nameLine
 	for _, u := range uses {
-		if !u.Open || names[u.Name] || u.Member && !u.Call && u.Write && u.Under == "" {
+		if !u.Open || u.Type || names[u.Name] || u.Member && !u.Call && u.Write && u.Under == "" {
 			continue
 		}
 		id, ok := l.ids[u.Name]
@@ -785,7 +799,7 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 			return n >= findExactCap, err
 		})
 	}
-	callable, isMethod := defines("function", "method", "class"), defines("method")
+	callable, isMethod := defines("function", "method", "class", "constant"), defines("method")
 	var sites []int
 	calls := &outbound{stdlib: map[string]bool{}, value: map[string]bool{}} // the calls that stay outside
 	for _, u := range uses {
@@ -797,6 +811,9 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 		}
 		// A call inside a function nested in seed is that function's edge: listed,
 		// so the answer for seed does not pass as complete without it.
+		if u.Type {
+			continue // a name in a type runs nothing
+		}
 		missing := u.Target != "" && u.Target != seed.QualifiedName && !edged[u.Target] &&
 			(u.Source == seed.QualifiedName || u.Call)
 		open := u.Open && !attributed[u.Line] && (u.Call || u.Member && isMethod.of(u.Name)) && callable.of(u.Name)

@@ -41,3 +41,32 @@ func TestScriptImplementers(t *testing.T) {
 		t.Errorf("implementers of a class:\n%s", text)
 	}
 }
+
+// What the index cannot bind is possible only where it can be that symbol: a
+// name in a type is never a function, and a call never a type.
+func TestScriptOpenUsesByKind(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"lib.ts": "export function Row() {}\nexport interface Line { a: string }\nexport const load = build(1)\n",
+		"a.ts":   "export function typed(x: Row) { return x }\nexport function far(x: Line) { return x }\n",
+		"b.ts":   "export function run(o) { o.load(); Line() }\n",
+	})
+	for _, c := range []struct {
+		action, symbol string
+		possible       string // "" for a complete answer
+	}{
+		{"callers", "lib.ts::Row", ""},
+		{"callers", "lib.ts::Line", "a.ts:2"},
+		{"callers", "lib.ts::load", "b.ts:1"},
+		{"callees", "a.ts::typed", ""},
+		{"callees", "a.ts::far", ""},
+		{"callees", "b.ts::run", "b.ts:1"},
+	} {
+		text := compactText(t, e, core.QueryRequest{Action: c.action, Query: c.symbol})
+		switch {
+		case c.possible == "" && (strings.Contains(text, "possible") || !strings.Contains(text, "complete")):
+			t.Errorf("%s %s: want a complete answer:\n%s", c.action, c.symbol, text)
+		case c.possible != "" && (!strings.Contains(text, "possible=1") || !strings.Contains(text, c.possible)):
+			t.Errorf("%s %s: want %s possible:\n%s", c.action, c.symbol, c.possible, text)
+		}
+	}
+}
