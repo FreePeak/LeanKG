@@ -16,6 +16,9 @@ func (p *parser) constants(first, pattern int, name string, from, start, end int
 	}
 	for _, n := range names {
 		k := p.symbol("constant", n, from, end)
+		if k < 0 {
+			return
+		}
 		p.symbolSpans = append(p.symbolSpans, symbolSpan{span{from, end}, p.module(), k})
 		for i := first; i < len(p.unheld); i++ {
 			if p.unheld[i].name == n {
