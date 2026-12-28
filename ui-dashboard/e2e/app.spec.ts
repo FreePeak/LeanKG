@@ -90,6 +90,7 @@ test('a project that cannot be opened keeps the old name and says why', async ({
 test('memory and rules leads with what was found', async ({ page }) => {
   await page.goto('/#/knowledge');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('75% of 4 recalls found something. Codex has 1 missing.');
+  await expect(page.getByText('One recall can read several memories, so the rows can add up to more than the total.')).toBeVisible();
 });
 
 test('with recording off the overview offers to start it', async ({ page }) => {

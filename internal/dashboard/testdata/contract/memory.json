@@ -6,6 +6,13 @@
       "value": 4,
       "unit": "",
       "estimate": false
+    },
+    {
+      "key": "recall_hit_rate",
+      "label": "Recall hit rate",
+      "value": 75,
+      "unit": "%",
+      "estimate": false
     }
   ],
   "banks": [

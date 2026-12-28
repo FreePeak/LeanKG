@@ -62,6 +62,7 @@ function Banks({ view, banks }: { view: View; banks: Memory['banks'] }) {
           </table>
         </div>
       ) : <p>No memory use was recorded. An agent recalls with <code>leankg memory recall</code>.</p>}
+      {rows.length ? <p className="s dim">One recall can read several memories, so the rows can add up to more than the total.</p> : null}
       {idle ? <p className="s dim">{plural(idle, 'more bank has', 'more banks have')} no recalls and nothing written.</p> : null}
     </>
   );
@@ -72,7 +73,7 @@ export function KnowledgePage({ view }: { view: View }) {
   const memory = useLoad(`memory ${view.url.days}`, scopeOf(view), (signal) => apiGet<Memory>('memory', { project: view.url.project }, signal));
   return (
     <>
-      <Head {...(memory.data ? memoryHeadline(memory.data.banks ?? [], rules.data) : { lead: 'Memory and rules.', rest: '' })} />
+      <Head {...(memory.data ? memoryHeadline(memory.data, rules.data) : { lead: 'Memory and rules.', rest: '' })} />
       <Box title="Memory by project" act={<Period view={view} />}>
         <Loading state={memory} what="memory use">{(m) => <Banks view={view} banks={m.banks ?? []} />}</Loading>
       </Box>

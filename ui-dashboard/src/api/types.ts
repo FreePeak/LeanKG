@@ -106,6 +106,7 @@ export interface Knowledge {
   hint: string;
 }
 export interface Memory {
+  kpis: { key: string; value: number }[];
   banks: { bank: string; recalls: number; hit_rate: number; written: number; never_recalled_share: number }[];
 }
 
