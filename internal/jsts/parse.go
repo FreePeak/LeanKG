@@ -475,12 +475,23 @@ func (p *parser) exprEnd(i int) int {
 			t.text != "in" && t.text != "instanceof" && t.text != "as" && t.text != "satisfies" {
 			return j - 1
 		}
+		// The commas between the type arguments of a type end no expression: that
+		// of "as" and "satisfies", and the return type of an arrow.
+		if j > i && !t.nl && (t.text == "as" || t.text == "satisfies") && p.canEnd(j-1) {
+			j = max(j, p.typeEnd(j+1)-1)
+			continue
+		}
 		if t.kind != tPunct {
 			continue
 		}
 		switch t.text {
 		case "(", "[", "{":
 			j = p.end(j)
+			if t.text == "(" && p.is(j+1, ":") {
+				if k := p.typeEnd(j + 2); p.is(k, "=>") {
+					j = k
+				}
+			}
 		case ")", "]", "}", ";", ",":
 			return j - 1
 		case "<":
