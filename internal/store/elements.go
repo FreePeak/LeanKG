@@ -24,10 +24,9 @@ type Element struct {
 	ParentQualified string         `json:"parent_qualified,omitempty"`
 	Content         string         `json:"content,omitempty"`
 	Metadata        map[string]any `json:"metadata,omitempty"`
-	// BlobID and BlobOps say where Content lies in a git blob (MarkBlob); the
-	// SQLite store keeps them in place of the text.
-	BlobID  string `json:"-"`
-	BlobOps []byte `json:"-"`
+	// Blob says where Content lies in a git blob (MarkBlob); the SQLite store
+	// keeps that in place of the text.
+	Blob *BlobMark `json:"-"`
 }
 
 // Relationship is one directed edge between elements.
@@ -88,7 +87,7 @@ func (w *graphWriter) elements(ctx context.Context, els []Element) error {
 		if SourceMissing(e.Content) {
 			continue // a notice is not the text: what is stored stays
 		}
-		texts[file][id] = elemText{e.Content, e.BlobID, e.BlobOps}
+		texts[file][id] = elemText{e.Content, e.Blob}
 		if err := ftsSync(ctx, w, id, e); err != nil {
 			return err
 		}

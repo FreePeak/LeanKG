@@ -230,8 +230,8 @@ func (w *graphWriter) element(ctx context.Context, e Element) (id, file int64, e
 
 // elemText is what one element says of its text.
 type elemText struct {
-	content, blob string
-	ops           []byte // where content lies in the blob (Element.BlobOps)
+	content string
+	mark    *BlobMark // Element.Blob
 }
 
 // putText rewrites the text of a file: the new contents of els, by element, and
@@ -247,9 +247,9 @@ func (w *graphWriter) putText(ctx context.Context, file int64, els map[int64]ele
 	case errors.Is(err, sql.ErrNoRows):
 		// A file keeps the form it has; a new one takes that of its elements.
 		for _, e := range els {
-			if e.blob != "" {
-				if oid, err = hex.DecodeString(e.blob); err != nil {
-					return fmt.Errorf("store: blob id %q: %w", e.blob, err)
+			if e.mark != nil {
+				if oid, err = hex.DecodeString(e.mark.blobID()); err != nil {
+					return fmt.Errorf("store: blob id %q: %w", e.mark.blobID(), err)
 				}
 				break
 			}
@@ -290,8 +290,8 @@ func (w *graphWriter) putText(ctx context.Context, file int64, els map[int64]ele
 		switch {
 		case fresh && oid == nil:
 			buf, n = append(buf, e.content...), len(e.content)
-		case fresh && e.blob == blob && opsLen(e.ops) == len(e.content):
-			buf, n = append(buf, e.ops...), len(e.content)
+		case fresh && e.mark != nil && e.mark.blobID() == blob && opsLen(e.mark.ops()) == len(e.content):
+			buf, n = append(buf, e.mark.ops()...), len(e.content)
 		case fresh: // text of no place in the blob, kept whole
 			buf, n = appendLiteral(buf, e.content), len(e.content)
 		case oid != nil:

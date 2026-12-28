@@ -46,9 +46,6 @@ type indexedElem struct {
 	seeded bool
 	spec   bool   // a Go interface method spec (indexDef.Spec)
 	pkg    string // Go package clause of the element's file ("" outside Go)
-	// where content lies in the file's git blob (markElements)
-	blobID  string
-	blobOps []byte
 }
 
 // elemCall is one name an element calls, as spelled, and the lines it does.
@@ -289,6 +286,9 @@ type fileElements struct {
 	// failErr is why the file could not be extracted; it then has no elements.
 	failErr  error
 	elements []indexedElem
+	// marks[i] is where the text of elements[i] lies in the git blob
+	// (markElements); nil for a file not read from git.
+	marks []store.BlobMark
 	// imports maps each Go import name (the alias, or the default package name)
 	// to its import path; nil for other languages.
 	imports map[string]string
@@ -402,7 +402,10 @@ func (fe fileElements) toStore() []store.Element {
 		out[i] = store.Element{
 			QualifiedName: e.qn, ElementType: e.etype, Name: e.name,
 			FilePath: fe.rel, LineStart: e.start, LineEnd: e.end,
-			Language: e.lang, Content: e.content, BlobID: e.blobID, BlobOps: e.blobOps,
+			Language: e.lang, Content: e.content,
+		}
+		if i < len(fe.marks) {
+			out[i].Blob = &fe.marks[i]
 		}
 		if e.spec {
 			out[i].Metadata = map[string]any{"interface_spec": true}

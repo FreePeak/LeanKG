@@ -26,9 +26,11 @@ func MarkBlob(els []Element, oid string, blob []byte) {
 	if f == nil {
 		return
 	}
+	marks := make([]BlobMark, len(els))
 	for i := range els {
 		e := &els[i]
-		e.BlobID, e.BlobOps = oid, f.Mark(e.Content, e.LineStart, e.LineEnd)
+		marks[i] = f.Mark(e.Content, e.LineStart, e.LineEnd)
+		e.Blob = &marks[i]
 	}
 }
 
@@ -38,13 +40,34 @@ func OpenBlob(oid string, blob []byte) *Blob {
 	if !gitobj.IsBlob(oid, blob) {
 		return nil
 	}
-	return newBlob(blob)
+	f := newBlob(blob)
+	f.marked = &markedFile{oid: oid}
+	return f
 }
 
+// BlobMark says where the text of one element lies in a git blob. An index run
+// holds one per element, so the marks of a file share one buffer of operations.
+type BlobMark struct {
+	file     *markedFile
+	from, to uint32 // its operations in file.ops
+}
+
+// markedFile is what the marks of one file share.
+type markedFile struct {
+	oid string
+	ops []byte
+}
+
+func (m *BlobMark) blobID() string { return m.file.oid }
+
+func (m *BlobMark) ops() []byte { return m.file.ops[m.from:m.to] }
+
 // Mark says where content, the text of an element of the lines first to last,
-// lies in the blob: Element.BlobOps.
-func (f *Blob) Mark(content string, first, last int) []byte {
-	return f.ops(ValidText(content), first, last)
+// lies in the blob. f is one OpenBlob gave.
+func (f *Blob) Mark(content string, first, last int) BlobMark {
+	from := len(f.marked.ops)
+	f.marked.ops = append(f.marked.ops, f.ops(ValidText(content), first, last)...)
+	return BlobMark{file: f.marked, from: uint32(from), to: uint32(len(f.marked.ops))}
 }
 
 // Blob finds texts in the bytes of one git object.
@@ -52,6 +75,7 @@ type Blob struct {
 	blob   []byte
 	starts []int            // the offset of each line
 	places map[string][]int // line -> offsets; built for the first text that is no single run
+	marked *markedFile      // what Mark adds to
 }
 
 func newBlob(blob []byte) *Blob {

@@ -233,8 +233,9 @@ func markBlob(els []store.Element, hash string, src []byte) {
 }
 
 // markElements is markBlob for a file's extracted elements. Only the marks are
-// kept until the elements are written.
-func (fe fileElements) markElements(hash string, src []byte) {
+// kept until the elements are written, beside the elements: every indexedElem,
+// and its copies, would carry a field of its own.
+func (fe *fileElements) markElements(hash string, src []byte) {
 	oid, ok := strings.CutPrefix(hash, gitKeyPrefix)
 	if !ok {
 		return
@@ -243,9 +244,10 @@ func (fe fileElements) markElements(hash string, src []byte) {
 	if blob == nil {
 		return
 	}
+	fe.marks = make([]store.BlobMark, len(fe.elements))
 	for i := range fe.elements {
 		e := &fe.elements[i]
-		e.blobID, e.blobOps = oid, blob.Mark(e.content, e.start, e.end)
+		fe.marks[i] = blob.Mark(e.content, e.start, e.end)
 	}
 }
 

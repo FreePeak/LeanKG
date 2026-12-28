@@ -67,7 +67,7 @@ func sameContent(t *testing.T, st store.Backend, want map[string]string, what st
 		}
 		found, err := st.FindExact(ctx, qn)
 		if err != nil || len(found) == 0 || found[0].Content != w {
-			t.Fatalf("%s: FindExact %s: %v %q", what, qn, err, found)
+			t.Fatalf("%s: FindExact %s: %v %+v", what, qn, err, found)
 		}
 	}
 	for file := range textFiles {
@@ -85,7 +85,7 @@ func sameContent(t *testing.T, st store.Backend, want map[string]string, what st
 		GoTypeSources(context.Context) ([]store.Element, error)
 	}).GoTypeSources(ctx)
 	if err != nil || len(types) != 1 || types[0].Content != want["pkg/a.go::Shared"] {
-		t.Fatalf("%s: GoTypeSources %v %q", what, err, types)
+		t.Fatalf("%s: GoTypeSources %v %+v", what, err, types)
 	}
 	hits, _, err := st.FindFuzzy(ctx, "deeper words", 5)
 	if err != nil || len(hits) == 0 || hits[0].Element.Content != want[hits[0].Element.QualifiedName] {
