@@ -68,9 +68,9 @@ type objects struct {
 	fields map[[2]string]int // class, field -> 1-based Expr, -1: several
 	inits  map[[2]string]int // class, field -> first token of its value
 	tags   []int             // definitions that are service tags
-	// consts is the "const" token of each name by its scope, built when a
-	// returned name is first looked up.
-	consts map[declared]int
+	// decls is the keyword that declares each name by its scope, built when a
+	// name is first looked up.
+	decls  map[declared]int
 	around nesting // of bodies, built when an "X.of" asks
 }
 
@@ -297,12 +297,29 @@ func (p *parser) literal(v int, b fnBody, of []int, depth int) (int, []int, bool
 // constOf is the "const" token that declares the name at v, as seen there: ok
 // when the declaration v sees is a constant written in the body b.
 func (p *parser) constOf(v int, b fnBody) (int, bool) {
+	k, in, ok := p.declOf(v)
+	return k, ok && p.t[k].text == "const" && in.from >= b.at
+}
+
+// declOf is the keyword that declares the name at v, as seen there, and the
+// scope of the declaration; not ok for a parameter or an import.
+func (p *parser) declOf(v int) (int, span, bool) {
 	p.nestScopes(p.inScope)
-	if p.obj.consts == nil {
-		p.obj.consts = map[declared]int{}
+	if p.obj.decls == nil {
+		p.obj.decls = map[declared]int{}
 		for i := range p.t {
-			if p.t[i].text == "const" && p.ident(i+1) {
-				p.obj.consts[declared{p.block(i), p.t[i+1].text}] = i
+			name := i + 1
+			switch p.t[i].text {
+			case "const", "let", "var", "class":
+			case "function":
+				if p.is(name, "*") {
+					name++
+				}
+			default:
+				continue
+			}
+			if p.ident(name) {
+				p.obj.decls[declared{p.block(i), p.t[name].text}] = i
 			}
 		}
 	}
@@ -311,11 +328,11 @@ func (p *parser) constOf(v int, b fnBody) (int, bool) {
 		p.spend(1)
 		in := p.nest.spans[k]
 		if _, ok := p.scopes[in][name]; ok {
-			at, ok := p.obj.consts[declared{in, name}]
-			return at, ok && in.from >= b.at
+			at, ok := p.obj.decls[declared{in, name}]
+			return at, in, ok
 		}
 	}
-	return 0, false
+	return 0, span{}, false
 }
 
 // objectMembers reads the object at open, defining under owner the functions written

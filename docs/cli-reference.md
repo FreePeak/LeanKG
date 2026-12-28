@@ -133,11 +133,14 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   unreadable providers, a member a later spread may replace, returns that do
   not all name it or are more than one value (`x ?? y`), a nested object, and a
   name or a member that is written again. A tag handed to another `Layer`
-  constructor, or to a function of your own together with something to give it
-  (another argument, or a second call), counts as an unreadable provider. Not
-  seen: such a function called in a file that spells none of the providers
-  above or imports nothing from `effect`, a tag passed inside an object
-  (`{ service: Tag }`), and a member written from another file.
+  constructor counts as an unreadable provider, and so does a tag handed to a
+  function of your own beside what could implement it: an object literal, a
+  function, a `new` value or a name the file sets to one of these. Not seen:
+  an implementation given to such a function that is imported, built by a call
+  or a member of an object; such a function called in a file that spells none
+  of the providers above or imports nothing from `effect`; `Layer['succeed']`;
+  a tag passed inside an object (`{ service: Tag }`); and a member written
+  from another file.
   A member of any other receiver is listed as possible, as is a call on a class
   that the target's class extends or implements. A property a function is stored
   under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another

@@ -72,12 +72,63 @@ func (p *parser) giving(i int) {
 	case module == "Layer" || module == "Context" && (strings.HasPrefix(member, "add") || strings.HasPrefix(member, "merge")) || strings.HasPrefix(member, "provide"):
 		p.unseen(p.argSpans(open))
 	case module == "":
-		// A function of the project takes a tag to give it an object with what
-		// else it takes; one that takes the tag alone has nothing to give it.
-		if a := p.argSpans(open); len(a) > 1 || p.is(p.end(open)+1, "(") {
-			p.unseen(a)
+		// A function of the project may give a tag what it is handed beside it,
+		// "override(Tag, impl)" or "override(Tag)(impl)". One that is handed
+		// nothing that could implement the tag has nothing to give it.
+		a := p.argSpans(open)
+		if c := p.end(open) + 1; p.is(c, "(") {
+			a = append(a, p.argSpans(c)...)
+		}
+		if len(a) < 2 {
+			return
+		}
+		var impls []span
+		for _, s := range a {
+			if p.couldImplement(s, 0) {
+				impls = append(impls, s)
+			}
+		}
+		for _, tag := range a {
+			// A tag is not what implements itself.
+			if len(impls) > 1 || len(impls) == 1 && impls[0] != tag {
+				p.unseen([]span{tag})
+			}
 		}
 	}
+}
+
+// couldImplement reports that the argument a may be what implements a tag: an
+// object, a function, a class, or a name the file sets to one.
+func (p *parser) couldImplement(a span, depth int) bool {
+	v := a.from
+	for p.is(v, "(") && v < a.to {
+		v++
+	}
+	if p.is(v, "{") || p.is(v, "new") || p.is(v, "class") || p.fnValue(a.from, a.to) {
+		return true
+	}
+	if depth > 2 || !p.ident(v) || reserved[p.t[v].text] || v != a.to && !p.is(v+1, "as") && !p.is(v+1, "satisfies") && !p.is(v+1, "!") {
+		return false
+	}
+	k, in, ok := p.declOf(v)
+	if !ok {
+		return false
+	}
+	switch p.t[k].text {
+	case "function":
+		return true
+	case "class": // a tag is no implementation of another
+		return !p.is(k+2, "extends") || !p.effectName(k+3, "Context") && !p.effectName(k+3, "Effect")
+	case "let", "var":
+		if p.rewritten(in, p.t[v].text, k+1) {
+			return true
+		}
+	}
+	j := k + 2
+	if p.is(j, ":") {
+		j = p.typeEnd(j + 1)
+	}
+	return p.is(j, "=") && p.couldImplement(span{j + 1, p.exprEnd(j + 1)}, depth+1)
 }
 
 // argSpans is the arguments of the call whose parenthesis is at open.

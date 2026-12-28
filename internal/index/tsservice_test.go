@@ -152,7 +152,28 @@ func TestScriptServiceMembers(t *testing.T) {
 		return "import { Effect } from 'effect'\nimport { Push } from './push'\nexport const run = Effect.fn('run')(function* () {\n" + body + "\n})\n"
 	}
 	const to = "push.ts::Service.get"
+	// A call that is handed nothing that could implement the tag gives it none.
+	beside := func(call string) edgeCase {
+		return edgeCase{"the tag beside " + call, "app.ts::run", "calls", to, map[string]string{
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { dep, makeRuntime, instrument, Reg } from './util'\nconst base = Push.layer.pipe(Layer.provide(dep))\nexport const defaultLayer = base\nclass Name extends Error {}\nexport const f = (db) => " + call + "\n",
+			"app.ts":   use("  const s = yield* Push.Service\n  s.get()"),
+		}}
+	}
 	checkEdges(t, []edgeCase{
+		beside("makeRuntime(Push.Service, defaultLayer)"),
+		beside("instrument(Push.Service, 'svc')"),
+		beside("new Reg(Push.Service, 1)"),
+		beside("console.log('missing', Push.Service)"),
+		beside("instrument(Push.Service, db)"),
+		{"the tag handed on in the file that declares it", "app.ts::run", "calls", to, map[string]string{
+			"push.ts": pushTag + "import { instrument } from './util'\ninstrument(Service, 'svc')\n",
+			"app.ts":  use("  const s = yield* Push.Service\n  s.get()"),
+		}},
+		{"two tags of the file handed together", "app.ts::run", "calls", to, map[string]string{
+			"push.ts": pushTag + "import { merge } from './util'\nclass Other extends Context.Tag('o')<Other, {}>() {}\nmerge(Service, Other)\n",
+			"app.ts":  use("  const s = yield* Push.Service\n  s.get()"),
+		}},
 		{"yield the tag", "app.ts::run", "calls", to, map[string]string{
 			"push.ts": pushTag,
 			"app.ts":  use("  const s = yield* Push.Service\n  yield* s.get()"),
@@ -257,6 +278,30 @@ func TestScriptServiceNotProven(t *testing.T) {
 		"a helper of the project": {
 			"push.ts":  pushTag,
 			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const l = override(Push.Service, { get: () => 2 })\n",
+		},
+		"a helper given a constant of the file": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nconst impl = { get: 1 }\nexport const l = override(Push.Service, impl)\n",
+		},
+		"a helper given a function": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const l = override(Push.Service, () => ({ get: () => 2 }))\n",
+		},
+		"a helper given a function of the file": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nfunction fake() { return { get: () => 2 } }\nexport const l = override(Push.Service, fake)\n",
+		},
+		"a helper given an instance": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override, Fake } from './util'\nconst fake = new Fake()\nexport const l = override(Push.Service, fake)\n",
+		},
+		"a helper given an object set later": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nlet fake\nfake = { get: () => 2 }\nexport const l = override(Push.Service, fake)\n",
+		},
+		"a helper given the tag after the object": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const l = override({ get: () => 2 })(Push.Service)\n",
 		},
 		"a curried helper of the project": {
 			"push.ts":  pushTag,
