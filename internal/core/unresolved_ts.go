@@ -800,7 +800,8 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 		missing := u.Target != "" && u.Target != seed.QualifiedName && !edged[u.Target] &&
 			(u.Source == seed.QualifiedName || u.Call)
 		open := u.Open && !attributed[u.Line] && (u.Call || u.Member && isMethod.of(u.Name)) && callable.of(u.Name)
-		if missing || open {
+		// Built: a constant holds it, so no name lookup and no edge can.
+		if missing || open || u.Built {
 			sites = append(sites, u.Line)
 		}
 	}

@@ -46,6 +46,7 @@ type parser struct {
 	passed map[int]handed
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
+	unheld   []unheld // the variables of the module that no definition holds
 	sites    siteState
 	// inScope is the storage of nest, around that of obj.around.
 	inScope, around []int
@@ -1311,11 +1312,11 @@ func (p *parser) variables(i int) {
 			typ = p.typeName(j + 1)
 			j = p.skipType(j + 1)
 		}
-		end := j - 1
+		start, end := j, j-1
 		var value *Binding
 		made := 0
 		if p.is(j, "=") {
-			start := j + 1
+			start = j + 1
 			end = p.exprEnd(start)
 			if p.sites.wanted != nil && name != "" && (p.is(start, "new") || p.ident(start) && p.is(end, ")")) {
 				p.sites.inits[initKey{scope, name}] = start
@@ -1372,6 +1373,14 @@ func (p *parser) variables(i int) {
 			p.add(scope, name, *value)
 		default:
 			p.add(scope, name, Binding{Kind: Local, Type: typ, Made: int32(made)})
+		}
+		if value == nil && scope == p.module() && !p.is(i-1, "declare") {
+			names := p.declaredUnheld(pattern, name, start, end, p.t[i].text == "const")
+			if exported && pattern >= 0 {
+				for _, n := range names {
+					p.pend = append(p.pend, pending{at: j - 1, ref: -1, export: n, name: n})
+				}
+			}
 		}
 		if exported && name != "" {
 			p.pend = append(p.pend, pending{at: j - 1, ref: -1, export: name, name: name})
@@ -1768,7 +1777,11 @@ func (p *parser) exportValue(k int, as string) {
 		}
 		if p.ident(n) && !p.is(n, "extends") {
 			p.pend = append(p.pend, pending{at: n, ref: -1, export: as, name: p.t[n].text})
+		} else {
+			p.unnamed(as, k)
 		}
+	case p.is(k, "(") || p.is(k, "<"):
+		p.unnamed(as, k)
 	case p.is(k, "{"):
 		p.properties(k, func(_, name, after, end int) {
 			if after > end || p.is(after, ":") && after+1 == end {
@@ -1805,6 +1818,7 @@ func (p *parser) exportValue(k int, as string) {
 		} else if end != k && !p.is(k+1, "as") && !p.is(k+1, "satisfies") && !p.is(k+1, "!") {
 			// The result of a call or of a member, not the name it starts with.
 			p.f.Exports[as] = Binding{Kind: Loose}
+			p.unheld = append(p.unheld, unheld{export: as, from: k, to: end, constant: true})
 			if w := p.wrappedName(end); w >= 0 {
 				p.pend = append(p.pend, pending{at: w, ref: handedOver, name: p.t[w].text})
 			}
@@ -2147,6 +2161,7 @@ func (p *parser) lookup(at int, name string) Binding {
 }
 
 func (p *parser) bind() {
+	p.markBuilt() // before the uses take their bindings
 	slices.SortStableFunc(p.pend, func(a, b pending) int { return a.at - b.at })
 	for _, q := range p.pend {
 		switch {

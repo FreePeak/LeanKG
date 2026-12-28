@@ -60,8 +60,13 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   and `any` is said to be implemented by every type. `?name` marks a type the
   index cannot tell (a type parameter, a name it cannot resolve, an embedded
   interface it does not hold), and then the answer is `not verified`, as it is
-  when a struct embeds a type that is not indexed and the signatures name no
-  type of the indexed code, and in any language but Go. A method declared in a
+  in any language but Go. It is also `not verified` when a type that is not
+  listed could implement through a type that is not indexed, embedded directly
+  or through other types: the reason names each as `dir::Name (path.Type)`.
+  Such a type cannot give a method whose signature names a type of the indexed
+  code, an unexported one, or one that a type's own declaration already hides,
+  and the method names of the common standard library types (`sync.Mutex`,
+  `context.Context`, `bytes.Buffer`, ...) are known. A method declared in a
   test file counts only for a type of a test file.
 - `path A --to B` follows calls from A to B, one line per call:
   `file:line caller -> callee | source`, then
@@ -89,7 +94,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   A site of the file above is `:line possible | source`.
 - A name that no symbol spells is answered for the one that differs in case:
   the first line says `no symbol is spelled X: answered for ...`, and the answer
-  is `not verified`.
+  is `not verified`. When the project declares exactly that name and no symbol
+  holds it (a TypeScript type, interface or constant), it is not answered for
+  another: `-- not found: X; X is declared at path:line and is not an indexed
+  symbol, so the index holds no relations of it; did you mean ...?`.
 - State line: `complete` (nothing cut, no open use), `cut ...`, `possible=N`
   (`possible>=N` is a lower bound; check each `path:line possible` line) or
   `not verified`, then `index fresh`, `behind`, `dirty` or `unchecked, <why>`
@@ -150,8 +158,16 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   that the target's class extends or implements. A property a function is stored
   under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another
   name of it, so common names list many possible sites. A bare import that no
-  `package.json` above it declares is not taken as external. A name in many
-  files is not looked for in all of them (see below). Not seen:
+  `package.json` above it declares is not taken as external. A call of a
+  variable of a module that no symbol holds (`const load = wrap(function* () {})`,
+  a destructured name, a default export without a name) is listed as possible
+  when its value names anything of the project or calls a parameter of a
+  function written there, or when it is a `let` or `var` that is assigned
+  again; a value made of packages and globals alone
+  (`debug('app')`, `promisify(execFile)`) stays outside. Not listed: a member of
+  such a value (`api.save()`, `this.save()` for a class field) unless the
+  project has a function of that name, and `.call` or `.apply` on it. A name in
+  many files is not looked for in all of them (see below). Not seen:
   computed names, a class that matches another by shape alone. An
   answer is not "complete" when a file holding the name is not indexed (`.mjs`,
   `.cjs`, `.vue`, `.svelte`, `.astro`, `.mdx`, HTML with scripts or bindings)

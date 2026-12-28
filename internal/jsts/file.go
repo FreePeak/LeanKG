@@ -35,7 +35,7 @@ type Binding struct {
 	// Made is, 1-based, the File.Exprs a variable was set from (Local), or that
 	// it was destructured from (Loose).
 	Made int32  // beside Kind, so that a use grows by nothing
-	Def  int    // Defined: index into File.Defs
+	Def  int    // Defined: index into File.Defs. Local, Loose: 1 + index into File.Built, 0 for none
 	Spec string // Imported: the module specifier
 	Name string // Imported: the exported name ("default", "*" for the module); Loose: the property
 	Type string // Local: the class named by an annotation or "new"
@@ -120,6 +120,10 @@ type File struct {
 	// by "Class.field"; Supers the calls of a base constructor with a constant.
 	Props  map[string]int
 	Supers []Super
+	// Built holds one entry per variable of the module, or default export, that
+	// no definition holds and whose call may run code of the project: the
+	// modules its value takes names from, nil when it may whatever they are.
+	Built [][]string
 	// See returned.go. Returns is by definition, into Objects.
 	Exprs    []Expr
 	Objects  []Object

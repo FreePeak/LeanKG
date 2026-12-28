@@ -134,7 +134,7 @@ func TestImplementersSayWhatIsNotChecked(t *testing.T) {
 	e := indexed(t, map[string]string{
 		"go.mod": "module ex\n\ngo 1.24\n",
 		"a/a.go": "package a\n\nimport \"io\"\n\ntype RC interface {\n\tio.Reader\n\tClose() error\n}\n\ntype Closer interface {\n\tClose() error\n}\n",
-		"b/b.go": "package b\n\nimport \"bytes\"\n\ntype W struct{}\n\nfunc (W) Close() error { return nil }\n\ntype Buf struct{ *bytes.Buffer }\n",
+		"b/b.go": "package b\n\nimport \"example.com/bytes\"\n\ntype W struct{}\n\nfunc (W) Close() error { return nil }\n\ntype Buf struct{ *bytes.Buffer }\n",
 	})
 	wantImplementers(t, e, "a/a.go::RC", "W?", "not verified")
 	text := implementersOf(t, e, "a/a.go::Closer")
@@ -212,4 +212,57 @@ func TestImplementersOfAMethodOfOneBuild(t *testing.T) {
 			t.Errorf("%s:\n%s", symbol, text)
 		}
 	}
+}
+
+// Only a type from outside that can give a missing method lowers the state.
+func TestImplementersLowerOnlyWhatCanChangeTheRows(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype Closer interface {\n\tClose() error\n}\n",
+		"b/b.go": "package b\n\nimport (\n\t\"sync\"\n\n\t\"example.com/out\"\n)\n\ntype W struct{}\n\nfunc (W) Close() error { return nil }\n\n" +
+			// Neither a lock gives Close, nor a type whose own Close hides another.
+			"type Locked struct{ sync.Mutex }\n\ntype Both struct {\n\t*sync.RWMutex\n\tsync.WaitGroup\n}\n\n" +
+			"type Own struct{ *out.Thing }\n\nfunc (Own) Close() {}\n\ntype Field struct {\n\t*out.Thing\n\tClose bool\n}\n",
+	})
+	wantImplementers(t, e, "a/a.go::Closer", "W", ": 1, complete;")
+}
+
+// What a type has from outside counts wherever it embeds it from, also when the
+// other methods are the project's own.
+func TestImplementersSayWhatOutsideEmbeddingMayAdd(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype Config struct{}\n\n" +
+			"type Locked interface {\n\tLock()\n\tSet(Config)\n}\n\n" +
+			"type ReadStop interface {\n\tRead([]byte) (int, error)\n\tStop()\n}\n\n" +
+			"type Waiter interface {\n\tWait()\n\tHalt()\n}\n",
+		"b/b.go": "package b\n\nimport (\n\t\"io\"\n\t\"sync\"\n\n\t\"example.com/go-thing\"\n\t\"ex/a\"\n)\n\n" +
+			// Its package is not called as its directory is.
+			"type Odd struct{ *thing.Conn }\n\n" +
+			"type Store struct{ sync.Mutex }\n\nfunc (Store) Set(a.Config) {}\n\n" +
+			"type Stream interface {\n\tio.Reader\n\tOther()\n}\n\ntype Deep struct{ Stream }\n\nfunc (Deep) Stop() {}\n\n" +
+			"type Group = sync.WaitGroup\n\ntype Under struct{ *Group }\n\ntype Top struct{ Under }\n\nfunc (Top) Halt() {}\n",
+	})
+	for symbol, gap := range map[string]string{
+		"a/a.go::Locked":   "b::Store (sync.Mutex)",
+		"a/a.go::ReadStop": "b::Deep (io.Reader)",
+		"a/a.go::Waiter":   "b::Odd (thing.Conn), b::Top (sync.WaitGroup)",
+	} {
+		text := implementersOf(t, e, symbol)
+		if !strings.Contains(text, "not verified") || !strings.Contains(text, "not checked, as a type they embed is not indexed: "+gap) {
+			t.Errorf("%s: want the gap %s:\n%s", symbol, gap, text)
+		}
+	}
+}
+
+// Two builds declare one struct over different types: neither hides the other's
+// method.
+func TestImplementersOfAStructOfTwoBuilds(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod":         "module ex\n\ngo 1.24\n",
+		"a/a.go":         "package a\n\ntype Order interface {\n\tName() string\n}\n\ntype big struct{}\n\nfunc (big) Name() string { return \"\" }\n\ntype little struct{}\n\nfunc (little) Name() string { return \"\" }\n\ntype Twice struct {\n\tbig\n\tlittle\n}\n",
+		"a/a_linux.go":   "package a\n\ntype native struct{ little }\n",
+		"a/a_windows.go": "package a\n\ntype native struct{ big }\n",
+	})
+	wantImplementers(t, e, "a/a.go::Order", "big little native", ": 3, complete;")
 }

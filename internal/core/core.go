@@ -1427,8 +1427,12 @@ func (e *Engine) allGraphSeeds(ctx context.Context, seed string) (seeds []string
 		return []string{seed}, false, nil
 	}
 	var exact, folded []string
+	spelled := "" // an element of another kind that is named exactly the seed
 	for _, el := range els {
 		if el.ElementType != "function" && el.ElementType != "method" {
+			if spelled == "" && el.Name == seed && !notSymbols[el.ElementType] {
+				spelled = el.QualifiedName
+			}
 			continue
 		}
 		switch {
@@ -1437,6 +1441,9 @@ func (e *Engine) allGraphSeeds(ctx context.Context, seed string) (seeds []string
 		case strings.EqualFold(el.Name, seed):
 			folded = append(folded, el.QualifiedName)
 		}
+	}
+	if len(exact) == 0 && spelled != "" {
+		return []string{spelled}, false, nil
 	}
 	callables := exact
 	if len(callables) == 0 {

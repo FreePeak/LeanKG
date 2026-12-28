@@ -356,6 +356,9 @@ type tsValue struct {
 	mod  *tsModule
 	def  int  // definition of mod; -1 means mod itself
 	open bool // unknown: it may be anything, including a target
+	// built: a variable of the project that holds no definition and whose call
+	// may run its code.
+	built bool
 	// instance: a variable of the class def, whose members are the class's but
 	// which is not the class.
 	instance bool
@@ -395,16 +398,31 @@ func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
 		}
 		return p.export(target, b.Name, depth+1)
 	case jsts.Loose:
+		v := tsOpen
 		if b.Made > 0 {
-			return p.given(m, b.Made, b.Name, depth+1)
+			v = p.given(m, b.Made, b.Name, depth+1)
 		}
-		return tsOpen
+		if !v.isDef() {
+			v.built = p.built(m, b)
+		}
+		return v
 	case jsts.Local:
 		if b.Made > 0 {
-			return tsValue{mod: m, def: -1, made: b.Made}
+			return tsValue{mod: m, def: -1, made: b.Made, built: p.built(m, b)}
 		}
+		return tsValue{def: -1, built: p.built(m, b)}
 	}
 	return tsNothing
+}
+
+// built reports that b is a variable of m whose call may run code of the
+// project: what its value is made of is not packages alone.
+func (p *tsProject) built(m *tsModule, b jsts.Binding) bool {
+	if b.Def == 0 || b.Def > len(m.file.Built) {
+		return false
+	}
+	specs := m.file.Built[b.Def-1]
+	return specs == nil || slices.ContainsFunc(specs, func(spec string) bool { return p.external(m.rel, spec) == "" })
 }
 
 type tsKey struct {
@@ -462,7 +480,7 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 			if v.mod != nil {
 				return v
 			}
-			out.open = out.open || v.open
+			out.open, out.built = out.open || v.open, out.built || v.built
 		}
 	}
 	return out
@@ -718,6 +736,9 @@ type TSUse struct {
 	Name   string // the name as used, or the property it was destructured from
 	Open   bool   // the resolver cannot tell what it is
 	Call   bool
+	// Built: a call of a variable of the project that no element holds and that
+	// may run its code.
+	Built  bool
 	Member bool // a property access
 	Write  bool // the property is assigned to, not read
 	// Calls that cannot reach the project: External is the npm or runtime
@@ -845,7 +866,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 		v, _ := s.p.ref(m, r)
 		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open}
 		u.Source, _ = m.source(r)
-		u.On, u.Under = s.p.receiver(m, r), under[i]
+		u.On, u.Under, u.Built = s.p.receiver(m, r), under[i], r.Call && v.built
 		if h, ok := handed[i]; ok {
 			u.Local = r.RecvKind == jsts.Bare && r.Bind.Kind == jsts.Local
 			if h.Into < 0 {
@@ -878,10 +899,10 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 			case r.RecvKind == jsts.Named && r.Bind.Kind == jsts.Unbound:
 				u.Builtin = wellKnown[r.Bind.Name]
 			case r.RecvKind == jsts.Bare:
-				u.Value = r.Bind.Kind == jsts.Local
+				u.Value = r.Bind.Kind == jsts.Local && !u.Built
 			}
 		}
-		if u.Target != "" || u.Open || u.On != "" || u.External != "" || u.Builtin || u.Value || u.Into != "" {
+		if u.Target != "" || u.Open || u.On != "" || u.External != "" || u.Builtin || u.Value || u.Into != "" || u.Built {
 			uses = append(uses, u)
 		}
 	}

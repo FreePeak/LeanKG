@@ -771,6 +771,7 @@ func (g *goSet) typeByQN(qn string) (store.Element, bool) {
 type goEmbedder struct {
 	key   string // "unit name"
 	iface bool
+	in    string // the file of the declaration that embeds
 }
 
 const builtinError = "builtin error"
@@ -865,6 +866,7 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 			return to == key
 		}) {
 			seen[from.key] = true
+			from.in = t.el.FilePath
 			out = append(out, from)
 		}
 	}
@@ -887,9 +889,6 @@ func (g *goSet) definedFrom(key string) []string {
 	}
 	return out
 }
-
-// qualifiedEmbed is a line that may embed a type of another package.
-var qualifiedEmbed = regexp.MustCompile(`(?m)(^|[{;])\s*\*?[\pL_][\pL\pN_]*\.[\pL_][\pL\pN_]*(\[[^\]]*\])?[ \t]*($|[;}]|//|\x60|")`)
 
 // aliasDecl is a line that may declare an alias, and names what it stands for.
 var aliasDecl = regexp.MustCompile(`(?m)^(?:type[ \t]+)?[\pL_][\pL\pN_]*[ \t]*=[ \t]*\*?(?:[\pL_][\pL\pN_]*\.)?([\pL_][\pL\pN_]*)`)
@@ -919,52 +918,14 @@ func (g *goSet) readTypes() []store.Element {
 	return types
 }
 
-// outsideEmbedders is the structs of types that embed a type the index does not
-// hold, by "unit name". No reference names one, so every type is read.
-func (g *goSet) outsideEmbedders(types []store.Element) []string {
-	var out []string
-	for _, el := range types {
-		if isTestdata(el.FilePath) || !strings.Contains(el.Content, "struct") || !qualifiedEmbed.MatchString(el.Content) {
-			continue
-		}
-		f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+el.Content, parser.SkipObjectResolution)
-		if err != nil {
-			f, err = parser.ParseFile(token.NewFileSet(), "", "package p\ntype (\n"+el.Content+"\n)", parser.SkipObjectResolution)
-		}
-		if err != nil {
-			continue
-		}
-		ts := typeSpecNamed(f, el.Name)
-		if ts == nil {
-			continue
-		}
-		st, ok := ts.Type.(*ast.StructType)
-		if !ok {
-			continue
-		}
-		for _, x := range embeddedFields(st) {
-			if sel, ok := x.(*ast.SelectorExpr); ok {
-				if pkg, ok := sel.X.(*ast.Ident); ok {
-					if p, ok := g.importPath(el.FilePath, pkg.Name); ok {
-						if _, in := g.importDir(el.FilePath, p); !in {
-							out = append(out, g.unit(el.FilePath)+" "+el.Name)
-						}
-					}
-				}
-			}
-		}
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
-}
-
 // promoted is how a type gets a method: declared, or from what it embeds at
 // depth.
 type promoted struct {
 	depth     int
 	decls     []store.Element
-	iface     bool // an interface, which is no implementer
-	ambiguous bool // two embedded types give it at one depth
+	iface     bool   // an interface, which is no implementer
+	ambiguous bool   // two embedded types give it at one depth
+	in        string // the file of the declaration that embeds it
 }
 
 // holders is the types whose method set holds the method of key, by "unit name".
@@ -1012,9 +973,13 @@ func (g *goSet) holders(key string) map[string]*promoted {
 				switch {
 				case g.fields[t.key][name]: // a field of that name hides it
 				case have == nil:
-					out[t.key] = &promoted{depth: depth, decls: from.decls, iface: t.iface}
+					out[t.key] = &promoted{depth: depth, decls: from.decls, iface: t.iface, in: t.in}
 					next = append(next, t.key)
-				case have.depth == depth && !t.iface:
+				case have.depth != depth || t.iface:
+				case have.in != "" && t.in != "" && have.in != t.in:
+					// Another build declares the type over another one.
+					have.decls = append(slices.Clip(have.decls), from.decls...)
+				default:
 					have.ambiguous = true
 				}
 			}
