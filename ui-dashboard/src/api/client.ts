@@ -34,17 +34,33 @@ function url(path: string, params: Params = {}) {
   return s ? `${path}?${s}` : path;
 }
 
+const LIMIT_MS = 30_000;
+
 async function request<T>(to: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json', ...(init.headers as Record<string, string>) };
   if (token) headers.Authorization = `Bearer ${token}`;
+  // One signal for the caller's abort and for the time limit.
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  init.signal?.addEventListener('abort', stop);
+  if (init.signal?.aborted) stop();
+  let late = false;
+  const timer = setTimeout(() => { late = true; stop(); }, LIMIT_MS);
+  const tooLate = () => new ApiError(0, `The LeanKG server did not answer within ${LIMIT_MS / 1000} seconds`);
   let res: Response;
+  let text: string;
   try {
-    res = await fetch(to, { ...init, headers });
+    res = await fetch(to, { ...init, headers, signal: ctl.signal });
+    text = await res.text().catch(() => '');
+    if (late) throw tooLate();
   } catch (err) {
+    if (late) throw tooLate();
     if ((err as Error).name === 'AbortError') throw err;
     throw new ApiError(0, 'The LeanKG server cannot be reached. Check that it is still running');
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', stop);
   }
-  const text = await res.text().catch(() => '');
   let body: unknown;
   try {
     body = text.trim() ? JSON.parse(text) : null;
