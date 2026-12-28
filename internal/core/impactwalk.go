@@ -87,15 +87,7 @@ func (w *typedWalk) opened(ctx context.Context) (map[string]bool, error) {
 			}
 			for _, r := range rels {
 				if r.RelType != "references" && r.RelType != "implements" && r.RelType != "inherits_from" {
-					// A constant that "new" of a class in the walk made has its
-					// type: "typeof" the constant names the class.
-					made, err := w.made(ctx, r, qn)
-					if err != nil {
-						return nil, err
-					}
-					if !made {
-						continue
-					}
+					continue
 				}
 				if err := admit(r.Source); err != nil {
 					return nil, err
@@ -107,23 +99,29 @@ func (w *typedWalk) opened(ctx context.Context) (map[string]bool, error) {
 	return open, nil
 }
 
-// made reports that r is the construction of a constant from the class target.
-func (w *typedWalk) made(ctx context.Context, r store.Relationship, target string) (bool, error) {
-	if r.RelType != "calls" {
-		return false, nil
-	}
-	of, err := w.kind(ctx, target)
-	if err != nil || of != "class" {
-		return false, err
-	}
-	kind, err := w.kind(ctx, r.Source)
-	return kind == "constant", err
-}
-
 func (w *typedWalk) Incoming(ctx context.Context, target string) ([]store.Relationship, error) {
 	rels, err := w.walkReads.Incoming(ctx, target)
 	if err != nil || !index.IsScriptPath(fileOfQN(target)) {
 		return rels, err
+	}
+	// A constant that a call or "new" of target builds has a type the index
+	// does not know: who names "typeof" it stays in the walk.
+	for _, r := range rels {
+		if r.RelType != "calls" {
+			continue
+		}
+		kind, err := w.kind(ctx, r.Source)
+		if err != nil {
+			return nil, err
+		}
+		if kind != "constant" {
+			continue
+		}
+		open, err := w.opened(ctx)
+		if err != nil {
+			return nil, err
+		}
+		open[r.Source] = true
 	}
 	inType := func(r store.Relationship) bool { said, _ := r.Metadata[index.InTypeKey].(bool); return said }
 	if !slices.ContainsFunc(rels, inType) {
@@ -134,7 +132,20 @@ func (w *typedWalk) Incoming(ctx context.Context, target string) ([]store.Relati
 		return nil, err
 	}
 	if !open[target] {
-		rels = slices.DeleteFunc(slices.Clone(rels), inType)
+		return slices.DeleteFunc(slices.Clone(rels), inType), nil
+	}
+	// What names an open target is open too, also one found on the way.
+	for _, r := range rels {
+		if !inType(r) {
+			continue
+		}
+		kind, err := w.kind(ctx, r.Source)
+		if err != nil {
+			return nil, err
+		}
+		if kind != "function" && kind != "method" {
+			open[r.Source] = true
+		}
 	}
 	return rels, nil
 }
