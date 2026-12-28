@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/dashboard"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 )
 
 // stopGrace is how long a stopped child may take to finish its directory.
@@ -56,6 +57,9 @@ func childIndex(exe string) dashboard.IndexFunc {
 			args = append([]string{nice, "-n", "10"}, args...)
 		}
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+		// A folder chosen on the page does not choose where its index is written,
+		// nor what runs: its repository's settings for that are ignored.
+		cmd.Env = append(os.Environ(), setupcfg.NoRepoExecEnv+"=1")
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C reaches it as a stop
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
