@@ -884,7 +884,7 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	}
 	var run index.Runner
 	if cfg.Index != nil {
-		run = cfg.Index(spec)
+		run = cfg.Index(spec.Pinned(st))
 	}
 	eng := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: reg, Hosted: cfg.Hosted, Index: run})
 	return &Project{Dir: dir, Name: filepath.Base(dir), Store: st, Engine: eng, Memory: mem}, nil

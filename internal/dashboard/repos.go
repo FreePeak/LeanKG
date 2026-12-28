@@ -20,7 +20,7 @@ type repoFacts struct {
 	Path      string     `json:"path"`  // below the chosen folder, with slashes
 	Files     int        `json:"files"` // tracked; -1 when they were not counted
 	NoCommits bool       `json:"no_commits"`
-	Indexed   bool       `json:"indexed"`
+	Indexed   *bool      `json:"indexed"` // nil when the time ran out first
 	IndexedAt *time.Time `json:"indexed_at"`
 	PartOf    string     `json:"part_of"` // the project that already holds its code
 }
@@ -85,13 +85,22 @@ func (s *Server) repos(ctx context.Context, dir string, found []string, all []pr
 			r.Files, r.NoCommits = 0, true
 		}
 		if p, ok := sameProject(all, sub); ok {
-			r.Indexed, r.IndexedAt = true, states(p.dir).IndexedAt
-		} else {
-			r.Indexed = has(ctx, sub)
+			yes := true
+			r.Indexed, r.IndexedAt = &yes, states(p.dir).IndexedAt
+		} else if indexed := has(ctx, sub); indexed || ctx.Err() == nil {
+			r.Indexed = &indexed
 		}
 		out = append(out, r)
 	}
 	return out
+}
+
+// repoLimits are the limits of the search, and of reading what was found.
+func repoLimits(search []string, repos []repoFacts) []string {
+	if slices.ContainsFunc(repos, func(r repoFacts) bool { return r.Indexed == nil }) {
+		return append(search, "Time ran out, so it is not known whether some of these are indexed.")
+	}
+	return search
 }
 
 // folderJob is the run of dir: that of its project when it has one.
@@ -121,7 +130,8 @@ func (s *Server) repoJobs(f folderFacts, chosen []string, all []project) ([]*ind
 		if refusal != "" {
 			return nil, refusal
 		}
-		j := folderJob(all, dir, rel, f.Repos[n].Indexed)
+		// An unknown state is not said to be the first run.
+		j := folderJob(all, dir, rel, f.Repos[n].Indexed == nil || *f.Repos[n].Indexed)
 		j.Name, j.Batch = rel, f.Path
 		jobs = append(jobs, j)
 	}

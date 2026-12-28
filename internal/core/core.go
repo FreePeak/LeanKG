@@ -231,21 +231,36 @@ func (e *Engine) lockDir(target string) string {
 // IndexDir indexes dir into this engine's store with the given language registry.
 // It does not wait: flock.ErrHeld means another writer is indexing the store.
 func (e *Engine) IndexDir(ctx context.Context, dir string, reg *langs.Registry) (index.Result, error) {
-	unlock, err := index.TryLock(e.lockDir(dir))
-	if err != nil {
-		return index.Result{}, err
-	}
-	return e.extract(ctx, sync.OnceFunc(unlock), dir, reg)
+	res, unlock, err := e.extract(ctx, dir, reg, 0)
+	unlock()
+	return res, err
 }
 
-// extract indexes dir under the index lock the caller took and unlock frees.
-func (e *Engine) extract(ctx context.Context, unlock func(), dir string, reg *langs.Registry) (index.Result, error) {
-	if e.runner != nil {
-		unlock() // the runner takes the lock itself
-		return e.runner(ctx, dir)
+// Runner is Options.Index.
+func (e *Engine) Runner() index.Runner { return e.runner }
+
+// extract indexes dir, waiting at most wait for another writer of the store:
+// flock.ErrHeld after it. The returned func frees the lock still held here.
+func (e *Engine) extract(ctx context.Context, dir string, reg *langs.Registry, wait time.Duration) (index.Result, func(), error) {
+	none := func() {}
+	if e.runner != nil { // it takes the lock itself
+		res, err := e.runner(index.WithLockWait(ctx, wait), dir)
+		return res, none, err
 	}
-	defer unlock()
-	return index.IndexDirWith(ctx, e.st, dir, reg)
+	var unlock func()
+	var err error
+	if wait <= 0 {
+		unlock, err = index.TryLock(e.lockDir(dir))
+	} else {
+		lctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		unlock, err = index.Lock(lctx, e.lockDir(dir))
+	}
+	if err != nil {
+		return index.Result{}, none, err
+	}
+	res, err := index.IndexDirWith(ctx, e.st, dir, reg)
+	return res, unlock, err
 }
 
 // RefreshInventory recomputes the store inventory after an index run.

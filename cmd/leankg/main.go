@@ -608,7 +608,7 @@ afterSidecars:
 	// the background. It reads the store to decide, so it starts once the store
 	// exists: a first start finds it empty and indexes.
 	if projectcfg.StandaloneDBPath(dir) == "" {
-		go maybeAutoIndexOnStart(ctx, dir, *readOnly, envRunner(dir))
+		go maybeAutoIndexOnStart(ctx, dir, *readOnly, childRunner(store.OpenOptions{ProjectDir: dir, PGURL: projectcfg.PGURL(dir), Mode: mode}.Pinned(st)))
 	}
 
 	// Process-wide capture sink (plan v4.15): a no-op unless the user granted
@@ -703,7 +703,7 @@ afterSidecars:
 		}
 	}
 	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg, Hosted: *hosted, AgentMemory: agentMem,
-		Index: childRunner(store.OpenOptions{ProjectDir: dir, Engine: eng, DBPath: *dbFlag, Mode: mode})})
+		Index: childRunner(store.OpenOptions{ProjectDir: dir, PGURL: projectcfg.PGURL(dir), Mode: mode}.Pinned(st))})
 	defer engine.Close()
 
 	// Multi-project serving (LEANKG_PROJECT_DIRS): register the extra
@@ -835,7 +835,7 @@ afterSidecars:
 		// that returned handler, so serving the original one served everything
 		// except /api/v1/mcp/auto-config. Auto-config is the one write route on
 		// this listener, so it alone is gated (CX-02).
-		autoConfig := restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs), restauto.WithIndex(envRunner),
+		autoConfig := restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
 			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr, false), embedPolicy(embedCfg, embedCfgErr)))
 		h = gateAutoConfig(st, h, autoConfig)
 		eps = append(eps, endpoint{addr: addr, h: h, open: openGate(st)})
@@ -850,7 +850,7 @@ afterSidecars:
 		h := routeByProject(router, st, nil, rest.Handler(engine, mem, restOpts...), func(p *projects.Project) http.Handler {
 			return rest.Handler(p.Engine, p.Memory, restOpts...)
 		})
-		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs), restauto.WithIndex(envRunner),
+		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
 			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr, false), embedPolicy(embedCfg, embedCfgErr)))
 		cap := rest.NewCaptureHandler(rec, telemetry.TransportREST)
 		h = cap.Wrap(h)
@@ -1157,7 +1157,8 @@ func cmdIndex(ctx context.Context, args []string) error {
 	rebuild := fs.Bool("rebuild", false, "forget the code facts and extract every file again; documents, memory, notes, git history, conversations and requirements stay")
 	all := fs.Bool("all", false, "every registered project that has an index, one after the other (see `leankg projects`)")
 	repos := fs.Bool("repos", false, "every repository below the directory, one after the other, each as its own project")
-	worker := fs.Bool("worker", false, "internal: the extraction a serving process asks for")
+	worker := fs.String("worker", "", "internal: the version of the serving process that asks for an extraction")
+	lockWait := fs.String("lock-wait", "", "internal: with --worker, how long to wait for another writer")
 	stopOnEOF := fs.Bool("stop-on-eof", false, "for the dashboard: stop between directories when standard input closes; no first-run question, summaries or embedding; fail at once if another process indexes")
 	positional, err := parseInterspersed("index", fs, args, 1)
 	if err != nil {
@@ -1207,8 +1208,8 @@ func cmdIndex(ctx context.Context, args []string) error {
 			return fmt.Errorf("index: refusing to index %s: not a directory", target)
 		}
 	}
-	if *worker {
-		return indexWorker(ctx, indexStoreDir(*project, target), target)
+	if *worker != "" {
+		return indexWorker(ctx, *worker, *lockWait, indexStoreDir(*project, target), target)
 	}
 	// The hook's time budget covers the size gate, the index and the embed. The
 	// size gate and the embed stop at the hard deadline hardCtx; the index stops

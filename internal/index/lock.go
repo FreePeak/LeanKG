@@ -45,6 +45,17 @@ func TryLock(projectDir string) (func(), error) {
 	return acquire(projectDir, flock.TryLock)
 }
 
+// TryStartLock is held by a server while its automatic run of a project is in a
+// child, so that no other server starts one. It lives under the LeanKG home:
+// nothing is written into the project for it.
+func TryStartLock(projectDir string) (func(), error) {
+	path, err := homeLockPath(projectDir)
+	if err != nil {
+		return nil, err
+	}
+	return flock.TryLock(path + ".start")
+}
+
 // Lock waits for the lock until ctx is done.
 func Lock(ctx context.Context, projectDir string) (func(), error) {
 	return acquire(projectDir, func(path string) (func(), error) { return flock.LockContext(ctx, path) })

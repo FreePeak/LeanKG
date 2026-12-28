@@ -88,7 +88,7 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool, run i
 	if run != nil {
 		// The run takes the index lock itself, so a second lock, taken while
 		// that one is held, keeps every other server from starting a run too.
-		done, err := flock.TryLock(filepath.Join(dir, ".leankg", "autoindex.lock"))
+		done, err := index.TryStartLock(dir)
 		if errors.Is(err, flock.ErrHeld) {
 			log.Printf("auto-index on start: skipped: another server is indexing this project")
 			return

@@ -51,15 +51,16 @@ func findRepos(ctx context.Context, dir string, limit int) Repos {
 			out.Limits = append(out.Limits, what)
 		}
 	}
-	var walk func(rel string, depth int)
-	walk = func(rel string, depth int) {
-		if ctx.Err() != nil {
-			hit(timeLimit)
-			return
-		}
+	// walk says whether the search goes on.
+	var walk func(rel string, depth int) bool
+	walk = func(rel string, depth int) bool {
 		// A folder that cannot be read is left out.
 		entries, _ := os.ReadDir(filepath.Join(dir, filepath.FromSlash(rel)))
 		for _, e := range entries {
+			if ctx.Err() != nil {
+				hit(timeLimit)
+				return false
+			}
 			if !e.IsDir() || skippedDir(e.Name()) {
 				continue
 			}
@@ -68,15 +69,18 @@ func findRepos(ctx context.Context, dir string, limit int) Repos {
 			switch {
 			case repo && len(out.Paths) >= limit:
 				hit(countLimit)
-				return
+				return false
 			case repo:
 				out.Paths = append(out.Paths, sub)
 			case depth < repoDepth:
-				walk(sub, depth+1)
+				if !walk(sub, depth+1) {
+					return false
+				}
 			default:
 				hit(depthLimit)
 			}
 		}
+		return true
 	}
 	walk("", 1)
 	return out

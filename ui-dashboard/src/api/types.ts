@@ -22,7 +22,7 @@ export interface IndexJob { project: string; name: string; root: string; rebuild
 export interface IndexStatus { actions: boolean; csrf_token?: string; running: boolean; jobs: IndexJob[] }
 export interface FolderListing { path: string; parent: string; entries: { name: string; git: boolean; indexed: boolean }[]; limit: number; cut: boolean }
 export interface FolderFacts { path: string; git: boolean; files: number; more: boolean; indexed: boolean; refusal: string; repos?: RepoFacts[]; limits?: string[]; part_of?: string; holds?: string }
-export interface RepoFacts { path: string; files: number; no_commits: boolean; indexed: boolean; indexed_at: string | null; part_of: string }
+export interface RepoFacts { path: string; files: number; no_commits: boolean; indexed: boolean | null; indexed_at: string | null; part_of: string }
 
 export interface Quartiles { n: number; mean: number; median: number; p25: number; p75: number }
 export interface Benchmark {

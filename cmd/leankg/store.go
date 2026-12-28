@@ -42,6 +42,13 @@ func openStoreWith(ctx context.Context, dir, engine, dbPath string, mode store.M
 	return store.OpenBackend(ctx, store.OpenOptions{ProjectDir: dir, Engine: engine, PGURL: projectcfg.PGURL(dir), DBPath: dbPath, Mode: mode})
 }
 
+// openStoreOfParent opens, in `index --worker`, the store the parent process
+// named (workerEnv): not openStore, whose location the repository can choose.
+func openStoreOfParent(ctx context.Context, dir string) (store.Backend, error) {
+	return store.OpenBackend(ctx, store.OpenOptions{ProjectDir: dir, Engine: os.Getenv("LEANKG_DB_ENGINE"),
+		PGURL: os.Getenv("LEANKG_PG_URL"), DBPath: os.Getenv(store.StandalonePathEnv), Mode: store.RW})
+}
+
 // anchorProjectDir applies the leankg.yaml project.project_path / project.root
 // anchor that serve applies before it opens its store, so the writer and serve
 // resolve the same project directory. A standalone store names its own file

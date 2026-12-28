@@ -70,7 +70,6 @@ type config struct {
 	jobs        *Jobs
 	embedStart  func(context.Context) (embed.Provider, func(), error)
 	embedPolicy refresh.EmbedPolicy
-	index       func(dir string) index.Runner
 }
 
 // run starts fn on the jobs' server-lifetime context. Without a wired Jobs it
@@ -136,11 +135,6 @@ func WithJobs(j *Jobs) Option { return func(c *config) { c.jobs = j } }
 // auto-embed request is skipped with a reason.
 func WithEmbedStart(start func(context.Context) (embed.Provider, func(), error), policy refresh.EmbedPolicy) Option {
 	return func(c *config) { c.embedStart, c.embedPolicy = start, policy }
-}
-
-// WithIndex gives the runner the auto-embed job's refresh of dir extracts with.
-func WithIndex(runner func(dir string) index.Runner) Option {
-	return func(c *config) { c.index = runner }
 }
 
 // RegisterAutoConfig mounts POST /api/v1/mcp/auto-config on the mux.
@@ -221,11 +215,7 @@ func handleAutoConfig(w http.ResponseWriter, r *http.Request, engine *core.Engin
 	}
 	if req.EmbedEnabled {
 		cfg.run(r, func(ctx context.Context) {
-			var run index.Runner
-			if cfg.index != nil {
-				run = cfg.index(projectDir)
-			}
-			startAutoEmbed(ctx, projectDir, req.EmbedDebounceSecs, cfg.embedStart, cfg.embedPolicy, run)
+			startAutoEmbed(ctx, projectDir, req.EmbedDebounceSecs, cfg.embedStart, cfg.embedPolicy, engine.Runner())
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
