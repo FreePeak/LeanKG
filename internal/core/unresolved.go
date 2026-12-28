@@ -80,14 +80,14 @@ type useKey struct {
 	name string
 }
 
-// possibleCallers is the sites that may call one of targets, production files
+// possibleCallers is the sites that may call one of the targets, production files
 // first and, within them, the near ones: in the directory of an asked symbol,
 // then in what imports it. Only Go imports are indexed, so elsewhere near is the
 // directory.
-func (e *Engine) possibleCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
-	out, err := e.findCallers(ctx, targets, keep)
+func (e *Engine) possibleCallers(ctx context.Context, ask *sought, keep func(string) bool) (unresolvedSites, error) {
+	out, err := e.findCallers(ctx, ask, keep)
 	if err == nil {
-		err = e.orderSites(ctx, &out, &sought{targets: targets})
+		err = e.orderSites(ctx, &out, ask)
 	}
 	return out, err
 }
@@ -159,10 +159,11 @@ func (e *Engine) nearestFirst(ctx context.Context, targets []string, sites []str
 }
 
 // findCallers is possibleCallers in no order but that of the files.
-func (e *Engine) findCallers(ctx context.Context, targets []string, keep func(string) bool) (unresolvedSites, error) {
+func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string) bool) (unresolvedSites, error) {
 	var out unresolvedSites
+	targets := ask.targets
 	if scriptTargets(targets) {
-		found, err := e.scriptCallers(ctx, keep, nil, targets)
+		found, err := e.scriptCallers(ctx, keep, ask)
 		return found[0], err
 	}
 	reads := e.graphReads()

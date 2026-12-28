@@ -62,6 +62,7 @@ type scriptAsk struct {
 	own     map[string]bool
 	targets []string
 	asked   []string // the targets the question names; all of them when nil
+	deep    bool     // the answer goes on from what uses a target
 
 	wanted, names map[string]bool
 	methods       map[string]bool // names a property read may reach
@@ -105,11 +106,10 @@ func (a *scriptAsk) keepUses(file string, all []index.TSUse) {
 	a.uses[file] = append(make([]index.TSUse, 0, len(found)), found...)
 }
 
-// scriptCallers is, for each set of targets, the sites that may use one of
-// them. The files are read and parsed once for all sets. asked is the targets
-// each set was asked for, which its near files are near to. keep is the query's
+// scriptCallers is, for each of sets, the sites that may use one of its
+// targets. The files are read and parsed once for all sets. keep is the query's
 // scope.
-func (e *Engine) scriptCallers(ctx context.Context, keep func(string) bool, asked [][]string, sets ...[]string) ([]unresolvedSites, error) {
+func (e *Engine) scriptCallers(ctx context.Context, keep func(string) bool, sets ...*sought) ([]unresolvedSites, error) {
 	out := make([]unresolvedSites, len(sets))
 	reads := e.graphReads()
 	scan, files, err := e.scriptScan(ctx)
@@ -121,16 +121,15 @@ func (e *Engine) scriptCallers(ctx context.Context, keep func(string) bool, aske
 	}
 	var asks []*scriptAsk
 	at := []int{} // the set of each ask
-	for i, targets := range sets {
-		a, err := e.scriptAsk(ctx, reads, targets)
+	for i, set := range sets {
+		a, err := e.scriptAsk(ctx, reads, set.targets)
 		if err != nil {
 			return out, err
 		}
 		if a != nil {
-			if asked != nil && len(asked[i]) > 0 {
-				a.asked = asked[i]
-			} else {
-				a.asked = targets
+			a.asked, a.deep = set.asked, set.deep
+			if len(a.asked) == 0 {
+				a.asked = set.targets
 			}
 			a.near = sync.OnceValues(func() (nearness, error) { return e.nearness(ctx, reads, a.asked) })
 			asks, at = append(asks, a), append(at, i)
@@ -305,7 +304,7 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 	// What is left out of a file can be what a type or a constant asked about is
 	// used through, and what an impact walk goes on from.
 	cut := map[string]bool{}
-	through := a.types || a.data || len(a.asked) < len(a.targets)
+	through := a.types || a.data || a.deep || len(a.asked) < len(a.targets)
 	given := map[handedTo]bool{}
 	positional := "" // the first site that returns a target in an array
 	for _, file := range a.holds {

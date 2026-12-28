@@ -380,6 +380,7 @@ type seedWalk struct {
 // targets, near ones of asked first. then adds what the walk knows of them.
 type sought struct {
 	targets, asked []string // asked is targets when nil
+	deep           bool     // callers with a depth, which goes on from what uses a target
 	then           func(*unresolvedSites)
 }
 
@@ -387,20 +388,20 @@ type sought struct {
 // once for all of them.
 func (e *Engine) searchSites(ctx context.Context, keep func(string) bool, walks []*seedWalk) (err error) {
 	var scripts []*seedWalk
-	var sets, asked [][]string
+	var sets []*sought
 	for _, w := range walks {
 		switch {
 		case w.sought == nil:
 		case scriptTargets(w.sought.targets):
-			scripts, sets, asked = append(scripts, w), append(sets, w.sought.targets), append(asked, w.sought.asked)
+			scripts, sets = append(scripts, w), append(sets, w.sought)
 		default:
-			if w.missed, err = e.findCallers(ctx, w.sought.targets, keep); err != nil {
+			if w.missed, err = e.findCallers(ctx, w.sought, keep); err != nil {
 				return err
 			}
 		}
 	}
 	if len(scripts) > 0 {
-		found, err := e.scriptCallers(ctx, keep, asked, sets...)
+		found, err := e.scriptCallers(ctx, keep, sets...)
 		if err != nil {
 			return err
 		}
@@ -486,7 +487,7 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 			var walk []string
 			if walk, _, _, err = e.walkSites(ctx, append([]string{out.Seed}, expanded...), true, ""); err == nil {
 				// A doubtful implementer is not a verified answer.
-				w.sought = &sought{targets: walk, then: func(u *unresolvedSites) {
+				w.sought = &sought{targets: walk, deep: depth > 1, then: func(u *unresolvedSites) {
 					u.Unverified = u.Unverified || impls.unverified()
 				}}
 				out.SelfCalls, err = e.selfCallSites(ctx, reads, []string{out.Seed})

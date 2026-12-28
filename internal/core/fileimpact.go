@@ -66,7 +66,7 @@ const possibleTargets = 200
 // them belongs to the answer.
 func (e *Engine) impactPossible(ctx context.Context, hits []graph.Hit, bounds graph.Bounds, keep func(string) bool) (unresolvedSites, error) {
 	ask := impactSought(hits, bounds)
-	out, err := e.findCallers(ctx, ask.targets, keep)
+	out, err := e.findCallers(ctx, ask, keep)
 	if err == nil {
 		err = e.orderSites(ctx, &out, ask)
 	}

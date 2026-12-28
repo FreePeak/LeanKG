@@ -924,7 +924,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	var missed unresolvedSites
 	switch {
 	case incoming:
-		missed, err = e.possibleCallers(ctx, targets, keep)
+		missed, err = e.possibleCallers(ctx, &sought{targets: targets, deep: depth > 1}, keep)
 	case len(seeds) == 1:
 		missed, err = e.possibleCallees(ctx, seeds[0])
 	}

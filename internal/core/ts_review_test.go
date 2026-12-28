@@ -293,3 +293,28 @@ func TestScriptTypeArgumentsBeforeAnOperator(t *testing.T) {
 		}
 	}
 }
+
+// What a file leaves out can hold the next step of callers with a depth.
+func TestScriptSymbolLimitCallersDepth(t *testing.T) {
+	var big strings.Builder
+	big.WriteString("import { inner, wrap } from './lib'\n")
+	for i := range 5001 {
+		fmt.Fprintf(&big, "export type T%d = string\n", i)
+	}
+	big.WriteString("export const late = wrap(() => inner())\nexport function useLate() { return late() }\n")
+	e := indexed(t, map[string]string{
+		"lib.ts": "export function inner() {}\nexport function wrap(f) { return f }\n",
+		"big.ts": big.String(),
+	})
+	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "lib.ts::inner", Args: map[string]any{"depth": 3}})
+	if !strings.Contains(text, "useLate") && !strings.Contains(text, "not verified") {
+		t.Errorf("callers with a depth is complete:\n%s", text)
+	}
+	out, err := e.Query(t.Context(), core.QueryRequest{Action: "callers", Query: "lib.ts::inner", Args: map[string]any{"depth": 3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if note := fmt.Sprint(out["possible_note"], out["not_searched"], out["note"]); !strings.Contains(note, "not every type and constant") {
+		t.Errorf("sites of callers with a depth do not say what is left out: %v", out)
+	}
+}
