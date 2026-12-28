@@ -47,7 +47,7 @@ func (r *Router) listStatus(ctx context.Context, probe *store.Probe, dir string)
 		p := r.entries[dir]
 		r.mu.Unlock()
 		if p != nil { // the seeded default: opened its own way
-			if st, ok := p.Store.(store.Backend); ok {
+			if st, ok := p.Store.(core.ListStore); ok {
 				return core.ListStatus(ctx, st)
 			}
 		}

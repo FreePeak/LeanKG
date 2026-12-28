@@ -7,10 +7,17 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
+// ListStore is the store roles ListStatus reads.
+type ListStore interface {
+	store.ElementReader
+	store.KV
+	store.Inventories
+}
+
 // ListStatus is the part of Status that a list of projects shows, read without
 // an engine: "elements" is 0 when the store holds no index. root is the git
 // tree to look at before "fresh" can be said, "" when there is none.
-func ListStatus(ctx context.Context, st store.Backend) (status map[string]any, root string, err error) {
+func ListStatus(ctx context.Context, st ListStore) (status map[string]any, root string, err error) {
 	held, err := store.HoldsIndex(ctx, st)
 	if err != nil || !held {
 		return map[string]any{"elements": 0}, "", err

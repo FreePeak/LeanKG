@@ -321,7 +321,11 @@ const (
 //
 // totalElements is a parameter, not a lookup: `status` has already counted it,
 // so the shared helper must not add a second query per response.
-func Freshness(ctx context.Context, st Backend, totalElements int) string {
+func Freshness(ctx context.Context, st interface {
+	KV
+	Inventories
+}, totalElements int,
+) string {
 	if totalElements == 0 {
 		return FreshnessCold
 	}
