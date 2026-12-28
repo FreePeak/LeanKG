@@ -33,7 +33,7 @@ func (p *tsProject) given(m *tsModule, n int32, name string, depth int) tsValue 
 	}
 	e := m.file.Exprs[n-1]
 	v := p.expr(m, e, depth+1)
-	if !v.isDef() {
+	if !v.isDef() || slices.Contains(e.Written, name) {
 		return tsOpen
 	}
 	if v.mod.file.Defs[v.def].Tag {
@@ -323,6 +323,14 @@ func (m *tsModule) shapes(b *strings.Builder) {
 			expr(x.Alias)
 		}
 		fmt.Fprintln(b)
+	}
+	// What an exported variable was set from, and which members it lost.
+	for _, name := range slices.Sorted(maps.Keys(f.Exports)) {
+		if n := f.Exports[name].Made; n > 0 {
+			fmt.Fprint(b, "made ", name)
+			expr(int(n))
+			fmt.Fprintln(b)
+		}
 	}
 	for _, d := range slices.Sorted(maps.Keys(f.Returns)) {
 		fmt.Fprint(b, "returns ", m.definition(d))

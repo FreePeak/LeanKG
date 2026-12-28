@@ -14,6 +14,9 @@ type Expr struct {
 	Root                     Binding
 	Path                     []string
 	Called, Awaited, Yielded bool
+	// Written is the members that the file gives another value in the variable
+	// set from this: they are not what the value holds.
+	Written []string
 }
 
 // Mode is how the object of a function is had.
@@ -72,6 +75,9 @@ type objects struct {
 	// name is first looked up.
 	decls  map[declared]int
 	around nesting // of bodies, built when an "X.of" asks
+	// written is, by the "{" of a constant's object, the members of it that the
+	// file gives another value.
+	written map[int][]string
 }
 
 type declared struct {
@@ -305,16 +311,36 @@ func (p *parser) literal(v int, b fnBody, of []int, depth int) (int, []int, bool
 	if p.chainEnd(v) != v || !p.whole(v) {
 		return 0, nil, false
 	}
-	if k, ok := p.constOf(v, b); ok && !p.rewritten(p.block(k), p.t[v].text, k+1) {
-		j := k + 2
-		if p.is(j, ":") {
-			j = p.typeEnd(j + 1)
-		}
-		if p.is(j, "=") {
-			return p.literal(j+1, b, of, depth+1)
-		}
+	k, ok := p.constOf(v, b)
+	if !ok {
+		return 0, nil, false
 	}
-	return 0, nil, false
+	all, written := p.writtenOf(p.block(k), p.t[v].text, k+1)
+	j := k + 2
+	if p.is(j, ":") {
+		j = p.typeEnd(j + 1)
+	}
+	if all || !p.is(j, "=") {
+		return 0, nil, false
+	}
+	open, of, ok := p.literal(j+1, b, of, depth+1)
+	if ok && written != nil {
+		if p.obj.written == nil {
+			p.obj.written = map[int][]string{}
+		}
+		p.obj.written[open] = append(p.obj.written[open], written...)
+	}
+	return open, of, ok
+}
+
+// unwritten is members without those of the object at open that the file gives
+// another value.
+func (p *parser) unwritten(open int, members []Member) []Member {
+	names := p.obj.written[open]
+	if names == nil {
+		return members
+	}
+	return slices.DeleteFunc(slices.Clone(members), func(m Member) bool { return slices.Contains(names, m.Name) })
 }
 
 // constOf is the "const" token that declares the name at v, as seen there: ok
@@ -365,7 +391,7 @@ func (p *parser) declarations() map[declared]int {
 // in it. An object is read once.
 func (p *parser) objectMembers(open int, owner string) []Member {
 	if f, ok := p.obj.found[open]; ok {
-		return f.members
+		return p.unwritten(open, f.members)
 	}
 	var out []Member
 	drop := func(name string) {
@@ -424,7 +450,7 @@ func (p *parser) objectMembers(open int, owner string) []Member {
 		p.obj.found = map[int]found{}
 	}
 	p.obj.found[open] = found{out}
-	return out
+	return p.unwritten(open, out)
 }
 
 // definedAt is the definition whose first token is from.

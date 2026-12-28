@@ -4,7 +4,10 @@ package jsts
 // declared: what a variable or a constant object was set to is then not what a
 // later use of it finds.
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // assigns are the tokens that give what stands before them another value.
 var assigns = map[string]bool{"=": true, "+=": true, "-=": true, "*=": true, "/=": true, "??=": true, "||=": true, "&&=": true}
@@ -18,19 +21,75 @@ type alias struct {
 	in span
 }
 
-// rewritten reports that name is written in s by another token than decl.
+// rewritten reports that name, or a member of it, is written in s by another
+// token than decl.
 func (p *parser) rewritten(s span, name string, decl int) bool {
+	all, members := p.writtenOf(s, name, decl)
+	return all || members != nil
+}
+
+// writtenOf is what s writes of name by another token than decl: all when the
+// name itself, or any member of it, may get another value, else the members
+// that do. A write below a member, "a.b.c = v", is one of that member.
+func (p *parser) writtenOf(s span, name string, decl int) (all bool, members []string) {
 	if p.writes == nil {
 		p.writes = p.findWrites()
 	}
 	at := p.writes[name]
 	i, _ := slices.BinarySearch(at, s.from)
 	for ; i < len(at) && at[i] <= s.to; i++ {
-		if at[i] != decl {
-			return true
+		if at[i] == decl {
+			continue
+		}
+		m := p.writtenMember(at[i])
+		if m == "" {
+			return true, nil
+		}
+		if !slices.Contains(members, m) {
+			members = append(members, strings.Clone(m))
 		}
 	}
-	return false
+	return false, members
+}
+
+// writtenMember is the member that the write of the name at i gives another
+// value, "" when it may be any member or the name itself.
+func (p *parser) writtenMember(i int) string {
+	// "(a as T).b = c" writes a member of a.
+	if p.is(i-1, "(") && (p.is(i+1, "as") || p.is(i+1, "satisfies") || p.is(i+1, ")")) {
+		i = p.end(i - 1)
+	}
+	for p.is(i+1, "!") {
+		i++
+	}
+	if !p.is(i+1, ".") || !p.ident(i+2) || p.is(i+2, "__proto__") {
+		return ""
+	}
+	return p.t[i+2].text
+}
+
+// paramDefault reports that the name at i is a parameter given a default: it
+// declares a name of its own and writes none.
+func (p *parser) paramDefault(i int) bool {
+	if !p.is(i+1, "=") || !p.is(i-1, "(") && !p.is(i-1, ",") {
+		return false
+	}
+	o := i - 1
+	for ; o >= 0 && !p.is(o, "("); o-- {
+		p.spend(1)
+		switch {
+		case p.is(o, ")") || p.is(o, "]") || p.is(o, "}"):
+			o = p.match[o]
+		case p.is(o, "[") || p.is(o, "{") || p.is(o, ";"):
+			return false
+		}
+	}
+	if o < 0 {
+		return false
+	}
+	// A function follows its parameters with its body; "if (a = x) {" does not.
+	after := p.end(o) + 1
+	return p.is(after, "=>") || p.is(after, "{") && !p.is(o-1, "if") && !p.is(o-1, "for") && !p.is(o-1, "while") && !p.is(o-1, "switch") && !p.is(o-1, "await")
 }
 
 // findWrites is, by name, the tokens that name what is written. It starts at
@@ -41,7 +100,7 @@ func (p *parser) findWrites() map[string][]int {
 	var inside []int // the written names of which a member is written
 	write := func(i int) {
 		if !p.ident(i) || !p.mayBeWritten(i) || p.is(i-1, ".") || p.is(i-1, "?.") ||
-			p.is(i-1, "const") || p.is(i-1, "let") || p.is(i-1, "var") { // declared here
+			p.is(i-1, "const") || p.is(i-1, "let") || p.is(i-1, "var") || p.paramDefault(i) { // declared here
 			return
 		}
 		last := p.accessEnd(i)

@@ -1337,11 +1337,11 @@ func (p *parser) variables(i int) {
 				value = &Binding{Kind: Defined, Def: d}
 				first := len(p.f.Defs)
 				p.object(start, name)
-				all := p.rewritten(p.declaredIn(i, scope), name, nameAt)
-				self := p.selfWritten(start)
+				all, written := p.writtenOf(p.declaredIn(i, scope), name, nameAt)
+				written = append(written, p.selfWritten(start)...)
 				for k := first; k < len(p.f.Defs); k++ {
 					d := &p.f.Defs[k]
-					d.Replaced = d.Replaced || d.Owner == name && (all || slices.Contains(self, d.Name))
+					d.Replaced = d.Replaced || d.Owner == name && (all || slices.Contains(written, d.Name))
 				}
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
@@ -1355,10 +1355,14 @@ func (p *parser) variables(i int) {
 					made = p.madeBy(start, end)
 				}
 			}
-			// A name that is given a second value, or a member of it another, is
-			// not the first one.
-			if made > 0 && name != "" && p.rewritten(p.declaredIn(i, scope), name, nameAt) {
-				made = 0
+			// A name that is given a second value is not the first one, and a
+			// member of it that is given another is not that of the value.
+			if made > 0 && name != "" {
+				if all, written := p.writtenOf(p.declaredIn(i, scope), name, nameAt); all {
+					made = 0
+				} else {
+					p.f.Exprs[made-1].Written = written
+				}
 			}
 		}
 		switch {

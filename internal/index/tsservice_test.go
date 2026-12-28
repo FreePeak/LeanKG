@@ -98,6 +98,22 @@ func TestScriptReturnedObjectMembers(t *testing.T) {
 			"push.ts": "function fake() {}\nfunction real() {}\nexport function makePush(f) {\n  if (f) { const api = { save: fake } }\n  const api = { save: real }\n  return api\n}\n",
 			"app.ts":  app("export function run() { makePush(0).save() }\n"),
 		}},
+		{"another member of a constant written", "app.ts::run", "calls", "push.ts::side.send", map[string]string{
+			"push.ts": "export function makePush() {\n  const side = { ready: 0, send() {}, close() {} }\n  side.ready = 1\n  return side\n}\n",
+			"app.ts":  app("export function run() { const p = makePush(); p.send() }\n"),
+		}},
+		{"another member of a plain constant written", "app.ts::run", "calls", "push.ts::real", map[string]string{
+			"push.ts": "function real() {}\nexport function makePush(o) {\n  const api = { save: real, tools: o }\n  api.tools = o.more\n  return api\n}\n",
+			"app.ts":  app("export function run() { makePush(0).save() }\n"),
+		}},
+		{"another member of the variable written", "app.ts::run", "calls", "push.ts::makePush.register", map[string]string{
+			"push.ts": plain,
+			"app.ts":  app("export function run(x) { const p = makePush(); p.on.message = x; p.register() }\n"),
+		}},
+		{"a parameter default of the same name", "app.ts::run", "calls", "push.ts::makePush.register", map[string]string{
+			"push.ts": plain,
+			"app.ts":  app("export function run(x) { const p = makePush(); const f = (p = x) => p; p.register() }\n"),
+		}},
 		{"the maker hands on what it writes", "push.ts::makePush", "references", "push.ts::makePush.register", map[string]string{
 			"push.ts": plain,
 		}},
@@ -125,6 +141,9 @@ func TestScriptReturnedObjectNotProven(t *testing.T) {
 		"a var given outside its block":    {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(x) { if (x) { var p = makePush() } else { p = other }\n  p.save() }\n"},
 		"a variable of a loop":             {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(list) { let p = makePush(); for (p of list) p.save() }\n"},
 		"a member written through a cast":  {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const api = { save: real }\n  ;(api as any).save = fake\n  return api\n}\n"},
+		"a method of the constant written": {"push.ts": "function fake() {}\nexport function makePush() {\n  const api = { save() {}, n: 0 }\n  api.save = fake\n  return api\n}\n"},
+		"a member below the member":        {"push.ts": "export function makeOps() {\n  return { clear() {} }\n}\nexport function makePush() {\n  const ops = makeOps()\n  return { ops }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(x) { const p = makePush(); p.ops.clear = x; p.ops.clear() }\n"},
+		"a member written by key":          {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(k, x) { const p = makePush(); p[k] = x; p.save() }\n"},
 		"one name or another":              {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const x = { save: real }, y = { save: fake }\n  return x ?? y\n}\n"},
 		"one name or another, below":       {"push.ts": "function real() {}\nexport function makePush(y) {\n  const x = { save: real }\n  return x\n    || y\n}\n"},
 		"a name or an object":              {"push.ts": "function real() {}\nexport function makePush() {\n  const c = { save: real }\n  return c ? { save() {} } : { save: real }\n}\n"},
@@ -357,6 +376,27 @@ func TestScriptServiceRelinkedOnChange(t *testing.T) {
 	indexTree(t, st, dir)
 	if got := targetsFrom(t, st, "app.ts::run", "calls"); !slices.Contains(got, "push.ts::Service.get") {
 		t.Fatalf("calls with one layer again = %v", got)
+	}
+}
+
+// A write of a member of an exported value reaches the files that use it.
+func TestScriptWrittenMemberRelinkedOnChange(t *testing.T) {
+	st, dir := newCrossTree(t)
+	one := "import { makePush } from './push'\nexport const push = makePush()\n"
+	putFiles(t, dir, map[string]string{
+		"push.ts": "export function makePush() {\n  return { save() {} }\n}\n",
+		"one.ts":  one,
+		// In a folder of its own: a change beside it would read it again anyway.
+		"web/app.ts": "import { push } from '../one'\nexport function run() { push.save() }\n",
+	})
+	indexTree(t, st, dir)
+	if got := targetsFrom(t, st, "web/app.ts::run", "calls"); !slices.Contains(got, "push.ts::makePush.save") {
+		t.Fatalf("calls = %v", got)
+	}
+	putFiles(t, dir, map[string]string{"one.ts": one + "push.save = undefined\n"})
+	indexTree(t, st, dir)
+	if got := targetsFrom(t, st, "web/app.ts::run", "calls"); len(got) != 0 {
+		t.Fatalf("calls with the member written = %v, want none", got)
 	}
 }
 
