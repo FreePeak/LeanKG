@@ -186,6 +186,9 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 		text, err := e.MissName(ctx, req.Query, unknown, nil, req.Style)
 		return text, raw, err
 	}
+	if err == nil {
+		err = e.nameRows(ctx, req.Action, &res)
+	}
 	if err != nil {
 		return "", nil, err
 	}
