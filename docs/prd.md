@@ -14,7 +14,7 @@
 
 **Requirement (SEARCH-WORDS-01).** A query of several words ranks elements by how many of its words each one holds, and a guessed name falls back to the nearest real name. Search uses no embeddings.
 
-The calling agent's model is the semantic part: it is taught to send likely names, other words and the doc line and signature it expects instead of the question, and a compact search of 3 words or more with no limit lists up to 30 rows to choose from.
+The calling agent's model is the semantic part: it is taught to send likely names, other words and the doc line and signature it expects instead of the question, and a compact search of 8 words or more with no limit lists up to 30 rows to choose from.
 
 ### search-hook: one graph line after a search, opt-in in Claude Code (SEARCH-HOOK-01) (2026-12-27)
 

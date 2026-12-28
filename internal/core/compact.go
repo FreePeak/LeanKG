@@ -324,7 +324,7 @@ func hitLines(els []store.Element, hits []map[string]any) []string {
 // model picks from the rows, so the compact form lists more of them, weak ones
 // too. 30 rows held the target as often as 40 did.
 const (
-	longSearch = 3
+	longSearch = 8
 	choiceRows = 30
 )
 

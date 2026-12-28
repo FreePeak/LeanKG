@@ -109,7 +109,7 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - A search of several words leaves weak matches out and says
   `-- N weaker hits left out`. No option returns them (`--limit` does not); a
   one-word search keeps every match.
-- A search of 3 words or more with no limit set is read by meaning: it lists up
+- A search of 8 words or more with no limit set is read by meaning: it lists up
   to 30 rows and keeps the weak matches.
 - A symbol that calls itself is in no list and no total; the state line says
   `also calls itself at line N` (Go, TypeScript, JavaScript; JSON
