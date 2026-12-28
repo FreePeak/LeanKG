@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -157,9 +156,7 @@ func DiscoverNestedGitRepos(root string) []string {
 func LastCommitTimeAt(dir string) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "log", "-1", "--format=%ct")
-	cmd.Dir = dir
-	cmd.Env = gitobj.LocalEnv()
+	cmd := gitobj.Command(ctx, dir, "log", "-1", "--format=%ct")
 	out, err := cmd.Output()
 	if err != nil {
 		return 0, err
