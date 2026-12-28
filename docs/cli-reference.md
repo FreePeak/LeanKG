@@ -545,7 +545,9 @@ For a file indexed from git, the SQLite store keeps no copy of the text. A read
 takes it from the working file when the file's bytes are the indexed blob, which
 starts no process, and from `git cat-file` otherwise (one process per store
 handle, never a fetch: a partial clone answers from what it has). A plain folder
-keeps its text in the store, as does PostgreSQL.
+keeps its text in the store, as does PostgreSQL. Indexing fetches nothing either:
+a file whose blob a partial clone does not hold is counted as failed ("N files
+are not present in this partial clone"), and the index stays incomplete.
 
 An existing store is converted once, when a writer migrates it: the keyword
 index is rebuilt and the text of the files whose blob can be read is dropped,

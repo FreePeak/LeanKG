@@ -49,7 +49,7 @@ func TestGitIgnoresTheRepositoryTheCallersEnvironmentNames(t *testing.T) {
 
 func TestReadsOfAPartialCloneRunNothingItsConfigNames(t *testing.T) {
 	ctx := context.Background()
-	origin, _, _ := twoCommitRepo(t)
+	origin, base, head := twoCommitRepo(t)
 	clone := gittest.PartialClone(t, origin)
 	marks := t.TempDir()
 	mark := func(name string) string { return "touch '" + filepath.Join(marks, name) + "'; " }
@@ -70,6 +70,13 @@ func TestReadsOfAPartialCloneRunNothingItsConfigNames(t *testing.T) {
 	if _, _, err := HeadPaths(ctx, clone); err != nil {
 		t.Fatal(err)
 	}
+	// Both need blobs the clone does not hold: an error, never a short answer.
+	if got, err := DiffHunks(ctx, clone, base, head); err == nil {
+		t.Errorf("DiffHunks = %v, want an error", got)
+	}
+	if got, err := History(ctx, clone, HistoryOptions{}); err == nil {
+		t.Errorf("History = %v, want an error", got)
+	}
 	for _, name := range []string{"uploadpack", "fsmonitor"} {
 		if _, err := os.Stat(filepath.Join(marks, name)); err == nil {
 			t.Errorf("the configured %s command ran", name)
@@ -83,7 +90,7 @@ func TestReadRefusesABlobOverTheFileLimit(t *testing.T) {
 	gittest.WriteFile(t, root, "big", strings.Repeat("x", MaxBlobBytes+1))
 	gittest.Git(t, root, "add", "big")
 	gittest.Git(t, root, "commit", "-qm", "big")
-	rd, err := NewLocalReader(ctx, root)
+	rd, err := NewReader(ctx, root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1701,6 +1701,9 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 	if res.Failed > 0 {
 		indexed["failed"] = res.Failed
 	}
+	if note := res.NotPresentNote(); note != "" {
+		indexed["failed_reason"] = note
+	}
 	// Go files the parser rejected and the regex tier indexed instead.
 	if res.ParseFallbacks > 0 {
 		indexed["parse_fallbacks"] = res.ParseFallbacks

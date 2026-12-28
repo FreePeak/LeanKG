@@ -85,6 +85,9 @@ func readGoModFile(root, rel string, oids map[string]string, rd *gitobj.Reader) 
 			return nil, false, nil
 		}
 		src, err = rd.Read(oid)
+		if errors.Is(err, gitobj.ErrMissing) { // a partial clone: sizeCandidates counts it
+			return nil, false, nil
+		}
 		return src, err == nil, err
 	}
 	src, err = os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))

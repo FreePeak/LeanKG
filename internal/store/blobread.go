@@ -231,7 +231,7 @@ func (r *textRead) fromGit(ctx context.Context, oid string) ([]byte, string) {
 	}
 	if t.reader == nil {
 		// The process lives as long as the handle; each read ends with its ctx.
-		rd, err := gitobj.NewLocalReader(context.WithoutCancel(ctx), r.root)
+		rd, err := gitobj.NewReader(context.WithoutCancel(ctx), r.root)
 		if err != nil {
 			r.broken = "git is not available"
 			return nil, r.broken
