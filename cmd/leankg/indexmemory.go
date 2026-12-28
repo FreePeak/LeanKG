@@ -57,6 +57,10 @@ func guardIndexMemory(limit uint64, exceeded func(string)) func() {
 	return sync.OnceFunc(func() { close(done); restore() })
 }
 
+// guardIndexRun puts the memory ceiling on a command that indexes and ends with
+// it. A serving process must not use it: it would end the server.
+var guardIndexRun = func() (stop func()) { return guardIndexMemory(indexMemoryLimit(), endIndex) }
+
 func endIndex(reason string) {
 	fmt.Fprintln(os.Stderr, reason)
 	os.Exit(1)

@@ -51,6 +51,9 @@ func cmdSetup(ctx context.Context, args []string) error {
 		}
 	}
 
+	if *index || *embed {
+		defer guardIndexRun()()
+	}
 	res, err := setup.RunSetup(ctx, setup.Options{
 		Clone: *clone, Index: *index, Embed: *embed, Status: *status,
 		Env:    os.Getenv("LEANKG_ENV"),
