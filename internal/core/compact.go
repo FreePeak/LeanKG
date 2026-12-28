@@ -320,9 +320,20 @@ func hitLines(els []store.Element, hits []map[string]any) []string {
 	return lines
 }
 
+// A search of longSearch words or more is a search by meaning: the caller's
+// model picks from the rows, so the compact form lists more of them, weak ones
+// too. 30 rows held the target as often as 40 did.
+const (
+	longSearch = 3
+	choiceRows = 30
+)
+
 // compactSearch is one line per hit of the search ladder.
 func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, map[string]any, error) {
 	req.Format = FormatCompact
+	if req.Limit <= 0 && len(strings.Fields(req.Query)) >= longSearch {
+		req.Limit, req.wholeRanking = choiceRows, true
+	}
 	resp, err := e.Query(ctx, req)
 	if err != nil {
 		return "", resp, err

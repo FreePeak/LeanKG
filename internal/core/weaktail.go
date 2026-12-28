@@ -11,6 +11,10 @@ const (
 // the compact form says it: the keys of the JSON answer stay as they are.
 const weakLeftOut = "weaker_left_out"
 
+// wholeRanking is the answer key that asks the keyword rung for its whole
+// ranking; Query removes it.
+const wholeRanking = "whole_ranking"
+
 // strongHits drops the weak tail of a ranking of several words: an unrelated
 // hit costs the agent more than one it has to ask for. It runs after the
 // caller's filter, so the top score is one of the hits answered. The scores are
