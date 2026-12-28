@@ -62,10 +62,10 @@ func TestScriptSymbolNames(t *testing.T) {
 			"export function local() { interface Hidden {}; const h: Hidden = {}; return h }\n",
 	})
 	indexTree(t, st, dir)
-	for _, qn := range []string{"a.ts::Opt", "a.ts::Card", "a.ts::Tool", "a.ts::Tool (2)", "a.ts::Base"} {
+	for _, qn := range []string{"a.ts::Opt", "a.ts::Card", "a.ts::Tool", "a.ts::Base"} {
 		mustFind(t, st, qn)
 	}
-	for _, qn := range []string{"a.ts::Opt (2)", "a.ts::Card (2)", "a.ts::Hidden"} {
+	for _, qn := range []string{"a.ts::Opt (2)", "a.ts::Card (2)", "a.ts::Tool (2)", "a.ts::Hidden"} {
 		if els, err := st.FindExact(t.Context(), qn); err != nil || len(els) != 0 {
 			t.Fatalf("%s: %d elements, %v", qn, len(els), err)
 		}
@@ -76,11 +76,9 @@ func TestScriptSymbolNames(t *testing.T) {
 	if got := targetsFrom(t, st, "a.ts::Card", "implements"); !slices.Contains(got, "a.ts::Base") {
 		t.Fatalf("the interface merged into Card: %v", got)
 	}
+	// An interface and a function of one name are one element, the function.
 	if el := mustFind(t, st, "a.ts::Tool"); el.ElementType != "function" {
 		t.Fatalf("Tool is a %s", el.ElementType)
-	}
-	if el := mustFind(t, st, "a.ts::Tool (2)"); el.ElementType != "type" {
-		t.Fatalf("Tool (2) is a %s", el.ElementType)
 	}
 }
 

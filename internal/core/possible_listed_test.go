@@ -34,6 +34,9 @@ func possibleAt(text string) string {
 	for _, l := range strings.Split(text, "\n") {
 		if at, _, ok := strings.Cut(l, " possible | "); ok {
 			out = append(out, at)
+		} else if at, ok := strings.CutSuffix(l, " possible"); ok {
+			// An impact row names the lines of one file: "file:5,6".
+			out = append(out, strings.ReplaceAll(at, ",", " :"))
 		}
 	}
 	return strings.Join(out, " ")

@@ -135,14 +135,16 @@ func addSymbols(rel, lang string, symbols []jsts.Symbol, fe *fileElements, lines
 	var order []int
 	for _, kind := range []string{"constant", "type"} {
 		for i, s := range symbols {
-			if s.Kind == kind {
+			// A type whose name is a value too is that value's element.
+			if s.Kind == kind && s.Def == 0 && s.Twin == 0 {
 				order = append(order, i)
 			}
 		}
 	}
-	if len(order) == 0 {
+	if len(symbols) == 0 {
 		return
 	}
+	defs := fe.elements
 	used := make(map[string]bool, len(fe.elements))
 	for _, e := range fe.elements {
 		used[e.qn] = true
@@ -157,6 +159,14 @@ func addSymbols(rel, lang string, symbols []jsts.Symbol, fe *fileElements, lines
 		s := symbols[order[k]]
 		added[k] = indexedElem{qn: qn, name: s.Name, etype: s.Kind, lang: lang, start: s.Start, end: max(s.Start, s.End), parent: -1}
 		fe.syms[order[k]] = qn
+	}
+	for i, s := range symbols {
+		// The definitions come first of the elements, in their order.
+		if d := int(s.Def); d > 0 && d <= len(defs) {
+			fe.syms[i] = defs[d-1].qn
+		} else if s.Twin > 0 {
+			fe.syms[i] = fe.syms[s.Twin-1]
+		}
 	}
 	if lines != nil {
 		boundContent(added, lines)
@@ -177,7 +187,9 @@ type tsModule struct {
 	members map[tsMember]int
 	named   map[string][]int
 	wraps   map[int]registrar // see wrappers
-	cli     bool              // imports a command line library
+	// dual is the elements that are a type and a value; true: of a namespace.
+	dual map[string]bool
+	cli  bool // imports a command line library
 	// onProcess: the text calls process.on or process.once.
 	onProcess bool
 	gives     bool // the text may give a tag an object, see gives
@@ -312,6 +324,14 @@ func (p *tsProject) add(rel string, fe fileElements) *tsModule {
 		m.qns = append(m.qns, fe.elements[i].qn)
 	}
 	m.members, m.named = map[tsMember]int{}, map[string][]int{}
+	for i, s := range m.file.Symbols {
+		if s.Both && m.syms[i] != "" {
+			if m.dual == nil {
+				m.dual = map[string]bool{}
+			}
+			m.dual[m.syms[i]] = m.dual[m.syms[i]] || s.Member
+		}
+	}
 	for i, d := range m.file.Defs {
 		p.tagged = p.tagged || d.Tag
 		if d.Kind != "method" && i < len(m.qns) {
@@ -1606,4 +1626,13 @@ func (s *TSScan) Member(rel, qn string) bool {
 		}
 	}
 	return false
+}
+
+// Dual reports that the element qn of rel is a type and a value of one name, and
+// member that a namespace declares it.
+func (s *TSScan) Dual(rel, qn string) (dual, member bool) {
+	if m := s.p.module(rel); m != nil {
+		member, dual = m.dual[qn]
+	}
+	return dual, member
 }

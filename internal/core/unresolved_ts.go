@@ -239,6 +239,12 @@ func (a *scriptAsk) ancestors(ctx context.Context, reads qnReads, scan *index.TS
 		if err != nil {
 			return err
 		}
+		if ok && el.ElementType != "method" && el.ElementType != "module" {
+			if dual, member := scan.Dual(el.FilePath, qn); dual {
+				a.both(qn, el.Name, member)
+				a.global = a.global || scan.Global(el.FilePath)
+			}
+		}
 		if ok && (el.ElementType == "type" || el.ElementType == "class") {
 			a.global = a.global || scan.Global(el.FilePath)
 		}
@@ -253,6 +259,18 @@ func (a *scriptAsk) ancestors(ctx context.Context, reads qnReads, scan *index.TS
 		a.anyBase[el.Name] = a.anyBase[el.Name] || unknown
 	}
 	return nil
+}
+
+// both records that the target qn is named in types and as a value. A member of
+// a namespace is also read as a property, "ns.name".
+func (a *scriptAsk) both(qn, name string, member bool) {
+	a.types, a.values = true, true
+	a.methods[name] = a.methods[name] || member
+	for i := range a.decls {
+		if a.decls[i].qn == qn {
+			a.decls[i].onlyType = false
+		}
+	}
 }
 
 // unread is the files that can name a target of a and that no round looked at.

@@ -66,6 +66,11 @@ type Symbol struct {
 	Start, End int    // lines
 	// Bases is what an interface extends, or an intersection alias holds.
 	Bases []Binding
+	// Both: a type whose name is a value too, in one scope, and Member: of a
+	// namespace. The value is the definition Def, or the constant symbol Twin,
+	// each counted from 1 and 0 for neither, when the type is no element.
+	Def, Twin    int32
+	Both, Member bool
 }
 
 // Value is what is known of a variable of the module, or default export, that no
