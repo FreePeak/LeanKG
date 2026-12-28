@@ -1,7 +1,7 @@
 package jsts
 
 // The calls that may give a service tag its object. The Layer constructors,
-// "provideService" and "Context.add" are read; any other call that could give
+// "Layer.mock", "provideService" and "Context.add" are read; any other call that could give
 // one is a place that is not seen.
 
 import (
@@ -70,6 +70,8 @@ func (p *parser) giving(i int) {
 			_, names := p.nameChain(tag.from)
 			p.provide(p.name(tag.from, names), ctor, v.from, v.to)
 		}
+	case module == "Layer" && member == "mock":
+		p.mock(open)
 	case module == "Layer" || module == "Context" && (strings.HasPrefix(member, "add") || strings.HasPrefix(member, "merge")) || strings.HasPrefix(member, "provide"):
 		p.unseen(p.argSpans(open))
 	case module == "":
@@ -99,6 +101,35 @@ func (p *parser) giving(i int) {
 				p.unseen(a[k : k+1])
 			}
 		}
+	}
+}
+
+// mock reads "Layer.mock(Tag, {…})", also curried. A member the object does not
+// name dies when it is called, so it reaches no other definition: the layer
+// replaces the named ones alone, with what is not read.
+func (p *parser) mock(open int) {
+	a := p.argSpans(open)
+	if c := p.end(open) + 1; p.is(c, "(") {
+		p.argBuf = p.addArgs(a, c)
+		a = p.argBuf
+	}
+	if len(a) != 2 || !p.is(a[1].from, "{") || p.end(a[1].from) != a[1].to {
+		p.unseen(a)
+		return
+	}
+	var names []string
+	read := true
+	p.properties(a[1].from, func(_, name, _, _ int) {
+		if read = read && p.ident(name); read { // not "...", "[key]" or a string
+			names = append(names, strings.Clone(p.t[name].text))
+		}
+	})
+	switch tag := a[0]; {
+	case !read:
+		p.unseen(a)
+	case len(names) > 0 && p.namesTag(tag):
+		_, path := p.nameChain(tag.from)
+		p.f.Provides = append(p.f.Provides, Provide{Tag: p.name(tag.from, path), Object: -1, Replaces: names})
 	}
 }
 

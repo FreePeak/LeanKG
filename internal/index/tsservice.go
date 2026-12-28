@@ -26,6 +26,10 @@ const tsServiceKVKey = "ts_services" // "file\ttag\tplace\tname\tqualified name"
 // the member holds a variable of.
 const tsInstance = "\x1f"
 
+// tsReplaced is, as a recorded place, one that replaces the named member alone,
+// with what is not read.
+const tsReplaced = "?"
+
 // given is what a value of the expression n of m holds as name.
 func (p *tsProject) given(m *tsModule, n int32, name string, depth int) tsValue {
 	if depth > tsMaxFollows || int(n) > len(m.file.Exprs) {
@@ -172,6 +176,12 @@ func (p *tsProject) collectServices() {
 				continue
 			}
 			place := tag.qn() + "\t" + rel + ":" + strconv.Itoa(n) + "\t"
+			if pr.Replaces != nil {
+				for _, name := range pr.Replaces {
+					p.places[rel] = append(p.places[rel], place+name+"\t"+tsReplaced)
+				}
+				continue
+			}
 			members, seen := p.provided(m, pr)
 			if !seen {
 				p.places[rel] = append(p.places[rel], place+"*\t")
@@ -248,12 +258,17 @@ func (p *tsProject) provided(m *tsModule, pr jsts.Provide) (map[string]string, b
 func combine(lines []string) map[string]map[string]string {
 	places := map[string]map[string]bool{}
 	given := map[string]map[string]map[string]string{} // tag, name, place
+	replaced := map[string]bool{}                      // "tag\tname"
 	for _, line := range lines {
 		f := strings.Split(line, "\t")
 		if len(f) != 5 {
 			continue
 		}
 		tag, place, name, to := f[1], f[2], f[3], f[4]
+		if to == tsReplaced { // no place of the tag: it says nothing of the rest
+			replaced[tag+"\t"+name] = true
+			continue
+		}
 		if places[tag] == nil {
 			places[tag], given[tag] = map[string]bool{}, map[string]map[string]string{}
 		}
@@ -274,7 +289,7 @@ func combine(lines []string) map[string]map[string]string {
 			for _, to := range by {
 				targets[to] = true
 			}
-			if len(by) == len(places[tag]) && len(targets) == 1 {
+			if len(by) == len(places[tag]) && len(targets) == 1 && !replaced[tag+"\t"+name] {
 				for to := range targets {
 					out[tag][name] = to
 				}
@@ -340,6 +355,7 @@ func (m *tsModule) shapes(b *strings.Builder) {
 		b.WriteString("provides")
 		expr(pr.Tag)
 		expr(pr.Value)
+		fmt.Fprint(b, pr.Replaces)
 		if pr.Object >= 0 {
 			object(f.Objects[pr.Object])
 		}

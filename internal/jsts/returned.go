@@ -49,6 +49,9 @@ type Provide struct {
 	Tag    int // 1-based into File.Exprs
 	Object int // index into File.Objects, -1
 	Value  int // 1-based into File.Exprs: the name the object comes from, 0
+	// Replaces is the members of a "Layer.mock": it gives them alone, with what
+	// is not read.
+	Replaces []string
 }
 
 type fnBody struct {

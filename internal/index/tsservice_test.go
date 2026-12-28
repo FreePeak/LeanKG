@@ -188,7 +188,18 @@ func TestScriptServiceMembers(t *testing.T) {
 			"app.ts":   use("  const s = yield* Push.Service\n  s.get()"),
 		}}
 	}
+	// A mock layer replaces the members it names; the others die when called.
+	mock := func(name, call string) edgeCase {
+		return edgeCase{name, "app.ts::run", "calls", to, map[string]string{
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nexport const partial = " + call + "\n",
+			"app.ts":   use("  const s = yield* Push.Service\n  s.get()"),
+		}}
+	}
 	checkEdges(t, []edgeCase{
+		mock("a mock layer that names another member", "Layer.mock(Push.Service, { put: () => 2, done: Effect.void })"),
+		mock("a curried mock layer that names another member", "Layer.mock(Push.Service)({ put() { return 2 } })"),
+		mock("a mock layer that names nothing", "Layer.mock(Push.Service, {})"),
 		reader("a helper of the file that yields the tag", "  const from = <I, S>(service: Effect.Effect<S, never, I>, current: S, use: (service: S) => unknown) => {\n    if (here) return use(current)\n    return Effect.gen(function* () {\n      return use(yield* service)\n    })\n  }"),
 		reader("a function of the file that yields the tag", "  function from(service, current, use) {\n    return Effect.gen(function* () {\n      return use(here ? current : yield* service)\n    })\n  }"),
 		beside("makeRuntime(Push.Service, defaultLayer)"),
@@ -304,6 +315,26 @@ func TestScriptServiceNotProven(t *testing.T) {
 		"a Layer under another name": {
 			"push.ts":  pushTag,
 			"other.ts": "import * as L from 'effect/Layer'\nimport { Push } from './push'\nexport const l = L.succeed(Push.Service, { get: () => 2 })\n",
+		},
+		"a curried mock layer that names the member": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nexport const l = Layer.mock(Push.Service)({ put: () => 1, get() { return 2 } })\n",
+		},
+		"a mock layer with a spread": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { rest } from './util'\nexport const l = Layer.mock(Push.Service, { put: () => 2, ...rest })\n",
+		},
+		"a mock layer with a computed key": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { key } from './util'\nexport const l = Layer.mock(Push.Service, { [key]: () => 2 })\n",
+		},
+		"a mock layer of a name": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { fake } from './util'\nexport const l = Layer.mock(Push.Service, fake)\n",
+		},
+		"a mock layer of an object or another": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { fake } from './util'\nexport const l = Layer.mock(Push.Service, { put: () => 2 } || fake)\n",
 		},
 		"a Layer constructor that is not read": {
 			"push.ts":  pushTag,
