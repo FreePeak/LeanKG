@@ -73,3 +73,16 @@ func TestUnreadFilesAreNamedWhenNothingIsFoundNear(t *testing.T) {
 		}
 	}
 }
+
+// A name that is a word of the state line does not read as one.
+func TestUnreadNameThatIsAStateWordIsQuoted(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"lib/pot.ts":  "export function complete() {}\n",
+		"far/only.ts": "export function run(x: any) {\n  x.complete()\n}\n",
+	})
+	core.NearFiles(e, 1)
+	got := askCallers(t, e, "lib/pot.ts::complete", "")
+	if !strings.Contains(got, `, "complete" also in up to 1 other file, not read`) {
+		t.Errorf("want the name quoted in:\n%s", got)
+	}
+}

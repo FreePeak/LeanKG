@@ -766,6 +766,10 @@ func (res Relations) openWords(style CompactStyle) []string {
 // words says what a bounded question did not read.
 func (u *unreadFiles) words() string {
 	name := u.names[0]
+	switch name { // a word of the state line is not to be read as one
+	case stateComplete, "cut", "possible", indexFresh, indexBehind, indexDirty:
+		name = strconv.Quote(name)
+	}
 	if n := len(u.names) - 1; n > 0 {
 		name += " and " + plural(n, "more name")
 	}
