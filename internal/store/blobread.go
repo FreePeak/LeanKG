@@ -31,8 +31,7 @@ func blobContent(oid, ops []byte) []byte {
 }
 
 const (
-	maxBlobBytes = 64 << 20 // a larger working file is not the indexed one
-	blobsKept    = 8        // the elements of a file are read together
+	blobsKept = 8 // the elements of a file are read together
 )
 
 // gitText is what a handle keeps to read the text git holds.
@@ -200,7 +199,7 @@ func workFile(root, path string) []byte {
 	}
 	defer dir.Close()
 	info, err := dir.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBlobBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > gitobj.MaxBlobBytes {
 		return nil
 	}
 	b, err := dir.ReadFile(path)
@@ -245,6 +244,8 @@ func (r *textRead) fromGit(ctx context.Context, oid string) ([]byte, string) {
 	switch {
 	case errors.Is(err, gitobj.ErrMissing):
 		return nil, "git no longer has the indexed version"
+	case errors.Is(err, gitobj.ErrTooLarge):
+		return nil, "the indexed version is over the size limit"
 	case err != nil || killed:
 		t.stop()
 		r.broken = "git could not read the indexed version"

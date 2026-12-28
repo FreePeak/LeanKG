@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/FreePeak/LeanKG/internal/gitobj"
 )
 
 // NestedGitMaxDepth bounds the nested-repo search below a workspace root
@@ -157,6 +159,7 @@ func LastCommitTimeAt(dir string) (int64, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "log", "-1", "--format=%ct")
 	cmd.Dir = dir
+	cmd.Env = gitobj.Env(nil)
 	out, err := cmd.Output()
 	if err != nil {
 		return 0, err

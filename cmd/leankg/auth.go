@@ -17,6 +17,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/envfile"
+	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -192,7 +193,7 @@ func bootstrapAdmin(ctx context.Context, st store.Backend, username, envPath str
 func gitTracks(ctx context.Context, path string) (bool, error) {
 	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "-C", filepath.Dir(path),
 		"--icase-pathspecs", "ls-files", "--error-unmatch", "--", filepath.Base(path))
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.Env = append(gitobj.Env(nil), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	switch {

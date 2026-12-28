@@ -126,7 +126,7 @@ const maxIndexFileBytes = 1 << 20
 // would make a caller list look complete when it is not.
 func maxFileBytes(rel string) int64 {
 	if strings.HasSuffix(rel, ".go") {
-		return 8 * maxIndexFileBytes
+		return gitobj.MaxBlobBytes
 	}
 	return maxIndexFileBytes
 }
@@ -509,6 +509,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				err = cerr
 			}
 		}()
+		if cands, err = sizeCandidates(cands, rd, &res); err != nil {
+			return res, err
+		}
 	} else if cands, err = walkCandidates(ctx, dir, owner, &res); err != nil {
 		return res, err
 	}

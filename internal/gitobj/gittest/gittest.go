@@ -55,3 +55,13 @@ func WriteFile(t *testing.T, dir, name, content string) {
 		t.Fatal(err)
 	}
 }
+
+// PartialClone returns a blobless clone of origin with nothing checked out, so
+// it holds no blob and records origin as the remote that promises them.
+func PartialClone(t *testing.T, origin string) string {
+	t.Helper()
+	Git(t, origin, "config", "uploadpack.allowFilter", "true")
+	dir := filepath.Join(t.TempDir(), "partial")
+	Git(t, origin, "clone", "-q", "--filter=blob:none", "--no-checkout", "file://"+filepath.ToSlash(origin), dir)
+	return dir
+}

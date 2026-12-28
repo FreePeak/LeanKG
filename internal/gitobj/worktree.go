@@ -19,7 +19,7 @@ type Change struct {
 // The index is not preloaded by parallel threads: on 15,000 files they cost
 // more CPU than the stats they share (0.17 s against 0.11 s).
 func WorktreeChanges(ctx context.Context, root string) ([]Change, error) {
-	out, stderr, err := runGit(ctx, root, "-c", "core.fsmonitor=false", "-c", "core.preloadIndex=false",
+	out, stderr, err := runGit(ctx, root, "-c", "core.preloadIndex=false",
 		"status", "--porcelain=v1", "-z",
 		"--untracked-files=all", "--no-renames", "--ignore-submodules=all")
 	if err != nil {

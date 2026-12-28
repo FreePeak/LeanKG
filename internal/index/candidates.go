@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -29,6 +30,27 @@ func (c candidate) content(rd *gitobj.Reader) ([]byte, error) {
 		return rd.Read(c.oid)
 	}
 	return os.ReadFile(c.abs)
+}
+
+// sizeCandidates reads the blobs whose size git did not list, which a partial
+// clone does not hold (the read fetches them), and applies the size cap.
+func sizeCandidates(cands []candidate, rd *gitobj.Reader, res *Result) ([]candidate, error) {
+	out := cands[:0]
+	for _, c := range cands {
+		if c.size < 0 {
+			src, err := rd.Read(c.oid)
+			switch {
+			case errors.Is(err, gitobj.ErrTooLarge), err == nil && int64(len(src)) > maxFileBytes(c.rel):
+				res.SkippedLarge++
+				continue
+			case err != nil:
+				return nil, err
+			}
+			c.size = int64(len(src))
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // gitCandidates keeps the HEAD blobs the walk would have kept: the same
