@@ -109,6 +109,8 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - A search of several words leaves weak matches out and says
   `-- N weaker hits left out`. No option returns them (`--limit` does not); a
   one-word search keeps every match.
+- A search of 8 words or more with no limit set is read by meaning: it lists up
+  to 30 rows and keeps the weak matches.
 - A symbol that calls itself is in no list and no total; the state line says
   `also calls itself at line N` (Go, TypeScript, JavaScript; JSON
   `self_calls`).
@@ -265,9 +267,18 @@ command line or a model file it names changed since the last embed.
 
 ## Query actions
 
-An empty action tries L1 exact identifier, L2 keyword, then L3 semantic. For
-behaviour, add 4 to 8 likely identifiers and synonyms to the question, in
-English (`retryPolicy maxAttempts backoff`); if that misses, use `rg`.
+An empty action tries L1 exact identifier, L2 keyword, then L3 semantic.
+
+For behaviour the calling agent's model is the semantic part, so do not send the
+question. Send, in English and in one search:
+
+- 4 to 8 likely identifiers (`retryPolicy maxAttempts`),
+- 6 to 10 other words (`backoff jitter attempt delay`),
+- the doc line and signature you expect
+  (`Waits longer after each failed attempt. func retryDelay(attempt int) time.Duration`).
+
+Choose from the one-line rows by meaning. If nothing fits, search again with
+names in the style of the rows; if that misses too, use `rg`.
 
 | Question | Call |
 | --- | --- |

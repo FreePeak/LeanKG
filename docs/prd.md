@@ -14,6 +14,8 @@
 
 **Requirement (SEARCH-WORDS-01).** A query of several words ranks elements by how many of its words each one holds, and a guessed name falls back to the nearest real name. Search uses no embeddings.
 
+The calling agent's model is the semantic part: it is taught to send likely names, other words and the doc line and signature it expects instead of the question, and a compact search of 8 words or more with no limit lists up to 30 rows to choose from.
+
 ### search-hook: one graph line after a search, opt-in in Claude Code (SEARCH-HOOK-01) (2026-12-27)
 
 **Requirement (SEARCH-HOOK-01).** `leankg hook search` is an opt-in hook for Claude Code that adds one line of graph facts after a search. A live session was checked; the benefit is not shown yet.

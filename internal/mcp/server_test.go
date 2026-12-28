@@ -109,6 +109,7 @@ func TestServerAdvertisesAgentProtocol(t *testing.T) {
 		// The retain cursor rule: without it a caller sending only new turns
 		// is skipped forever with no explanation.
 		"retained_through_user_turn",
+		core.BehaviourRule,
 	} {
 		if !strings.Contains(lower, strings.ToLower(want)) {
 			t.Fatalf("initialize instructions missing %q: %s", want, initialize.Instructions)

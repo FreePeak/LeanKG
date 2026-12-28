@@ -269,7 +269,7 @@ const version = "0.43.0" // x-release-please-version
 // first call went out with no arguments because the sentence read as a
 // conditional that did not apply to it.
 const serverInstructionsTemplate = `LeanKG is a code knowledge graph (exactly 4 tools: import, query, status, authenticate).
-- Code discovery: query before bash/grep/read, action empty. For behaviour add 4-8 likely names and synonyms in English (retryPolicy maxAttempts backoff). Symbol uses: callers/callees/impact/implementers with a qualified name or Type.Method, path with args.to; a shown line needs no reopening, a complete answer no check; context lists an element's edges; on a package dir, lists who imports it; history takes a file. Unknown names answer not found with suggestions (json: did_you_mean). scope=prod drops test callers; interface_spec:true is only a declaration.
+- Code discovery: query before bash/grep/read, action empty. %s Symbol uses: callers/callees/impact/implementers with a qualified name or Type.Method, path with args.to; a shown line needs no reopening, a complete answer no check; context lists an element's edges; on a package dir, lists who imports it; history takes a file. Unknown names answer not found with suggestions (json: did_you_mean). scope=prod drops test callers; interface_spec:true is only a declaration.
 - Literal text or a miss: rg is fine.
 - %s
 - Cold store: import action=repo path=<absolute path> once.%s
@@ -299,7 +299,8 @@ func (s *Server) instructions() string {
 	if s.engine.EmbedderConfigured() {
 		vectors = " Importing does not create vectors (run leankg-embed run for semantic search)."
 	}
-	text := strings.Replace(serverInstructionsTemplate, "%s", rule, 1)
+	text := strings.Replace(serverInstructionsTemplate, "%s", core.BehaviourRule, 1)
+	text = strings.Replace(text, "%s", rule, 1)
 	return strings.Replace(text, "%s", vectors, 1)
 }
 

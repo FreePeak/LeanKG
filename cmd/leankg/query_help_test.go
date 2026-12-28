@@ -11,7 +11,7 @@ import (
 // a symbol in place of each letter.
 func TestQueryHelpCommandsRun(t *testing.T) {
 	_, help, code := runCLI(t, "query", "-h")
-	if code != 0 || !strings.Contains(help, core.ReadRule) {
+	if code != 0 || !strings.Contains(help, core.ReadRule) || !strings.Contains(help, core.BehaviourRule) {
 		t.Fatalf("query -h exit %d:\n%s", code, help)
 	}
 	dir := answerFixture(t)

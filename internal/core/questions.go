@@ -32,3 +32,8 @@ func QuestionTable() string {
 
 // ReadRule is what an agent may take from an answer without looking again.
 const ReadRule = "A shown line needs no reopening, `complete` no check."
+
+// BehaviourRule is how an agent searches for what code does, taught by the MCP
+// instructions and `leankg query -h`: the agent's model is the semantic part.
+const BehaviourRule = "For behaviour, not the question: send in English 4-8 likely names, 6-10 other words, " +
+	"the doc line + signature you expect; pick rows by meaning, else retry in their naming style."

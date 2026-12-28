@@ -789,6 +789,8 @@ type QueryRequest struct {
 	// Format is compact or json; empty is the surface's default.
 	Format string       `json:"format,omitempty"`
 	Style  CompactStyle `json:"-"` // how the asking surface spells a compact answer
+	// wholeRanking keeps the weak tail of the keyword ranking (strongHits).
+	wholeRanking bool
 }
 
 // Query handles the query tool. action "" routes down the ladder
@@ -861,6 +863,7 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	if req.Format != FormatCompact {
 		delete(out, weakLeftOut)
 	}
+	delete(out, wholeRanking)
 	if err == nil && out != nil {
 		e.stampAccess(ctx, out, spansRepositories(req))
 		if r, ok := out["retrieval"].(map[string]any); ok && r != nil && scopeName != "" {
@@ -1068,7 +1071,7 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 		}
 	}
 	matches = admit(matches, matchElement, keep, limit)
-	if arm == store.ArmFTS5 && len(strings.Fields(q)) > 1 {
+	if arm == store.ArmFTS5 && len(strings.Fields(q)) > 1 && resp[wholeRanking] != true {
 		all := len(matches)
 		if matches = strongHits(matches); len(matches) < all {
 			resp[weakLeftOut] = all - len(matches)
