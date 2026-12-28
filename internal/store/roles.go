@@ -92,6 +92,11 @@ type ElementReader interface {
 	GoTypes(ctx context.Context) ([]Element, error)
 	// ElementNames is every element with only Name and QualifiedName set.
 	ElementNames(ctx context.Context) ([]Element, error)
+	// ElementsContaining is the elements whose name or file path contains text,
+	// ignoring case, without content: the shortest names first, then by
+	// qualified name, at most limit. elementType, and filePath as a part of the
+	// path, narrow them when set.
+	ElementsContaining(ctx context.Context, text, elementType, filePath string, limit int) ([]Element, error)
 	// ElementsInFile returns the elements whose file_path is path, ordered by
 	// line_start then qualified_name. A path with no elements is an empty slice.
 	ElementsInFile(ctx context.Context, path string) ([]Element, error)

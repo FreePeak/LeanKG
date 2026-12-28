@@ -14,9 +14,10 @@ export function knowledgeHeadline(k: Pick<Knowledge, 'sources' | 'harnesses'>): 
 }
 
 /** What the Memory and rules page found, in one sentence and its second half. */
-export function memoryHeadline(banks: Memory['banks'], k?: Pick<Knowledge, 'sources' | 'harnesses'>) {
-  const recalls = banks.reduce((n, b) => n + b.recalls, 0);
-  const found = banks.reduce((n, b) => n + b.recalls * b.hit_rate, 0);
-  const lead = recalls ? `${Math.round((100 * found) / recalls)}% of ${plural(recalls, 'recall')} found something.` : 'No memory recall was recorded in this period.';
+export function memoryHeadline(memory: Pick<Memory, 'kpis'>, k?: Pick<Knowledge, 'sources' | 'harnesses'>) {
+  // The server's totals: one recall reads several banks, so the bank rows add up to more.
+  const total = (key: string) => memory.kpis.find((x) => x.key === key)?.value ?? 0;
+  const recalls = total('recall_calls');
+  const lead = recalls ? `${Math.round(total('recall_hit_rate'))}% of ${plural(recalls, 'recall')} found something.` : 'No memory recall was recorded in this period.';
   return { lead, rest: !k ? '' : k.sources.length ? knowledgeHeadline(k) : 'No shared rules are set up yet.' };
 }

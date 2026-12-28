@@ -30,6 +30,30 @@ describe('api client', () => {
   });
 });
 
+describe('a request with no answer', () => {
+  // Like fetch, the stand-ins end only when their signal says so.
+  const ended = (signal: AbortSignal) => new Promise<never>((_, no) => signal.addEventListener('abort', () => no(new DOMException('aborted', 'AbortError'))));
+  const silent = vi.fn((_u: string, init?: RequestInit) => ended(init!.signal!));
+  const headOnly = vi.fn(async (_u: string, init?: RequestInit) => ({ ok: true, status: 200, text: () => ended(init!.signal!) }));
+  afterEach(() => vi.useRealTimers());
+
+  it.each([['no answer at all', silent], ['an answer that never ends', headOnly]])('gives up after 30 seconds on %s', async (_, fetch) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', fetch);
+    const said = apiGet('overview').catch((e: ApiError) => e);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await said).toMatchObject({ name: 'ApiError', status: 0, message: 'The LeanKG server did not answer within 30 seconds' });
+  });
+
+  it('still ends as an abort when the caller stops waiting', async () => {
+    vi.stubGlobal('fetch', silent);
+    const ctl = new AbortController();
+    const said = apiGet('overview', {}, ctl.signal).catch((e: Error) => e);
+    ctl.abort();
+    expect(await said).toMatchObject({ name: 'AbortError' });
+  });
+});
+
 describe('visible data', () => {
   it('never returns data of another project', () => {
     expect(visibleData({ data: 1, scope: 'a' }, 'a')).toBe(1);

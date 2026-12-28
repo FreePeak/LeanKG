@@ -884,9 +884,8 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	all := graph.UnionSites(walk, bySeed)
 	bySeed = keepSiteFiles(bySeed, keep)
 	sites := graph.UnionSites(walk, bySeed)
-	callers := graph.SiteEnds(sites)
-	if len(callers) > graphCallerLimit {
-		callers = callers[:graphCallerLimit]
+	callers, cut := cappedNames(graph.SiteEnds(sites))
+	if cut {
 		resp[key+"_truncated"] = true
 	}
 	counts := seedCounts(walk, bySeed)
@@ -979,13 +978,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	}
 	resp["site_limit"] = limit
 	resp["rel_types"] = graph.SiteRelTypes(sites)
-	uncertain := 0
-	for _, s := range lined {
-		if siteDoubt(s.File, s.Confidence, !incoming || slices.Contains(specSites, s)) != "" {
-			uncertain++
-		}
-	}
-	if uncertain > 0 {
+	if uncertain := uncertainSites(lined, incoming, specSites); uncertain > 0 {
 		resp["uncertain_sites"] = uncertain
 	}
 	if len(shown) < len(lined) {

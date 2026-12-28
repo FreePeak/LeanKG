@@ -524,6 +524,10 @@ func fileText(data []byte) ([]byte, error) {
 func init() {
 	sqlite.MustRegisterDeterministicScalarFunction("leankg_text", 3, elementText)
 	sqlite.MustRegisterDeterministicScalarFunction("leankg_source", 4, elementText)
+	sqlite.MustRegisterDeterministicScalarFunction("leankg_lower", 1, func(_ *sqlite.FunctionContext, a []driver.Value) (driver.Value, error) {
+		s, _ := a[0].(string)
+		return strings.ToLower(s), nil
+	})
 }
 
 // elementText is the content of the element at off, len of the text of a file,

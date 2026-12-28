@@ -1,7 +1,7 @@
 package web
 
 // GET /api/graph/map: one function, its callers on the left and its callees on
-// the right. Every edge comes from the core callers and callees answers, so the
+// the right. Every edge comes from the core's lists for its callers and callees answers, so the
 // map and an agent's answer cannot disagree.
 
 import (
@@ -72,25 +72,25 @@ type callMap struct {
 
 type mapWalk struct {
 	engine *core.Engine
-	snap   *snapshot
+	find   func(context.Context, string) (core.Element, bool, error) // element by qualified name
 	tests  bool
 	nodes  map[string]*mapNode
 	edges  map[mapEdge]bool
 	hidden map[string]bool // test functions left out
-	// answers caches one relation answer per action and symbol.
-	answers map[[2]string]map[string]any
+	// answers keeps one callers or callees list per action and symbol.
+	answers map[[2]string]core.CallList
 	cut     bool
 }
 
-// ask is one callers or callees answer for symbol.
-func (m *mapWalk) ask(ctx context.Context, action, symbol string) (map[string]any, error) {
+// ask is one callers or callees list for symbol.
+func (m *mapWalk) ask(ctx context.Context, action, symbol string) (core.CallList, error) {
 	key := [2]string{action, symbol}
 	if a, ok := m.answers[key]; ok {
 		return a, nil
 	}
-	a, err := m.engine.Query(ctx, core.QueryRequest{Action: action, Query: symbol, Limit: mapWalkCap})
+	a, err := m.engine.CallList(ctx, symbol, action == "callers")
 	if err != nil {
-		return nil, err
+		return a, err
 	}
 	m.answers[key] = a
 	return a, nil
@@ -108,12 +108,12 @@ func (m *mapWalk) side(ctx context.Context, start []string, action string, sign,
 			if err != nil {
 				return err
 			}
-			if t, ok := a[action+"_truncated"].(bool); ok && t {
-				m.cut = true
-			}
-			names, _ := a[action].([]string)
-			for _, n := range names {
-				el, ok := m.snap.byQN[n]
+			m.cut = m.cut || a.Truncated
+			for _, n := range a.Names {
+				el, ok, err := m.find(ctx, n)
+				if err != nil {
+					return err
+				}
 				if !ok || n == qn {
 					continue
 				}
@@ -177,8 +177,7 @@ func (m *mapWalk) result(ctx context.Context, focus string, depth int) (callMap,
 				if err != nil {
 					return callMap{}, err
 				}
-				callers, _ := a["callers"].([]string)
-				n.EntryPoint = len(callers) == 0
+				n.EntryPoint = len(a.Names) == 0
 			}
 		}
 		switch {
@@ -235,31 +234,40 @@ func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
 		respondEnvelope(w, http.StatusBadRequest, failEnvelope("symbol is required"))
 		return
 	}
-	snap, err := loadSnapshot(ctx, h.engine)
-	if err != nil {
-		respondErr(w, err)
-		return
-	}
-	m := h.newWalk(snap, q.Get("tests") == "1")
+	m := h.newWalk(q.Get("tests") == "1")
 	first, err := m.ask(ctx, "callers", symbol)
 	if err != nil {
 		respondErr(w, err)
 		return
 	}
 	focus := symbol
-	if _, ok := snap.byQN[focus]; !ok {
+	el, found, err := m.find(ctx, focus)
+	if err != nil {
+		respondErr(w, err)
+		return
+	}
+	if !found {
 		// A bare name: the seed with the most callers.
-		seeds, _ := first["seeds"].([]string)
-		counts, _ := first["seed_counts"].(map[string]int)
 		focus = ""
-		for _, s := range seeds {
-			if _, ok := snap.byQN[s]; ok && (focus == "" || counts[s] > counts[focus]) {
-				focus = s
+		for _, s := range first.Seeds {
+			seed, ok, err := m.find(ctx, s)
+			if err != nil {
+				respondErr(w, err)
+				return
+			}
+			if ok && (focus == "" || first.Counts[s] > first.Counts[focus]) {
+				focus, el = s, seed
 			}
 		}
 	}
-	if resolved, _ := first["resolved"].(bool); !resolved || focus == "" {
-		names, _ := first["did_you_mean"].([]string)
+	if len(first.Seeds) == 0 || focus == "" {
+		// The full answer is the one that suggests another spelling.
+		full, err := h.engine.Query(ctx, core.QueryRequest{Action: "callers", Query: symbol, Limit: 1})
+		if err != nil {
+			respondErr(w, err)
+			return
+		}
+		names, _ := full["did_you_mean"].([]string)
 		msg := "no indexed symbol is called " + strconv.Quote(symbol)
 		if len(names) > 0 {
 			msg += "; did you mean " + strings.Join(names, ", ") + "?"
@@ -267,7 +275,6 @@ func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
 		respondEnvelope(w, http.StatusNotFound, failEnvelope(msg))
 		return
 	}
-	el := snap.byQN[focus]
 	m.nodes[focus] = &mapNode{ID: focus, Name: el.Name, Path: el.FilePath, Line: el.LineStart, Test: core.IsTestPath(el.FilePath)}
 	for _, side := range []struct {
 		action string
@@ -288,13 +295,13 @@ func (h *apiH) graphMap(w http.ResponseWriter, r *http.Request) {
 		respondErr(w, err)
 		return
 	}
-	out.Unresolved, _ = a["uncertain_sites"].(int)
+	out.Unresolved = a.Uncertain
 	respondEnvelope(w, http.StatusOK, okEnvelope(out))
 }
 
-func (h *apiH) newWalk(snap *snapshot, tests bool) *mapWalk {
-	return &mapWalk{engine: h.engine, snap: snap, tests: tests, nodes: map[string]*mapNode{},
-		edges: map[mapEdge]bool{}, hidden: map[string]bool{}, answers: map[[2]string]map[string]any{}}
+func (h *apiH) newWalk(tests bool) *mapWalk {
+	return &mapWalk{engine: h.engine, find: h.engine.ElementLookup(), tests: tests, nodes: map[string]*mapNode{},
+		edges: map[mapEdge]bool{}, hidden: map[string]bool{}, answers: map[[2]string]core.CallList{}}
 }
 
 type fileHit struct {
@@ -320,28 +327,25 @@ func (h *apiH) graphFile(w http.ResponseWriter, r *http.Request) {
 		respondEnvelope(w, http.StatusBadRequest, failEnvelope("path is required"))
 		return
 	}
-	snap, err := loadSnapshot(ctx, h.engine)
+	els, err := h.engine.ElementsInFile(ctx, path)
 	if err != nil {
 		respondErr(w, err)
 		return
 	}
-	m := h.newWalk(snap, false)
+	if len(els) == 0 {
+		respondEnvelope(w, http.StatusNotFound, failEnvelope("no indexed file is at "+strconv.Quote(path)))
+		return
+	}
+	m := h.newWalk(false)
 	var start []string
-	found := false
-	for _, el := range snap.elements {
-		if el.FilePath != path {
-			continue
-		}
-		found = true
+	for _, el := range els {
 		if el.ElementType == "function" || el.ElementType == "method" {
 			start = append(start, el.QualifiedName)
 			m.nodes[el.QualifiedName] = &mapNode{ID: el.QualifiedName}
 		}
 	}
-	if !found {
-		respondEnvelope(w, http.StatusNotFound, failEnvelope("no indexed file is at "+strconv.Quote(path)))
-		return
-	}
+	// The walk is capped, so which callers it reaches follows the start order.
+	sort.Strings(start)
 	if err := m.side(ctx, start, "callers", -1, fileImpactDepth); err != nil {
 		respondErr(w, err)
 		return

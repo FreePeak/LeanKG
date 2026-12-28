@@ -106,6 +106,7 @@ export interface Knowledge {
   hint: string;
 }
 export interface Memory {
+  kpis: { key: string; value: number }[];
   banks: { bank: string; recalls: number; hit_rate: number; written: number; never_recalled_share: number }[];
 }
 
@@ -144,6 +145,7 @@ export interface GraphMap {
 export interface SearchHit { id: string; name: string; kind: string; path: string; line: number }
 export interface FileImpact {
   impact?: { qualified_name: string; depth: number }[];
+  truncated?: boolean;
 }
 
 export interface Metric {

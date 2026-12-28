@@ -113,10 +113,12 @@ export function litRoute(id: string, nodes: MapNode[], edges: MapEdge[]) {
   return lit;
 }
 
-export function mapHeadline(name: string, entry: boolean, reach: { functions: number; entry_points: number }, unresolved = 0): string {
+export function mapHeadline(name: string, entry: boolean, reach: { functions: number; entry_points: number }, unresolved = 0, cut = false): string {
   if (entry) return `${name} is an entry point`;
   const parts = [reach.functions && plural(reach.functions, 'function'), reach.entry_points && plural(reach.entry_points, 'entry point')].filter(Boolean);
-  if (parts.length) return `Changing ${name} reaches ${parts.join(' and ')}`;
+  // A cut map counted part of the callers only.
+  if (parts.length) return `Changing ${name} reaches ${cut ? 'at least ' : ''}${parts.join(' and ')}`;
+  if (cut) return `No caller of ${name} is shown, and the map is cut`;
   if (unresolved) return `No caller of ${name} was resolved, and ${plural(unresolved, 'call site is', 'call sites are')} unresolved`;
   return `Nothing calls ${name}`;
 }
