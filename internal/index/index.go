@@ -397,8 +397,11 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // service tag is given are elements, and their members resolve (tsservice.go).
 // 38: a recorded place of a tag says that a member holds an instance, and a
 // tag has more places that are not seen.
+// 39: TypeScript interfaces, type aliases and enums, and the module constants
+// that a call or an object builds, are elements, with their uses and with
+// "implements" and "inherits_from" edges.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "38" + extractorTier
+const extractorVersion = "39" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
@@ -855,7 +858,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 		siblingRels := make([]resolvedFile, len(siblings))
 		for i, fe := range siblings {
 			rels, isCut := fileRelationships(fe, names.forFile(cx, fe))
-			siblingRels[i] = resolvedFile{callEdges(rels), isCut}
+			siblingRels[i] = resolvedFile{callEdges(fe, rels), isCut}
 		}
 		fileRels := make([]resolvedFile, len(pending))
 		for i := range pending {
@@ -887,7 +890,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				} else if err := cut.add(wctx, st, []string{fe.rel}); err != nil {
 					return rollback(err)
 				}
-				if err := st.ReplaceFileRelationships(wctx, fe.rel, callEdgeTypes, rels); err != nil {
+				if err := st.ReplaceFileRelationships(wctx, fe.rel, edgeTypesOf(fe), rels); err != nil {
 					return rollback(err)
 				}
 				linked[fe.rel] = true

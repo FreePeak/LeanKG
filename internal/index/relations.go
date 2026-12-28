@@ -39,11 +39,24 @@ var callEdgeTypes = []string{"calls", "references"}
 // neither elements nor files, and those edges must outlive the run.
 var graphEdgeTypes = []string{"calls", "references", "contains", importsRelType}
 
-// callEdges keeps the edges of callEdgeTypes from a relationships() batch.
-func callEdges(rels []store.Relationship) []store.Relationship {
+// scriptEdgeTypes are those of a script file, which also states what a class or
+// an interface is one of (tsProject.heritageEdges).
+var scriptEdgeTypes = append(slices.Clip(callEdgeTypes), "implements", "inherits_from")
+
+// edgeTypesOf are the edge types an incremental run replaces on fe.
+func edgeTypesOf(fe fileElements) []string {
+	if fe.script != nil {
+		return scriptEdgeTypes
+	}
+	return callEdgeTypes
+}
+
+// callEdges keeps the edges of edgeTypesOf(fe) from its relationships() batch.
+func callEdges(fe fileElements, rels []store.Relationship) []store.Relationship {
+	types := edgeTypesOf(fe)
 	var out []store.Relationship
 	for _, r := range rels {
-		if slices.Contains(callEdgeTypes, r.RelType) {
+		if slices.Contains(types, r.RelType) {
 			out = append(out, r)
 		}
 	}

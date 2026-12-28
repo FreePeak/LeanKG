@@ -66,7 +66,7 @@ const possibleTargets = 200
 // them belongs to the answer.
 func (e *Engine) impactPossible(ctx context.Context, hits []graph.Hit, bounds graph.Bounds, keep func(string) bool) (unresolvedSites, error) {
 	ask := impactSought(hits, bounds)
-	out, err := e.findCallers(ctx, ask.targets, keep)
+	out, err := e.findCallers(ctx, ask, keep)
 	if err == nil {
 		err = e.orderSites(ctx, &out, ask)
 	}
@@ -106,7 +106,7 @@ func (e *Engine) ImpactHits(ctx context.Context, query string, depth int) (hits 
 		}
 		seeds = seeds[:1]
 	}
-	hits, bounds, err := graph.ImpactFrom(ctx, e.graphReads(), seeds, depth, nil)
+	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(e.graphReads(), seeds, depth), seeds, depth, nil)
 	switch {
 	case errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(query):
 		return nil, false, fmt.Errorf("%w: %s", ErrFileNotIndexed, query)

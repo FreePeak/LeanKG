@@ -414,6 +414,9 @@ func (fe fileElements) addReached(to map[string]bool) {
 			to[fe.elements[i].qn] = true
 		}
 	}
+	for _, e := range fe.elements[len(fe.elements)-fe.nsyms:] {
+		to[e.qn] = true
+	}
 }
 
 // keepNames gives the elements of fe that are there without the returned

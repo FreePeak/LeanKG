@@ -8,11 +8,19 @@ package jsts
 //   - Lines count from 1. Def.Kind is "function", "method", "class" or
 //     "constant"; a "method" has its class or object in Owner, and that
 //     definition spans it.
-//   - Ref.Def is the innermost definition around the use, -1 at module level.
+//   - Symbols are the declarations that are no definition: interfaces, type
+//     aliases and enums, and the constants of the module that a call, "new", a
+//     tagged template or an object gives a value and that are exported or used.
+//     A function body written in such a value is no definition: it is the
+//     constant's.
+//   - Ref.Def is the innermost definition around the use, -1 at module level,
+//     and -2-i inside Symbols[i] and no definition.
 //     Ref.Bind is what a bare name is, or what the receiver of a member is;
 //     for Field and Typed, Bind.Type is the class as written.
-//   - Exports keys are the exported names, with "default" for the default
-//     export and "=" for "module.exports =" and "export =".
+//   - Exports keys are the exported names; Types holds those of them that a
+//     type position reads instead (an interface, a type alias, an enum).
+//   - The default export is "default" in Exports, "module.exports =" and
+//     "export =" are "=".
 //   - What cannot be told is said so (Unbound, Loose, Unknown), never guessed.
 //   - Incomplete is set whenever any text was not read as what it is. Parse
 //     returns for every input, in bounded steps, and never panics.
@@ -27,6 +35,7 @@ const (
 	Defined                  // a definition of this file
 	Imported                 // a name of another module
 	Loose                    // destructured from a value this file cannot see into
+	Declared                 // an interface, type alias or enum of this file
 )
 
 // Binding is the declaration behind a name.
@@ -35,7 +44,7 @@ type Binding struct {
 	// Made is, 1-based, the File.Exprs a variable was set from (Local), or that
 	// it was destructured from (Loose).
 	Made int32  // beside Kind, so that a use grows by nothing
-	Def  int    // Defined: index into File.Defs. Local, Loose: 1 + index into File.Built, 0 for none
+	Def  int    // Defined: index into File.Defs. Declared: into File.Symbols. Local, Loose: 1 + index into File.Values, 0 for none
 	Spec string // Imported: the module specifier
 	Name string // Imported: the exported name ("default", "*" for the module); Loose: the property
 	Type string // Local: the class named by an annotation or "new"
@@ -49,6 +58,24 @@ type Def struct {
 	// of Owner itself. Tag: a service tag of the "effect" library. Replaced: the
 	// object it is written in may hold another value under its name.
 	Returned, Tag, Replaced bool
+}
+
+// Symbol is a declaration that is no definition.
+type Symbol struct {
+	Kind, Name string // Kind: type or constant; "" for one that was dropped
+	Start, End int    // lines
+	// Bases is what an interface extends, or an intersection alias holds.
+	Bases []Binding
+}
+
+// Value is what is known of a variable of the module, or default export, that no
+// definition holds.
+type Value struct {
+	// Specs are the modules its value takes names from, nil when its call may
+	// run code of the project whatever they are.
+	Specs []string
+	Runs  bool  // a call of it may run code of the project
+	Sym   int32 // 1-based into File.Symbols: the constant that declares it, 0 for none
 }
 
 // RecvKind says what stands before the dot of a member use.
@@ -79,6 +106,8 @@ type Ref struct {
 	Call     bool // a call, a "new" or a JSX element
 	Write    bool // a property that is assigned to, not read
 	Super    bool
+	Type     bool // a name in a type: it is looked up among the types
+	Static   bool // written in a type, so it runs nothing; also "typeof x", a value
 	RecvKind RecvKind
 	Bind     Binding // Bare: what Name is; Named, Field, Typed: what the receiver is
 	Via      string  // Named: the middle name of x.Via.Name; This: the enclosing class or object
@@ -110,6 +139,8 @@ type File struct {
 	Extends   map[string]Binding // class -> its base class
 	// Implements is what a class names after "implements".
 	Implements map[string][]Binding
+	Symbols    []Symbol
+	Types      map[string]Binding // exported name -> the type it is
 	// Sites and Made are filled by ParseSites only (site.go). Made is what gave
 	// each exported variable its value.
 	Sites []Site
@@ -120,10 +151,8 @@ type File struct {
 	// by "Class.field"; Supers the calls of a base constructor with a constant.
 	Props  map[string]int
 	Supers []Super
-	// Built holds one entry per variable of the module, or default export, that
-	// no definition holds and whose call may run code of the project: the
-	// modules its value takes names from, nil when it may whatever they are.
-	Built [][]string
+	// Values is what Binding.Def of a Local or Loose binding names.
+	Values []Value
 	// See returned.go. Returns is by definition, into Objects.
 	Exprs    []Expr
 	Objects  []Object
@@ -131,4 +160,8 @@ type File struct {
 	Provides []Provide
 	// Incomplete: text was not read, so anything above may be missing.
 	Incomplete bool
+	// Module: it imports or exports, so what it declares is seen elsewhere only
+	// through an import. LeftOut: it has more types and constants than Symbols
+	// holds. Augments: it has a "declare global" block, which is seen without one.
+	Module, LeftOut, Augments bool
 }

@@ -380,6 +380,7 @@ type seedWalk struct {
 // targets, near ones of asked first. then adds what the walk knows of them.
 type sought struct {
 	targets, asked []string // asked is targets when nil
+	deep           bool     // callers with a depth, which goes on from what uses a target
 	then           func(*unresolvedSites)
 }
 
@@ -387,20 +388,20 @@ type sought struct {
 // once for all of them.
 func (e *Engine) searchSites(ctx context.Context, keep func(string) bool, walks []*seedWalk) (err error) {
 	var scripts []*seedWalk
-	var sets, asked [][]string
+	var sets []*sought
 	for _, w := range walks {
 		switch {
 		case w.sought == nil:
 		case scriptTargets(w.sought.targets):
-			scripts, sets, asked = append(scripts, w), append(sets, w.sought.targets), append(asked, w.sought.asked)
+			scripts, sets = append(scripts, w), append(sets, w.sought)
 		default:
-			if w.missed, err = e.findCallers(ctx, w.sought.targets, keep); err != nil {
+			if w.missed, err = e.findCallers(ctx, w.sought, keep); err != nil {
 				return err
 			}
 		}
 	}
 	if len(scripts) > 0 {
-		found, err := e.scriptCallers(ctx, keep, asked, sets...)
+		found, err := e.scriptCallers(ctx, keep, sets...)
 		if err != nil {
 			return err
 		}
@@ -462,7 +463,10 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 		if impls, err = e.implementers(ctx, seed); err != nil {
 			return nil, err
 		}
-		out.Implementers, out.ImplementersUnsure = len(impls.list), len(impls.unsure)
+		// Those of a TypeScript type are impact rows: their edges are walked.
+		if !isScriptType(seed) {
+			out.Implementers, out.ImplementersUnsure = len(impls.list), len(impls.unsure)
+		}
 		w.rows, w.sought, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
 		if err == nil {
 			then := w.sought.then
@@ -479,11 +483,11 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 			if ferr != nil {
 				return nil, ferr
 			}
-			w.rows, out.Partial = append(w.rows, more...), out.Partial || cut
+			w.rows, out.Partial = oneRowPerClause(append(w.rows, more...)), out.Partial || cut
 			var walk []string
 			if walk, _, _, err = e.walkSites(ctx, append([]string{out.Seed}, expanded...), true, ""); err == nil {
 				// A doubtful implementer is not a verified answer.
-				w.sought = &sought{targets: walk, then: func(u *unresolvedSites) {
+				w.sought = &sought{targets: walk, deep: depth > 1, then: func(u *unresolvedSites) {
 					u.Unverified = u.Unverified || impls.unverified()
 				}}
 				out.SelfCalls, err = e.selfCallSites(ctx, reads, []string{out.Seed})
@@ -677,7 +681,13 @@ func dropStale(ctx context.Context, reads qnReads, p pending, verb string, rows 
 	return kept, stale, nil
 }
 
-const relImplements = "implements"
+const (
+	relImplements = "implements"
+	relReferences = "references"
+)
+
+// relInherits is what a class or interface extends.
+const relInherits = "inherits_from"
 
 var errCalleeDepth = badValue("callees lists direct calls only: depth applies to callers and impact", "drop depth, or ask callers or impact")
 
@@ -906,10 +916,36 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 			if impls.unsure[m.QualifiedName] {
 				r.Doubt = doubtName
 			}
+			if impls.extends[m.QualifiedName] {
+				r.Rel = relInherits
+			}
 			out = append(out, r)
 		}
 	}
 	return out, impls, truncated, nil
+}
+
+// oneRowPerClause joins the two ways a class is listed for the clause that
+// says it is one of the seed: the clause is a use of the name too.
+func oneRowPerClause(rows []Relation) []Relation {
+	for i := 0; i < len(rows); i++ {
+		said := rows[i]
+		if said.Rel != relImplements && said.Rel != relInherits || said.Depth != 1 {
+			continue
+		}
+		k := slices.IndexFunc(rows, func(r Relation) bool {
+			return r.Symbol == said.Symbol && r.Rel == relReferences && r.Depth == 1 && r.Doubt == said.Doubt
+		})
+		if k < 0 {
+			continue
+		}
+		rows[i].Lines, rows[i].Source = rows[k].Lines, rows[k].Source
+		rows = slices.Delete(rows, k, k+1)
+		if k < i {
+			i--
+		}
+	}
+	return rows
 }
 
 // implementerRows is the implements rows of the callers of qn, one per symbol.
@@ -917,7 +953,7 @@ func (e *Engine) implementerRows(ctx context.Context, reads qnReads, seed store.
 	rows, impls, truncated, err := e.siteRows(ctx, reads, seed, qn, true, relImplements)
 	seen := map[string]bool{}
 	rows = slices.DeleteFunc(rows, func(r Relation) bool {
-		drop := r.Rel != relImplements || seen[r.Symbol]
+		drop := r.Rel != relImplements && !impls.extends[r.Symbol] || seen[r.Symbol]
 		seen[r.Symbol] = true
 		return drop
 	})
@@ -927,6 +963,9 @@ func (e *Engine) implementerRows(ctx context.Context, reads qnReads, seed store.
 // implementersNote says why a list of implementers is not the whole truth:
 // seed is nothing one implements, or one whose implementers are not checked.
 func (e *Engine) implementersNote(ctx context.Context, reads qnReads, seed store.Element, impls goImplementers) (note string, unverified bool, err error) {
+	if isScriptType(seed) {
+		return structuralNote, true, nil
+	}
 	if seed.Language != "go" {
 		return "", true, nil // a class can match without saying so
 	}
@@ -956,7 +995,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		confidence  float64
 	}
 	toward := map[string][]edge{}
-	hits, bounds, err := graph.ImpactFrom(ctx, reads, seeds, depth, func(r store.Relationship) {
+	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(reads, seeds, depth), seeds, depth, func(r store.Relationship) {
 		toward[r.Source] = append(toward[r.Source], edge{r.Target, r.RelType, r.Confidence})
 	})
 	if err != nil {

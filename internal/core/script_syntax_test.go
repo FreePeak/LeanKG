@@ -217,7 +217,8 @@ func TestScriptFormsOfACall(t *testing.T) {
 	files := map[string]string{"lib.ts": lib, "app.ts": app}
 	checkUses(t, []syntaxCase{
 		{"tagged template", "lib.ts::sql", []string{"app.ts:4", "app.ts:5"}, files},
-		{"a cast or a paren before the arguments", "lib.ts::save", []string{"app.ts:6", "app.ts:7", "app.ts:8"}, files},
+		// "typeof save" in a type uses save too.
+		{"a cast or a paren before the arguments", "lib.ts::save", []string{"app.ts:6", "app.ts:7", "app.ts:8", "app.ts:9"}, files},
 	})
 	// "new ns.Thing()" creates Thing: it names ns and does not call it.
 	got, err := engineOver(t, map[string]string{

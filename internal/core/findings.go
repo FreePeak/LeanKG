@@ -385,7 +385,7 @@ func (e *Engine) findingFileFacts(ctx context.Context, fh gitobj.FileHunks, dept
 		if !ok {
 			continue
 		}
-		hits, _, err := graph.Impact(ctx, e.st, el.QualifiedName, depth)
+		hits, _, err := graph.Impact(ctx, impactReads(e.st, []string{el.QualifiedName}, depth), el.QualifiedName, depth)
 		if err != nil {
 			return findingFile{}, err
 		}

@@ -7,9 +7,11 @@ import (
 	"github.com/FreePeak/LeanKG/internal/core"
 )
 
-// A call of a module constant that a helper built runs code no symbol holds: the
-// callees answer lists it and is not complete. A value built of packages and
-// globals alone stays outside the project.
+// A module constant that a helper built is a symbol: a call of it is a call, and
+// what the helper was given runs as its own code. A default export or a variable
+// that is set later is none: the callees answer lists the call of it and is not
+// complete. A value built of packages and globals alone stays outside the
+// project.
 func TestCallOfABuiltValueIsListed(t *testing.T) {
 	e := indexed(t, map[string]string{
 		"web/lib.ts": `export function persist() {}
@@ -61,46 +63,52 @@ export function packages() { log('x'); exec('ls'); clock(); print(); first(() =>
 export function values(cb: () => void) { const c = cb; c(); cb() }
 `,
 	})
-	for _, c := range []struct {
-		symbol string
-		lines  []string // the source of each possible site
-	}{
-		{"runSave", []string{"runSave"}},
-		{"runLoad", []string{"runLoad"}},
-		{"runOther", []string{"runOther"}},
-		{"runSpace", []string{"runSpace"}},
-		{"runBarrel", []string{"runBarrel"}},
-		{"runSvc", []string{"runSvc"}},
-		{"runPicked", []string{"runPicked"}},
-		{"runLate", []string{"runLate"}},
-		{"runNested", []string{"runNested"}},
-		{"runHead", []string{"runHead"}},
-		{"runAnon", []string{"runAnon"}},
-		{"runCommon", []string{"runCommon"}},
-		{"packages", nil},
-		{"values", nil},
+	for symbol, want := range map[string][]string{
+		"runSave":   {"save calls"},
+		"runLoad":   {"web/lib.ts:3 load calls"},
+		"runSpace":  {"web/lib.ts:3 load calls"},
+		"runBarrel": {"web/lib.ts:3 load calls"},
+		"runSvc":    {"svc calls"},
+		"runPicked": {"picked calls"},
+		"runNested": {"save calls", "persist calls"},
+		"runHead":   {"web/lib.ts:5 head calls"},
+		"load":      {"persist calls"},
+		"save":      {"persist calls"},
+		"packages":  nil,
+		"values":    nil,
 	} {
-		text := compactText(t, e, core.QueryRequest{Action: "callees", Query: c.symbol})
-		if c.lines == nil {
-			if strings.Contains(text, "possible") || !strings.Contains(text, "complete") {
-				t.Errorf("%s: want a complete answer:\n%s", c.symbol, text)
-			}
-			continue
+		text := compactText(t, e, core.QueryRequest{Action: "callees", Query: symbol})
+		if strings.Contains(text, "possible") || !strings.Contains(text, "complete") {
+			t.Errorf("%s: want a complete answer:\n%s", symbol, text)
 		}
-		if strings.Contains(text, "complete") || !strings.Contains(text, "possible=1") {
-			t.Errorf("%s: want one possible site:\n%s", c.symbol, text)
-		}
-		for _, src := range c.lines {
-			if !strings.Contains(text, "possible | export function "+src) {
-				t.Errorf("%s: the site is not listed:\n%s", c.symbol, text)
+		for _, row := range want {
+			if !strings.Contains(text, row) {
+				t.Errorf("%s: no %q:\n%s", symbol, row, text)
 			}
 		}
 	}
-	// The callers of such a constant are never a complete zero.
-	for _, name := range []string{"load", "save", "web/lib.ts::load", "picked", "late"} {
-		text := compactText(t, e, core.QueryRequest{Action: "callers", Query: name})
-		if strings.Contains(text, "complete") || !strings.Contains(text, "not found") {
-			t.Errorf("callers %s:\n%s", name, text)
+	for _, symbol := range []string{"runOther", "runLate", "runAnon", "runCommon"} {
+		text := compactText(t, e, core.QueryRequest{Action: "callees", Query: symbol})
+		if strings.Contains(text, "complete") || !strings.Contains(text, "possible=1") ||
+			!strings.Contains(text, "possible | export function "+symbol) {
+			t.Errorf("%s: want one possible site:\n%s", symbol, text)
 		}
+	}
+	// Who calls such a constant is listed with it.
+	for name, callers := range map[string][]string{
+		"load":   {"runLoad", "runSpace", "runBarrel"},
+		"save":   {"runSave", "runNested"},
+		"picked": {"runPicked"},
+	} {
+		text := compactText(t, e, core.QueryRequest{Action: "callers", Query: name})
+		for _, caller := range callers {
+			if !strings.Contains(text, caller+" calls") {
+				t.Errorf("callers %s: no %s:\n%s", name, caller, text)
+			}
+		}
+	}
+	// What is set later is no symbol, and never a complete zero.
+	if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "late"}); strings.Contains(text, "complete") || !strings.Contains(text, "not found") {
+		t.Errorf("callers late:\n%s", text)
 	}
 }

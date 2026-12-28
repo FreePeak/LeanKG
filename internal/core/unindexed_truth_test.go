@@ -14,15 +14,15 @@ func TestMissSaysWhatExists(t *testing.T) {
 	e := indexed(t, map[string]string{
 		"go.mod":        "module ex\n\ngo 1.24\n",
 		"a/a.go":        "package a\n\ntype T struct {\n\tName string\n}\n",
-		"web/types.ts":  "// options\nexport interface Options {\n  retries: number\n}\nexport type Mode = 'a' | 'b'\n",
+		"web/types.ts":  "// options\nexport interface Options {\n  retries: number\n}\nexport const Retries = 3\n",
 		"web/limits.ts": "export const max = 3\nexport const min = 1\n",
 		"web/bar.ts":    "export class Bar {\n  size = 0\n  pour() {}\n}\n",
 	})
 	for _, c := range []struct{ action, symbol, want string }{
 		{"callers", "Options.retries", "Options is declared at web/types.ts:2; retries is not an indexed member of it"},
 		{"callers", "web/types.ts::Options.retries", "Options is declared at web/types.ts:2; retries is not an indexed member of it"},
-		{"impact", "Options", "Options is declared at web/types.ts:2 and is not an indexed symbol"},
-		{"implementers", "Mode", "Mode is declared at web/types.ts:5 and is not an indexed symbol"},
+		{"impact", "Retries", "Retries is declared at web/types.ts:5 and is not an indexed symbol"},
+		{"implementers", "Retries", "Retries is declared at web/types.ts:5 and is not an indexed symbol"},
 		{"callers", "Bar.size", "Bar is declared at web/bar.ts:1; size is not an indexed member of it"},
 		{"callers", "a.T.Name", "T is declared at a/a.go:3; Name is not an indexed member of it"},
 		{"impact", "web/limits.ts", "web/limits.ts is indexed and holds no symbol"},

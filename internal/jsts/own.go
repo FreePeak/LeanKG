@@ -64,6 +64,21 @@ func (f *File) own() {
 			str(&f.Objects[i].Members[j].Name)
 		}
 	}
+	for i := range f.Symbols {
+		str(&f.Symbols[i].Name)
+		for j := range f.Symbols[i].Bases {
+			f.Symbols[i].Bases[j] = binding(f.Symbols[i].Bases[j])
+		}
+	}
+	var types map[string]Binding
+	for name, b := range f.Types {
+		str(&name)
+		if types == nil {
+			types = map[string]Binding{}
+		}
+		types[name] = binding(b)
+	}
+	f.Types = types
 	var implements map[string][]Binding
 	for name, list := range f.Implements {
 		str(&name)

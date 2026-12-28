@@ -43,10 +43,13 @@ func receiverOf(qn string) (dir, owner string, ok bool) {
 // namedUnread is the types with an unindexed embedded type a note names.
 const namedUnread = 3
 
-// goImplementers is what implements a Go interface or a method of one.
+// goImplementers is what implements a Go interface or a method of one, or what
+// says it implements a TypeScript type or class (scriptImplementers).
 type goImplementers struct {
 	list   []store.Element // by qualified name
 	unsure map[string]bool // of list, those the index cannot tell
+	// extends is, of list, the classes that extend the class asked about.
+	extends map[string]bool
 	// every says the interface has no method, so every type implements it.
 	every bool
 	// note says why the list is empty or may miss; open that it may miss.
@@ -63,6 +66,9 @@ func (g goImplementers) unverified() bool { return g.open || len(g.unsure) > 0 }
 // empty for anything else.
 func (e *Engine) implementers(ctx context.Context, el store.Element) (goImplementers, error) {
 	var out goImplementers
+	if isScriptType(el) {
+		return e.scriptImplementers(ctx, el)
+	}
 	spec := graph.IsInterfaceSpec(el)
 	if el.Language != "go" || (!spec && el.ElementType != "type") {
 		return out, nil

@@ -556,7 +556,7 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if file == "" {
 		seeds = []string{seed}
 	}
-	hits, bounds, err := graph.ImpactFrom(ctx, e.graphReads(), seeds, depth, nil)
+	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(e.graphReads(), seeds, depth), seeds, depth, nil)
 	if errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(req.Query) {
 		resp["hits"], resp["resolved"], resp["reachable"] = []any{}, false, false
 		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", ErrFileNotIndexed, req.Query)
@@ -927,7 +927,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	var missed unresolvedSites
 	switch {
 	case incoming:
-		missed, err = e.possibleCallers(ctx, targets, keep)
+		missed, err = e.possibleCallers(ctx, &sought{targets: targets, deep: depth > 1}, keep)
 	case len(seeds) == 1:
 		missed, err = e.possibleCallees(ctx, seeds[0])
 	}
