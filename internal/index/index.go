@@ -450,6 +450,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 39: TypeScript interfaces, type aliases and enums, and the module constants
 // that a call or an object builds, are elements, with their uses and with
 // "implements" and "inherits_from" edges.
+// 40: a TypeScript type and a value of one name in one scope are one element,
+// with the uses of both.
 // The build's tier is part of the version: the two builds extract differently.
 const extractorVersion = "40" + extractorTier
 
