@@ -72,6 +72,7 @@ type objects struct {
 	// names, and the "const" token of each name by its scope.
 	scopes nesting
 	consts map[declared]int
+	around nesting // of bodies, built when an "X.of" asks
 }
 
 type declared struct {
@@ -520,6 +521,10 @@ func (p *parser) provision(i int) {
 		for p.is(first-1, ".") && p.ident(first-2) {
 			first -= 2
 		}
+		// A global or a local is no tag: "Array.of(1)".
+		if b := p.scopes[p.module()][p.t[first].text]; b.Kind != Defined && (b.Kind != Imported || effectImport(b)) {
+			return
+		}
 		_, path := p.nameChain(first)
 		b, ok := p.enclosingBody(first)
 		if !ok {
@@ -544,17 +549,18 @@ func (e Expr) last(root string) string {
 }
 
 // enclosingBody is the innermost function body around token i.
-func (p *parser) enclosingBody(i int) (best fnBody, ok bool) {
-	for _, b := range p.obj.bodies {
-		p.spend(1)
-		if b.head > i {
-			break
+func (p *parser) enclosingBody(i int) (fnBody, bool) {
+	if p.obj.around.at == nil {
+		spans := make([]span, len(p.obj.bodies))
+		for k, b := range p.obj.bodies {
+			spans[k] = span{b.at, b.end}
 		}
-		if b.at <= i && i <= b.end && (!ok || b.at >= best.at) {
-			best, ok = b, true
-		}
+		p.obj.around = nest(spans, make([]int, len(p.t)+1))
 	}
-	return best, ok
+	if k := p.obj.around.at[i]; k >= 0 {
+		return p.obj.bodies[k], true
+	}
+	return fnBody{}, false
 }
 
 // provide records the value from v to end that the constructor ctor gives tag.
