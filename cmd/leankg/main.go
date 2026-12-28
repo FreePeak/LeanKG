@@ -594,6 +594,8 @@ afterSidecars:
 	if err != nil {
 		return fmt.Errorf("open store: %s", storeErrText(eng, err))
 	}
+	// Resolved once: a later change of the repository's files moves nothing.
+	pgURL := projectcfg.PGURL(dir)
 	defer st.Close()
 	if !*readOnly {
 		if err := st.Migrate(ctx); err != nil {
@@ -608,7 +610,8 @@ afterSidecars:
 	// the background. It reads the store to decide, so it starts once the store
 	// exists: a first start finds it empty and indexes.
 	if projectcfg.StandaloneDBPath(dir) == "" {
-		go maybeAutoIndexOnStart(ctx, dir, *readOnly, childRunner(store.OpenOptions{ProjectDir: dir, PGURL: projectcfg.PGURL(dir), Mode: mode}.Pinned(st)))
+		server := store.OpenOptions{ProjectDir: dir, PGURL: pgURL, Mode: mode}.Pinned(st)
+		go maybeAutoIndexOnStart(ctx, dir, *readOnly, childRunner(server), &server)
 	}
 
 	// Process-wide capture sink (plan v4.15): a no-op unless the user granted
@@ -703,7 +706,7 @@ afterSidecars:
 		}
 	}
 	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg, Hosted: *hosted, AgentMemory: agentMem,
-		Index: childRunner(store.OpenOptions{ProjectDir: dir, PGURL: projectcfg.PGURL(dir), Mode: mode}.Pinned(st))})
+		Index: childRunner(store.OpenOptions{ProjectDir: dir, PGURL: pgURL, Mode: mode}.Pinned(st))})
 	defer engine.Close()
 
 	// Multi-project serving (LEANKG_PROJECT_DIRS): register the extra
@@ -715,7 +718,7 @@ afterSidecars:
 		ExtraDirs:  projects.ParseDirs(os.Getenv("LEANKG_PROJECT_DIRS")),
 		Mode:       mode,
 		EngineName: eng,
-		PGURL:      projectcfg.PGURL(dir),
+		PGURL:      pgURL,
 		Memory:     *withMemory,
 		Embedder:   embedder,
 		Hosted:     *hosted,
@@ -790,7 +793,7 @@ afterSidecars:
 			// maintenance: a row for a project that left the fleet must not
 			// outlive it, and nothing else ever pruned the registry. The
 			// callback runs once per pass, so this is once per tick.
-			sweepRegistry(fctx, eng, dir)
+			sweepRegistry(fctx, eng, dir, pgURL)
 			return fleetTargets(fctx, dir, st, mem, router.List(), eng, keepModelIDs)
 		}, maintain.Options{Logf: log.Printf, KeepModelIDs: keepModelIDs}, interval, maintain.FirstIdle), shutdownTimeout)
 		defer cancelFleet()
@@ -869,8 +872,8 @@ afterSidecars:
 			// flags may have chosen rather than the environment.
 			Run: updateAndIndex(exe, func(project string) []string {
 				env := append(os.Environ(), "LEANKG_DB_ENGINE="+eng)
-				if url := projectcfg.PGURL(dir); url != "" {
-					env = append(env, "LEANKG_PG_URL="+url)
+				if pgURL != "" {
+					env = append(env, "LEANKG_PG_URL="+pgURL)
 				}
 				if *dbFlag != "" && project == router.Default() {
 					env = append(env, store.StandalonePathEnv+"="+*dbFlag)
@@ -881,7 +884,7 @@ afterSidecars:
 			Logf: log.Printf,
 		})
 		root := restRoot(st, *hosted, projectAdminRoute(st, router, portfolioreg.Options{
-			Engine: eng, PGURL: projectcfg.PGURL(dir),
+			Engine: eng, PGURL: pgURL,
 		}), hook, h)
 		log.Printf("leankg serve (REST) on %s", *restAddr)
 		eps = append(eps, endpoint{addr: *restAddr, h: root, open: openGate(st)})
@@ -968,10 +971,14 @@ func maintenanceStoreExists(ctx context.Context, dir, engine string) bool {
 // Like the store maintenance it rides, the sweep does not run when the
 // maintenance loop is disabled (LEANKG_VACUUM_INTERVAL_HOURS=0): the
 // registry is swept as often as the fleet is maintained, and not more often.
-func sweepRegistry(ctx context.Context, eng, dir string) {
+func sweepRegistry(ctx context.Context, eng, dir string, resolved ...string) {
+	url := append(resolved, "")[0]
+	if len(resolved) == 0 {
+		url = projectcfg.PGURL(dir)
+	}
 	rep, err := portfolioreg.AutoSweep(ctx, portfolioreg.Options{
 		Engine: eng,
-		PGURL:  projectcfg.PGURL(dir),
+		PGURL:  url,
 	})
 	if err != nil {
 		log.Printf("maintenance: registry sweep: %v", err)

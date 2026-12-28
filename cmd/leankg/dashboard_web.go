@@ -14,7 +14,9 @@ import (
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/dashboard"
+	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
+	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -134,8 +136,12 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 		setupcfg.MarkShared(own)
 		own = ""
 	}
+	var ownStore []string
+	if own != "" {
+		ownStore = workerEnv(store.OpenOptions{ProjectDir: own, PGURL: projectcfg.PGURL(own)}.Pinned(code.st), own)
+	}
 	opts := dashboard.Options{
-		Index:       childIndex(exe, own),
+		Index:       childIndex(exe, own, ownStore...),
 		Since:       start,
 		Project:     filter,
 		Token:       f.token,

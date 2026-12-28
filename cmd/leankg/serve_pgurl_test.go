@@ -60,7 +60,7 @@ func TestServeRouterReadsLeankgYAMLPGURL(t *testing.T) {
 	if end := strings.Index(block, "})"); end > 0 {
 		block = block[:end]
 	}
-	if !strings.Contains(block, "projectcfg.PGURL(dir)") {
-		t.Errorf("the multi-project router takes its PG URL from the env only; want projectcfg.PGURL(dir) in:\n%s", block)
+	if !strings.Contains(block, "pgURL") {
+		t.Errorf("the multi-project router takes its PG URL from the env only; want the URL resolved at start in:\n%s", block)
 	}
 }

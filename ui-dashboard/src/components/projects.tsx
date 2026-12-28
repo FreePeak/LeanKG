@@ -189,7 +189,7 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
         <div className="facts many">
           {batch.length ? <Batch jobs={batch} hide={hide} names={facts.repos.map((r) => r.path)} /> : null}
           {adding ? <Stop runs={runs} /> : (
-            <RepoList key={facts.path + facts.repos.map((r) => +r.indexed).join('')} facts={facts} projects={projects} hide={hide}
+            <RepoList key={facts.path + facts.repos.map((r) => Number(r.indexed === true)).join('')} facts={facts} projects={projects} hide={hide}
               onStart={(repos) => void runs.post('index', { path: facts.path, repos })} />
           )}
         </div>

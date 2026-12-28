@@ -49,8 +49,6 @@ func childRunner(spec store.OpenOptions) index.Runner {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			return res, fmt.Errorf("the leankg binary is gone, restart the server: %w", err)
-		case err != nil && strings.Contains(err.Error(), "flag provided but not defined"):
-			return res, fmt.Errorf("the leankg binary was replaced, restart the server: %w", err)
 		case err != nil && strings.Contains(err.Error(), flock.ErrHeld.Error()):
 			return res, flock.ErrHeld
 		case err != nil:
@@ -104,6 +102,11 @@ func runStoppable(cmd *exec.Cmd) ([]byte, error) {
 	cmd.Stdout, cmd.Stderr = &out, io.MultiWriter(os.Stderr, &errOut)
 	if err := cmd.Run(); err != nil {
 		line := errOut.lastLine()
+		// An older binary put in this one's place knows no worker; it prints its
+		// flags after it says so.
+		if bytes.Contains(errOut.b, []byte("flag provided but not defined")) {
+			return nil, fmt.Errorf("the leankg binary was replaced, restart the server (%w)", err)
+		}
 		var exit *exec.ExitError
 		switch {
 		case line == "":

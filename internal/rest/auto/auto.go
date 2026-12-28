@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
@@ -17,7 +18,6 @@ import (
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/httpx"
-	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/refresh"
 )
@@ -177,7 +177,7 @@ func RegisterAutoConfig(h http.Handler, engine *core.Engine, opts ...Option) htt
 }
 
 // handleAutoConfig answers one auto-config request. release drops the
-// project lease; it reports whether an index job took that lease over.
+// project lease; it reports whether a job took that lease over.
 func handleAutoConfig(w http.ResponseWriter, r *http.Request, engine *core.Engine, cfg config, release func()) (jobHoldsLease bool) {
 	var req AutoConfigRequest
 	if !decodeJSON(w, r, &req) {
@@ -206,16 +206,29 @@ func handleAutoConfig(w http.ResponseWriter, r *http.Request, engine *core.Engin
 		return false
 	}
 	// Jobs start only after the refusal above, so a refused request starts none.
+	// Both use the engine's store, so the last to end drops the project lease.
+	left := new(atomic.Int32)
+	done := func() {
+		if left.Add(-1) == 0 {
+			release()
+		}
+	}
+	for _, on := range []bool{req.IndexEnabled, req.EmbedEnabled} {
+		if on {
+			left.Add(1)
+			jobHoldsLease = true
+		}
+	}
 	if req.IndexEnabled {
 		cfg.run(r, func(ctx context.Context) {
-			defer release()
+			defer done()
 			startAutoIndex(ctx, engine, projectDir)
 		})
-		jobHoldsLease = true
 	}
 	if req.EmbedEnabled {
 		cfg.run(r, func(ctx context.Context) {
-			startAutoEmbed(ctx, projectDir, req.EmbedDebounceSecs, cfg.embedStart, cfg.embedPolicy, engine.Runner())
+			defer done()
+			startAutoEmbed(ctx, projectDir, req.EmbedDebounceSecs, cfg.embedStart, cfg.embedPolicy, engine.ForRefresh)
 		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
@@ -283,7 +296,7 @@ var embedDebounce = func(ctx context.Context, d time.Duration) bool {
 // startAutoEmbed waits the debounce window for index to settle, then runs
 // the embedding pipeline in a background goroutine (single-flight per process).
 func startAutoEmbed(ctx context.Context, dir string, debounceSecs int,
-	start func(context.Context) (embed.Provider, func(), error), policy refresh.EmbedPolicy, run index.Runner) {
+	start func(context.Context) (embed.Provider, func(), error), policy refresh.EmbedPolicy, onto func(refresh.Options) refresh.Options) {
 	autoEmbedMu.Lock()
 	if autoEmbedRunning {
 		autoEmbedMu.Unlock()
@@ -307,7 +320,11 @@ func startAutoEmbed(ctx context.Context, dir string, debounceSecs int,
 		return
 	}
 	// refresh starts the provider, so its policy can decide not to.
-	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy, Index: run})
+	opts := refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy}
+	if onto != nil {
+		opts = onto(opts)
+	}
+	res, err := refresh.Run(ctx, opts)
 	if err != nil {
 		log.Printf("auto-config: embed failed: %v", err)
 		return

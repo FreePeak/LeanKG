@@ -153,7 +153,7 @@ func TestAHostileRepositoryThroughTheChild(t *testing.T) {
 				gittest.Git(t, dir, "config", key, "touch "+filepath.Join(marks, name))
 			}
 			gittest.WriteFile(t, dir, "a.go", "package a\n\nfunc A() {}\n\nfunc Changed() {}\n")
-			got, _ := serveImport(t, dir, nil, "LEANKG_NO_REPO_EXEC=1")
+			got := serveSteps(t, dir, []string{"LEANKG_NO_REPO_EXEC=1"}, importCall)[0]
 			for name, where := range map[string]string{"ran": marks, "was written outside": out} {
 				if found, err := os.ReadDir(where); err != nil || len(found) > 0 {
 					t.Errorf("something %s: %v %v", name, found, err)

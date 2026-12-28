@@ -431,6 +431,8 @@ type indexMode struct {
 	rebaseRoot, rebuild bool
 	// run does the extraction in place of this process; nil extracts here.
 	run index.Runner
+	// at is the store a serving process resolved at its start; nil resolves it.
+	at *store.OpenOptions
 }
 
 func runIndex(ctx context.Context, out io.Writer, project, target, source, refName, auth string, modes ...indexMode) error {
@@ -479,7 +481,7 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 		}
 		projectcfg.EnsureIdentityFieldsForDB(filepath.Join(dir, ".leankg"), abs)
 	}
-	st, err := openStore(ctx, dir, "", store.RW)
+	st, err := openAt(ctx, mode.at, dir, store.RW)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -547,8 +549,13 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 	// into a failed command, and an unreachable registry (a Postgres fleet the
 	// CLI cannot see) is exactly that. dir, not indexTarget: dir is the store's
 	// project identity, which is what a portfolio child opens.
-	if rerr := portfolioreg.RegisterAfterIndex(ctx,
-		portfolioreg.Options{Engine: os.Getenv("LEANKG_DB_ENGINE"), PGURL: projectcfg.PGURL(dir)},
+	registry := portfolioreg.Options{Engine: os.Getenv("LEANKG_DB_ENGINE")}
+	if mode.at != nil {
+		registry = portfolioreg.Options{Engine: mode.at.Engine, PGURL: mode.at.PGURL}
+	} else {
+		registry.PGURL = projectcfg.PGURL(dir)
+	}
+	if rerr := portfolioreg.RegisterAfterIndex(ctx, registry,
 		st, dir); rerr != nil {
 		fmt.Fprintf(os.Stderr, "index: portfolio registry: %v\n", rerr)
 	}
@@ -567,11 +574,11 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 // indexing must never start calling an LLM just because one is configured for
 // the query tier. Call it after releasing the index lock: the pass waits on the
 // LLM for minutes, and takes the lock itself to write its nodes.
-func summarizeAfterIndex(ctx context.Context, out io.Writer, dir string) {
+func summarizeAfterIndex(ctx context.Context, out io.Writer, dir string, at ...*store.OpenOptions) {
 	if !summarize.AfterIndexEnabled() {
 		return
 	}
-	st, err := openStore(ctx, dir, "", store.RW)
+	st, err := openAt(ctx, append(at, nil)[0], dir, store.RW)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "index: post-index summarize skipped: open store: %v\n", err)
 		return
