@@ -10,9 +10,10 @@ import (
 )
 
 // library is the module of the "effect" library and the member of it that the
-// chain root.names spells, "" when root is not of the library.
-func (p *parser) library(root string, names []string) (module, member string) {
-	b := p.scopes[p.module()][root]
+// name chain from first to last spells, "" when its root is not of the library.
+func (p *parser) library(first, last int) (module, member string) {
+	b := p.scopes[p.module()][p.t[first].text]
+	next := first + 2 // the name after the root
 	switch {
 	case !effectImport(b):
 		return "", ""
@@ -20,13 +21,13 @@ func (p *parser) library(root string, names []string) (module, member string) {
 		module = b.Name
 	case b.Name != "*" && b.Name != "default": // import { succeed } from "effect/Layer"
 		return path.Base(b.Spec), b.Name
-	case b.Spec == "effect" && len(names) > 0:
-		module, names = names[0], names[1:]
+	case b.Spec == "effect" && next <= last:
+		module, next = p.t[next].text, next+2
 	default:
 		module = path.Base(b.Spec)
 	}
-	if len(names) > 0 {
-		member = names[len(names)-1]
+	if next <= last {
+		member = p.t[last].text
 	}
 	return module, member
 }
@@ -48,8 +49,7 @@ func (p *parser) giving(i int) {
 	}
 	module, member := "", ""
 	if !p.is(first-1, ".") {
-		_, names := p.nameChain(first)
-		module, member = p.library(p.t[first].text, names)
+		module, member = p.library(first, i)
 	}
 	switch {
 	case module == "Layer" && (member == "effect" || member == "succeed" || member == "sync" || member == "scoped"):
@@ -61,12 +61,13 @@ func (p *parser) giving(i int) {
 			p.unseen(a)
 			return
 		}
-		if tag, names, ok := p.chainArg(a[len(a)-2]); ok {
-			ctor, v := "succeed", a[len(a)-1]
+		if tag, v := a[len(a)-2], a[len(a)-1]; p.isChain(tag) {
+			ctor := "succeed"
 			if member == "provideServiceEffect" {
 				ctor = "effect"
 			}
-			p.provide(p.name(tag, names), ctor, v.from, v.to)
+			_, names := p.nameChain(tag.from)
+			p.provide(p.name(tag.from, names), ctor, v.from, v.to)
 		}
 	case module == "Layer" || module == "Context" && (strings.HasPrefix(member, "add") || strings.HasPrefix(member, "merge")) || strings.HasPrefix(member, "provide"):
 		p.unseen(p.argSpans(open))
@@ -100,38 +101,35 @@ func (p *parser) argSpans(open int) (out []span) {
 	return out
 }
 
-// chainArg is the name chain that the argument a is, a type assertion aside.
-func (p *parser) chainArg(a span) (first int, names []string, ok bool) {
+// isChain reports that the argument a is a name chain, a type assertion aside.
+func (p *parser) isChain(a span) bool {
 	if !p.ident(a.from) || reserved[p.t[a.from].text] {
-		return 0, nil, false
+		return false
 	}
-	last, names := p.nameChain(a.from)
-	return a.from, names, last == a.to || p.is(last+1, "as")
+	last := p.chainEnd(a.from)
+	return last == a.to || p.is(last+1, "as")
 }
 
 // unseen records a place for each argument that may name a tag: it may be given
 // anything there.
 func (p *parser) unseen(args []span) {
 	for _, a := range args {
-		first, names, ok := p.chainArg(a)
-		if !ok || !p.mayNameTag(p.t[first].text, names) {
+		if !p.isChain(a) || !p.mayNameTag(a.from) {
 			continue
 		}
-		p.f.Provides = append(p.f.Provides, Provide{Tag: p.name(first, names), Object: -1})
+		_, names := p.nameChain(a.from)
+		p.f.Provides = append(p.f.Provides, Provide{Tag: p.name(a.from, names), Object: -1})
 	}
 }
 
-// mayNameTag reports that root.names may be a tag of the project: a name with a
-// capital, imported or declared by the file.
-func (p *parser) mayNameTag(root string, names []string) bool {
-	name := root
-	if n := len(names); n > 0 {
-		name = names[n-1]
-	}
+// mayNameTag reports that the chain at first may name a tag of the project: it
+// ends in a name with a capital and starts at one the file imports or declares.
+func (p *parser) mayNameTag(first int) bool {
+	name := p.t[p.chainEnd(first)].text
 	if name == "" || name[0] < 'A' || name[0] > 'Z' {
 		return false
 	}
-	b := p.scopes[p.module()][root]
+	b := p.scopes[p.module()][p.t[first].text]
 	return b.Kind == Imported && !effectImport(b) || b.Kind == Defined
 }
 

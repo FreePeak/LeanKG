@@ -68,9 +68,8 @@ type objects struct {
 	fields map[[2]string]int // class, field -> 1-based Expr, -1: several
 	inits  map[[2]string]int // class, field -> first token of its value
 	tags   []int             // definitions that are service tags
-	// Built when a returned name is first looked up: the scopes that declare
-	// names, and the "const" token of each name by its scope.
-	scopes nesting
+	// consts is the "const" token of each name by its scope, built when a
+	// returned name is first looked up.
 	consts map[declared]int
 	around nesting // of bodies, built when an "X.of" asks
 }
@@ -106,10 +105,20 @@ func effectImport(b Binding) bool {
 	return b.Kind == Imported && (b.Spec == "effect" || strings.HasPrefix(b.Spec, "effect/"))
 }
 
-// nameChain is the name chain at i: the token of its last name.
+// chainEnd is the token of the last name of the name chain at i.
+func (p *parser) chainEnd(i int) int {
+	for p.is(i+1, ".") && p.ident(i+2) {
+		i += 2
+	}
+	return i
+}
+
+// nameChain is the name chain at i: the token of its last name and the names
+// after the first.
 func (p *parser) nameChain(i int) (last int, path []string) {
-	for last = i; p.is(last+1, ".") && p.ident(last+2); last += 2 {
-		path = append(path, p.t[last+2].text)
+	last = p.chainEnd(i)
+	for k := i + 2; k <= last; k += 2 {
+		path = append(path, p.t[k].text)
 	}
 	return last, path
 }
@@ -133,8 +142,8 @@ func (p *parser) expr(i, end int) int {
 	if !p.ident(i) || reserved[p.t[i].text] {
 		return 0
 	}
-	last, path := p.nameChain(i)
-	e.Path = path
+	last := p.chainEnd(i)
+	single := last == i
 	j := last + 1
 	if p.is(j, "<") {
 		if c := p.typeArgs(j); c >= 0 {
@@ -144,10 +153,20 @@ func (p *parser) expr(i, end int) int {
 	if p.is(j, "(") {
 		e.Called, last = true, p.end(j)
 	}
-	if last != end || !e.Called && !e.Yielded && len(path) == 0 {
+	if last != end || !e.Called && !e.Yielded && single {
 		return 0
 	}
+	_, e.Path = p.nameChain(i)
 	return p.addExpr(i, e)
+}
+
+// madeBy is expr for what a variable or a field is set to: only a call or a
+// "yield*" gives it the members of an object.
+func (p *parser) madeBy(i, end int) int {
+	if !p.is(i, "yield") && !p.is(end, ")") {
+		return 0
+	}
+	return p.expr(i, end)
 }
 
 // name records the chain at i itself, as an alias or a tag.
@@ -198,12 +217,11 @@ func (p *parser) mode(b fnBody) Mode {
 	return ModeCall
 }
 
-// returned is the value of each return of the body b itself.
-func (p *parser) returned(b fnBody) []int {
+// returned adds to out the value of each return of the body b itself.
+func (p *parser) returned(b fnBody, out []int) []int {
 	if !p.is(b.at, "{") {
-		return []int{b.at}
+		return append(out, b.at)
 	}
-	var out []int
 	for k := b.at + 1; k < b.end; k++ {
 		p.spend(1)
 		// A body is a block or follows "=>": only there is one looked up.
@@ -279,8 +297,8 @@ func (p *parser) literal(v int, b fnBody, of []int, depth int) (int, []int, bool
 // constOf is the "const" token that declares the name at v, as seen there: ok
 // when the declaration v sees is a constant written in the body b.
 func (p *parser) constOf(v int, b fnBody) (int, bool) {
+	p.nestScopes(p.inScope)
 	if p.obj.consts == nil {
-		p.obj.scopes = nest(slices.Collect(maps.Keys(p.scopes)), make([]int, len(p.t)+1))
 		p.obj.consts = map[declared]int{}
 		for i := range p.t {
 			if p.t[i].text == "const" && p.ident(i+1) {
@@ -289,9 +307,9 @@ func (p *parser) constOf(v int, b fnBody) (int, bool) {
 		}
 	}
 	name := p.t[v].text
-	for k := p.obj.scopes.at[v]; k >= 0; k = p.obj.scopes.parent[k] {
+	for k := p.nest.at[v]; k >= 0; k = p.nest.parent[k] {
 		p.spend(1)
-		in := p.obj.scopes.spans[k]
+		in := p.nest.spans[k]
 		if _, ok := p.scopes[in][name]; ok {
 			at, ok := p.obj.consts[declared{in, name}]
 			return at, ok && in.from >= b.at
@@ -327,7 +345,7 @@ func (p *parser) objectMembers(open int, owner string) []Member {
 			return
 		}
 		written := func() {
-			d, ok := p.obj.defAt[from]
+			d, ok := p.definedAt(from)
 			if !ok {
 				d = p.define("method", key, owner, from, end)
 				p.f.Defs[d].Returned = true
@@ -355,15 +373,31 @@ func (p *parser) objectMembers(open int, owner string) []Member {
 			}
 		}
 	})
+	if p.obj.found == nil {
+		p.obj.found = map[int]found{}
+	}
 	p.obj.found[open] = found{out}
 	return out
+}
+
+// definedAt is the definition whose first token is from.
+func (p *parser) definedAt(from int) (int, bool) {
+	if p.obj.defAt == nil {
+		p.obj.defAt = make(map[int]int, len(p.spans))
+		for i, s := range p.spans {
+			p.obj.defAt[s.from] = i
+		}
+	}
+	d, ok := p.obj.defAt[from]
+	return d, ok
 }
 
 // returns is the object that every return of b gives, ok when each one is seen.
 func (p *parser) returns(b fnBody, owner string) (Object, bool) {
 	o := Object{Mode: p.mode(b)}
-	var opens []int
-	for _, v := range p.returned(b) {
+	var values, found [4]int
+	opens := found[:0]
+	for _, v := range p.returned(b, values[:0]) {
 		open, of, ok := p.literal(v, b, nil, 0)
 		if !ok {
 			return Object{}, false
@@ -402,12 +436,9 @@ func (p *parser) keepObject(o Object) int {
 // the tags are given and what the parameter of "X.use" is.
 func (p *parser) shapes() {
 	slices.SortStableFunc(p.obj.bodies, func(a, b fnBody) int { return a.head - b.head })
-	p.obj.starts, p.obj.found, p.obj.defAt = map[int]int{}, map[int]found{}, map[int]int{}
+	p.obj.starts = make(map[int]int, len(p.obj.bodies))
 	for i, b := range p.obj.bodies {
 		p.obj.starts[b.at] = i
-	}
-	for i, s := range p.spans {
-		p.obj.defAt[s.from] = i
 	}
 	makers := len(p.f.Defs)
 	for i := range p.t {
@@ -465,7 +496,7 @@ func (p *parser) fieldValues() {
 		}
 	}
 	for key, at := range p.obj.inits {
-		p.setField(key, p.expr(at, p.exprEnd(at)))
+		p.setField(key, p.madeBy(at, p.exprEnd(at)))
 	}
 }
 
@@ -698,7 +729,7 @@ func (p *parser) fieldValue(i int) {
 	if class == "" || p.is(v, "undefined") || p.is(v, "null") {
 		return
 	}
-	p.setField([2]string{class, p.t[i+2].text}, p.expr(v, p.exprEnd(v)))
+	p.setField([2]string{class, p.t[i+2].text}, p.madeBy(v, p.exprEnd(v)))
 }
 
 func (p *parser) setField(key [2]string, n int) {

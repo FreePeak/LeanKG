@@ -46,6 +46,8 @@ type parser struct {
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	sites    siteState
+	// inScope is the storage of nest.
+	inScope []int
 	// writes is, by name, where it is written (writes.go); nil until asked.
 	writes map[string][]int
 	budget
@@ -81,6 +83,9 @@ type scratch struct {
 	skip      []bool
 	blocks    []span
 	pend      []pending
+	inScope   []int
+	bodies    []fnBody
+	roots     []exprAt
 }
 
 var scratches = sync.Pool{New: func() any { return new(scratch) }}
@@ -159,9 +164,12 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 		p.sites.want, p.sites.anywhere = want, want("")
 		p.interest(allCalls)
 	}
+	p.obj.bodies, p.obj.roots = sc.bodies[:0], sc.roots[:0]
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
+	sc.inScope = sized(sc.inScope, n+1)
+	p.inScope = sc.inScope
 	p.shapes()
 	p.defs = nest(p.spans, sc.at)
 	p.fieldValues()
@@ -173,14 +181,14 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 		p.hand(from, p.end(a.group)-1, handed{a.tag, a.name})
 	}
 	// Every name is declared by now: a use asks what its receiver is bound to.
-	p.nest = nest(slices.Collect(maps.Keys(p.scopes)), make([]int, len(p.t)+1))
+	p.nestScopes(p.inScope)
 	for i := 0; i < n; i++ {
 		p.use(i)
 	}
 	p.bind()
 	p.bindExprs()
 	p.collectSites()
-	sc.pend = p.pend
+	sc.pend, sc.bodies, sc.roots = p.pend, p.obj.bodies, p.obj.roots
 	p.f.own()
 	return p.f
 }
@@ -470,6 +478,13 @@ func nest(spans []span, at []int) nesting {
 		}
 	}
 	return n
+}
+
+// nestScopes nests the scopes into p.nest, again only when one was added.
+func (p *parser) nestScopes(at []int) {
+	if len(p.nest.spans) != len(p.scopes) || p.nest.at == nil {
+		p.nest = nest(slices.Collect(maps.Keys(p.scopes)), at)
+	}
 }
 
 // module is the scope of the whole file.
@@ -1278,7 +1293,7 @@ func (p *parser) variables(i int) {
 				value = &Binding{Kind: Imported, Spec: spec, Name: imported}
 				p.interest(spec)
 			case name == "": // a pattern
-				made = p.expr(start, end)
+				made = p.madeBy(start, end)
 			case p.fnValue(start, end):
 				d := p.define("function", name, "", from, end)
 				value = &Binding{Kind: Defined, Def: d}
@@ -1304,7 +1319,7 @@ func (p *parser) variables(i int) {
 				}
 			default:
 				if value, _ = p.alias(start, end); value == nil {
-					made = p.expr(start, end)
+					made = p.madeBy(start, end)
 				}
 			}
 			// A name that is given a second value, or a member of it another, is
