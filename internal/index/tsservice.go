@@ -320,3 +320,44 @@ func (fe fileElements) addReached(to map[string]bool) {
 		}
 	}
 }
+
+// keepNames gives the elements of fe that are there without the returned
+// objects the names they have without them: a function written in such an
+// object is a new element and renames none, whatever it now holds.
+func keepNames(rel, lang string, read []jsts.Def, defs []indexDef, fe fileElements) {
+	added := func(i int) bool { return i < len(read) && read[i].Returned }
+	var old []indexDef
+	for i, d := range defs {
+		if !added(i) {
+			old = append(old, d)
+		}
+	}
+	if len(old) == len(defs) {
+		return
+	}
+	names := indexDefsToElements(rel, lang, old).elements
+	qns, next := make([]string, len(defs)), 0
+	var order []int // the old elements first: they keep their names
+	for i := range defs {
+		if !added(i) {
+			qns[i], next = names[next].qn, next+1
+			order = append(order, i)
+		}
+	}
+	for i, d := range defs {
+		if added(i) {
+			qns[i] = rel + "::" + d.Name
+			if d.Owner != "" {
+				qns[i] = rel + "::" + d.Owner + "." + d.Name
+			}
+			order = append(order, i)
+		}
+	}
+	list := make([]string, len(order))
+	for k, i := range order {
+		list[k] = qns[i]
+	}
+	for k, q := range uniqueQNs(map[string]bool{}, list) {
+		fe.elements[order[k]].qn = q
+	}
+}

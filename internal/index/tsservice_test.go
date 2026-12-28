@@ -221,3 +221,15 @@ func TestScriptReturnedMemberIsNoNameOfItsDirectory(t *testing.T) {
 		t.Fatalf("calls = %v", got)
 	}
 }
+
+// An object constant inside a function written in a returned object keeps the
+// name it had.
+func TestScriptReturnedMemberRenamesNothing(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"push.ts": "export function make() {\n  return {\n    subscribe() {\n      const subscriber = { push() {} }\n      return subscriber\n    },\n  }\n}\n",
+	})
+	indexTree(t, st, dir)
+	mustFind(t, st, "push.ts::make.subscriber")
+	mustFind(t, st, "push.ts::make.subscribe")
+}

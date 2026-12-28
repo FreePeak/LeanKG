@@ -89,6 +89,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 		defs = append(defs, indexDef{Kind: tsModuleKind, Name: tsModuleName, StartLine: 1, EndLine: len(lines)})
 	}
 	fe := indexDefsToElements(rel, lang, defs)
+	keepNames(rel, lang, file.Defs, defs, fe)
 	if lines != nil {
 		boundContent(fe.elements, lines)
 	}
