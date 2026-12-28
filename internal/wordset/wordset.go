@@ -24,7 +24,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/leankghome"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
 
 const (
@@ -90,6 +92,11 @@ func (c *Cache) Read(rel string, names []string) (src []byte, skip bool, err err
 	full := filepath.Join(c.root, filepath.FromSlash(rel))
 	info, err := os.Stat(full)
 	if err != nil {
+		// A link on the way may lead to a place without the file: the reader
+		// says whether it is gone or was not read.
+		if _, refusal := c.text(rel); refusal != nil {
+			err = refusal
+		}
 		return nil, false, err
 	}
 	now := entry{stamp: stampOf(info)}
@@ -99,7 +106,7 @@ func (c *Cache) Read(rel string, names []string) (src []byte, skip bool, err err
 	if known = known && was.stamp == now.stamp; known && len(names) > 0 && !slices.ContainsFunc(names, was.has) {
 		return nil, true, nil
 	}
-	src, err = os.ReadFile(full)
+	src, err = c.text(rel)
 	if err == nil && !known && now.settledAt(time.Now()) {
 		now.bits = setOf(src)
 		c.mu.Lock()
@@ -107,6 +114,13 @@ func (c *Cache) Read(rel string, names []string) (src []byte, skip bool, err err
 		c.mu.Unlock()
 	}
 	return src, false, err
+}
+
+// text is the content of the file rel: no link is followed, as the index takes
+// none. The limit is the largest an index run has, as the files it left out for
+// their size are searched too.
+func (c *Cache) text(rel string) ([]byte, error) {
+	return pathguard.ReadFile(c.root, rel, gitobj.MaxBlobBytes)
 }
 
 // Holder reports, for the file rel of the project, whether it may spell one of
@@ -128,7 +142,7 @@ func (c *Cache) Holder(rel string) func(names []string) bool {
 	was, known := c.files[rel]
 	c.mu.RUnlock()
 	if !known || was.stamp != now.stamp {
-		src, err := os.ReadFile(full)
+		src, err := c.text(rel)
 		if err != nil {
 			return any
 		}
