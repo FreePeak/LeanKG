@@ -18,6 +18,7 @@ func isolateHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("LEANKG_HOME", "")
 	return home
 }
 

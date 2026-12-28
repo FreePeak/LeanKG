@@ -12,6 +12,7 @@ func TestSaveMakesAPrivateHome(t *testing.T) {
 	modetest.PermissiveUmask(t)
 	userHome := t.TempDir()
 	t.Setenv("HOME", userHome)
+	t.Setenv("LEANKG_HOME", "")
 
 	reg, err := Load()
 	if err != nil {
