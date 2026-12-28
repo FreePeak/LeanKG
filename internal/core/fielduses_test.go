@@ -50,13 +50,13 @@ func New() *lib.Shape {
 }
 
 func TestGoFieldUses(t *testing.T) {
-	e := indexed(t, fieldProject)
+	e := typedFields(indexed(t, fieldProject))
 	ask := func(q string) string {
 		return compactText(t, e, core.QueryRequest{Action: "callers", Query: q})
 	}
 	for q, want := range map[string]struct{ has, lacks []string }{
 		"Shape.Name": {
-			has: []string{"lib/t.go:7 field Shape.Name | Name string", "lib/t.go:11 Shape.Rename writes",
+			has: []string{"lib/t.go:7 field Shape.Name (uses by reflection are not covered) | Name string", "lib/t.go:11 Shape.Rename writes",
 				"use/u.go:8 Read reads", "use/u.go:15 New writes", "far/f.go:5 Set writes", ": 4, complete;"},
 			lacks: []string{"use/u.go:9", "possible"},
 		},
@@ -98,7 +98,7 @@ func H() { _ = ext.Cookie{Name: "external, no field of ours"} }
 	for name, src := range fieldProject {
 		files[name] = src
 	}
-	e := indexed(t, files)
+	e := typedFields(indexed(t, files))
 	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "Shape.Name"})
 	for _, s := range []string{"use/v.go:10 possible", "use/w.go:5 possible", "possible=2"} {
 		if !strings.Contains(text, s) {
@@ -124,7 +124,7 @@ func TestGoFieldUsesLiteralForms(t *testing.T) {
 		"use/sl.go":   imp + "var S = []lib.P{{3}}\n\nvar N = new(lib.P)\n",
 		"use/map.go":  imp + "var M = map[lib.P]int{{4}: 0}\n\nvar K = lib.ByKey{{5}: 0}\n",
 	}
-	e := indexed(t, files)
+	e := typedFields(indexed(t, files))
 	for q, want := range map[string][]string{
 		"P.Age": {"use/al.go:5 A writes", "use/list.go:5 L writes", "use/sl.go:5 S writes", "use/map.go:5 M writes",
 			"use/map.go:7 K writes", ": 5, complete;"},
@@ -141,8 +141,8 @@ func TestGoFieldUsesLiteralForms(t *testing.T) {
 	files["use/conv.go"] = imp + "type Twin struct {\n\tAge int\n}\n\nfunc C(p lib.P) Twin { return Twin(p) }\n"
 	// A file the build leaves out is not typed, so its literal is possible.
 	files["use/w.go"] = "//go:build never\n\npackage use\n\nimport \"x/lib\"\n\nvar W = lib.P{6}\n"
-	text := compactText(t, indexed(t, files), core.QueryRequest{Action: "callers", Query: "P.Age"})
-	for _, s := range []string{"use/conv.go:5 possible", "use/w.go:7 possible", "possible=2"} {
+	text := compactText(t, typedFields(indexed(t, files)), core.QueryRequest{Action: "callers", Query: "P.Age"})
+	for _, s := range []string{"use/conv.go:9 possible", "use/w.go:7 possible", "possible=2"} {
 		if !strings.Contains(text, s) {
 			t.Errorf("missing %q:\n%s", s, text)
 		}
@@ -157,11 +157,11 @@ func TestGoFieldUsesLiteralForms(t *testing.T) {
 func TestGoFieldUsesOutsideTypes(t *testing.T) {
 	t.Setenv("PATH", "")
 	t.Setenv("GOROOT", "")
-	e := indexed(t, map[string]string{
+	e := typedFields(indexed(t, map[string]string{
 		"go.mod":   "module x\n\ngo 1.24\n\nrequire example.com/ext v1.0.0\n",
 		"lib/t.go": "package lib\n\nimport \"example.com/ext\"\n\ntype P struct {\n\text.Base\n\tAge int\n}\n\ntype Q struct{ P }\n",
 		"use/u.go": "package use\n\nimport (\n\t\"example.com/ext\"\n\t\"x/lib\"\n)\n\nfunc F(p lib.P, q lib.Q) {\n\t_ = p.Age\n\t_ = ext.Make(p).Age\n\t_ = q.Age\n}\n",
-	})
+	}))
 	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "P.Age"})
 	// q.Age is promoted past a type that is not read, which may hold an Age.
 	for _, s := range []string{"use/u.go:9 F reads", ":10 possible", ":11 possible", "possible=2"} {
@@ -182,7 +182,7 @@ func TestGoFieldUsesVendoredAndUncommitted(t *testing.T) {
 		"lib/t.go":                  "package lib\n\ntype P struct {\n\tAge int\n}\n",
 		"vendor/example.com/v/v.go": "package v\n\nimport \"x/lib\"\n\nvar V = []lib.P{{1}}\n",
 	}
-	text := compactText(t, indexed(t, files), core.QueryRequest{Action: "callers", Query: "P.Age"})
+	text := compactText(t, typedFields(indexed(t, files)), core.QueryRequest{Action: "callers", Query: "P.Age"})
 	if strings.Contains(text, ", complete;") || !strings.Contains(text, "vendor/example.com/v/v.go") {
 		t.Errorf("vendored:\n%s", text)
 	}
@@ -202,7 +202,7 @@ func TestGoFieldUsesVendoredAndUncommitted(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	e := core.New(st, core.Options{ProjectDir: dir})
+	e := typedFields(core.New(st, core.Options{ProjectDir: dir}))
 	t.Cleanup(func() { e.Close() })
 	if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "P.Age"}); !strings.Contains(text, "use/new.go:5 N writes") {
 		t.Errorf("uncommitted:\n%s", text)

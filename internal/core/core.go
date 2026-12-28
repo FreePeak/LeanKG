@@ -78,6 +78,7 @@ type Engine struct {
 	compressor *compress.LeanKGCompressor // context compression (reader/cmd/response paths, Rust parity)
 	hosted     bool                       // hosted mode: no portfolio fan-out
 	runner     index.Runner               // Options.Index
+	fields     FieldRunner                // Options.Fields
 	worktree   worktreeCache              // uncommitted changes of a git-backed project
 	words      func() *wordset.Cache      // which files may spell a name; read on first use
 
@@ -118,6 +119,9 @@ type Options struct {
 	// Index does the extraction for an engine that serves; nil extracts in
 	// this process.
 	Index index.Runner
+	// Fields types the places of a Go struct field, apart from this process;
+	// nil answers with the declaration only.
+	Fields FieldRunner
 }
 
 // wireMemoryVectors gives the engine's memory layer the dense recall arm (RS-19).
@@ -156,7 +160,7 @@ func New(st store.Backend, opts Options) *Engine {
 	e := &Engine{
 		st: st, mem: opts.Memory, agentMem: opts.AgentMemory, embedder: opts.Embedder, langsReg: opts.Langs,
 		projectDir: projectDir, compressor: compress.New(), hosted: opts.Hosted,
-		worktree: newWorktreeCache(), runner: opts.Index,
+		worktree: newWorktreeCache(), runner: opts.Index, fields: opts.Fields,
 	}
 	e.words = sync.OnceValue(func() *wordset.Cache { return wordset.Open(e.projectDir) })
 	if e.embedder != nil {

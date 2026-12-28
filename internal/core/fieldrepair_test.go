@@ -1,6 +1,8 @@
 package core_test
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,4 +102,28 @@ func TestGoFieldBuildVariants(t *testing.T) {
 	fieldAsk(t, e, "D.Field", []string{"lib/a.go:5 field D.Field", "lib/b.go:5 field D.Field", "lib/a.go:7 a reads", "lib/b.go:7 b reads"}, nil)
 	fieldAsk(t, e, "lib/a.go::D.Field", []string{"lib/a.go:7 a reads", "lib/use.go:3 Use reads"}, []string{"lib/b.go"})
 	fieldAsk(t, e, "lib/b.go::D.Field", []string{"lib/b.go:7 b reads", "lib/use.go:3 Use reads"}, []string{"lib/a.go"})
+}
+
+// Without a type checker, or when it fails, the declaration is what is known.
+func TestGoFieldUntyped(t *testing.T) {
+	files := map[string]string{
+		"go.mod":   "module x\n\ngo 1.24\n",
+		"lib/k.go": "package lib\n\ntype K struct{ Field int }\n\nfunc (K) Method() {}\n",
+		"use/u.go": "package use\n\nimport \"x/lib\"\n\ntype W struct{ lib.K }\n\nfunc F(w W) int { return w.Field }\n",
+	}
+	fieldAsk(t, indexed(t, files), "K.Field", []string{"lib/k.go:3 field K.Field", "not verified", "no type checker"}, []string{"u.go:7"})
+	asked := 0
+	e := core.WithFields(indexed(t, files), func(context.Context, core.FieldRequest) (core.FieldReply, error) {
+		asked++
+		return core.FieldReply{}, errors.New("type checking passed 10s")
+	})
+	fieldAsk(t, e, "W.Field", []string{"lib/k.go:3 field K.Field", "not verified", "type checking passed 10s"}, nil)
+	// No type is checked for a name that no declaration has as a field.
+	asked = 0
+	for _, q := range []string{"K.Method", "W.Method", "K.Nothing", "W.Nothing"} {
+		compactText(t, e, core.QueryRequest{Action: "callers", Query: q})
+	}
+	if asked != 0 {
+		t.Errorf("type checks for names that are no field: %d", asked)
+	}
 }

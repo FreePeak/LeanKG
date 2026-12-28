@@ -188,7 +188,7 @@ func (e *Engine) portfolioChild(ctx context.Context, p store.ProjectRecord, q po
 	// The parent's already-activated language registry is reused: activation is
 	// per grammar pack, not per project, and a child must not re-probe grammars
 	// the serving process has already resolved.
-	child := New(st, Options{Embedder: e.embedder, ProjectDir: p.Dir, Langs: e.langsReg})
+	child := New(st, Options{Embedder: e.embedder, ProjectDir: p.Dir, Langs: e.langsReg, Fields: e.fields})
 	return child.Query(ctx, QueryRequest{
 		Action: q.Action, Query: q.Text, Limit: q.Limit, Args: q.Args,
 	})
