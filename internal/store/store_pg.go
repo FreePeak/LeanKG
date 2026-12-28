@@ -648,7 +648,7 @@ func (s *PGStore) Elements(ctx context.Context) ([]Element, error) {
 func (s *PGStore) ElementsContaining(ctx context.Context, text, elementType, filePath string, limit int) ([]Element, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+strings.Replace(pgElementCols, "ce.content", "''", 1)+` FROM code_elements ce
 		WHERE (strpos(lower(ce.name), $1) > 0 OR strpos(lower(ce.file_path), $1) > 0)
-			AND ($2 = '' OR ce.element_type = $2) AND ($3 = '' OR strpos(ce.file_path, $3) > 0)
+			AND ($2::text = '' OR ce.element_type = $2) AND ($3::text = '' OR strpos(ce.file_path, $3) > 0)
 		ORDER BY octet_length(ce.name), ce.qualified_name COLLATE "C" LIMIT $4`, strings.ToLower(text), elementType, filePath, limit)
 	if err != nil {
 		return nil, err
