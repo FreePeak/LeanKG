@@ -386,3 +386,31 @@ func TestScriptLayerAfterUseCallbacks(t *testing.T) {
 		}
 	}
 }
+
+// A tag that is given an object holding an instance gives the instance: its
+// methods are called through the service, and handing it on is no use of its
+// class.
+func TestScriptServiceHoldsAnInstance(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"make.ts": "import { Context, Layer } from 'effect'\nexport class Job {\n  run() {}\n}\nexport class Svc extends Context.Tag('s')<Svc, {}>() {}\nconst worker = new Job()\nexport const layer = Layer.succeed(Svc, { worker })\n",
+		"app.ts":  "import { Effect } from 'effect'\nimport { Svc } from './make'\nexport function use(x: unknown) {}\nexport function* run() {\n  const { worker } = yield* Svc\n  use(worker)\n}\nexport function* go() {\n  const { worker } = yield* Svc\n  worker.run()\n}\nexport function* chain() {\n  const s = yield* Svc\n  s.worker.run()\n}\n",
+	})
+	indexTree(t, st, dir)
+	check := func() {
+		t.Helper()
+		if got := targetsFrom(t, st, "app.ts::run", "references"); slices.Contains(got, "make.ts::Job") {
+			t.Fatalf("references = %v", got)
+		}
+		for _, from := range []string{"app.ts::go", "app.ts::chain"} {
+			if got := targetsFrom(t, st, from, "calls"); !slices.Contains(got, "make.ts::Job.run") {
+				t.Fatalf("calls from %s = %v", from, got)
+			}
+		}
+	}
+	check()
+	// A later run reads the places it recorded.
+	putFiles(t, dir, map[string]string{"app.ts": "import { Effect } from 'effect'\nimport { Svc } from './make'\nexport function use(x: unknown) {}\nexport function* run() {\n  const { worker } = yield* Svc\n  use(worker)\n}\nexport function* go() {\n  const { worker } = yield* Svc\n  worker.run()\n}\nexport function* chain() {\n  const s = yield* Svc\n  s.worker.run()\n}\n// changed\n"})
+	indexTree(t, st, dir)
+	check()
+}

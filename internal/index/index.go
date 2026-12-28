@@ -395,8 +395,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // (tsentry.go).
 // 37: the functions of an object that a TypeScript function returns or a
 // service tag is given are elements, and their members resolve (tsservice.go).
+// 38: a recorded place of a tag says that a member holds an instance, and a
+// tag has more places that are not seen.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "37" + extractorTier
+const extractorVersion = "38" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

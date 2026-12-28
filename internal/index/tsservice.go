@@ -22,6 +22,10 @@ import (
 
 const tsServiceKVKey = "ts_services" // "file\ttag\tplace\tname\tqualified name"
 
+// tsInstance begins, in a recorded place, the qualified name of a class that
+// the member holds a variable of.
+const tsInstance = "\x1f"
+
 // given is what a value of the expression n of m holds as name.
 func (p *tsProject) given(m *tsModule, n int32, name string, depth int) tsValue {
 	if depth > tsMaxFollows || int(n) > len(m.file.Exprs) {
@@ -95,7 +99,7 @@ func (p *tsProject) objectMember(m *tsModule, o jsts.Object, name string, depth 
 		e := m.file.Exprs[x.Alias-1]
 		if v := p.expr(m, e, depth+1); v.isDef() {
 			// The name of a variable of a class gives its type here.
-			v.instance = len(e.Path) == 0 && e.Root.Type != ""
+			v.instance = v.instance || len(e.Path) == 0 && e.Root.Type != ""
 			return v
 		}
 	}
@@ -107,11 +111,11 @@ func (p *tsProject) service(tag, name string) tsValue {
 	if p.services == nil {
 		p.collectServices()
 	}
-	to := p.services[tag][name]
+	to, instance := strings.CutPrefix(p.services[tag][name], tsInstance)
 	rel, _, _ := strings.Cut(to, "::")
 	if m := p.module(rel); to != "" && m != nil {
 		if i := slices.Index(m.qns, to); i >= 0 {
-			return tsValue{mod: m, def: i}
+			return tsValue{mod: m, def: i, instance: instance}
 		}
 	}
 	return tsOpen
@@ -199,7 +203,10 @@ func (p *tsProject) provided(m *tsModule, pr jsts.Provide) (map[string]string, b
 	out := map[string]string{}
 	all := func(from *tsModule, o jsts.Object) {
 		for _, x := range o.Members {
-			if v := p.objectMember(from, o, x.Name, 0); v.isDef() && !v.instance {
+			switch v := p.objectMember(from, o, x.Name, 0); {
+			case v.isDef() && v.instance:
+				out[x.Name] = tsInstance + v.qn()
+			case v.isDef():
 				out[x.Name] = v.qn()
 			}
 		}
