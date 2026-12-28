@@ -47,7 +47,7 @@ func TestScriptImplementers(t *testing.T) {
 func TestScriptOpenUsesByKind(t *testing.T) {
 	e := indexed(t, map[string]string{
 		"lib.ts": "export function Row() {}\nexport interface Line { a: string }\nexport const load = build(1)\n",
-		"a.ts":   "export function typed(x: Row) { return x }\nexport function far(x: Line, y: typeof globalThis.load) { return x }\n",
+		"a.ts":   "import { Line } from './gone'; export function typed(x: Row) { return x }\nexport function far(x: Line, y: typeof globalThis.load) { return x }\n",
 		"b.ts":   "export function run(o) { o.load(); Line() }\n",
 	})
 	for _, c := range []struct {

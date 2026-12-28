@@ -32,6 +32,10 @@ import (
 // call is open), no computed member names, and a value passed on and called
 // under the parameter's name is only reported where it was passed.
 
+// InTypeKey marks, in its metadata, an edge that only a type states: an impact
+// walk follows it for some nodes alone.
+const InTypeKey = "in_type"
+
 const (
 	tsModuleKind  = "module" // the element that owns a file's top-level uses
 	tsModuleName  = "(module)"
@@ -653,16 +657,22 @@ func (p *tsProject) typeUse(m *tsModule, r jsts.Ref) tsValue {
 	if r.RecvKind == jsts.Bare {
 		return v
 	}
-	if r.Via != "" && v.isModule() {
-		v = p.export(v.mod, typeSpace+r.Via, 0)
+	if r.Via != "" {
+		for name := range strings.SplitSeq(r.Via, ".") {
+			if !v.isModule() {
+				break
+			}
+			v = p.export(v.mod, typeSpace+name, 0)
+		}
 	}
 	switch {
 	case v.isModule():
 		return p.export(v.mod, typeSpace+r.Name, 0)
-	case v.open:
-		return tsOpen
+	case r.Bind.Kind == jsts.Imported && p.external(m.rel, r.Bind.Spec) != "":
+		return tsNothing
 	}
-	return tsNothing // a member of an enum, or of what is outside
+	// A member of a namespace, or of what one is merged with, is not followed.
+	return tsOpen
 }
 
 func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
@@ -793,7 +803,7 @@ func (m *tsModule) source(r jsts.Ref) (qn, kind string) {
 func (p *tsProject) heritageEdges(m *tsModule, set *edgeSet) {
 	add := func(from string, b jsts.Binding, rel string) {
 		if to := p.typed(m, b, 0).target(); from != "" && to != "" {
-			set.add(store.Relationship{Source: from, Target: to, RelType: rel, Confidence: tsConf})
+			set.add(store.Relationship{Source: from, Target: to, RelType: rel, Confidence: tsConf, Metadata: map[string]any{InTypeKey: true}})
 		}
 	}
 	for _, class := range slices.Sorted(maps.Keys(m.file.Implements)) {
@@ -875,6 +885,14 @@ func (p *tsProject) link(fe *fileElements) {
 	}
 	var made []madeCall
 	var seen []string
+	// inType is, by source and target, whether only types mention the target.
+	inType := map[[2]string]bool{}
+	mention := func(src, to string, static bool) {
+		k := [2]string{src, to}
+		if old, ok := inType[k]; !ok || old {
+			inType[k] = static
+		}
+	}
 	for _, r := range m.file.Refs {
 		v, conf := p.ref(m, r)
 		src, kind := m.source(r)
@@ -895,9 +913,15 @@ func (p *tsProject) link(fe *fileElements) {
 		}
 		if v.isDef() {
 			set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
+			if rel == "references" {
+				mention(src, v.qn(), r.Static)
+			}
 		}
 		if v.sym != "" {
 			set.addAt(store.Relationship{Source: src, Target: v.sym, RelType: rel, Confidence: cmp.Or(conf, tsConf)}, r.Line)
+			if rel == "references" {
+				mention(src, v.sym, r.Static)
+			}
 		}
 	}
 	m.returnedEdges(set)
@@ -910,6 +934,14 @@ func (p *tsProject) link(fe *fileElements) {
 	m.shed()
 	m.file.Release()
 	fe.rels = set.rels()
+	for i, e := range fe.rels {
+		if e.RelType == "references" && inType[[2]string{e.Source, e.Target}] {
+			if e.Metadata == nil {
+				fe.rels[i].Metadata = map[string]any{}
+			}
+			fe.rels[i].Metadata[InTypeKey] = true
+		}
+	}
 }
 
 // TSUse is one use in a script file, as the indexer resolves it.
@@ -927,6 +959,9 @@ type TSUse struct {
 	Write  bool // the property is assigned to, not read
 	Type   bool // a name that is looked up among the types
 	Static bool // written in a type, so it runs no code
+	// Ambient: a type name that the file neither declares nor imports, so that
+	// only a declaration seen without an import can be it.
+	Ambient bool
 	// Calls that cannot reach the project: External is the npm or runtime
 	// module called into, Builtin a global's member, Value a local value.
 	External       string
@@ -1013,6 +1048,18 @@ func (s *TSScan) Partial(rel string) bool {
 	return m != nil && m.file.Incomplete
 }
 
+// Global reports that what rel declares is seen without an import.
+func (s *TSScan) Global(rel string) bool {
+	m := s.p.module(rel)
+	return m == nil || !m.file.Module
+}
+
+// LeftOut reports that rel has more types and constants than are read.
+func (s *TSScan) LeftOut(rel string) bool {
+	m := s.p.module(rel)
+	return m != nil && m.file.LeftOut
+}
+
 // Ancestors is the classes that the class of the method qn of rel extends or
 // implements: a call of its name on one of them may run it. unknown reports
 // that one of them cannot be named, so a call on any class may.
@@ -1052,6 +1099,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 		v, _ := s.p.ref(m, r)
 		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open, Type: r.Type, Static: r.Static}
 		u.Source, _ = m.source(r)
+		u.Ambient = r.Type && r.Bind.Kind == jsts.Unbound && r.Bind.Name == ""
 		u.Under, u.Built = under[i], r.Call && v.built
 		if !r.Type {
 			u.On = s.p.receiver(m, r)
