@@ -118,8 +118,8 @@ const (
 	keptRefs   = 1 << 13
 )
 
-// Release drops the uses of f, for a run that has read them: their storage goes
-// to a later Parse.
+// Release drops the uses of f, and the symbols that hold them, for a run that
+// has read them: their storage goes to a later Parse.
 func (f *File) Release() {
 	f.compact()
 	if n := cap(f.Refs); n > 0 && n <= keptRefs {
@@ -127,7 +127,7 @@ func (f *File) Release() {
 		refs := f.Refs[:0]
 		refBuffers.Put(&refs)
 	}
-	f.Refs, f.Stored, f.Handed, f.Decorated = nil, nil, nil, nil
+	f.Refs, f.Stored, f.Handed, f.Decorated, f.Symbols = nil, nil, nil, nil, nil
 }
 
 // sized is buf as a slice of n entries of any content, or a new one.
