@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -85,11 +86,20 @@ func isDocHit(h map[string]any) bool {
 	return strings.HasSuffix(fp, ".md") || strings.HasSuffix(fp, ".mdx")
 }
 
+// isDeclarationHit reports a TypeScript or JavaScript type, alias, enum or
+// built constant: what says how code looks and is not what runs.
+func isDeclarationHit(h map[string]any) bool {
+	t, _ := h["element_type"].(string)
+	fp, _ := h["file_path"].(string)
+	return (t == "type" || t == "constant") && index.IsScriptPath(fp)
+}
+
 // demoteTestHits reorders hits so a test-file hit ranks testDemotion places
 // lower (when demoteTests is set) and a doc hit ranks docDemotion lower (when
-// demoteDocs is set), then trims to limit. A hit can take both. The order is
-// otherwise stable.
-func demoteTestHits(hits []map[string]any, limit int, demoteTests, demoteDocs bool) []map[string]any {
+// demoteDocs is set), then trims to limit. A hit can take both. A declaration
+// (isDeclarationHit) goes after every other hit, unless its name is the query.
+// The order is otherwise stable.
+func demoteTestHits(hits []map[string]any, limit int, demoteTests, demoteDocs bool, query string) []map[string]any {
 	type ranked struct {
 		h   map[string]any
 		pos int
@@ -102,6 +112,9 @@ func demoteTestHits(hits []map[string]any, limit int, demoteTests, demoteDocs bo
 		}
 		if demoteDocs && isDocHit(h) {
 			pos += docDemotion
+		}
+		if name, _ := h["name"].(string); isDeclarationHit(h) && !strings.EqualFold(name, strings.TrimSpace(query)) {
+			pos += len(hits) + testDemotion + docDemotion
 		}
 		rs[i] = ranked{h, pos}
 	}

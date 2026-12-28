@@ -33,6 +33,9 @@ leankg doctor --deep                    # extended checks
 
 A shown line needs no reopening, `complete` no check.
 
+A search lists a TypeScript or JavaScript type, alias, enum or built constant
+after the other matches, unless its name is the query.
+
 `leankg query <symbol> --action callers|callees|implementers|impact --compress` (or
 `leankg query "callers <symbol>"`) reads the store directly and prints one line
 per result, then one state line. Do not open a file for a line it shows. A
@@ -78,6 +81,16 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   or base classes too, and is always `not verified`: TypeScript is structural,
   so a class or object that only matches is not found. Not symbols: locals,
   plain literals, `declare` blocks, default exports without a name.
+  A type name that a file neither declares nor imports counts only for a type
+  declared in a file with no `import` or `export` (ambient). A member of a
+  namespace written with its name (`NS.T`) is `possible`. Only the first 5,000
+  types and constants of one file are symbols: an answer they can change names
+  the file and is `not verified`.
+- `impact` follows a mention in a type (an annotation, `typeof`, `implements`)
+  only into the asked symbol when it is no function or method, and one step
+  further from an asked type, class or enum. After a step from a method up to
+  its class it does not go on to everyone who names that class as a type;
+  `callers` of the class lists them.
 - `path A --to B` follows calls from A to B, one line per call:
   `file:line caller -> callee | source`, then
   `-- path of A to B: N hops, ...`. It searches from both ends to depth 32

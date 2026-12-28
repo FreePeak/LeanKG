@@ -832,15 +832,15 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	demoteTest := demotesTests(req.Action) && !mentionsTests(req.Query)
 	demoteDoc := demotesTests(req.Action) && !mentionsDocs(req.Query)
-	demote := demoteTest || demoteDoc
+	ranked := demotesTests(req.Action)
 	limit := req.Limit
 	if limit <= 0 {
 		limit = 10
 	}
 	// A search asks for one hit more than it lists, to say whether it was cut.
 	search := isSearchAction(req.Action)
-	if demote {
-		req.Limit = limit * 2 // a wider window so implementations below the cut can move up
+	if ranked {
+		req.Limit = limit * 3 // a wider window so implementations below the cut can move up
 	} else if search {
 		req.Limit = limit + 1
 	}
@@ -891,8 +891,8 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 			if len(hits) > limit {
 				out["truncated"] = true
 			}
-			if demote {
-				hits = demoteTestHits(hits, limit, demoteTest, demoteDoc)
+			if ranked {
+				hits = demoteTestHits(hits, limit, demoteTest, demoteDoc, req.Query)
 			}
 			out["hits"] = hits[:min(len(hits), limit)]
 		}
