@@ -129,13 +129,15 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   names. The tag must be of `effect` by its import, and every place that gives
   it an object, outside tests and mocks, must name the same definition: a
   `Layer` constructor, `Tag.of`, `Effect.Service` options, `provideService`,
-  `Context.make` or `Context.add`. Left as possible: several different or
-  unreadable providers, a member a later spread may replace, returns that do
-  not all name it or are more than one value (`x ?? y`), a nested object, and a
-  name or a member that is written again. A tag handed to another `Layer`
+  `Context.make` or `Context.add`. A `Layer.mock` replaces only the members it
+  names. Left as possible: several different or unreadable providers, a member
+  a later spread may replace, returns that do not all name it or are more than
+  one value (`x ?? y`), a nested object, and a name or a member that is written
+  again (the other members of its object stay). A tag handed to another `Layer`
   constructor counts as an unreadable provider, and so does a tag handed to a
   function of your own beside what could implement it: an object literal, a
-  function, a `new` value or a name the file sets to one of these. Not seen:
+  function, a `new` value or a name the file sets to one of these, unless that
+  function is written in the same file and only `yield*`s the tag. Not seen:
   an implementation given to such a function that is imported, built by a call
   or a member of an object; such a function called in a file that spells none
   of the providers above or imports nothing from `effect`; `Layer['succeed']`;
