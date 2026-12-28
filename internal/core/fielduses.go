@@ -243,7 +243,8 @@ func (l *goLoader) pkg(dir string) (*types.Package, error) {
 		}
 	}
 	l.pkgs[dir] = l.check(dir, files, nil)
-	if !l.held[dir] {
+	// Only the scan lets syntax go: the lookup still reads the declarations.
+	if l.held != nil && !l.held[dir] {
 		l.release(dir)
 	}
 	return l.pkgs[dir], nil
