@@ -147,6 +147,10 @@ func convertKept(ctx context.Context, tx *sql.Tx) error {
 // once that is done, so a run cut in between leaves it to a later open.
 const reclaimDue = 1
 
+// rewriteDue is reclaimDue for an upgrade that shrinks rows where they are:
+// the file is rewritten whatever the share of free pages.
+const rewriteDue = 2
+
 // reclaimUpgrade gives the pages of the dropped tables back after an upgrade,
 // or before the store is indexed again: little is live then, so VACUUM costs
 // little. A store another process is using is left for a later start.
@@ -156,7 +160,7 @@ func (s *Store) reclaimUpgrade(ctx context.Context) error {
 		return err
 	}
 	rebuilding, err := IndexRebuilding(ctx, s)
-	if err != nil || !rebuilding && due != reclaimDue {
+	if err != nil || !rebuilding && due == 0 {
 		if isNoSuchTable(err) { // a partial (synthetic upgrade-test) schema
 			return nil
 		}
@@ -169,10 +173,10 @@ func (s *Store) reclaimUpgrade(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); err != nil {
 		return err
 	}
-	if free*4 >= pages {
+	if due == rewriteDue || free*4 >= pages {
 		err = vacuumSQLite(ctx, s.db)
 	}
-	if err == nil && due == reclaimDue {
+	if err == nil && due != 0 {
 		_, err = s.db.ExecContext(ctx, `PRAGMA user_version = 0`)
 	}
 	if err != nil && !leankghome.IsBusy(err) {
