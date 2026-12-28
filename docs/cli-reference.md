@@ -60,8 +60,13 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   and `any` is said to be implemented by every type. `?name` marks a type the
   index cannot tell (a type parameter, a name it cannot resolve, an embedded
   interface it does not hold), and then the answer is `not verified`, as it is
-  when a struct embeds a type that is not indexed and the signatures name no
-  type of the indexed code, and in any language but Go. A method declared in a
+  in any language but Go. It is also `not verified` when a type that is not
+  listed could implement through a type that is not indexed, embedded directly
+  or through other types: the reason names each as `dir::Name (path.Type)`.
+  Such a type cannot give a method whose signature names a type of the indexed
+  code, an unexported one, or one that a type's own declaration already hides,
+  and the method names of the common standard library types (`sync.Mutex`,
+  `context.Context`, `bytes.Buffer`, ...) are known. A method declared in a
   test file counts only for a type of a test file.
 - `path A --to B` follows calls from A to B, one line per call:
   `file:line caller -> callee | source`, then

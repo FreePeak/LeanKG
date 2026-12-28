@@ -95,12 +95,7 @@ func (e *Engine) implementers(ctx context.Context, el store.Element) (goImplemen
 		return out, g.err
 	}
 	keys := slices.Sorted(maps.Keys(set.methods))
-	// A struct that embeds a type outside the index may hold the methods, unless
-	// a signature names what no outside type can.
-	types := g.readTypes()
-	outsideCan := len(keys) > 0 && !slices.ContainsFunc(keys, func(key string) bool {
-		return set.methods[key].local || methodName(key) != key
-	})
+	types := g.readTypes() // before holders: it learns the aliases
 	holders := make([]map[string]*promoted, len(keys))
 	partial := map[string]bool{}
 	for i, key := range keys {
@@ -119,21 +114,8 @@ candidates:
 			if p == nil || p.iface || p.ambiguous {
 				continue candidates
 			}
-			// Two builds may declare a method twice: the best one counts. What
-			// comes from the predeclared error is Error() string.
-			best := -1
-			if len(p.decls) == 0 {
-				best = set.methods[key].compare(goSig{text: "()(string,)"})
-			}
-			for _, m := range p.decls {
-				sig, ok := g.methodSig(m, key)
-				if !ok {
-					best = max(best, 0)
-					continue
-				}
-				best = max(best, set.methods[key].compare(sig))
-			}
-			if verdict = min(verdict, best); verdict < 0 {
+			// Two builds may declare a method twice: the best one counts.
+			if verdict = min(verdict, g.fit(p, key, set.methods[key])); verdict < 0 {
 				continue candidates
 			}
 		}
@@ -174,6 +156,8 @@ candidates:
 			out.unsure[row.QualifiedName] = true
 		}
 	}
+	// Before g.unread is read: the walk over the embedders may set it.
+	gaps := g.outsideGaps(types, keys, set, holders, listed)
 	var why []string
 	why = append(why, set.open...)
 	if g.unread != "" {
@@ -186,20 +170,12 @@ candidates:
 			out.note = name + " cannot be read: " + strings.Join(set.open, "; ")
 		}
 	}
-	if outsideCan {
-		var unread []string
-		for _, k := range g.outsideEmbedders(types) {
-			if !listed[k] {
-				unread = append(unread, strings.Replace(k, " ", "::", 1))
-			}
+	if len(gaps) > 0 {
+		out.open = true
+		if n := len(gaps); n > namedUnread {
+			gaps = append(gaps[:namedUnread], fmt.Sprintf("%d more", n-namedUnread))
 		}
-		if n := len(unread); n > 0 {
-			out.open = true
-			if n > namedUnread {
-				unread = append(unread[:namedUnread], fmt.Sprintf("%d more", n-namedUnread))
-			}
-			why = append(why, "not checked, as a type they embed is not indexed: "+strings.Join(unread, ", "))
-		}
+		why = append(why, "not checked, as a type they embed is not indexed: "+strings.Join(gaps, ", "))
 	}
 	if len(why) > 0 && out.note == "" {
 		out.note = "not all of " + name + " is checked: " + strings.Join(why, "; ")
