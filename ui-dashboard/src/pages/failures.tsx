@@ -1,57 +1,64 @@
-import { useEffect } from 'react';
 import { apiGet } from '@/api/client';
-import type { Failures } from '@/api/types';
+import type { Failures, Overview } from '@/api/types';
 import { useLoad } from '@/api/use-load';
-import { WindowFilters } from '@/components/filters';
-import { Stroke } from '@/components/line';
-import { Copy, Loading } from '@/components/ui';
+import { Columns } from '@/components/columns';
+import { Bars, Box, Command, Head, Loading, Period } from '@/components/ui';
+import { perDay } from '@/lib/chart';
 import { groupFailures, safePaths, type Group } from '@/lib/errors';
-import { clientName, fmtWhen, plural } from '@/lib/format';
+import { clientName, fmtInt, fmtWhen, plural } from '@/lib/format';
 import { failuresHeadline } from '@/lib/verdict';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
 
-function Reason({ view, group, open }: { view: View; group: Group; open: boolean }) {
-  const hide = !!view.url.hide;
-  const safe = (t: string) => safePaths(t, hide);
-  const to = (c: Group['calls'][number]) => view.href({ page: 'sessions', session: c.session_id, lookup: c.id });
+function Cause({ view, group, dates }: { view: View; group: Group; dates: string[] }) {
+  const safe = (t: string) => safePaths(t, !!view.url.hide);
   return (
-    <li id={open ? 'open-cause' : undefined}>
-      <h2><Stroke kind="none" />{group.title}</h2>
-      <p className="muted">{plural(group.count, 'look-up')}{group.sampled ? ' among the latest listed' : ''}, last on {fmtWhen(group.last)}</p>
-      {group.sentence !== group.title ? <p>{group.sentence}</p> : null}
-      <p className="example">For example <a className="own" href={to(group.example)}>{safe(group.example.question)}</a><code>{safe(group.example.saw)}</code></p>
-      <div className="fix"><span>{safe(group.fix.text)}</span>{group.fix.command ? <Copy text={group.fix.command} /> : null}</div>
-      <details className="astable" open={open || undefined}>
-        <summary>Show {plural(group.calls.length, 'call')}</summary>
-        <table className="stack">
-          <thead><tr><th scope="col">What was asked</th><th scope="col">Agent</th><th scope="col">When</th><th scope="col">What LeanKG saw</th></tr></thead>
-          <tbody>{group.calls.map((c) => (
-            <tr key={c.id}><td><a className="own" href={to(c)}>{safe(c.question)}</a></td><td data-label="Agent">{clientName(c.client)}</td><td data-label="When">{fmtWhen(c.at)}</td><td data-label="LeanKG saw"><code>{safe(c.saw)}</code></td></tr>
-          ))}</tbody>
-        </table>
+    <Box title={group.title}>
+      {dates.length ? <Columns mini height={66} days={perDay(dates, group.calls).map((n, i) => ({ date: dates[i], values: [0, 0, n, 0] }))} /> : null}
+      <p className="s dim">{plural(group.count, 'look-up')}{group.sampled ? ' among the latest listed' : ''}, last on {fmtWhen(group.last)}</p>
+      <p>{safe(group.explanation)}</p>
+      {group.command ? <><h3>To fix it, run</h3><Command text={group.command} /></> : <p className="dim">No command mends this one.</p>}
+      <h3>What LeanKG recorded</h3>
+      <div className="term">{safe(group.example.saw)}</div>
+      <details className="astable" key={group.key}>
+        <summary>Show the {plural(group.calls.length, 'look-up')}</summary>
+        <div className="scroll">
+          <table>
+            <thead><tr><th scope="col">What was asked</th><th scope="col">Agent</th><th scope="col">When</th><th scope="col">What LeanKG saw</th></tr></thead>
+            <tbody>{group.calls.map((c) => (
+              <tr key={c.id}><td><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{safe(c.question)}</a></td><td>{clientName(c.client)}</td><td>{fmtWhen(c.at)}</td><td>{safe(c.saw)}</td></tr>
+            ))}</tbody>
+          </table>
+        </div>
       </details>
-    </li>
-  );
-}
-
-function Reasons({ view, data }: { view: View; data: Failures }) {
-  const groups = groupFailures(data, !!view.url.hide);
-  const wanted = groups.find((g) => g.cause === view.url.cause)?.key;
-  useEffect(() => {
-    if (wanted) document.getElementById('open-cause')?.scrollIntoView();
-  }, [wanted]);
-  return (
-    <>
-      <h1>{view.caps?.recording === 'off' && !data.total ? 'No data yet: recording is off' : failuresHeadline(data.total, groups[0])}</h1>
-      <WindowFilters view={view} clients={data.causes.flatMap((c) => c.calls.map((x) => x.client))} />
-      {groups.length ? (
-        <ol className="reasons">{groups.map((g) => <Reason key={g.key} view={view} group={g} open={g.key === wanted} />)}</ol>
-      ) : <p className="nothing">Nothing to fix. Look at <a href={view.href({ page: 'sessions' })}>the sessions</a> to see what was asked.</p>}
-    </>
+    </Box>
   );
 }
 
 export function FailuresPage({ view }: { view: View }) {
   const state = useLoad(`failures ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal));
-  return <Loading state={state} what="the failures">{(data) => <Reasons view={view} data={data} />}</Loading>;
+  const overview = useLoad(`days ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Overview>('overview', windowParams(view), signal));
+  const dates = overview.data?.daily.map((d) => d.date) ?? [];
+  return (
+    <Loading state={state} what="the failures">
+      {(data) => {
+        const groups = groupFailures(data, !!view.url.hide);
+        const wanted = view.url.cause;
+        const current = groups.find((g) => g.key === wanted) ?? groups.find((g) => g.causes.includes(wanted ?? '')) ?? groups[0];
+        return (
+          <>
+            <Head {...failuresHeadline(data.total, groups)} />
+            <div><Period view={view} /></div>
+            {current ? (
+              <div className="split causes">
+                <Box title="Causes">
+                  <Bars rows={groups.map((g) => ({ key: g.key, label: g.title, value: g.count, shown: fmtInt(g.count), href: view.href({ cause: g.key }), current: g === current }))} />
+                </Box>
+                <Cause view={view} group={current} dates={dates} />
+              </div>
+            ) : <p>Nothing to fix. <a href={view.href({ page: 'sessions' })}>The sessions</a> show what was asked.</p>}
+          </>
+        );
+      }}
+    </Loading>
+  );
 }

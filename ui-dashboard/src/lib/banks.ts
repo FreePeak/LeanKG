@@ -16,6 +16,9 @@ export async function bankNames(projects: Project[]): Promise<Record<string, str
 
 const HASHED = /^cc[a-z]*-p-([0-9a-f]{8})[0-9a-f]*$/;
 
+/** Banks that belong to no single project. */
+const SHARED: Record<string, string> = { 'cc-global': 'All projects', ccarchive: 'Archive', 'cci-archive': 'Archive of isolated projects' };
+
 export function bankRows(banks: Memory['banks'], names: Record<string, string>) {
   const used = banks.filter((b) => b.recalls || b.written);
   const rows = used
@@ -23,7 +26,7 @@ export function bankRows(banks: Memory['banks'], names: Record<string, string>) 
     .map((b) => {
       const hashed = HASHED.exec(b.bank);
       const known = names[b.bank];
-      return { ...b, name: known ?? (hashed ? 'Unnamed project' : b.bank), short: !known && hashed ? hashed[1] : '', project: known };
+      return { ...b, name: known ?? (hashed ? 'Unnamed project' : SHARED[b.bank] ?? b.bank), isolated: b.bank.startsWith('cci-p-'), short: !known && hashed ? hashed[1] : '', project: known };
     });
   return { rows, idle: banks.length - used.length };
 }

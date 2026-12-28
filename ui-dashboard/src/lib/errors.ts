@@ -25,70 +25,90 @@ export function errorKey(saw: string): string {
     .trim();
 }
 
-const KNOWN: [RegExp, string][] = [
-  [/unknown (action|command)|unsupported action|invalid action/i, 'LeanKG has no action with that name.'],
-  [/deadline exceeded|timed? ?out/i, 'The call ran out of time.'],
-  [/database is locked|sqlite_busy/i, 'The store was busy with another writer.'],
-  [/not indexed|has no index|no elements indexed/i, 'The project is not indexed.'],
-  [/no such file or directory/i, 'A file or folder the call named does not exist.'],
-  [/permission denied|unauthori[sz]ed|forbidden/i, 'LeanKG was not allowed to do this.'],
-  [/(required|missing) (argument|parameter|field)|is required/i, 'A required argument was missing.'],
+interface Reason { id: string; re: RegExp; title: string; explanation: string; command: string }
+
+const reason = (id: string, re: RegExp, title: string, explanation: string, command = ''): Reason => ({ id, re, title, explanation, command });
+
+/** Reasons recognised by their text. A command is named only when it mends that reason. */
+const KNOWN: Reason[] = [
+  reason('not_indexed', /no elements indexed|not indexed|has no index/i, 'The project was not indexed', 'LeanKG had no code to search when it was asked. Run this inside the repository.', 'leankg index'),
+  reason('project', /unknown project|MISSING_PARAM.*(project|multiple projects)/i, 'The project was not named, or not known', 'The server holds several projects, so a call has to name the folder it works in. If that folder was never indexed, run this inside it.', 'leankg index'),
+  reason('query_required', /query is required/i, 'Memory was searched without a question', 'The agent asked memory with an empty question. This is mended in how the agent calls LeanKG; no command changes it.'),
+  reason('option', /unknown args? key|unknown (argument|option|flag|scope)/i, 'An unknown option was sent', 'The agent sent an option or value that the action does not take. The message below lists what it takes.'),
+  reason('action', /unknown (action|command)|unsupported action|invalid action/i, 'An unknown action was asked for', 'The agent asked for something LeanKG does not do. This is mended in how the agent calls it.'),
+  reason('argument', /INVALID_PARAM|MISSING_PARAM|must be an absolute|(required|missing) (argument|parameter|field)|is required/i, 'An argument was missing or had the wrong form', 'The message below says which argument the call needs.'),
+  reason('timeout', /deadline exceeded|timed? ?out/i, 'The call ran out of time', 'The answer did not arrive in time.', 'leankg status'),
+  reason('stopped', /HTTP_499|context cancell?ed/i, 'The caller stopped waiting', 'The caller closed the request before the answer was ready.'),
+  reason('web', /HTTP_404/, 'The web API was asked for something it does not have', 'A web request named a path or an item that does not exist.'),
+  reason('busy', /database is locked|sqlite_busy/i, 'The store was busy with another writer', 'Ask again when the other write has finished.'),
+  reason('no_rows', /no rows in result set/i, 'The item asked for is not in the store', 'The call named an item that LeanKG has no record of.'),
+  reason('denied', /permission denied|unauthori[sz]ed|forbidden|HTTP_40[13]/i, 'LeanKG refused the call', 'The token or the path was not accepted.', 'leankg auth token list'),
 ];
 
-/** One sentence for what a call saw. */
+/** The server's one-word causes, said as a clause. */
+const NAMED: Record<string, string> = { not_found: 'Nothing was found', refused: 'LeanKG refused the call', timeout: 'The call ran out of time' };
+
+/** One sentence for what a call saw, when the reason is not a known one. */
 export function plainReason(saw: string, hide = false): string {
-  const known = KNOWN.find(([re]) => re.test(saw));
-  if (known) return known[1];
   const text = safePaths(saw.replace(/^error:\s*/i, '').replace(new RegExp(`^${CODE.source}:?\\s*`), '').split(/[{[\n]/)[0], hide)
     .split(/\. (?=[A-Z])/)[0]
     .trim()
     .replace(/[\s.:=(]+$/, '');
   if (!text || /^unclassified$/i.test(text)) return 'The call ended with an error and left no message.';
-  const cut = text.length > 140 ? `${text.slice(0, 137)}...` : text;
+  const cut = text.length > 120 ? `${text.slice(0, 117)}...` : text;
   return `${cut.charAt(0).toUpperCase()}${cut.slice(1)}${cut.endsWith('...') ? '' : '.'}`;
 }
 
 export interface Group {
   key: string;
-  cause: string;
+  /** The server causes whose calls are in this group. */
+  causes: string[];
   title: string;
-  sentence: string;
+  explanation: string;
+  command: string;
   count: number;
   /** The count covers only the calls the server listed, not all of its cause. */
   sampled: boolean;
   last: string;
   example: Cause['calls'][number];
-  fix: Cause['fix'];
   calls: Cause['calls'];
 }
 
-/** Causes the server names by one word for many different things. */
-const MIXED = new Set(['error', 'refused']);
+function classify(cause: Cause, saw: string, hide: boolean) {
+  const known = cause.key === 'not_indexed' ? KNOWN[0] : KNOWN.find((r) => r.re.test(saw));
+  if (known) return { key: known.id, re: known.re, title: known.title, explanation: known.explanation, command: known.command };
+  if (NAMED[cause.key]) return { key: cause.key, title: NAMED[cause.key], explanation: cause.explanation, command: cause.fix.command };
+  return { key: errorKey(saw), title: plainReason(saw, hide).replace(/\.$/, ''), explanation: 'The call ended with an error. The message below is what the caller got.', command: cause.fix.command };
+}
 
 export function groupFailures(data: Failures, hide = false): Group[] {
-  const groups = data.causes.flatMap((cause) => {
-    const by = new Map<string, Cause['calls']>();
-    for (const call of [...cause.calls].sort((a, b) => b.at.localeCompare(a.at))) {
-      const key = MIXED.has(cause.key) ? errorKey(call.saw) : '';
-      by.set(key, [...(by.get(key) ?? []), call]);
+  const groups = new Map<string, Group>();
+  const saying = new Map<string, RegExp>();
+  for (const cause of data.causes) {
+    const parts = new Map<string, Omit<Group, 'count' | 'sampled' | 'last' | 'example' | 'causes'> & { re?: RegExp }>();
+    for (const call of cause.calls) {
+      const c = classify(cause, call.saw, hide);
+      const part = parts.get(c.key) ?? { ...c, calls: [] };
+      part.calls.push(call);
+      parts.set(c.key, part);
     }
-    const split = by.size > 1;
-    return [...by].map(([key, calls]): Group => {
-      const reason = plainReason(calls[0].saw, hide);
-      const named = !MIXED.has(cause.key);
-      return {
-        key: `${cause.key} ${key}`,
-        cause: cause.key,
-        title: named ? cause.title : reason,
-        sentence: named ? cause.explanation : reason,
-        count: split ? calls.length : cause.count,
-        sampled: split && cause.count > cause.calls.length,
-        last: calls[0].at,
-        example: calls[0],
-        fix: cause.fix,
-        calls,
-      };
-    });
-  });
-  return groups.sort((a, b) => b.count - a.count || b.last.localeCompare(a.last) || a.title.localeCompare(b.title));
+    const split = parts.size > 1;
+    for (const part of parts.values()) {
+      const { re, ...shown } = part;
+      if (re) saying.set(part.key, re);
+      const g = groups.get(part.key) ?? { ...shown, calls: [], causes: [], count: 0, sampled: false, last: '', example: part.calls[0] };
+      g.causes.push(cause.key);
+      g.calls.push(...part.calls);
+      // A cause with one reason keeps its exact count, beyond the calls listed.
+      g.count += split ? part.calls.length : cause.count;
+      g.sampled ||= split && cause.count > cause.calls.length;
+      groups.set(part.key, g);
+    }
+  }
+  for (const g of groups.values()) {
+    g.calls.sort((a, b) => b.at.localeCompare(a.at));
+    g.example = g.calls.find((c) => saying.get(g.key)?.test(c.saw)) ?? g.calls[0];
+    g.last = g.calls[0].at;
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count || b.last.localeCompare(a.last) || a.title.localeCompare(b.title));
 }

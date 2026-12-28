@@ -23,16 +23,10 @@ export function fmtWhen(iso: string): string {
 
 /** A wait as people write it. */
 export function fmtMs(ms: number): string {
+  if (ms < 1) return '<1 ms';
   if (ms < 1000) return `${Math.round(ms)} ms`;
   if (ms < 10000) return `${(ms / 1000).toFixed(1).replace(/\.0$/, '')} s`;
   return ms < 90000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60000)} min`;
-}
-
-/** The change against the period before; empty when either figure is missing. */
-export function changeText(value: number | null, previous: number | null, unit: string): string {
-  if (value === null || previous === null) return '';
-  if (value === previous) return 'same as before';
-  return `${value > previous ? 'up' : 'down'} from ${fmtValue(previous, unit)}`;
 }
 
 export function fmtValue(value: number | null, unit: string): string {

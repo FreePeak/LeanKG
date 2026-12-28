@@ -32,7 +32,7 @@ export function actionsBySession(days: Daily[]): Record<string, string[]> {
 
 export function sessionName(s: SessionRow, actions: string[]): string {
   if (s.title) return s.title;
-  return `${plural(s.lookups.length, 'look-up')} by ${clientName(s.client)}${actions.length ? `: ${actions.join(', ')}` : ''}`;
+  return `${plural(s.lookups.length, 'look-up')} by ${s.client === 'scripts' ? 'a script' : clientName(s.client)}${actions.length ? `: ${actions.join(', ')}` : ''}`;
 }
 
 export interface SessionGroup { name: string; sessions: SessionRow[] }

@@ -6,6 +6,8 @@ export const GROUPS: [string, string][] = [
   ['memory', 'Memory'], ['index', 'Index'], ['benchmark', 'Benchmark'], ['recording', 'Recording'],
 ];
 
+export const dayTotal = (d: { first_time: number; second_search: number; failed: number; unknown: number }) => d.first_time + d.second_search + d.failed + d.unknown;
+
 export const BENCH_COMMAND = 'leankg telemetry import-ab <dir>';
 
 /** One line for the measures of a group that have no value. */

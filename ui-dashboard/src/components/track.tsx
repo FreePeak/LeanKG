@@ -12,7 +12,7 @@ export function TrackMap({ map, onFocus, height }: { map: GraphMap; onFocus: (id
   const lit = hover ? litRoute(hover, map.nodes, map.edges) : { nodes: new Set<string>(), edges: new Set<string>() };
   const focus = new Set(map.nodes.filter((n) => n.level === 0).map((n) => n.id));
   return (
-    <svg viewBox={`-6 0 ${layout.width + 12} ${layout.height}`} role="group" aria-label="Call map, calls run left to right">
+    <svg viewBox={`-6 0 ${layout.width + 12} ${layout.height}`} role="group" style={{ width: '100%', minWidth: 760, maxWidth: layout.width + 12, height: 'auto' }} aria-label="Call map, calls run left to right">
       {layout.columns.map((c) => <text key={c.level} className="col" x={c.x} y="18">{c.label}</text>)}
       {layout.edges.map((e) => <path key={e.key} d={e.d} className={lit.edges.has(e.key) ? 'tk lit' : focus.has(e.from) || focus.has(e.to) ? 'tk near' : 'tk'} />)}
       {map.nodes.map((n) => {
@@ -57,31 +57,9 @@ export function MapFrame({ reading }: { reading: string }) {
   }, []);
   return (
     <div className="mapframe">
-      {[levelLabel(-1), levelLabel(0), levelLabel(1)].map((l, i) => <div key={l}><span className="muted">{l}</span><i className={i === 1 ? 'mid' : undefined} /></div>)}
+      {[levelLabel(-1), levelLabel(0), levelLabel(1)].map((l, i) => <div key={l}><span className="dim">{l}</span><i className={i === 1 ? 'mid' : undefined} /></div>)}
       <p role="status">Reading {reading}{seconds ? `, ${seconds} s so far` : ''}</p>
     </div>
   );
 }
 
-/** The same map as a list by level, for narrow screens. */
-export function LevelList({ map, href }: { map: GraphMap; href: (id: string) => string }) {
-  const levels = [...new Set(map.nodes.map((n) => n.level).concat((map.folded ?? []).map((f) => f.level)))].sort((a, b) => a - b);
-  return (
-    <div className="levels">
-      {levels.map((l) => {
-        const hidden = (map.folded ?? []).filter((f) => f.level === l).reduce((a, f) => a + f.hidden, 0);
-        return (
-          <section key={l}>
-            <h3>{levelLabel(l)}</h3>
-            <ul>
-              {map.nodes.filter((n) => n.level === l).map((n) => (
-                <li key={n.id}><a href={href(n.id)}><b>{n.name}</b>{n.entry_point ? ' (entry point)' : ''}<br /><span className="muted">{place(n.path, n.line)}</span></a></li>
-              ))}
-            </ul>
-            {hidden ? <p className="muted">{hidden} more not listed</p> : null}
-          </section>
-        );
-      })}
-    </div>
-  );
-}

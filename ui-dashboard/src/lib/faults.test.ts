@@ -4,14 +4,14 @@ import { benchValue, costs, measured, metricName } from './bench';
 import { noCompare } from './compare';
 import { clientName } from './format';
 import { indexRows, projectName } from './projects';
-import { judgedSentence } from './verdict';
+import { overviewHeadline } from './verdict';
 
 const project = (name: string, lookups: number, state = 'unknown') => ({ id: name, name, path_label: `~/synthetic/${name}`, lookups, index: { state: state as 'unknown', indexed_at: null, files_changed: null } });
 
 describe('real shaped data', () => {
   it('never counts a look-up that was not checked as answered', () => {
-    expect(judgedSentence({ lookups: 52, first_time: 0, second_search: 2, failed: 14, unknown: 36 }))
-      .toBe('16 of 52 look-ups could be judged. 0 were answered in full, 2 in part, 14 failed.');
+    expect(overviewHeadline({ lookups: 52, first_time: 0, second_search: 2, failed: 14, unknown: 36 }))
+      .toEqual({ lead: '0 of 16 judged look-ups were answered in full,', rest: '2 in part, 14 failed.' });
   });
 
   it('labels and rounds benchmark figures', () => {
@@ -25,7 +25,7 @@ describe('real shaped data', () => {
 
   it('says calmly that no question was recorded', () => {
     expect(noCompare(new ApiError(422, 'the question was not recorded; capture level bodies records it')))
-      .toBe('No question was recorded for this look-up, so there is nothing to compare. To keep questions, set the capture level to Bodies under Recording.');
+      .toBe('No question was recorded for this look-up, so there is nothing to compare.');
     expect(noCompare(new ApiError(409, "the code of this look-up's project is not served here"))).toBe("Nothing to compare: the code of this look-up's project is not served here.");
     expect(noCompare(new ApiError(500, 'boom'))).toBeNull();
   });

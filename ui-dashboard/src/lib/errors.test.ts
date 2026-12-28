@@ -19,9 +19,7 @@ describe('error grouping', () => {
     expect(errorKey('unknown action "x"')).not.toBe(errorKey('unknown symbol "x"'));
   });
 
-  it('says the reason in one plain sentence', () => {
-    expect(plainReason('unknown action "find_all"')).toBe('LeanKG has no action with that name.');
-    expect(plainReason('context deadline exceeded')).toBe('The call ran out of time.');
+  it('says an unknown reason in one plain sentence', () => {
     expect(plainReason('error:unclassified')).toBe('The call ended with an error and left no message.');
     expect(plainReason('BAD_THING: widget is not square. More words follow')).toBe('Widget is not square.');
     expect(plainReason('cannot open /home/sam/shop/x.db {"a":1}')).toBe('Cannot open ~/shop/x.db.');
@@ -35,17 +33,31 @@ describe('error grouping', () => {
     expect(safePaths('at=/srv/x project=~/y', true)).toBe('at=<path> project=<path>');
   });
 
-  it('splits one cause into its real reasons, largest first', () => {
-    const data: Failures = { total: 4, causes: [cause('error', [call('a', 'unknown action "x"', '2026-01-15T08:00:00Z'), call('b', 'context deadline exceeded'), call('c', 'unknown action "y"', '2026-01-16T08:00:00Z')]), cause('not_found', [call('d', 'no hits')])] };
+  it('puts calls with one real reason together, whatever the server called them', () => {
+    const data: Failures = { total: 5, causes: [
+      cause('error', [call('a', 'ccmemory: recall: query is required', '2026-01-15T08:00:00Z'), call('b', 'unknown project "x" - pass the absolute path'), call('c', 'LEANKG_ERROR_MISSING_PARAM: this server serves multiple projects', '2026-01-16T08:00:00Z')]),
+      cause('not_indexed', [call('d', 'cold')]),
+      cause('not_found', [call('e', 'zero_hit')]),
+    ] };
     const g = groupFailures(data);
-    expect(g.map((x) => [x.title, x.count])).toEqual([['LeanKG has no action with that name.', 2], ['Nothing found', 1], ['The call ran out of time.', 1]]);
-    expect(g[0]).toMatchObject({ cause: 'error', last: '2026-01-16T08:00:00Z', example: { id: 'c' }, fix: { command: 'leankg status' }, sampled: false });
-    expect(g[0].calls.map((c) => c.id)).toEqual(['c', 'a']);
+    expect(g.map((x) => [x.title, x.count, x.command])).toEqual([
+      ['The project was not named, or not known', 2, 'leankg index'],
+      ['Nothing was found', 1, 'leankg status'],
+      ['The project was not indexed', 1, 'leankg index'],
+      ['Memory was searched without a question', 1, ''],
+    ]);
+    expect(g[0]).toMatchObject({ causes: ['error'], last: '2026-01-16T08:00:00Z', example: { id: 'c' }, sampled: false });
+    expect(g[0].calls.map((c) => c.id)).toEqual(['c', 'b']);
+  });
+
+  it('keeps the server words and fix for an error it does not know', () => {
+    const [g] = groupFailures({ total: 1, causes: [cause('error', [call('a', 'widget is not square')])] });
+    expect(g).toMatchObject({ title: 'Widget is not square', command: 'leankg status' });
   });
 
   it('keeps the exact count of a cause with one reason and says when groups come from a sample', () => {
-    const one = groupFailures({ total: 80, causes: [cause('not_found', [call('a', 'no hits')], 80)] });
-    expect(one[0]).toMatchObject({ count: 80, sampled: false, sentence: 'No indexed element matched the question.' });
+    const one = groupFailures({ total: 80, causes: [cause('not_found', [call('a', 'zero_hit')], 80)] });
+    expect(one[0]).toMatchObject({ count: 80, sampled: false, explanation: 'No indexed element matched the question.' });
     const two = groupFailures({ total: 80, causes: [cause('error', [call('a', 'context deadline exceeded'), call('b', 'unknown action "x"')], 80)] });
     expect(two.every((g) => g.sampled && g.count === 1)).toBe(true);
   });

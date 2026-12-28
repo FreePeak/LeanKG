@@ -12,8 +12,8 @@ describe('memory banks', () => {
   });
 
   it('names banks by project, sorts by recalls and folds the idle ones', () => {
-    const r = bankRows([bank('cc-p-aaaaaaaaaaaaaaaa', 0), bank('cc-p-bbbbbbbbbbbbbbbb', 2), bank('cc-p-cccccccccccccccc', 9), bank('team-notes', 1), bank('cc-p-dddddddddddddddd', 0, 3)], { 'cc-p-cccccccccccccccc': 'shop' });
-    expect(r.rows.map((x) => [x.name, x.short])).toEqual([['shop', ''], ['Unnamed project', 'bbbbbbbb'], ['team-notes', ''], ['Unnamed project', 'dddddddd']]);
+    const r = bankRows([bank('cc-p-aaaaaaaaaaaaaaaa', 0), bank('cc-p-bbbbbbbbbbbbbbbb', 2), bank('cc-p-cccccccccccccccc', 9), bank('cc-global', 1), bank('cc-p-dddddddddddddddd', 0, 3)], { 'cc-p-cccccccccccccccc': 'shop' });
+    expect(r.rows.map((x) => [x.name, x.short])).toEqual([['shop', ''], ['Unnamed project', 'bbbbbbbb'], ['All projects', ''], ['Unnamed project', 'dddddddd']]);
     expect(r.idle).toBe(1);
     expect(project('a').name).toBe('a');
   });

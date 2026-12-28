@@ -19,7 +19,7 @@ describe('session names', () => {
   it('names a session from what is known', () => {
     expect(sessionName(row('a', 'claude-code', '2026-01-15T09:00:00Z', 'Who calls X?'), [])).toBe('Who calls X?');
     expect(sessionName(row('a', 'claude-code', '2026-01-15T09:00:00Z', '', 3), ['search', 'callers'])).toBe('3 look-ups by Claude Code: search, callers');
-    expect(sessionName(row('a', 'scripts', '2026-01-15T09:00:00Z'), [])).toBe('1 look-up by Scripts');
+    expect(sessionName(row('a', 'scripts', '2026-01-15T09:00:00Z'), [])).toBe('1 look-up by a script');
   });
 
   it('groups by day and folds identical unnamed sessions of one minute', () => {
