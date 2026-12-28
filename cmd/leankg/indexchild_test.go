@@ -18,7 +18,7 @@ import (
 
 // serveImport asks a `serve --stdio` of dir to import it, then for its status,
 // and returns both answers.
-func serveImport(t *testing.T, dir string, env ...string) (imported, status string) {
+func serveImport(t *testing.T, dir string, beforeImport func(), env ...string) (imported, status string) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -54,6 +54,9 @@ func serveImport(t *testing.T, dir string, env ...string) (imported, status stri
 	}
 	call(1, "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}`)
 	_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n")
+	if beforeImport != nil {
+		beforeImport()
+	}
 	imported = call(2, "tools/call", `{"name":"import","arguments":{"action":"repo","path":"."}}`)
 	status = call(3, "tools/call", `{"name":"status","arguments":{}}`)
 	return imported, status
@@ -68,14 +71,14 @@ func TestAServerImportsInAChildWithAMemoryCeiling(t *testing.T) {
 	if err := os.Mkdir(dir+"/.git", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	over, status := serveImport(t, dir, "LEANKG_INDEX_MAX_MB=1")
+	over, status := serveImport(t, dir, nil, "LEANKG_INDEX_MAX_MB=1")
 	if !strings.Contains(over, "needed more than 1 MB of memory") {
 		t.Errorf("import over the ceiling answered %.400s", over)
 	}
 	if status == "" {
 		t.Error("the server did not answer after it")
 	}
-	done, status := serveImport(t, dir)
+	done, status := serveImport(t, dir, nil)
 	for _, want := range []string{`files`, `1500`} {
 		if !strings.Contains(done, want) {
 			t.Errorf("import answered without %q: %.400s", want, done)

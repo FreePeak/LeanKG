@@ -1661,19 +1661,11 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 			return nil, fmt.Errorf("language detection: %w", aerr)
 		}
 	}
-	lctx, cancel := context.WithTimeout(ctx, importLockWait)
-	defer cancel()
-	unlock, err := index.Lock(lctx, e.lockDir(target))
+	res, unlock, err := e.extract(ctx, target, e.langsReg, importLockWait)
+	defer unlock()
 	if errors.Is(err, flock.ErrHeld) {
 		return nil, fmt.Errorf("import %s: another index of this project is still running, retry when it finishes: %w", req.Action, err)
 	}
-	if err != nil {
-		return nil, err
-	}
-	unlock = sync.OnceFunc(unlock)
-	defer unlock()
-	// The extraction frees the lock in process too, before the inventory.
-	res, err := e.extract(ctx, unlock, target, e.langsReg)
 	if err != nil {
 		return nil, fmt.Errorf("index %s: %w", target, err)
 	}

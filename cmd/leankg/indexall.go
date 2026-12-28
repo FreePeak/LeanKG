@@ -78,7 +78,7 @@ func indexAll(ctx context.Context, args []string) error {
 func childArgs(args []string, list, dir string) []string {
 	return slices.DeleteFunc(slices.Clone(args), func(a string) bool {
 		name := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
-		return a == dir || strings.HasPrefix(a, "-") && (name == list || name == list+"=true")
+		return a == dir || strings.HasPrefix(a, "-") && (name == list || strings.HasPrefix(name, list+"="))
 	})
 }
 

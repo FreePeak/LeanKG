@@ -270,6 +270,16 @@ type OpenOptions struct {
 	Mode       Mode
 }
 
+// Pinned is o with the engine and the SQLite file st was opened with, for a
+// child that has to write that store whatever the project's files say later.
+func (o OpenOptions) Pinned(st Backend) OpenOptions {
+	o.Engine = st.Engine()
+	if s, ok := st.(interface{ Path() string }); ok {
+		o.DBPath = s.Path()
+	}
+	return o
+}
+
 // OpenBackend opens the storage that opts selects. It is the one exported
 // constructor of both engines.
 func OpenBackend(ctx context.Context, opts OpenOptions) (Backend, error) {

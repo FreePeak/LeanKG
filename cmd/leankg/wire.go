@@ -10,6 +10,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/maintain"
+	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/watch"
 )
@@ -43,7 +44,7 @@ func cmdWriter(ctx context.Context, args []string) error {
 	if _, aerr := langReg.Activate(ctx, dir); aerr != nil {
 		return fmt.Errorf("language detection: %v", aerr)
 	}
-	run := envRunner(dir)
+	run := childRunner(store.OpenOptions{ProjectDir: dir, PGURL: projectcfg.PGURL(dir), Mode: store.RW}.Pinned(st))
 	res, err := run(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("initial index: %w", err)

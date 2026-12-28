@@ -128,7 +128,8 @@ func (s *Server) folder(ctx context.Context, path string, all []project) (folder
 			f.Git, f.Files = true, len(blobs)
 			// An umbrella repository also offers the ones below it.
 			if found := index.FindRepos(ctx, dir); len(found.Paths) > 0 {
-				f.Repos, f.Limits = s.repos(ctx, dir, found.Paths, all), found.Limits
+				f.Repos = s.repos(ctx, dir, found.Paths, all)
+				f.Limits = repoLimits(found.Limits, f.Repos)
 			}
 			return f, 0
 		}
@@ -137,7 +138,8 @@ func (s *Server) folder(ctx context.Context, path string, all []project) (folder
 		if p, ok := sameProject(all, dir); ok {
 			f.PartOf = p.Name // indexed as one project
 		}
-		f.Repos, f.Limits = s.repos(ctx, dir, found.Paths, all), found.Limits
+		f.Repos = s.repos(ctx, dir, found.Paths, all)
+		f.Limits = repoLimits(found.Limits, f.Repos)
 		return f, 0
 	}
 	f.Holds = held(all, dir)
