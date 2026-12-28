@@ -61,8 +61,12 @@ type scriptAsk struct {
 	data    bool
 	own     map[string]bool
 	targets []string
-	asked   []string // the targets the question names; all of them when nil
-	deep    bool     // the answer goes on from what uses a target
+	decls   []declared
+	// rest is the lines, by file, of the files not read that can name a target:
+	// they are listed as possible sites.
+	rest  map[string][]int
+	asked []string // the targets the question names; all of them when nil
+	deep  bool     // the answer goes on from what uses a target
 
 	wanted, names map[string]bool
 	methods       map[string]bool // names a property read may reach
@@ -88,6 +92,12 @@ type scriptAsk struct {
 	near         func() (nearness, error) // asked of the store once, when a round cuts
 	pick, looked map[string]bool
 	capped       bool
+}
+
+// declared is one target of a question.
+type declared struct {
+	qn, file, name   string
+	method, onlyType bool
 }
 
 func newScriptAsk(targets []string) *scriptAsk {
@@ -155,15 +165,18 @@ func (e *Engine) scriptCallers(ctx context.Context, keep func(string) bool, sets
 			return out, err
 		}
 	}
+	narrow := e.narrower(ctx, scan, files)
 	for n, a := range asks {
-		if out[at[n]], err = e.scriptSites(ctx, scan, keep, a); err != nil {
-			return out, err
-		}
+		var unread *unreadFiles
 		if a.capped {
-			if out[at[n]].Unread, err = a.unread(files, holders); err != nil {
+			if unread, err = a.unread(narrow, files, holders, e.readLimit()); err != nil {
 				return out, err
 			}
 		}
+		if out[at[n]], err = e.scriptSites(ctx, scan, keep, a); err != nil {
+			return out, err
+		}
+		out[at[n]].Unread = unread
 	}
 	if e.onScan != nil {
 		e.onScan(scan.Parses())
@@ -184,6 +197,7 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 			continue // nothing uses a file's top level
 		}
 		a.wanted[qn], a.names[el.Name] = true, true
+		a.decls = append(a.decls, declared{qn, el.FilePath, el.Name, el.ElementType == "method", el.ElementType == "type"})
 		a.methods[el.Name] = a.methods[el.Name] || el.ElementType == "method"
 		a.types = a.types || el.ElementType == "type" || el.ElementType == "class"
 		a.values = a.values || el.ElementType != "type"
@@ -241,9 +255,10 @@ func (a *scriptAsk) ancestors(ctx context.Context, reads qnReads, scan *index.TS
 	return nil
 }
 
-// unread is the files that may hold a name of a and that no round looked at,
-// nil when there is none.
-func (a *scriptAsk) unread(files []string, holders []func([]string) bool) (*unreadFiles, error) {
+// unread is the files that can name a target of a and that no round looked at.
+// Up to limit of them are listed by their lines (a.rest); of more, the count and
+// the nearest are told. nil when there is none to tell.
+func (a *scriptAsk) unread(n *narrower, files []string, holders []func([]string) bool, limit int) (*unreadFiles, error) {
 	names := slices.Sorted(maps.Keys(a.names))
 	var left []string
 	for i, file := range files {
@@ -251,7 +266,12 @@ func (a *scriptAsk) unread(files []string, holders []func([]string) bool) (*unre
 			left = append(left, file)
 		}
 	}
+	left, lines := a.couldName(n, left)
 	if len(left) == 0 {
+		return nil, nil
+	}
+	if len(left) <= limit && len(lines) == len(left) {
+		a.rest = lines
 		return nil, nil
 	}
 	near, err := a.near()
@@ -334,6 +354,10 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 			}
 		}
 		addSites(found, file, sites)
+	}
+	for file, lines := range a.rest {
+		lines = slices.DeleteFunc(slices.Clone(lines), func(n int) bool { return a.attributed[useKey{file: file, line: n}] })
+		addSites(found, file, lines)
 	}
 	if err := e.handedCalls(ctx, scan, given, keep, a.attributed, found); err != nil {
 		return out, err
@@ -556,7 +580,7 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 			holders[i] = sets.Holder(files[i])
 		}
 	})
-	limit := cmp.Or(e.nearFiles, nearFiles)
+	limit := e.readLimit()
 	if ctx.Value(fullScanKey{}) != nil {
 		limit = 0
 	}
@@ -664,6 +688,18 @@ func (e *Engine) scriptUses(ctx context.Context, scan *index.TSScan, files []str
 		}
 	}
 	return holders, nil
+}
+
+// readLimit is how many files of a name one round reads.
+func (e *Engine) readLimit() int { return cmp.Or(e.nearFiles, nearFiles) }
+
+func (e *Engine) narrower(ctx context.Context, scan *index.TSScan, files []string) *narrower {
+	sets := e.words()
+	return &narrower{ctx: ctx, scan: scan, files: files, code: map[string]loadedCode{}, reachs: map[string]map[string]bool{},
+		read: func(file string) string {
+			src, _, _ := sets.Read(file, nil)
+			return string(src)
+		}}
 }
 
 // next records the files read in a round and sets the names the next one looks

@@ -1558,3 +1558,23 @@ func exportTargets(v any, out []string) []string {
 	}
 	return out
 }
+
+// Locate is the script file spec names from the file from, "" without one;
+// internal says of such a one that it may still be of the project.
+func (s *TSScan) Locate(from, spec string) (file string, internal bool) {
+	return s.p.locate(from, spec)
+}
+
+// Member reports that the definition qn of rel is a member of a class or object.
+func (s *TSScan) Member(rel, qn string) bool {
+	m := s.p.module(rel)
+	if m == nil {
+		return true
+	}
+	for i, d := range m.file.Defs {
+		if i < len(m.qns) && m.qns[i] == qn && d.Owner != "" {
+			return true
+		}
+	}
+	return false
+}
