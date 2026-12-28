@@ -380,20 +380,11 @@ func checkRef(ref string) error {
 	return nil
 }
 
-// runGit runs git -C dir args, read-only and fetching nothing. It returns stdout
-// and stderr separately; the caller applies any deadline through ctx.
+// runGit runs git -C dir args, read-only and fetching nothing: a partial clone
+// fails a command that needs an object it does not hold. It returns stdout and
+// stderr separately; the caller applies any deadline through ctx.
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, string, error) {
-	return runGitEnv(ctx, localEnv(), dir, args)
-}
-
-// runGitFetching is runGit for a command that needs file contents (diff,
-// log --numstat): a partial clone fetches the ones it does not hold.
-func runGitFetching(ctx context.Context, dir string, args ...string) ([]byte, string, error) {
-	return runGitEnv(ctx, gitEnv(), dir, args)
-}
-
-func runGitEnv(ctx context.Context, env []string, dir string, args []string) ([]byte, string, error) {
-	cmd := gitCommand(ctx, env, dir, args...)
+	cmd := gitCommand(ctx, dir, args...)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errBuf
 	err := cmd.Run()
@@ -401,9 +392,9 @@ func runGitEnv(ctx context.Context, env []string, dir string, args []string) ([]
 }
 
 // gitCommand starts no fsmonitor program: the repository's config names it.
-func gitCommand(ctx context.Context, env []string, dir string, args ...string) *exec.Cmd {
+func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", dir}, args...)...)
-	cmd.Env = env
+	cmd.Env = LocalEnv()
 	return cmd
 }
 
@@ -448,21 +439,11 @@ type Reader struct {
 	out    *bufio.Reader
 }
 
-// NewReader starts `git cat-file --batch` in root. The process lives until
-// Close is called or ctx is cancelled.
+// NewReader starts `git cat-file --batch` in root. It reads the objects the
+// repository already holds: none is fetched, so a partial clone answers
+// "missing". The process lives until Close is called or ctx is cancelled.
 func NewReader(ctx context.Context, root string) (*Reader, error) {
-	return newReader(ctx, root, gitEnv())
-}
-
-// NewLocalReader is NewReader for the objects the repository already holds: no
-// object is fetched, so a partial clone answers "missing" and no protocol is
-// allowed.
-func NewLocalReader(ctx context.Context, root string) (*Reader, error) {
-	return newReader(ctx, root, localEnv())
-}
-
-func newReader(ctx context.Context, root string, env []string) (*Reader, error) {
-	cmd := gitCommand(ctx, env, root, "cat-file", "--batch")
+	cmd := gitCommand(ctx, root, "cat-file", "--batch")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("gitobj: cat-file stdin: %w", err)

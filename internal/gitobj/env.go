@@ -31,9 +31,9 @@ func gitEnv() []string {
 	return append(Env(nil), "GIT_OPTIONAL_LOCKS=0")
 }
 
-// localEnv is gitEnv for a read of what the repository already holds: nothing
+// LocalEnv is gitEnv for a read of what the repository already holds: nothing
 // is fetched and no protocol is allowed, so no command that the repository
 // configures for a transport runs.
-func localEnv() []string {
+func LocalEnv() []string {
 	return append(gitEnv(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_TERMINAL_PROMPT=0")
 }

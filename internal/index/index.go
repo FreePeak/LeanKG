@@ -499,6 +499,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	}
 	var cands []candidate
 	var rd *gitobj.Reader // git source only: one cat-file process per run
+	var unheld int        // files whose blob the repository does not hold
 	if fromGit {
 		cands = gitCandidates(blobs, owner, &res)
 		if rd, err = gitobj.NewReader(ctx, dir); err != nil {
@@ -509,8 +510,12 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				err = cerr
 			}
 		}()
+		failed := res.Failed
 		if cands, err = sizeCandidates(cands, rd, &res); err != nil {
 			return res, err
+		}
+		if unheld = res.Failed - failed; unheld > 0 {
+			headCommit = "" // the store does not mirror the whole commit
 		}
 	} else if cands, err = walkCandidates(ctx, dir, owner, &res); err != nil {
 		return res, err
@@ -1107,8 +1112,9 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	if err := saveScriptState(ctx, st, cx.ts, missing, relinkAll); err != nil {
 		return res, err
 	}
-	if marked {
-		if err := store.SetIndexIncomplete(ctx, st, false); err != nil {
+	// A run that could not read every file is not a finished one.
+	if marked || unheld > 0 {
+		if err := store.SetIndexIncomplete(ctx, st, unheld > 0); err != nil {
 			return res, err
 		}
 	}

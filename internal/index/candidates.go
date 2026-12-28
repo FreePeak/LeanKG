@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +34,8 @@ func (c candidate) content(rd *gitobj.Reader) ([]byte, error) {
 }
 
 // sizeCandidates reads the blobs whose size git did not list, which a partial
-// clone does not hold (the read fetches them), and applies the size cap.
+// clone does not hold, and applies the size cap. A blob that is not there is
+// never fetched: its file is left out and counted in res.Failed.
 func sizeCandidates(cands []candidate, rd *gitobj.Reader, res *Result) ([]candidate, error) {
 	out := cands[:0]
 	for _, c := range cands {
@@ -42,6 +44,10 @@ func sizeCandidates(cands []candidate, rd *gitobj.Reader, res *Result) ([]candid
 			switch {
 			case errors.Is(err, gitobj.ErrTooLarge), err == nil && int64(len(src)) > maxFileBytes(c.rel):
 				res.SkippedLarge++
+				continue
+			case errors.Is(err, gitobj.ErrMissing):
+				log.Printf("index: warning: %s skipped: %v", c.rel, err)
+				res.Failed++
 				continue
 			case err != nil:
 				return nil, err

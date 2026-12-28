@@ -68,7 +68,7 @@ func History(ctx context.Context, root string, opts HistoryOptions) ([]HistoryCo
 		rev = opts.Since + "..HEAD"
 	}
 	args = append(args, rev)
-	out, stderr, err := runGitFetching(ctx, root, args...)
+	out, stderr, err := runGit(ctx, root, args...)
 	if err != nil {
 		return nil, gitErr("git log failed", stderr, err)
 	}
