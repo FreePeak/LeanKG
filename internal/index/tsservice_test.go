@@ -1,7 +1,9 @@
 package index
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -271,5 +273,25 @@ func TestScriptReturnedInstanceIsNotItsClass(t *testing.T) {
 	}
 	if got := targetsFrom(t, st, "app.ts::go", "calls"); !slices.Contains(got, "make.ts::Job.run") {
 		t.Fatalf("calls = %v", got)
+	}
+}
+
+// The parameter of a "use" callback registers no body again: what is read after
+// many such callbacks is still found.
+func TestScriptLayerAfterUseCallbacks(t *testing.T) {
+	st, dir := newCrossTree(t)
+	var src strings.Builder
+	src.WriteString("import { Context, Layer } from 'effect'\nexport class Svc extends Context.Tag('s')<Svc, {}>() {}\n")
+	for i := range 20 {
+		fmt.Fprintf(&src, "export const a%d = () => Svc.use((x) => x.save())\n", i)
+	}
+	src.WriteString("export const layer = Layer.sync(Svc, () => {\n  return { save: () => 1 }\n})\n")
+	putFiles(t, dir, map[string]string{"app.ts": src.String()})
+	indexTree(t, st, dir)
+	for i := range 20 {
+		from := fmt.Sprintf("app.ts::a%d", i)
+		if got := targetsFrom(t, st, from, "calls"); !slices.Contains(got, "app.ts::Svc.save") {
+			t.Fatalf("calls from %s = %v", from, got)
+		}
 	}
 }

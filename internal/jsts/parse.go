@@ -664,6 +664,12 @@ func (p *parser) body(from, i int) span {
 	if n := len(p.obj.bodies); n == 0 || p.obj.bodies[n-1].at != i {
 		p.fnBodyAt(from, i)
 	}
+	return p.bodySpan(from, i)
+}
+
+// bodySpan is body of a function that is already read: shapes may not add one,
+// as the bodies are searched in order.
+func (p *parser) bodySpan(from, i int) span {
 	if p.is(i, "{") {
 		return span{from, p.end(i)}
 	}

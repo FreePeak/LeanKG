@@ -644,7 +644,7 @@ func (p *parser) used(i int) {
 	_, path := p.nameChain(first)
 	n := p.addExpr(first, Expr{Path: path[:len(path)-1], Yielded: true})
 	head := j
-	p.add(p.body(head, at), p.t[param].text, Binding{Kind: Local, Made: int32(n)})
+	p.add(p.bodySpan(head, at), p.t[param].text, Binding{Kind: Local, Made: int32(n)})
 }
 
 // fieldValue notes what "this.x = …" gives the field x of the class.
