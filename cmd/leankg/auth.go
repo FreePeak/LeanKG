@@ -191,7 +191,7 @@ func bootstrapAdmin(ctx context.Context, st store.Backend, username, envPath str
 // ignores case, as the default macOS filesystem does. No git, or no repository,
 // is not tracked; any other git failure is an error.
 func gitTracks(ctx context.Context, path string) (bool, error) {
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "-C", filepath.Dir(path),
+	cmd := exec.CommandContext(ctx, "git", "-C", filepath.Dir(path),
 		"--icase-pathspecs", "ls-files", "--error-unmatch", "--", filepath.Base(path))
 	cmd.Env = append(gitobj.LocalEnv(), "LC_ALL=C")
 	out, err := cmd.CombinedOutput()

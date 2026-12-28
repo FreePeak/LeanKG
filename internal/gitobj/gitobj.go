@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -380,20 +381,38 @@ func checkRef(ref string) error {
 	return nil
 }
 
-// runGit runs git -C dir args, read-only and fetching nothing: a partial clone
-// fails a command that needs an object it does not hold. It returns stdout and
-// stderr separately; the caller applies any deadline through ctx.
+// runGit runs git -C dir args, read-only, fetching nothing and running no
+// command the repository's config names: a partial clone fails a command that
+// needs an object it does not hold. It returns stdout and stderr separately;
+// the caller applies any deadline through ctx.
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, string, error) {
+	sub := 0 // the subcommand, past any "-c name=value"
+	for sub+1 < len(args) && args[sub] == "-c" {
+		sub += 2
+	}
+	env := LocalEnv()
+	switch args[sub] {
+	case "diff", "log":
+		args = slices.Insert(slices.Clone(args), sub+1, "--no-ext-diff", "--no-textconv")
+	case "status":
+		// A look inside a submodule would run the filters of its own config.
+		args = slices.Insert(slices.Clone(args), sub+1, "--ignore-submodules=dirty")
+		var err error
+		if env, err = WithoutOwnFilters(ctx, dir, env); err != nil {
+			return nil, "", err
+		}
+	}
 	cmd := gitCommand(ctx, dir, args...)
+	cmd.Env = env
 	var out, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errBuf
 	err := cmd.Run()
 	return out.Bytes(), errBuf.String(), err
 }
 
-// gitCommand starts no fsmonitor program: the repository's config names it.
+// gitCommand is git -C dir args in LocalEnv.
 func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false", "-C", dir}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = LocalEnv()
 	return cmd
 }
