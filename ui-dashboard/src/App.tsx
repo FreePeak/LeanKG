@@ -7,7 +7,7 @@ import { StatusLine } from '@/components/status';
 import { Problem } from '@/components/ui';
 import { clientName, fmtInt } from '@/lib/format';
 import { keyAction, NAV } from '@/lib/keys';
-import { projectName } from '@/lib/projects';
+import { projectChoices, projectName } from '@/lib/projects';
 import { parseHash, patch, toHash, type UrlState } from '@/lib/url';
 import { FailuresPage } from '@/pages/failures';
 import { KnowledgePage } from '@/pages/knowledge';
@@ -91,7 +91,7 @@ export default function App() {
             <div className="name">leankg</div>
             <select aria-label="Project" aria-busy={wanted !== null} value={url.project ?? projects[0]?.id ?? ''} onChange={(e) => open(e.target.value)} disabled={!projects.length}>
               {url.project && !projects.some((p) => p.id === url.project) ? <option value={url.project}>{url.project} (not found)</option> : null}
-              {projects.map((p) => <option key={p.id} value={p.id} title={url.hide ? undefined : p.path_label}>{projectName(projects, p.name, !!url.hide)}</option>)}
+              {projectChoices(projects, !!url.hide).map((g) => <optgroup key={g.title} label={g.title}>{g.items.map((p) => <option key={p.id} value={p.id} title={p.path}>{p.label}</option>)}</optgroup>)}
             </select>
             <nav aria-label="Pages">
               {NAV.map(([p, t], i) => (
