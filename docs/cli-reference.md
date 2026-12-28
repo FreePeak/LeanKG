@@ -122,12 +122,35 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   that the target's class extends or implements. A property a function is stored
   under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another
   name of it, so common names list many possible sites. A bare import that no
-  `package.json` above it declares is not taken as external. Not seen:
+  `package.json` above it declares is not taken as external. A name in many
+  files is not looked for in all of them (see below). Not seen:
   computed names, a class that matches another by shape alone. An
   answer is not "complete" when a file holding the name is not indexed (`.mjs`,
   `.cjs`, `.vue`, `.svelte`, `.astro`, `.mdx`, HTML with scripts or bindings)
   or not fully parsed (broken syntax, an unknown wrapper around a default
   export, a file past the parser's bounds, such as 5,000 definitions).
+
+#### Common names in TypeScript and JavaScript
+
+The unresolved sites are found by reading the files that spell the name. When
+more than 100 may hold it, a question reads 100 of them: those in the asked
+symbol's directory, then those that use the symbol or anything else of its file
+(as the index resolves it, re-exports included), then those sharing the most
+directories with it. The choice depends on the index and the files only, never
+on time or load. A name found further on the way (a function stored under a
+property) gets 100 more, twice at most. The rest is counted by the word filter,
+without parsing:
+
+```
+-- callers of lib/pot.ts::Pot.pour: 1, possible=2 near, pour also in up to 340 other files, not read (--mode full reads them); index fresh
+```
+
+Such an answer is never `complete`, and its `possible` counts only the files
+read. With no row and no possible site, up to 5 unread files are named, the
+likeliest first (`not read, nearest first: ...`). `--mode full` (MCP
+`args.mode` `"full"`) reads every file: on a large project that takes tens of
+seconds. JSON answers say the same in `not_searched`. Certain rows come from the
+index and do not depend on this.
 
 `leankg index --hook` exits 0 without indexing when HEAD has more than
 `LEANKG_HOOK_MAX_FILES` (default 10000) indexable files, or when another index
