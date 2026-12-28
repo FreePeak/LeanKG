@@ -176,6 +176,10 @@ func TestScriptServiceNotProven(t *testing.T) {
 			"push.ts":  pushTag,
 			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nimport { build } from 'lib'\nexport const other = Layer.effect(Push.Service, build())\n",
 		},
+		"a service class's default and a layer": {
+			"push.ts":  "import { Effect } from 'effect'\nexport class Service extends Effect.Service<Service>()('p', {\n  succeed: { get: () => 1 },\n}) {}\nexport * as Push from './push'\n",
+			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nexport const other = Layer.succeed(Push.Service, { get: () => 2 })\n",
+		},
 		"no tag of the library": {
 			"push.ts": "import { Context } from './context'\nexport class Service extends Context.Service() {}\nimport { Layer } from 'effect'\nexport const l = Layer.succeed(Service, { get: () => 1 })\nexport * as Push from './push'\n",
 		},

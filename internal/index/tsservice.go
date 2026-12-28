@@ -125,6 +125,15 @@ func tsStandIn(rel string) bool {
 		func(part string) bool { return strings.Contains(s, part) })
 }
 
+// tsGiving is what a file that gives a tag an object spells: a Layer
+// constructor, "X.of" or the options of an "Effect.Service" class.
+var tsGiving = [][]byte{[]byte("Layer"), []byte(".of("), []byte("Effect.Service")}
+
+// gives reports that src may give a tag an object.
+func gives(src []byte) bool {
+	return slices.ContainsFunc(tsGiving, func(word []byte) bool { return bytes.Contains(src, word) })
+}
+
 // collectServices reads every place that gives a tag an object. Only a file
 // that spells one is parsed.
 func (p *tsProject) collectServices() {
@@ -139,7 +148,7 @@ func (p *tsProject) collectServices() {
 			continue
 		}
 		src, ok := p.read(rel)
-		if !ok || !bytes.Contains(src, []byte("Layer.")) && !bytes.Contains(src, []byte(".of(")) {
+		if !ok || !gives(src) {
 			continue
 		}
 		m := p.module(rel)
