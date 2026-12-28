@@ -557,7 +557,7 @@ func (p *parser) noteTypes() {
 	slices.SortFunc(p.typeUses, func(a, b typeUse) int { return cmp.Or(a.at-b.at, a.root-b.root) })
 	p.typeUses = slices.CompactFunc(p.typeUses, func(a, b typeUse) bool { return a.at == b.at && a.root == b.root })
 	for _, u := range p.typeUses {
-		r := Ref{Line: p.line(u.at), Name: p.t[u.at].text, Type: !u.value}
+		r := Ref{Line: p.line(u.at), Name: p.t[u.at].text, Type: !u.value, Static: true}
 		recv := ""
 		switch {
 		case u.spec != "":

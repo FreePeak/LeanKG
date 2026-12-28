@@ -925,7 +925,8 @@ type TSUse struct {
 	Built  bool
 	Member bool // a property access
 	Write  bool // the property is assigned to, not read
-	Type   bool // a name in a type, which runs no code
+	Type   bool // a name that is looked up among the types
+	Static bool // written in a type, so it runs no code
 	// Calls that cannot reach the project: External is the npm or runtime
 	// module called into, Builtin a global's member, Value a local value.
 	External       string
@@ -1049,7 +1050,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 	}
 	for i, r := range m.file.Refs {
 		v, _ := s.p.ref(m, r)
-		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open, Type: r.Type}
+		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open, Type: r.Type, Static: r.Static}
 		u.Source, _ = m.source(r)
 		u.Under, u.Built = under[i], r.Call && v.built
 		if !r.Type {

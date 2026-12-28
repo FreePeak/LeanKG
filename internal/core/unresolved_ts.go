@@ -843,7 +843,7 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 		}
 		// A call inside a function nested in seed is that function's edge: listed,
 		// so the answer for seed does not pass as complete without it.
-		if u.Type {
+		if u.Static {
 			continue // a name in a type runs nothing
 		}
 		missing := u.Target != "" && u.Target != seed.QualifiedName && !edged[u.Target] &&

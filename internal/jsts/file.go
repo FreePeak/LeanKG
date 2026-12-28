@@ -107,6 +107,7 @@ type Ref struct {
 	Write    bool // a property that is assigned to, not read
 	Super    bool
 	Type     bool // a name in a type: it is looked up among the types
+	Static   bool // written in a type, so it runs nothing; also "typeof x", a value
 	RecvKind RecvKind
 	Bind     Binding // Bare: what Name is; Named, Field, Typed: what the receiver is
 	Via      string  // Named: the middle name of x.Via.Name; This: the enclosing class or object
