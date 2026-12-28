@@ -515,7 +515,8 @@ func (p *parser) fieldValues() {
 			}
 		}
 	}
-	for key, at := range p.obj.inits {
+	for _, key := range slices.SortedFunc(maps.Keys(p.obj.inits), func(a, b [2]string) int { return p.obj.inits[a] - p.obj.inits[b] }) {
+		at := p.obj.inits[key]
 		p.setField(key, p.madeBy(at, p.exprEnd(at)))
 	}
 }
