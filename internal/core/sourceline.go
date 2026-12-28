@@ -11,9 +11,13 @@ const sourceWidth = 100
 
 // SourceLine is line n of el's file as el's stored content holds it, so it
 // agrees with the indexed line numbers; "" when the content does not reach n.
+// Where the source cannot be read, every line says so.
 func SourceLine(el store.Element, n int) string {
 	if el.Content == "" {
 		return ""
+	}
+	if store.SourceMissing(el.Content) {
+		return cutSource(el.Content)
 	}
 	lines := strings.Split(el.Content, "\n")
 	// Content ends at the element's last line and may start above LineStart

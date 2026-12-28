@@ -46,6 +46,9 @@ type indexedElem struct {
 	seeded bool
 	spec   bool   // a Go interface method spec (indexDef.Spec)
 	pkg    string // Go package clause of the element's file ("" outside Go)
+	// where content lies in the file's git blob (markElements)
+	blobID  string
+	blobOps []byte
 }
 
 // elemCall is one name an element calls, as spelled, and the lines it does.
@@ -396,7 +399,7 @@ func (fe fileElements) toStore() []store.Element {
 		out[i] = store.Element{
 			QualifiedName: e.qn, ElementType: e.etype, Name: e.name,
 			FilePath: fe.rel, LineStart: e.start, LineEnd: e.end,
-			Language: e.lang, Content: e.content,
+			Language: e.lang, Content: e.content, BlobID: e.blobID, BlobOps: e.blobOps,
 		}
 		if e.spec {
 			out[i].Metadata = map[string]any{"interface_spec": true}

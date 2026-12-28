@@ -790,6 +790,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 				log.Printf("index: %s: %v", f.rel, fe.fallbackErr)
 			}
 			cx.ts.link(&fe)
+			fe.markElements(f.hash, src)
 			if f.lang != "kotlin" {
 				src = nil // only the Kotlin extras read it again
 			}

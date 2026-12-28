@@ -504,6 +504,21 @@ leankg team-map                         # ownership map
 leankg annotate | link | search-annotations
 ```
 
+## Stored source text
+
+For a file indexed from git, the SQLite store keeps no copy of the text. A read
+takes it from the working file when the file's bytes are the indexed blob, which
+starts no process, and from `git cat-file` otherwise (one process per store
+handle, never a fetch: a partial clone answers from what it has). A plain folder
+keeps its text in the store, as does PostgreSQL.
+
+When neither has the indexed version (the object was pruned, the repository
+moved, git is missing), the answer says so instead of showing source: the
+element's text and source column read `[source not available: <reason>; index
+behind, run `leankg index`]`, the compact form ends with
+`-- source not available: ...`, and a JSON answer carries `source_unavailable`.
+An embedding run or export stops with the same reason.
+
 ## Maintenance
 
 ```bash

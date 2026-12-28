@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -67,7 +68,7 @@ func (s *Store) Elements(ctx context.Context) ([]Element, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanElements(rows)
+	return s.readElements(ctx, rows)
 }
 
 // ElementPresence is 1 when the project holds an element and 0 when it holds
@@ -95,8 +96,11 @@ func (s *Store) GoTypes(ctx context.Context) ([]Element, error) {
 		}
 		out = append(out, e)
 	}
+	if err := cmp.Or(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
 	slices.SortFunc(out, func(a, b Element) int { return strings.Compare(a.QualifiedName, b.QualifiedName) })
-	return out, rows.Err()
+	return out, s.fillText(ctx, len(out), func(i int) *Element { return &out[i] })
 }
 
 // ElementNames returns every element with only Name and QualifiedName set, in
@@ -143,35 +147,52 @@ func (s *Store) ElementsInFile(ctx context.Context, path string) ([]Element, err
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	text, err := s.storedText(ctx, path)
+	// SELECT * reads a store from before the git column as well (read-only
+	// handles do not migrate).
+	text, missing, err := s.storedText(ctx, s.textRead(), path, `SELECT * FROM source_text WHERE file = `+fileByPathSQL, s.project, path)
 	if err != nil {
 		return nil, err
 	}
 	for i, span := range spans {
-		if off, n := span[0], span[1]; n > 0 && off+n <= len(text) {
+		switch off, n := span[0], span[1]; {
+		case n == 0:
+		case missing != "":
+			els[i].Content = missingNotice(missing)
+		case off+n <= len(text):
 			els[i].Content = string(text[off : off+n])
 		}
 	}
 	return els, nil
 }
 
-// storedText is the text the store holds for the elements of one file.
-func (s *Store) storedText(ctx context.Context, path string) ([]byte, error) {
-	rows, err := s.read(ctx, `SELECT data FROM source_text WHERE file = `+fileByPathSQL, s.project, path)
+// storedText is the text of the elements of the file at path, from the row of
+// source_text that query selects, or why git's copy cannot be read.
+func (s *Store) storedText(ctx context.Context, read *textRead, path, query string, args ...any) (text []byte, missing string, err error) {
+	rows, err := s.read(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer rows.Close()
-	var data []byte
+	var data, oid []byte
 	if rows.Next() {
-		if err := rows.Scan(&data); err != nil {
-			return nil, err
+		cols, err := rows.Columns()
+		if err != nil {
+			return nil, "", err
+		}
+		var file int64
+		dest := []any{&file, &data, &oid}
+		if err := rows.Scan(dest[:len(cols)]...); err != nil {
+			return nil, "", err
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	if err := cmp.Or(rows.Err(), rows.Close()); err != nil {
+		return nil, "", err
 	}
-	return inflate(data)
+	if text, err = inflate(data); err != nil || oid == nil {
+		return text, "", err
+	}
+	text, missing = read.text(ctx, path, oid, text)
+	return text, missing, nil
 }
 
 // ElementHeadsInFile is ElementsInFile for a walk over many files: no content,

@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +27,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-const graphDDL = `
+var graphDDL = `
 CREATE TABLE graph_project (id INTEGER PRIMARY KEY, project_id TEXT NOT NULL UNIQUE);
 CREATE TABLE str (id INTEGER PRIMARY KEY, pj INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE (pj, text));
 CREATE INDEX idx_str_text ON str (text COLLATE NOCASE);
@@ -48,21 +49,29 @@ CREATE TABLE elem (
 CREATE INDEX idx_elem_file ON elem (file);
 CREATE INDEX idx_elem_name ON elem (name COLLATE NOCASE);
 CREATE INDEX idx_elem_kind ON elem (pj, kind);
-CREATE TABLE source_text (file INTEGER PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE source_text (file INTEGER PRIMARY KEY, data BLOB NOT NULL, git BLOB); -- git: see migration 27
 CREATE TABLE edge_rel (id INTEGER PRIMARY KEY, rel_type TEXT NOT NULL UNIQUE);
 CREATE TABLE edge_attr (id INTEGER PRIMARY KEY, confidence REAL NOT NULL, metadata TEXT NOT NULL, UNIQUE (confidence, metadata));
-CREATE VIEW code_elements AS
+` + elementsView(`leankg_text((SELECT data FROM source_text t WHERE t.file = e.file), e.off, e.len)`) + ftsDDL
+
+// elementsView is the view of the elements under their names; text is the
+// content of an element that has one.
+func elementsView(text string) string {
+	return `CREATE VIEW code_elements AS
 	SELECT e.id AS id, e.file AS file, g.project_id AS project_id, p.text || s.local AS qualified_name,
 		k.element_type AS element_type, e.name AS name, f.text AS file_path, e.line_start AS line_start, e.line_end AS line_end,
 		k.language AS language,
 		(SELECT pp.text || ps.local FROM sym ps JOIN str pp ON pp.id = ps.pre WHERE ps.id = e.parent) AS parent_qualified,
-		CASE WHEN e.len = 0 THEN '' ELSE leankg_text((SELECT data FROM source_text t WHERE t.file = e.file), e.off, e.len) END AS content,
+		CASE WHEN e.len = 0 THEN '' ELSE ` + text + ` END AS content,
 		COALESCE(e.metadata, '{}') AS metadata
 	FROM elem e JOIN sym s ON s.id = e.id JOIN str p ON p.id = s.pre JOIN str f ON f.id = e.file
 		JOIN elem_kind k ON k.id = e.kind JOIN graph_project g ON g.id = e.pj;
--- content first: FTS5 marks the column of every entry outside the first, and the
--- text holds most of them. No statement names a column by its position.
-CREATE VIRTUAL TABLE elements_fts USING fts5(content, name, qualified_name, content='', contentless_delete=1);
+`
+}
+
+// content first: FTS5 marks the column of every entry outside the first, and the
+// text holds most of them. No statement names a column by its position.
+const ftsDDL = `CREATE VIRTUAL TABLE elements_fts USING fts5(content, name, qualified_name, content='', contentless_delete=1);
 `
 
 // splitName cuts a full name into its symbol's two parts. splitPreSQL and
@@ -219,21 +228,40 @@ func (w *graphWriter) element(ctx context.Context, e Element) (id, file int64, e
 	return
 }
 
-// putText rewrites the text of a file: the new contents of texts, by element,
-// and the stored ones of the file's other elements.
-func (w *graphWriter) putText(ctx context.Context, file int64, texts map[int64]string) error {
-	var data []byte
-	row, err := w.queryRow(ctx, `SELECT data FROM source_text WHERE file = ?`, file)
+// elemText is what one element says of its text.
+type elemText struct {
+	content, blob string
+	ops           []byte // where content lies in the blob (Element.BlobOps)
+}
+
+// putText rewrites the text of a file: the new contents of els, by element, and
+// the stored ones of the file's other elements. It is kept as a copy, or as the
+// operations on the git blob that give it (blobtext.go).
+func (w *graphWriter) putText(ctx context.Context, file int64, els map[int64]elemText) error {
+	var data, oid []byte
+	row, err := w.queryRow(ctx, `SELECT data, git FROM source_text WHERE file = ?`, file)
 	if err != nil {
 		return err
 	}
-	if err := row.Scan(&data); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	switch err := row.Scan(&data, &oid); {
+	case errors.Is(err, sql.ErrNoRows):
+		// A file keeps the form it has; a new one takes that of its elements.
+		for _, e := range els {
+			if e.blob != "" {
+				if oid, err = hex.DecodeString(e.blob); err != nil {
+					return fmt.Errorf("store: blob id %q: %w", e.blob, err)
+				}
+				break
+			}
+		}
+	case err != nil:
 		return err
 	}
 	old, err := inflate(data)
 	if err != nil {
 		return fmt.Errorf("store: text of file %d: %w", file, err)
 	}
+	blob := hex.EncodeToString(oid)
 	rows, err := w.tx.QueryContext(ctx, `SELECT id, off, len FROM elem WHERE file = ? ORDER BY line_start, id`, file)
 	if err != nil {
 		return err
@@ -255,27 +283,39 @@ func (w *graphWriter) putText(ctx context.Context, file int64, texts map[int64]s
 		return err
 	}
 	var buf []byte
+	var total int64 // the length of the text buf gives
 	for _, s := range spans {
-		text, fresh := texts[s.id]
-		if !fresh && s.off+s.len <= int64(len(old)) {
-			text = string(old[s.off : s.off+s.len])
+		e, fresh := els[s.id]
+		var n int
+		switch {
+		case fresh && oid == nil:
+			buf, n = append(buf, e.content...), len(e.content)
+		case fresh && e.blob == blob && opsLen(e.ops) == len(e.content):
+			buf, n = append(buf, e.ops...), len(e.content)
+		case fresh: // text of no place in the blob, kept whole
+			buf, n = appendLiteral(buf, e.content), len(e.content)
+		case oid != nil:
+			kept := cutOps(old, int(s.off), int(s.len))
+			buf, n = append(buf, kept...), opsLen(kept)
+		case s.off+s.len <= int64(len(old)):
+			buf, n = append(buf, old[s.off:s.off+s.len]...), int(s.len)
 		}
-		off := int64(len(buf))
-		if text == "" {
+		off := total
+		if n == 0 {
 			off = 0
 		}
-		buf = append(buf, text...)
-		if off != s.off || int64(len(text)) != s.len {
-			if _, err := w.ExecContext(ctx, `UPDATE elem SET off = ?, len = ? WHERE id = ?`, off, len(text), s.id); err != nil {
+		total += int64(n)
+		if off != s.off || int64(n) != s.len {
+			if _, err := w.ExecContext(ctx, `UPDATE elem SET off = ?, len = ? WHERE id = ?`, off, n, s.id); err != nil {
 				return err
 			}
 		}
 	}
 	switch {
-	case len(buf) == 0:
+	case total == 0:
 		_, err = w.ExecContext(ctx, `DELETE FROM source_text WHERE file = ?`, file)
 	case !bytes.Equal(buf, old):
-		_, err = w.ExecContext(ctx, `INSERT OR REPLACE INTO source_text (file, data) VALUES (?, ?)`, file, deflate(buf))
+		_, err = w.ExecContext(ctx, `INSERT OR REPLACE INTO source_text (file, data, git) VALUES (?, ?, ?)`, file, deflate(buf), oid)
 	}
 	return err
 }
@@ -479,19 +519,34 @@ func fileText(data []byte) ([]byte, error) {
 	return out, nil
 }
 
-// The function the view reads the text column with.
+// The functions the view reads the content column with: leankg_source, and
+// leankg_text in a store from before the git column.
 func init() {
-	sqlite.MustRegisterDeterministicScalarFunction("leankg_text", 3, func(_ *sqlite.FunctionContext, a []driver.Value) (driver.Value, error) {
-		data, _ := a[0].([]byte)
-		off, _ := a[1].(int64)
-		n, _ := a[2].(int64)
-		if len(data) == 0 {
-			return "", nil
+	sqlite.MustRegisterDeterministicScalarFunction("leankg_text", 3, elementText)
+	sqlite.MustRegisterDeterministicScalarFunction("leankg_source", 4, elementText)
+}
+
+// elementText is the content of the element at off, len of the text of a file,
+// kept in data: a copy of it, or with a fourth argument, the blob id, the
+// operations on that blob, which the reader applies (blobread.go).
+func elementText(_ *sqlite.FunctionContext, a []driver.Value) (driver.Value, error) {
+	data, _ := a[0].([]byte)
+	off, _ := a[1].(int64)
+	n, _ := a[2].(int64)
+	if len(data) == 0 {
+		return "", nil
+	}
+	text, err := fileText(data)
+	if err != nil {
+		return "", err
+	}
+	if len(a) > 3 {
+		if oid, _ := a[3].([]byte); oid != nil {
+			return blobContent(oid, cutOps(text, int(off), int(n))), nil
 		}
-		text, err := fileText(data)
-		if err != nil || off < 0 || off+n > int64(len(text)) {
-			return "", err
-		}
-		return string(text[off : off+n]), nil
-	})
+	}
+	if off < 0 || off+n > int64(len(text)) {
+		return "", nil
+	}
+	return string(text[off : off+n]), nil
 }

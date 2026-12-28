@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // candidate is one file a run may index. A git candidate names its HEAD blob
@@ -192,7 +193,7 @@ func fileLang(rel string, owner extOwnerFunc) (string, bool) {
 
 // gitKeyPrefix marks a ContentHash that names a HEAD blob rather than the
 // SHA-256 of the bytes.
-const gitKeyPrefix = "git:"
+const gitKeyPrefix = store.GitKeyPrefix
 
 func gitKey(oid string) string { return gitKeyPrefix + oid }
 
@@ -200,6 +201,31 @@ func gitKey(oid string) string { return gitKeyPrefix + oid }
 func GitKey(oid string) string { return gitKey(oid) }
 
 func isGitKey(contentHash string) bool { return strings.HasPrefix(contentHash, gitKeyPrefix) }
+
+// markBlob marks where the content of els lies in src, when hash says src is a
+// git blob: the store then keeps no copy of the text.
+func markBlob(els []store.Element, hash string, src []byte) {
+	if oid, ok := strings.CutPrefix(hash, gitKeyPrefix); ok {
+		store.MarkBlob(els, oid, src)
+	}
+}
+
+// markElements is markBlob for a file's extracted elements. Only the marks are
+// kept until the elements are written.
+func (fe fileElements) markElements(hash string, src []byte) {
+	oid, ok := strings.CutPrefix(hash, gitKeyPrefix)
+	if !ok {
+		return
+	}
+	blob := store.OpenBlob(oid, src)
+	if blob == nil {
+		return
+	}
+	for i := range fe.elements {
+		e := &fe.elements[i]
+		e.blobID, e.blobOps = oid, blob.Mark(e.content, e.start, e.end)
+	}
+}
 
 // docKeyPrefix marks a ContentHash written by internal/docindex (`import docs`,
 // the docs step of `refresh`). Its rows key `<rel>#<slug>`; the index keys

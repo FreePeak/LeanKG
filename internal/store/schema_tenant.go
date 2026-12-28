@@ -354,6 +354,7 @@ var migrationAppliers = map[int]func(context.Context, migrationConn) error{
 	22:               applyTypeIndex,
 	25:               applyCompactGraph,
 	relationsVersion: applyRelationsPerFile,
+	gitTextVersion:   applyGitText,
 }
 
 // applyTypeIndex indexes the element types of a project, so the Go type
@@ -376,4 +377,5 @@ func init() {
 	// replaces and was never released.
 	migrations = append(migrations, migration{version: 25, name: "compact-graph", ddl: ""})
 	migrations = append(migrations, migration{version: relationsVersion, name: "relations-per-file", ddl: ""})
+	migrations = append(migrations, migration{version: gitTextVersion, name: "git-text", ddl: ""})
 }

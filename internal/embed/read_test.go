@@ -2,6 +2,7 @@ package embed
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -29,5 +30,15 @@ func TestReadElementsSkipsPackageElements(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].QN != "a.go::Handle" {
 		t.Fatalf("readElements = %+v, want only a.go::Handle", got)
+	}
+}
+
+// The notice of a text that could not be read is not the element's text: a run
+// stops instead of embedding it.
+func TestReadElementsRefusesTextThatCouldNotBeRead(t *testing.T) {
+	st := elementsStore{els: []store.Element{{QualifiedName: "a.go::Handle", ElementType: "function", Name: "Handle",
+		FilePath: "a.go", Content: "[source not available: git is not available; index behind, run `leankg index`]"}}}
+	if _, err := readElements(context.Background(), st); err == nil || !strings.Contains(err.Error(), "git is not available") {
+		t.Fatalf("err = %v", err)
 	}
 }

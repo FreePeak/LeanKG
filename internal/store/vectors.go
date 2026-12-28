@@ -675,7 +675,10 @@ func (s *Store) SearchVectors(ctx context.Context, q VectorQuery) ([]VectorSearc
 	for i, h := range hits {
 		out[i] = VectorSearchHit{Element: h.el, Similarity: h.val}
 	}
-	return out, nil
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return out, s.fillText(ctx, len(out), func(i int) *Element { return &out[i].Element })
 }
 
 func encodeVec(v []float32) []byte {
