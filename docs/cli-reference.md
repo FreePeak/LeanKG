@@ -124,8 +124,16 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   that the target's class extends or implements. A property a function is stored
   under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another
   name of it, so common names list many possible sites. A bare import that no
-  `package.json` above it declares is not taken as external. A name in many
-  files is not looked for in all of them (see below). Not seen:
+  `package.json` above it declares is not taken as external. A call of a
+  variable of a module that no symbol holds (`const load = wrap(function* () {})`,
+  a destructured name, a default export without a name) is listed as possible
+  when its value names anything of the project or calls a parameter of a
+  function written there, or when it is a `let` or `var` that is assigned
+  again; a value made of packages and globals alone
+  (`debug('app')`, `promisify(execFile)`) stays outside. Not listed: a member of
+  such a value (`api.save()`, `this.save()` for a class field) unless the
+  project has a function of that name, and `.call` or `.apply` on it. A name in
+  many files is not looked for in all of them (see below). Not seen:
   computed names, a class that matches another by shape alone. An
   answer is not "complete" when a file holding the name is not indexed (`.mjs`,
   `.cjs`, `.vue`, `.svelte`, `.astro`, `.mdx`, HTML with scripts or bindings)

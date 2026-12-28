@@ -32,7 +32,7 @@ const (
 // Binding is the declaration behind a name.
 type Binding struct {
 	Kind BindKind
-	Def  int    // Defined: index into File.Defs
+	Def  int    // Defined: index into File.Defs. Local, Loose: 1 + index into File.Built, 0 for none
 	Spec string // Imported: the module specifier
 	Name string // Imported: the exported name ("default", "*" for the module); Loose: the property
 	Type string // Local: the class named by an annotation or "new"
@@ -113,6 +113,10 @@ type File struct {
 	// by "Class.field"; Supers the calls of a base constructor with a constant.
 	Props  map[string]int
 	Supers []Super
+	// Built holds one entry per variable of the module, or default export, that
+	// no definition holds and whose call may run code of the project: the
+	// modules its value takes names from, nil when it may whatever they are.
+	Built [][]string
 	// Incomplete: text was not read, so anything above may be missing.
 	Incomplete bool
 }

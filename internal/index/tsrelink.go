@@ -31,8 +31,11 @@ const (
 func (m *tsModule) surface() string {
 	var b strings.Builder
 	bind := func(name string, x jsts.Binding) {
-		if x.Kind == jsts.Defined && x.Def < len(m.qns) {
+		switch {
+		case x.Kind == jsts.Defined && x.Def < len(m.qns):
 			x.Name, x.Def = m.qns[x.Def], 0
+		case x.Kind == jsts.Local || x.Kind == jsts.Loose:
+			x.Def = 0 // File.Built is read by a query, no edge comes of it
 		}
 		fmt.Fprintf(&b, "%q %v\n", name, x)
 	}
