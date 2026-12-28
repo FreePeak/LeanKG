@@ -114,7 +114,7 @@ leankg dashboard --no-open --addr 127.0.0.1:9800
 leankg dashboard --format text|json              # the previous text/JSON usage tables
 ```
 
-**Index runs.** A dashboard on this computer can update, rebuild and add projects. A run it starts ignores the store settings in the repository's `leankg.yaml` and runs nothing the repository names.
+**Index runs.** A dashboard on this computer can update, rebuild and add projects. A run it starts ignores the store settings in the repository's `leankg.yaml` and runs nothing the repository names. For a folder of several repositories, "Add project" lists them and indexes the ticked ones, each as its own project; one indexed before is updated, not added again.
 
 - A reverse proxy that rewrites `Host` to a loopback name and sets no `X-Forwarded-For` or `Forwarded` header passes for a local browser, so put a proxy only in front of `--allow-remote --token`; that dashboard starts no index runs.
 - A repository that an earlier version indexed into its own `.leankg` folder has to be indexed once more: the shared store does not read that file.

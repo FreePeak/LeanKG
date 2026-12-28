@@ -66,7 +66,15 @@ func (e *Engine) worktreeState(ctx context.Context) treeState {
 	if !ok {
 		return treeState{}
 	}
-	c := &e.worktree
+	return e.worktree.at(ctx, root)
+}
+
+func newWorktreeCache() worktreeCache {
+	return worktreeCache{check: indexableChanges, ttl: worktreeTTL, backoff: worktreeBackoff}
+}
+
+// at is the state of the tree at root, checked again once it has expired.
+func (c *worktreeCache) at(ctx context.Context, root string) treeState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.root != root || !time.Now().Before(c.next) {

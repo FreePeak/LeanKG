@@ -14,6 +14,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/dashboard"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -126,8 +127,15 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	if err != nil {
 		return err
 	}
+	// The start project is read as it was opened here. Without an index yet it
+	// is read, and indexed, like any other.
+	own := code.router.Default()
+	if code.st == nil {
+		setupcfg.MarkShared(own)
+		own = ""
+	}
 	opts := dashboard.Options{
-		Index:       childIndex(exe),
+		Index:       childIndex(exe, own),
 		Since:       start,
 		Project:     filter,
 		Token:       f.token,

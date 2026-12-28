@@ -319,7 +319,6 @@ func TestFolderChooser(t *testing.T) {
 		{path: f.repo, git: true, files: 2},
 		{path: f.repo + "/../repo/", git: true, files: 2},
 		{path: f.plain, files: 1},
-		{path: f.parent, refusal: "several repositories"},
 		{path: f.home, refusal: "home folder"},
 		{path: f.root, refusal: "home folder"},
 		{path: "/", refusal: "top of the file system"},
@@ -341,6 +340,10 @@ func TestFolderChooser(t *testing.T) {
 				t.Errorf("start %s: %d %s", c.path, code, out)
 			}
 		}
+	}
+	// A folder of repositories is listed and is not one project.
+	if code, out := f.post(t, "index", pathBody(f.parent)); code != http.StatusConflict || !strings.Contains(out, "several repositories") {
+		t.Errorf("parent: %d %s", code, out)
 	}
 	var none folderFacts
 	if code := f.decode(t, "index/folder", "relative/path", &none); code != http.StatusBadRequest {

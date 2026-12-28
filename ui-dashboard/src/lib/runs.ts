@@ -18,5 +18,13 @@ export function waitsText(jobs: IndexJob[]): string {
   return next.rebuild ? 'A rebuild waits' : 'An update waits';
 }
 
+/** What the chooser says of the run of the folder on screen. */
+export function chosenText(job: IndexJob, jobs: IndexJob[], hide: boolean): string {
+  const name = hide ? 'This folder' : job.name;
+  const ahead = job.state === 'waiting' ? jobs.find((j) => j.state === 'running') : undefined;
+  if (ahead) return `${name}: waits for ${hide ? 'another run' : ahead.name}`;
+  return `${name}: ${jobText(job)}${job.reason ? `: ${safeReason(job.reason, hide)}` : ''}`;
+}
+
 /** A reason can quote a folder, which "hide names" must not show. */
 export const safeReason = (reason: string, hide: boolean) => (hide ? reason.replace(/(\/[^\s:"']+)+/g, 'a folder') : reason);

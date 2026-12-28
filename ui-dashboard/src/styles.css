@@ -243,6 +243,7 @@ pre b{background:var(--mute)}
 .projects .do{display:flex;gap:14px;margin-left:auto}
 .projects .ask{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;flex-basis:100%}
 .projects [role=status]{flex-basis:100%}
+input[type=checkbox]{accent-color:var(--fg)}
 .path{display:flex;gap:8px;margin-bottom:14px}
 .path input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--rule);padding:6px 8px}
 .folders{max-height:340px;overflow:auto}
@@ -253,3 +254,11 @@ pre b{background:var(--mute)}
 .folders+p{margin-top:10px}
 .facts{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;border:1px solid var(--fg);padding:12px 14px;margin-bottom:16px}
 .facts p{margin:0;overflow-wrap:anywhere}
+.facts.many{display:block}
+.many p{margin:0 0 10px}
+.batch p:last-child{margin-bottom:10px}
+.repos label{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;padding:5px 6px;overflow-wrap:anywhere}
+.repos label:hover{background:var(--fill)}
+.repos label .dim{margin-left:auto}
+.repos .folders{margin-bottom:10px}
+.repos .acts:last-child{margin:0;align-items:center;justify-content:space-between}

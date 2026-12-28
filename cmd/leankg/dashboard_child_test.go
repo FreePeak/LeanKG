@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -33,7 +34,7 @@ func TestTheDashboardRunIgnoresTheRepositoryStoreSetting(t *testing.T) {
 		gittest.WriteFile(t, dir, "sub/a.go", "package a\n")
 		gittest.WriteFile(t, dir, "sub/.leankg/keep", "")
 		gittest.WriteFile(t, dir, "leankg.yaml", "db:\n  standalone_db_path: "+named+"\n"+extra)
-		if _, err := childIndex(cliBin)(context.Background(), dir, false); err != nil {
+		if _, err := childIndex(cliBin, "")(context.Background(), dir, false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(named); !os.IsNotExist(err) {
@@ -66,12 +67,92 @@ func TestADashboardRunRunsNothingTheRepositoryNames(t *testing.T) {
 		}
 	}
 	for _, rebuild := range []bool{false, false, true} {
-		if _, err := childIndex(cliBin)(context.Background(), dir, rebuild); err != nil {
+		if _, err := childIndex(cliBin, "")(context.Background(), dir, rebuild); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := os.Stat(mark); !os.IsNotExist(err) {
 		t.Error("an index run ran a command the repository names")
+	}
+}
+
+func filesIn(t *testing.T, dir string) int {
+	t.Helper()
+	st, err := openStore(context.Background(), dir, "", store.RO)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	n, err := st.FileCount(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The dashboard reads the project it was started in with that project's own
+// settings, so its runs write there.
+func TestTheStartProjectKeepsItsOwnSettings(t *testing.T) {
+	needCLI(t)
+	for name, arrange := range map[string]func(dir string){
+		"named database": func(dir string) {
+			gittest.WriteFile(t, dir, "leankg.yaml", "db:\n  standalone_db_path: "+filepath.Join(t.TempDir(), "named.db")+"\n")
+		},
+		"linked .leankg": func(dir string) {
+			if err := os.Symlink(t.TempDir(), filepath.Join(dir, ".leankg")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateIndex(t)
+			dir := t.TempDir()
+			gittest.WriteFile(t, dir, "a.go", "package a\n")
+			arrange(dir)
+			if err := cmdIndex(context.Background(), []string{dir}); err != nil {
+				t.Fatal(err)
+			}
+			gittest.WriteFile(t, dir, "b.go", "package a\n")
+			if _, err := childIndex(cliBin, dir)(context.Background(), dir, false); err != nil {
+				t.Fatal(err)
+			}
+			if n := filesIn(t, dir); n != 2 {
+				t.Errorf("the project's own store holds %d files", n)
+			}
+		})
+	}
+}
+
+func TestAProjectIndexedFromThePageCannotMoveItsStore(t *testing.T) {
+	needCLI(t)
+	for _, trust := range []string{"", "1"} {
+		isolateIndex(t)
+		t.Setenv(setupcfg.TrustRepoEnv, trust)
+		dir, named := t.TempDir(), filepath.Join(t.TempDir(), "named.db")
+		run := childIndex(cliBin, t.TempDir())
+		gittest.WriteFile(t, dir, "a.go", "package a\n")
+		if _, err := run(context.Background(), dir, false); err != nil {
+			t.Fatal(err)
+		}
+		gittest.WriteFile(t, dir, "leankg.yaml", "db:\n  standalone_db_path: "+named+"\n")
+		gittest.WriteFile(t, dir, "b.go", "package a\n")
+		if _, err := run(context.Background(), dir, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(named); !os.IsNotExist(err) {
+			t.Errorf("trust %q: the repository moved the store: %v", trust, err)
+		}
+	}
+}
+
+// An operator who trusts repositories lets their runs use what they name.
+func TestATrustingOperatorsRunMayRunRepositoryTools(t *testing.T) {
+	isolateIndex(t)
+	t.Setenv(setupcfg.TrustRepoEnv, "1")
+	t.Setenv(setupcfg.NoRepoExecEnv, "")
+	free := fakeLeankg(t, `[ -z "$LEANKG_NO_REPO_EXEC" ] || exit 9`)
+	if _, err := childIndex(free, "")(context.Background(), t.TempDir(), false); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -84,7 +165,7 @@ func TestHelperServer(t *testing.T) {
 		t.Skip("helper process")
 	}
 	bin, dir, _ := strings.Cut(spec, "\n")
-	_, _ = childIndex(bin)(context.Background(), dir, false)
+	_, _ = childIndex(bin, "")(context.Background(), dir, false)
 }
 
 // until polls ok, which must become true.
@@ -120,8 +201,15 @@ func TestAKilledServerEndsItsIndexRun(t *testing.T) {
 	})
 	defer func() { _ = syscall.Kill(child, syscall.SIGKILL) }()
 	until(t, "the run did not begin", func() bool {
-		_, err := os.Stat(filepath.Join(dir, ".leankg", "leankg.db"))
-		return err == nil && hasIndex(t, dir)
+		probe := store.NewProbe(store.EngineSQLite)
+		defer probe.Close()
+		st, done, err := probe.Store(context.Background(), dir, "")
+		if err != nil || st == nil {
+			return false
+		}
+		defer done()
+		begun, _ := store.IndexIncomplete(context.Background(), st)
+		return begun
 	})
 	// Held while the server dies, so that the run cannot end first.
 	if err := syscall.Kill(child, syscall.SIGSTOP); err != nil {

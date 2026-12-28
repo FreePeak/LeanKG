@@ -4,10 +4,10 @@ package dashboard
 // project at a time.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -38,6 +38,7 @@ type indexJob struct {
 	Seconds int    `json:"seconds"`
 	Files   int    `json:"files"`
 	Reason  string `json:"reason"`
+	Batch   string `json:"batch,omitempty"` // the folder its repository was chosen in
 
 	started time.Time
 	base    context.Context // outlives the request that asked
@@ -82,9 +83,11 @@ func (x *indexer) add(ctx context.Context, jobs []*indexJob) {
 		}
 		if i := in(jobWaiting); i >= 0 {
 			x.jobs[i].Rebuild = x.jobs[i].Rebuild || j.Rebuild
+			x.jobs[i].Batch = cmp.Or(j.Batch, x.jobs[i].Batch)
 			continue
 		}
 		if i := in(jobRunning); i >= 0 && !x.jobs[i].stopped && (x.jobs[i].Rebuild || !j.Rebuild) {
+			x.jobs[i].Batch = cmp.Or(j.Batch, x.jobs[i].Batch)
 			continue
 		}
 		x.forget(j.Root)
@@ -183,6 +186,7 @@ func (s *Server) indexState(w http.ResponseWriter, r *http.Request) {
 	if !out.Actions {
 		for i := range out.Jobs {
 			out.Jobs[i].Root, out.Jobs[i].Name, out.Jobs[i].Reason = "", "", ""
+			out.Jobs[i].Batch = ""
 		}
 	}
 	respondJSON(w, http.StatusOK, out)
@@ -204,7 +208,8 @@ func (s *Server) listed(w http.ResponseWriter, r *http.Request) ([]project, bool
 
 // indexPost starts a run: {"all":true}, {"project":id,"rebuild":bool} with an
 // id of the server's own list, or {"path":folder} for a folder not yet indexed,
-// which needs "confirm" when it is no git repository.
+// which needs "confirm" when it is no git repository, or {"path":folder,
+// "repos":[...]} for repositories that the folder's own list names.
 func (s *Server) indexPost(w http.ResponseWriter, r *http.Request) {
 	if !s.canIndex(r) {
 		httpx.WriteMessage(w, http.StatusForbidden, "this dashboard does not start index runs")
@@ -214,11 +219,12 @@ func (s *Server) indexPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Project string `json:"project"`
-		All     bool   `json:"all"`
-		Rebuild bool   `json:"rebuild"`
-		Path    string `json:"path"`
-		Confirm bool   `json:"confirm"`
+		Project string   `json:"project"`
+		All     bool     `json:"all"`
+		Rebuild bool     `json:"rebuild"`
+		Path    string   `json:"path"`
+		Repos   []string `json:"repos"`
+		Confirm bool     `json:"confirm"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxConsentBody))
 	dec.DisallowUnknownFields()
@@ -229,32 +235,26 @@ func (s *Server) indexPost(w http.ResponseWriter, r *http.Request) {
 			named++
 		}
 	}
-	if err != nil || named != 1 || req.Rebuild && req.Project == "" {
+	if err != nil || named != 1 || req.Rebuild && req.Project == "" || len(req.Repos) > 0 && req.Path == "" {
 		httpx.WriteError(w, errs.NewError(errs.InvalidParam, "name one project, one folder, or all projects to update", `send {"project":"<id>"}, {"path":"<folder>"} or {"all":true}`))
 		return
 	}
-	job := func(p project) *indexJob {
-		return &indexJob{Project: p.ID, Name: p.Name, Root: p.dir, Rebuild: req.Rebuild, State: jobWaiting}
+	all, ok := s.listed(w, r)
+	if !ok {
+		return
 	}
 	var jobs []*indexJob
 	if req.Path != "" {
-		f, status := s.folder(r.Context(), req.Path)
-		if f.Refusal == "" && !f.Git && !req.Confirm {
-			f.Refusal, status = "This folder is not a git repository. Confirm to index it.", http.StatusConflict
-		}
-		if f.Refusal != "" {
-			httpx.WriteMessage(w, status, f.Refusal)
+		chosen, status, refusal := s.chosenJobs(r.Context(), req.Path, req.Repos, req.Confirm, all)
+		if refusal != "" {
+			httpx.WriteMessage(w, status, refusal)
 			return
 		}
-		jobs = append(jobs, &indexJob{Name: filepath.Base(f.Path), Root: f.Path, First: !f.Indexed, State: jobWaiting})
+		jobs = chosen
 	} else {
-		all, ok := s.listed(w, r)
-		if !ok {
-			return
-		}
 		for _, p := range all {
 			if req.All || p.ID == req.Project {
-				jobs = append(jobs, job(p))
+				jobs = append(jobs, &indexJob{Project: p.ID, Name: p.Name, Root: p.dir, Rebuild: req.Rebuild, State: jobWaiting})
 			}
 		}
 		if req.Project != "" && len(jobs) == 0 {

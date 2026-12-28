@@ -50,8 +50,11 @@ type Options struct {
 
 	// Dirs lists the project directories this server serves code for, and
 	// Open leases the index of one; both nil without code.
-	Dirs    func() []string
-	Open    func(ctx context.Context, dir string) (Code, func(), error)
+	Dirs func() []string
+	Open func(ctx context.Context, dir string) (Code, func(), error)
+	// States reads what the project list says of many folders without opening
+	// them, in the shape of Status; nil: each is opened.
+	States  func(ctx context.Context, dirs []string) map[string]map[string]any
 	Harness *harnesssource.Options // nil = no knowledge page; Sources is filled per request
 
 	// Only projects with an index are listed; Probe says which have one, opening

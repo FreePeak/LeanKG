@@ -47,6 +47,11 @@ type folderFacts struct {
 	More    bool   `json:"more"` // files stopped at the limit
 	Indexed bool   `json:"indexed"`
 	Refusal string `json:"refusal"`
+	// A folder that holds several repositories lists them.
+	Repos  []repoFacts `json:"repos,omitempty"`
+	Limits []string    `json:"limits,omitempty"`
+	PartOf string      `json:"part_of"` // the project that already holds this code
+	Holds  string      `json:"holds"`   // a project inside this folder
 }
 
 // onDisk is dir as the disk spells it, so that another letter case or mount
@@ -99,8 +104,8 @@ func (s *Server) resolveFolder(path string) (string, int, string) {
 	return dir, 0, ""
 }
 
-// folder says what dir is and whether it may be indexed.
-func (s *Server) folder(ctx context.Context, path string) (folderFacts, int) {
+// folder says what dir is and whether it may be indexed; all are the projects.
+func (s *Server) folder(ctx context.Context, path string, all []project) (folderFacts, int) {
 	dir, status, refusal := s.resolveFolder(path)
 	f := folderFacts{Path: dir, Refusal: refusal}
 	if refusal != "" {
@@ -114,18 +119,34 @@ func (s *Server) folder(ctx context.Context, path string) (folderFacts, int) {
 	has, done := s.probe()
 	f.Indexed = has(ctx, dir)
 	done()
+	f.PartOf = holder(all, dir)
+	if p, ok := sameProject(all, dir); ok {
+		f.Path, f.Indexed, dir = p.dir, true, p.dir
+	}
 	if gitobj.IsRepoRoot(ctx, dir) {
 		if blobs, err := gitobj.ListHEAD(ctx, dir); err == nil {
 			f.Git, f.Files = true, len(blobs)
+			// An umbrella repository also offers the ones below it.
+			if found := index.FindRepos(ctx, dir); len(found.Paths) > 0 {
+				f.Repos, f.Limits = s.repos(ctx, dir, found.Paths, all), found.Limits
+			}
 			return f, 0
 		}
 	}
+	if found := index.FindRepos(ctx, dir); len(found.Paths) > 1 {
+		if p, ok := sameProject(all, dir); ok {
+			f.PartOf = p.Name // indexed as one project
+		}
+		f.Repos, f.Limits = s.repos(ctx, dir, found.Paths, all), found.Limits
+		return f, 0
+	}
+	f.Holds = held(all, dir)
 	repos := 0
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil {
 			return ctx.Err() // an entry that cannot be read is left out
 		}
-		if d.Name() == ".git" {
+		if d.Name() == ".git" && d.IsDir() {
 			repos++
 		}
 		switch {
@@ -179,7 +200,11 @@ func (s *Server) folderCheck(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	f, status := s.folder(r.Context(), path)
+	all, ok := s.listed(w, r)
+	if !ok {
+		return
+	}
+	f, status := s.folder(r.Context(), path, all)
 	if status == http.StatusBadRequest {
 		httpx.WriteMessage(w, status, f.Refusal)
 		return

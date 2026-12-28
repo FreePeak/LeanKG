@@ -82,3 +82,110 @@ test('the Projects panel updates, asks before a rebuild, stops and says why it f
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await shot(page, 'panel-390');
 });
+
+/** A server whose /home/u/suite holds three repositories; the test ends each run. */
+async function suite(page: Page, indexed: string[]) {
+  const project = (name: string) => ({ ...made, id: name, name, path_label: `~/suite/${name}`, local_root: `/home/u/suite/${name}` });
+  const server = await fake(page, indexed.map(project));
+  const names = ['amber', 'birch', 'cedar'];
+  const done = (name: string) => server.projects.some((p) => (p as { name: string }).name === name);
+  await page.route((url) => /\/api\/dashboard\/v1\/index(\/folder)?$/.test(url.pathname), (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const body = route.request().postDataJSON();
+    if (route.request().url().endsWith('/index/folder')) {
+      const repos = names.map((path, i) => ({ path, files: 40 + i, no_commits: false, indexed: done(path), indexed_at: done(path) ? '2026-02-01T10:00:00Z' : null, part_of: '' }));
+      return route.fulfill({ json: { path: body.path, git: false, files: 0, more: false, indexed: false, refusal: '', repos, part_of: '', holds: '' } });
+    }
+    server.posts.push(`index ${JSON.stringify(body)}`);
+    server.jobs = (body.repos as string[]).map((name, i) => ({ project: done(name) ? name : '', name, root: `/home/u/suite/${name}`, rebuild: false, first: !done(name), state: i ? 'waiting' : 'running', seconds: 2, files: 0, reason: '', batch: body.path }));
+    return route.fulfill({ status: 202 });
+  });
+  /** Ends the running one, with a reason when it failed, and starts the next. */
+  const end = (reason = '') => {
+    const at = server.jobs.findIndex((j) => j.state === 'running');
+    if (!reason) server.projects = [...server.projects, project(server.jobs[at].name)];
+    server.jobs = server.jobs.map((j, i) => (i === at ? { ...j, state: reason ? 'failed' : 'done', reason } : i === at + 1 ? { ...j, state: 'running' } : j));
+  };
+  const open = async () => {
+    await expect(page.locator('#add .folders button').first()).toBeVisible();
+    await page.getByLabel('Folder path').fill('/home/u/suite');
+    await page.getByRole('button', { name: 'Open', exact: true }).click();
+  };
+  return { server, end, open };
+}
+
+test('three repositories are added, one fails, and its reason stays', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const { server, end, open } = await suite(page, []);
+  await page.goto('/#/measurements?section=index');
+  await page.getByRole('button', { name: 'Choose a folder' }).click();
+  await open();
+  const chooser = page.locator('#add');
+  await expect(chooser.getByText('This folder holds 3 repositories.')).toBeVisible();
+  await expect(chooser.getByRole('checkbox', { checked: true })).toHaveCount(3);
+  await chooser.getByRole('button', { name: 'None' }).press('Enter');
+  await expect(chooser.getByText('No repository is ticked.')).toBeVisible();
+  await chooser.getByRole('button', { name: 'Select all' }).press('Enter');
+  await expect(chooser.getByText('3 repositories, 123 tracked files')).toBeVisible();
+  await shot(page, 'repos-list-dark');
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await shot(page, 'repos-list-390');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await chooser.getByRole('checkbox', { name: /amber/ }).press('Space');
+  await chooser.getByRole('checkbox', { name: /amber/ }).press('Space');
+  await chooser.getByRole('button', { name: 'Index 3 repositories' }).press('Enter');
+  await expect.poll(() => server.posts.at(-1)).toContain('"path":"/home/u/suite"');
+  await expect(chooser.getByText('1 of 3, birch').or(chooser.getByText('1 of 3, amber'))).toBeVisible();
+  const second = server.jobs[1].name;
+  end();
+  await expect(chooser.getByText(`2 of 3, ${second}`)).toBeVisible();
+  await shot(page, 'repos-progress-dark');
+  end('the disk is full');
+  await expect(chooser.getByText(`${second}: the disk is full`)).toBeVisible();
+  end();
+  await expect(chooser.getByText('2 of 3 indexed, 1 failed')).toBeVisible();
+  await expect(chooser.getByText(`${second}: the disk is full`)).toBeVisible();
+  await expect(chooser.getByRole('button', { name: 'Index 1 repository' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue(server.jobs[0].name);
+});
+
+test('one repository indexed earlier, its parent is added later', async ({ page }) => {
+  const { server, end, open } = await suite(page, ['amber']);
+  await page.goto('/#/measurements?section=index');
+  await page.locator('#projects').getByRole('button', { name: 'Add project' }).click();
+  await open();
+  const chooser = page.locator('#add');
+  await expect(chooser.getByRole('checkbox', { name: /amber.*indexed/ })).not.toBeChecked();
+  await expect(chooser.getByRole('checkbox', { checked: true })).toHaveCount(2);
+  await chooser.getByRole('button', { name: 'Index 2 repositories' }).click();
+  await expect.poll(() => server.posts.at(-1)).toContain('"repos":["birch","cedar"]');
+  await chooser.getByRole('button', { name: 'Close' }).click();
+  await expect(page.locator('#projects').getByText('1 of 2, birch')).toBeVisible();
+  end();
+  await expect(page.locator('#projects').getByText('2 of 2, cedar')).toBeVisible();
+  end();
+  await expect(page.getByRole('combobox', { name: 'Project' })).toHaveValue('birch');
+  await page.goto('/#/measurements?section=index');
+  await page.locator('#projects').getByRole('button', { name: 'Add project' }).click();
+  await open();
+  await expect(chooser.getByText('All 3 repositories are indexed')).toBeVisible();
+  await chooser.getByRole('checkbox', { name: /amber/ }).check();
+  await expect(chooser.getByRole('button', { name: 'Index 1 repository' })).toBeVisible();
+});
+
+test('projects of two parent folders are grouped, and an indexed folder updates all', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const { server, open } = await suite(page, ['amber', 'birch', 'cedar']);
+  server.projects = [...server.projects, made];
+  await page.goto('/#/measurements?section=index');
+  const select = page.locator('select[aria-label="Project"]');
+  await expect(select.locator('optgroup')).toHaveCount(2);
+  await select.evaluate((e: HTMLSelectElement) => { e.size = 8; });
+  await shot(page, 'selector-grouped-dark');
+  await select.evaluate((e: HTMLSelectElement) => { e.size = 0; });
+  await page.locator('#projects').getByRole('button', { name: 'Add project' }).click();
+  await open();
+  await page.locator('#add').getByRole('button', { name: 'Update all 3' }).click();
+  await expect.poll(() => server.posts.at(-1)).toContain('"repos":["amber","birch","cedar"]');
+});
