@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 
@@ -151,14 +152,37 @@ const reclaimDue = 1
 // the file is rewritten whatever the share of free pages.
 const rewriteDue = 2
 
+// reclaimFailed, added to a due value, says VACUUM failed (on a full disk):
+// opens leave it, and the next index run tries again (ReclaimDeferred).
+const reclaimFailed = 4
+
 // reclaimUpgrade gives the pages of the dropped tables back after an upgrade,
 // or before the store is indexed again: little is live then, so VACUUM costs
 // little. A store another process is using is left for a later start.
 func (s *Store) reclaimUpgrade(ctx context.Context) error {
-	var due int
-	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&due); err != nil {
+	due, err := s.reclaimState(ctx)
+	if err != nil || due&reclaimFailed != 0 {
 		return err
 	}
+	return s.reclaim(ctx, due)
+}
+
+// ReclaimDeferred is the clean-up of an upgrade that failed at an open. An
+// index run calls it at its end.
+func (s *Store) ReclaimDeferred(ctx context.Context) error {
+	due, err := s.reclaimState(ctx)
+	if err != nil || due&reclaimFailed == 0 {
+		return err
+	}
+	return s.reclaim(ctx, due&^reclaimFailed)
+}
+
+func (s *Store) reclaimState(ctx context.Context) (due int, err error) {
+	err = s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&due)
+	return due, err
+}
+
+func (s *Store) reclaim(ctx context.Context, due int) error {
 	rebuilding, err := IndexRebuilding(ctx, s)
 	if err != nil || !rebuilding && due == 0 {
 		if isNoSuchTable(err) { // a partial (synthetic upgrade-test) schema
@@ -174,7 +198,13 @@ func (s *Store) reclaimUpgrade(ctx context.Context) error {
 		return err
 	}
 	if due == rewriteDue || free*4 >= pages {
-		err = vacuumSQLite(ctx, s.db)
+		err = reclaimVacuum(ctx, s)
+		if err != nil && !leankghome.IsBusy(err) && ctx.Err() == nil {
+			log.Printf("store: reclaim the upgraded store: %v; the next index run tries again", err)
+			// A full disk can refuse this write too: the next open tries then.
+			_, _ = s.db.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, max(due, reclaimDue)|reclaimFailed))
+			return nil
+		}
 	}
 	if err == nil && due != 0 {
 		_, err = s.db.ExecContext(ctx, `PRAGMA user_version = 0`)
@@ -184,6 +214,9 @@ func (s *Store) reclaimUpgrade(ctx context.Context) error {
 	}
 	return nil
 }
+
+// reclaimVacuum is a variable so a test can fail it.
+var reclaimVacuum = func(ctx context.Context, s *Store) error { return vacuumSQLite(ctx, s.db) }
 
 // relationsVersion is the migration that packs the relations and the Go uses.
 const relationsVersion = 26

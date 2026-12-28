@@ -469,6 +469,7 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	}
 	marked := resumed
 	named, _ := st.(goElementsNamer) // before st is wrapped below
+	reclaimer, _ := st.(deferredReclaimer)
 	// A finished store that takes changes is swept for those alone. A new,
 	// interrupted or upgraded one is swept whole.
 	uses, _ := st.(store.GoUseStore) // nil on a store that keeps none
@@ -1108,7 +1109,17 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 			return res, err
 		}
 	}
+	if reclaimer != nil {
+		if err := reclaimer.ReclaimDeferred(ctx); err != nil {
+			return res, err
+		}
+	}
 	return res, nil
+}
+
+// deferredReclaimer is a store with a clean-up left over from an upgrade.
+type deferredReclaimer interface {
+	ReclaimDeferred(ctx context.Context) error
 }
 
 // stopped is why a run stops between two directories: ErrBudget once the budget
