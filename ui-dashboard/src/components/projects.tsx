@@ -4,7 +4,7 @@ import { apiGet, apiPost } from '@/api/client';
 import type { FolderFacts, FolderListing, IndexJob, IndexStatus, Project } from '@/api/types';
 import { fmtInt, fmtWhen, plural } from '@/lib/format';
 import { indexRows, keepProject, projectName } from '@/lib/projects';
-import { jobText, safeReason } from '@/lib/runs';
+import { jobText, safeReason, waitsText } from '@/lib/runs';
 import type { View } from '@/view';
 import { Box } from './ui';
 
@@ -48,13 +48,15 @@ export function useRuns(onFinished: () => void): Runs {
   return { status, error, post };
 }
 
-const jobOf = (runs: Runs, p: Project) => runs.status?.jobs.find((j) => (j.root && j.root === p.local_root) || j.project === p.id);
+// The running run of a project, or its last one, then the one waiting behind it.
+const jobsOf = (runs: Runs, p: Project) => runs.status?.jobs.filter((j) => (j.root && j.root === p.local_root) || j.project === p.id) ?? [];
 const Stop = ({ runs }: { runs: Runs }) => (runs.status?.running ? <button type="button" className="t" onClick={() => void runs.post('index/stop', {})}>Stop</button> : null);
 
 const busy = (job: IndexJob | undefined) => job?.state === 'waiting' || job?.state === 'running';
 
-function Job({ job, hide }: { job: IndexJob; hide: boolean }) {
-  return <span role="status" className={job.state === 'failed' ? 'problem' : 'dim'}>{jobText(job)}{job.reason ? `: ${safeReason(job.reason, hide)}` : ''}</span>;
+function Job({ jobs: [job, ...behind], hide }: { jobs: IndexJob[]; hide: boolean }) {
+  const waits = waitsText([job, ...behind]);
+  return <span role="status" className={job.state === 'failed' ? 'problem' : 'dim'}>{jobText(job)}{job.reason ? `: ${safeReason(job.reason, hide)}` : ''}{waits ? `. ${waits}` : ''}</span>;
 }
 
 export function ProjectsPanel({ view }: { view: View }) {
@@ -63,7 +65,8 @@ export function ProjectsPanel({ view }: { view: View }) {
   const hide = !!view.url.hide;
   const actions = !!runs.status?.actions;
   const [confirm, setConfirm] = useState('');
-  const added = (runs.status?.jobs ?? []).filter((j) => !projects.some((p) => jobOf(runs, p) === j));
+  const unlisted = (runs.status?.jobs ?? []).filter((j) => !projects.some((p) => jobsOf(runs, p).includes(j)));
+  const added = unlisted.filter((j, i) => unlisted.findIndex((o) => o.root === j.root) === i);
   const state = (p: Project) => (p.index.state === 'stale' ? `behind by ${plural(p.index.files_changed ?? 0, 'file')}` : p.index.state === 'fresh' ? 'up to date' : p.index.state.replace('_', ' '));
   return (
     <Box title="Projects" id="projects" act={actions ? (
@@ -78,7 +81,8 @@ export function ProjectsPanel({ view }: { view: View }) {
       {!projects.length && !added.length ? <p className="dim">No project is indexed yet.</p> : (
         <ul className="projects">
           {indexRows(projects).map((p) => {
-            const job = jobOf(runs, p);
+            const jobs = jobsOf(runs, p);
+            const job = jobs[0];
             const name = projectName(projects, p.name, hide);
             return (
               <li key={p.id} data-project={p.id}>
@@ -98,11 +102,11 @@ export function ProjectsPanel({ view }: { view: View }) {
                     <button type="button" className="t" onClick={() => setConfirm('')}>Cancel</button>
                   </span>
                 ) : null}
-                {job ? <Job job={job} hide={hide} /> : null}
+                {job ? <Job jobs={jobs} hide={hide} /> : null}
               </li>
             );
           })}
-          {added.map((j) => <li key={j.root}><b>{hide ? 'A new project' : j.name}</b><Job job={j} hide={hide} /></li>)}
+          {added.map((j) => <li key={j.root}><b>{hide ? 'A new project' : j.name}</b><Job jobs={unlisted.filter((o) => o.root === j.root)} hide={hide} /></li>)}
         </ul>
       )}
     </Box>
@@ -156,7 +160,7 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
       {facts ? (
         <div className="facts">
           {facts.refusal ? <p role="alert">{facts.refusal}</p> : job ? (
-            <p><Job job={job} hide={hide} /> <Stop runs={runs} /></p>
+            <p><Job jobs={[job]} hide={hide} /> <Stop runs={runs} /></p>
           ) : (
             <>
               <p>{facts.git ? `A git repository with ${files} tracked files.` : `This folder is not a git repository. Indexing reads ${files} files.`}{facts.indexed ? ' It is indexed already.' : ''}</p>

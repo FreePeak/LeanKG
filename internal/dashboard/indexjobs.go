@@ -42,6 +42,7 @@ type indexJob struct {
 	started time.Time
 	base    context.Context // outlives the request that asked
 	stop    context.CancelFunc
+	stopped bool // asked to stop, it may still be ending
 }
 
 func (j *indexJob) live() bool { return j.State == jobWaiting || j.State == jobRunning }
@@ -63,7 +64,8 @@ type indexer struct {
 	wg   sync.WaitGroup
 }
 
-// add queues the jobs; one whose project is already waiting or running joins it.
+// add queues the jobs. One whose folder is waiting joins it, and so does one
+// the running run covers; else it waits behind that run.
 func (x *indexer) add(ctx context.Context, jobs []*indexJob) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -75,15 +77,18 @@ func (x *indexer) add(ctx context.Context, jobs []*indexJob) {
 	}
 	for _, j := range jobs {
 		j.base = context.WithoutCancel(ctx)
-		i := slices.IndexFunc(x.jobs, func(o *indexJob) bool { return o.Root == j.Root })
-		switch {
-		case i < 0:
-			x.jobs = append(x.jobs, j)
-		case !x.jobs[i].live():
-			x.jobs[i] = j
-		case x.jobs[i].State == jobWaiting:
-			x.jobs[i].Rebuild = x.jobs[i].Rebuild || j.Rebuild
+		in := func(state string) int {
+			return slices.IndexFunc(x.jobs, func(o *indexJob) bool { return o.Root == j.Root && o.State == state })
 		}
+		if i := in(jobWaiting); i >= 0 {
+			x.jobs[i].Rebuild = x.jobs[i].Rebuild || j.Rebuild
+			continue
+		}
+		if i := in(jobRunning); i >= 0 && !x.jobs[i].stopped && (x.jobs[i].Rebuild || !j.Rebuild) {
+			continue
+		}
+		x.forget(j.Root)
+		x.jobs = append(x.jobs, j)
 	}
 	if !x.busy && len(jobs) > 0 {
 		x.busy = true
@@ -103,6 +108,7 @@ func (x *indexer) loop() {
 			return
 		}
 		j := x.jobs[i]
+		x.forget(j.Root) // the run before it, which it was queued behind
 		ctx, cancel := context.WithCancel(j.base)
 		j.State, j.started, j.stop = jobRunning, x.now(), cancel
 		x.mu.Unlock()
@@ -121,6 +127,11 @@ func (x *indexer) loop() {
 	}
 }
 
+// forget drops the ended runs of root.
+func (x *indexer) forget(root string) {
+	x.jobs = slices.DeleteFunc(x.jobs, func(o *indexJob) bool { return o.Root == root && !o.live() })
+}
+
 // halt stops the running job and drops the waiting ones.
 func (x *indexer) halt() {
 	x.mu.Lock()
@@ -130,6 +141,7 @@ func (x *indexer) halt() {
 		case jobWaiting:
 			j.State = jobStopped
 		case jobRunning:
+			j.stopped = true
 			j.stop()
 		}
 	}

@@ -11,5 +11,12 @@ export function jobText(j: IndexJob): string {
   return `${what} failed`;
 }
 
+/** What a folder's running run has a run waiting behind it, or ''. */
+export function waitsText(jobs: IndexJob[]): string {
+  const [first, next] = jobs;
+  if (first?.state !== 'running' || next?.state !== 'waiting') return '';
+  return next.rebuild ? 'A rebuild waits' : 'An update waits';
+}
+
 /** A reason can quote a folder, which "hide names" must not show. */
 export const safeReason = (reason: string, hide: boolean) => (hide ? reason.replace(/(\/[^\s:"']+)+/g, 'a folder') : reason);
