@@ -271,6 +271,12 @@ func (p *Programs) Links(from, to string) bool {
 	return linkable(from, to, p.decls(dirOf(from)), p.decls(dirOf(to)))
 }
 
+// LinksSource is Links from a file the index does not hold, whose source gives
+// its build rule.
+func (p *Programs) LinksSource(from string, src []byte, to string) bool {
+	return linkable(from, to, goDecls{builds: map[string]string{from: buildLine(src)}}, p.decls(dirOf(to)))
+}
+
 // Variant reports whether a and b are files of one package that no build takes
 // together, so that a declaration of one stands in for the other's.
 func (p *Programs) Variant(a, b string) bool {

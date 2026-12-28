@@ -136,10 +136,10 @@ func TestSearchHookGates(t *testing.T) {
 			t.Fatalf("%s cut = %q", name, got)
 		}
 	}
-	// Core cannot check a type's unresolved sites, and the line says so.
+	// Every line that names the type is bound, so nothing is open.
 	typed := grepFor("Engine")
 	typed["tool_response"] = map[string]any{"truncated": true}
-	if got := hookOutput(t, searchPayload(t, dir, "type", typed)); !strings.Contains(got, "leankg: type Engine at a/a.go:3;") || !strings.Contains(got, "not verified") {
+	if got := hookOutput(t, searchPayload(t, dir, "type", typed)); !strings.Contains(got, "leankg: type Engine at a/a.go:3; 2 call sites in 1 file, possible=0.") {
 		t.Fatalf("type = %q", got)
 	}
 	got := hookOutput(t, searchPayload(t, dir, "g2", grepFor("Missed")))

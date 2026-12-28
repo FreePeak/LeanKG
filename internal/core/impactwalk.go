@@ -104,6 +104,25 @@ func (w *typedWalk) Incoming(ctx context.Context, target string) ([]store.Relati
 	if err != nil || !index.IsScriptPath(fileOfQN(target)) {
 		return rels, err
 	}
+	// A constant that a call or "new" of target builds has a type the index
+	// does not know: who names "typeof" it stays in the walk.
+	for _, r := range rels {
+		if r.RelType != "calls" {
+			continue
+		}
+		kind, err := w.kind(ctx, r.Source)
+		if err != nil {
+			return nil, err
+		}
+		if kind != "constant" {
+			continue
+		}
+		open, err := w.opened(ctx)
+		if err != nil {
+			return nil, err
+		}
+		open[r.Source] = true
+	}
 	inType := func(r store.Relationship) bool { said, _ := r.Metadata[index.InTypeKey].(bool); return said }
 	if !slices.ContainsFunc(rels, inType) {
 		return rels, nil
@@ -113,7 +132,20 @@ func (w *typedWalk) Incoming(ctx context.Context, target string) ([]store.Relati
 		return nil, err
 	}
 	if !open[target] {
-		rels = slices.DeleteFunc(slices.Clone(rels), inType)
+		return slices.DeleteFunc(slices.Clone(rels), inType), nil
+	}
+	// What names an open target is open too, also one found on the way.
+	for _, r := range rels {
+		if !inType(r) {
+			continue
+		}
+		kind, err := w.kind(ctx, r.Source)
+		if err != nil {
+			return nil, err
+		}
+		if kind != "function" && kind != "method" {
+			open[r.Source] = true
+		}
 	}
 	return rels, nil
 }

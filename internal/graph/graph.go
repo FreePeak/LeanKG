@@ -43,6 +43,7 @@ type Hit struct {
 type Bounds struct {
 	Depth     int
 	Truncated bool
+	Whole     int // of a truncated walk: the depth up to which no hit is missing
 }
 
 // clampDepth normalizes a caller-supplied depth: <= 0 becomes DefaultDepth,
@@ -150,14 +151,14 @@ func ImpactFrom(ctx context.Context, st graphStore, seeds []string, depth int, v
 			// The level already holds more nodes than the budget: stop reading
 			// its frontier. Everything admitted below is still the sorted prefix.
 			if len(hits)+len(next) > budget {
-				bounds.Truncated = true
+				bounds.Truncated, bounds.Whole = true, d-1
 				break
 			}
 		}
 		slices.Sort(next)
 		for _, q := range next {
 			if len(hits) >= budget {
-				bounds.Truncated = true
+				bounds.Truncated, bounds.Whole = true, d-1
 				break
 			}
 			hits = append(hits, Hit{QN: q, Depth: d})

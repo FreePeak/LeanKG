@@ -170,6 +170,20 @@ candidates:
 		out.open = true
 		why = append(why, g.unread)
 	}
+	if !out.unverified() && len(gaps) == 0 {
+		methods := make([]string, len(keys))
+		for i, key := range keys {
+			methods[i] = methodName(key)
+		}
+		line, err := e.vendoredImplementers(ctx, iface, methods, out.list)
+		if err != nil {
+			return out, err
+		}
+		if line != "" {
+			out.open = true
+			why = append(why, line)
+		}
+	}
 	if len(set.open) > 0 {
 		out.open = true
 		if len(set.methods) == 0 {

@@ -409,7 +409,7 @@ func importPaths(f *ast.File) map[string]string {
 		if err != nil {
 			continue
 		}
-		name := defaultPackageName(path)
+		name := DefaultPackageName(path)
 		if s.Name != nil {
 			name = s.Name.Name
 		}
@@ -448,8 +448,8 @@ func collectBareImports(f *ast.File) bareImports {
 	return out
 }
 
-// defaultPackageName guesses the package name of an import path.
-func defaultPackageName(path string) string {
+// DefaultPackageName guesses the package name of an import path.
+func DefaultPackageName(path string) string {
 	elems := strings.Split(path, "/")
 	name := elems[len(elems)-1]
 	if isMajorVersion(name) && len(elems) > 1 {

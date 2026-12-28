@@ -29,8 +29,8 @@ replace (
 	got := parseGoMod([]byte(src), "svc")
 	want := goModules{
 		{path: "example.com/m", dir: "svc"},
-		{path: "example.com/shared", dir: "svc/shared"},
-		{path: "example.com/gen", dir: "svc/tools/gen"},
+		{path: "example.com/shared", dir: "svc/shared", replaced: true},
+		{path: "example.com/gen", dir: "svc/tools/gen", replaced: true},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("parseGoMod = %v, want %v", got, want)

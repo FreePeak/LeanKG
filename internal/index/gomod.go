@@ -35,9 +35,10 @@ import (
 const goModFile = "go.mod"
 
 // goModule is one module of the run: its path and the module-relative directory
-// it covers.
+// it covers; replaced marks the mapping of a local replace.
 type goModule struct {
 	path, dir string
+	replaced  bool
 }
 
 // goModules is the module table of a run. nil means no go.mod covers a Go
@@ -48,6 +49,43 @@ type goModules []goModule
 // returns their modules, or nil when there are none. blobs and rd are set in
 // git-snapshot mode; otherwise files are read from root on disk.
 func loadGoModules(root string, pkgDirs map[string]bool, blobs []gitobj.Blob, rd *gitobj.Reader) (goModules, error) {
+	return moduleFiles(root, pkgDirs, blobs, rd, goModFile)
+}
+
+// LoadGoImportPaths reads the go.mod and go.work files that cover the Go
+// directories goDirs of the project at root. The result gives the import paths
+// of the package in a directory: its module's and those a local replace maps to
+// it. known is false when no go.mod names a module that holds the directory.
+func LoadGoImportPaths(root string, goDirs map[string]bool) (func(dir string) (paths []string, known bool), error) {
+	mods, err := moduleFiles(root, goDirs, nil, nil, goModFile, "go.work")
+	if err != nil {
+		return nil, err
+	}
+	return mods.importPaths, nil
+}
+
+func (ms goModules) importPaths(dir string) (paths []string, known bool) {
+	for _, m := range ms {
+		if !holdsDir(m.dir, dir) {
+			continue
+		}
+		rest := dir
+		if m.dir != "." {
+			rest = strings.TrimPrefix(strings.TrimPrefix(dir, m.dir), "/")
+		}
+		// The standard library is the module "std", imported without that prefix.
+		base := m.path
+		if base == "std" {
+			base = ""
+		}
+		paths = append(paths, path.Join(base, rest))
+		known = known || !m.replaced
+	}
+	return paths, known
+}
+
+// moduleFiles reads the files called names in pkgDirs and above them.
+func moduleFiles(root string, pkgDirs map[string]bool, blobs []gitobj.Blob, rd *gitobj.Reader, names ...string) (goModules, error) {
 	oids := make(map[string]string, len(blobs))
 	for _, b := range blobs {
 		oids[b.Path] = b.OID
@@ -56,8 +94,11 @@ func loadGoModules(root string, pkgDirs map[string]bool, blobs []gitobj.Blob, rd
 	var mods goModules
 	for _, d := range slices.Sorted(maps.Keys(pkgDirs)) {
 		for {
-			rel := path.Join(d, goModFile)
-			if !seen[rel] {
+			for _, name := range names {
+				rel := path.Join(d, name)
+				if seen[rel] {
+					continue
+				}
 				seen[rel] = true
 				src, found, err := readGoModFile(root, rel, oids, rd)
 				if err != nil {
@@ -164,7 +205,7 @@ func localReplace(args []string, modDir string) (goModule, bool) {
 	if dir == ".." || strings.HasPrefix(dir, "../") {
 		return goModule{}, false
 	}
-	return goModule{path: args[0], dir: dir}, true
+	return goModule{path: args[0], dir: dir, replaced: true}, true
 }
 
 // resolve maps an import path to the directory of a package of the run that the

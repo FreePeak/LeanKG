@@ -28,6 +28,7 @@ type Relations struct {
 	Cut        bool        // rows or lines were left out
 	InTests    int         // rows of Total in test files
 	Partial    bool        // a traversal budget stopped the walk
+	WholeDepth int         // of a stopped impact walk: the depth that is whole
 	Uncertain  int         // rows of Total with a Doubt
 	Head       string      // freshness against HEAD, or the store's freshness label
 	Dirty      int         // uncommitted indexable files the index does not hold
@@ -73,6 +74,7 @@ type Relations struct {
 	// those that are near no asked symbol, possibleBytes what all of them take
 	// at most and needBytes what the whole answer then does.
 	possibleListed, possibleBytes, needBytes int
+	leftOut                                  []Relation // rows the token budget dropped
 	far                                      map[string]bool
 	// doubt is why each symbol that no certain row names is doubtful, over all
 	// rows, listed or not.
@@ -295,7 +297,10 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	if file != "" {
 		w := &seedWalk{out: out, file: file}
 		w.out.Seed, w.out.SeedsUsed = file, len(fileSet)
-		if w.rows, w.sought, w.out.Partial, err = e.impactRows(ctx, reads, fileSet, depth, limit, keep); err != nil {
+		var bounds graph.Bounds
+		w.rows, w.sought, bounds, err = e.impactRows(ctx, reads, fileSet, depth, limit, keep)
+		w.out.Partial, w.out.WholeDepth = bounds.Truncated, bounds.Whole
+		if err != nil {
 			return out, err
 		}
 		walks = []*seedWalk{w}
@@ -467,7 +472,9 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 		if !isScriptType(seed) {
 			out.Implementers, out.ImplementersUnsure = len(impls.list), len(impls.unsure)
 		}
-		w.rows, w.sought, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
+		var bounds graph.Bounds
+		w.rows, w.sought, bounds, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
+		out.Partial, out.WholeDepth = bounds.Truncated, bounds.Whole
 		if err == nil {
 			then := w.sought.then
 			w.sought.then = func(u *unresolvedSites) {
@@ -989,7 +996,7 @@ func (e *Engine) implementersNote(ctx context.Context, reads qnReads, seed store
 // through, and what to search for that could add more. A row reached only
 // through a doubtful edge is doubtful. Only the rows that can be among the
 // limit listed carry their definition line.
-func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth, limit int, keep func(string) bool) ([]Relation, *sought, bool, error) {
+func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, depth, limit int, keep func(string) bool) ([]Relation, *sought, graph.Bounds, error) {
 	type edge struct {
 		target, rel string
 		confidence  float64
@@ -999,7 +1006,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		toward[r.Source] = append(toward[r.Source], edge{r.Target, r.RelType, r.Confidence})
 	})
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, graph.Bounds{}, err
 	}
 	locate := func(r *Relation) error {
 		el, found, err := elementByQN(ctx, reads, r.Symbol)
@@ -1023,7 +1030,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		// A name without "::" does not spell its file.
 		if r.File == h.QN {
 			if err := locate(&r); err != nil {
-				return nil, nil, false, err
+				return nil, nil, graph.Bounds{}, err
 			}
 		}
 		var best Relation
@@ -1033,7 +1040,7 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 			}
 			target, ok, err := elementByQN(ctx, reads, to.target)
 			if err != nil {
-				return nil, nil, false, err
+				return nil, nil, graph.Bounds{}, err
 			}
 			why := siteDoubt(r.File, to.confidence, ok && graph.IsInterfaceSpec(target))
 			if to.rel == "contains" {
@@ -1069,11 +1076,11 @@ func (e *Engine) impactRows(ctx context.Context, reads qnReads, seeds []string, 
 		}
 		if out[i].Lines == nil {
 			if err := locate(&out[i]); err != nil {
-				return nil, nil, false, err
+				return nil, nil, graph.Bounds{}, err
 			}
 		}
 	}
-	return out, impactSought(hits, bounds), bounds.Truncated, nil
+	return out, impactSought(hits, bounds), bounds, nil
 }
 
 // Knows reports whether symbol names something Relations can answer for: an

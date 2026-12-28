@@ -58,20 +58,26 @@ type wantedName struct {
 	renamed bool            // a function's package is not named like its directory, so pkg.Name reads as x.Name
 	dirs    map[string]bool // directories of the targets that are functions
 	files   []string        // the files of the targets
+	paths   []string        // the import paths go.mod gives dirs
 }
 
 // renamedPackage reports whether the package of file is imported under a name
 // that its import path does not give.
 func (e *Engine) renamedPackage(file string) bool {
+	name := strings.TrimSuffix(e.packageName(file), "_test")
+	return name != "" && name != "main" && name != path.Base(path.Dir(file))
+}
+
+// packageName is the name in the package clause of file, "" when it has none.
+func (e *Engine) packageName(file string) string {
 	if e.projectDir == "" || !filepath.IsLocal(filepath.FromSlash(file)) {
-		return false
+		return ""
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(e.projectDir, filepath.FromSlash(file)), nil, parser.PackageClauseOnly)
 	if err != nil {
-		return false
+		return ""
 	}
-	name := strings.TrimSuffix(f.Name.Name, "_test")
-	return name != "main" && name != path.Base(path.Dir(file))
+	return f.Name.Name
 }
 
 type useKey struct {
@@ -158,8 +164,21 @@ func (e *Engine) nearestFirst(ctx context.Context, targets []string, sites []str
 	return far, nil
 }
 
-// findCallers is possibleCallers in no order but that of the files.
+// findCallers is possibleCallers in no order but that of the files. With no site
+// open, "complete" also needs the vendored code, which is not indexed.
 func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string) bool) (unresolvedSites, error) {
+	out, err := e.findIndexed(ctx, ask, keep)
+	if err != nil || out.Total > 0 || out.Unverified || scriptTargets(ask.targets) {
+		return out, err
+	}
+	line, err := e.vendoredUsers(ctx, ask.targets, keep)
+	out.Unsearched = joinLines([]string{out.Unsearched, line})
+	out.Unverified = line != ""
+	return out, err
+}
+
+// findIndexed is findCallers over the indexed files.
+func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string) bool) (unresolvedSites, error) {
 	var out unresolvedSites
 	targets := ask.targets
 	if scriptTargets(targets) {
@@ -170,16 +189,31 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 	wanted := map[string]*wantedName{}
 	var foreign []string      // names of targets no open-use check covers
 	var named []store.Element // targets whose calls are found by name
+	var types []namedGoType   // Go type targets, whose uses are found by syntax
+	var typed, rest []string  // the targets found by syntax, and the others
+	unchecked := false        // a target whose uses nothing here looks for
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
 		if err != nil {
 			return out, err
 		}
+		t, isType := namedGoType{}, false
+		if ok {
+			t, isType = e.namedGoTypeOf(el)
+		}
+		// A variable or a constant is looked for only in a walk that reaches it.
+		if isType && (!t.value || len(targets) > 1) {
+			types, typed = append(types, t), append(typed, qn)
+			continue
+		}
+		rest = append(rest, qn)
 		if ok && index.NameFamily(el.FilePath) != "" && runs(el.ElementType) {
 			named = append(named, el)
 			continue
 		}
 		if !ok || el.ElementType != "function" && el.ElementType != "method" {
+			// A declaration of the root package, or one asked by itself.
+			unchecked = unchecked || ok && el.ElementType != "file" && path.Ext(el.FilePath) == ".go"
 			continue
 		}
 		if path.Ext(el.FilePath) != ".go" {
@@ -200,6 +234,17 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 			w.dirs[path.Dir(el.FilePath)] = true
 			w.renamed = w.renamed || e.renamedPackage(el.FilePath)
 		}
+	}
+	if len(types) > 0 {
+		found, err := e.goTypeSites(ctx, typed, types, keep)
+		if err != nil || len(rest) == 0 {
+			return found, err
+		}
+		// A walk from a type reaches functions too: each kind is checked.
+		others := *ask
+		others.targets = rest
+		out, err = e.findIndexed(ctx, &others, keep)
+		return e.joinSites(out, found), err
 	}
 	if len(named) > 0 || len(foreign) > 0 || len(wanted) == 0 {
 		var err error
@@ -240,6 +285,11 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 	if err != nil {
 		return out, err
 	}
+	known, err := e.importedAs(records, wanted)
+	if err != nil {
+		return out, err
+	}
+	unchecked = unchecked || !known
 	records = slices.DeleteFunc(records, func(f store.FileRecord) bool { return path.Ext(f.Path) != ".go" || !keep(f.Path) })
 	names := make([]string, 0, len(wanted))
 	for name := range wanted {
@@ -275,6 +325,10 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 		case u.Method:
 			return w.method || w.renamed
 		case u.Import != "":
+			// go.mod's path, or one a vendored copy or a GOPATH layout ends.
+			if slices.Contains(w.paths, u.Import) {
+				return true
+			}
 			for dir := range w.dirs {
 				if strings.HasSuffix(u.Import, "/"+dir) {
 					return true
@@ -284,6 +338,7 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 		}
 		return w.dirs[path.Dir(file)]
 	})
+	out.Unverified = out.Unverified || unchecked
 	if err != nil || out.Total > 0 {
 		return out, err
 	}
@@ -291,6 +346,59 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 	out.Unsearched, err = e.unsearched(ctx, names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
+}
+
+// importedAs gives each function of wanted the import paths of its package, and
+// marks it renamed where one of them does not name the package. known is false
+// when go.mod does not say the path of one.
+func (e *Engine) importedAs(records []store.FileRecord, wanted map[string]*wantedName) (known bool, err error) {
+	var lookup func(string) ([]string, bool)
+	known = true
+	for _, w := range wanted {
+		for _, file := range w.files {
+			dir := path.Dir(file)
+			name := e.packageName(file)
+			// Nothing imports a main package.
+			if !w.dirs[dir] || name == "main" {
+				continue
+			}
+			if lookup == nil {
+				if lookup, err = index.LoadGoImportPaths(e.projectDir, goDirsOf(records)); err != nil {
+					return false, err
+				}
+			}
+			paths, ok := lookup(dir)
+			w.paths, known = append(w.paths, paths...), known && ok
+			w.renamed = w.renamed || name != "" && slices.ContainsFunc(paths, func(p string) bool {
+				return name != index.DefaultPackageName(p)
+			})
+		}
+	}
+	return known, nil
+}
+
+// goDirsOf is the directories of the Go files of records.
+func goDirsOf(records []store.FileRecord) map[string]bool {
+	dirs := map[string]bool{}
+	for _, r := range records {
+		if strings.HasSuffix(r.Path, ".go") {
+			dirs[path.Dir(r.Path)] = true
+		}
+	}
+	return dirs
+}
+
+// joinSites is the sites of a and b, each listed once, with what either could
+// not check.
+func (e *Engine) joinSites(a, b unresolvedSites) unresolvedSites {
+	found := maps.Clone(a.found)
+	if found == nil {
+		found = map[string]string{}
+	}
+	maps.Copy(found, b.found)
+	out := unresolvedSites{Unverified: a.Unverified || b.Unverified, Note: a.Note, Unread: a.Unread,
+		Unsearched: joinLines(slices.Compact([]string{a.Unsearched, b.Unsearched}))}
+	return e.listSites(out, found)
 }
 
 // accounted is the sites an edge already explains. An edge to a target, or to

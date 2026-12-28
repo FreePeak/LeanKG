@@ -1,0 +1,262 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
+)
+
+// The index leaves vendor directories out, so before an answer about Go says
+// complete, their files are read for users of what it is about. A file counts
+// only when it imports a package of the project, which a dependency of a project
+// cannot but where the project is what it depends on, as the standard library is.
+
+// vendorTree is the Go files below the vendor directories of the project.
+type vendorTree struct {
+	files   []string
+	paths   func(dir string) ([]string, bool) // go.mod's import paths
+	project map[string]bool                   // of every package of the project
+	unknown bool                              // go.mod does not say all of them
+}
+
+// vendorTree is empty, and costs a stat per directory, where nothing is vendored.
+func (e *Engine) vendorTree(ctx context.Context, keep func(string) bool) (vendorTree, error) {
+	var out vendorTree
+	if e.projectDir == "" {
+		return out, nil
+	}
+	records, err := e.st.Files(ctx)
+	if err != nil {
+		return out, err
+	}
+	goDirs := goDirsOf(records)
+	at := func(rel string) string { return filepath.Join(e.projectDir, filepath.FromSlash(rel)) }
+	seen := map[string]bool{}
+	for _, dir := range slices.Collect(maps.Keys(goDirs)) {
+		for ; !seen[dir]; dir = path.Dir(dir) {
+			seen[dir] = true
+			// A directory that cannot be read holds nothing to build.
+			_ = filepath.WalkDir(at(path.Join(dir, "vendor")), func(p string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				name := d.Name()
+				if d.IsDir() {
+					if name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				if rel, err := filepath.Rel(e.projectDir, p); err == nil && strings.HasSuffix(name, ".go") && keep(filepath.ToSlash(rel)) {
+					out.files = append(out.files, filepath.ToSlash(rel))
+				}
+				return nil
+			})
+		}
+	}
+	if len(out.files) == 0 {
+		return out, nil
+	}
+	if out.paths, err = index.LoadGoImportPaths(e.projectDir, goDirs); err != nil {
+		return out, err
+	}
+	out.project = map[string]bool{}
+	for dir := range goDirs {
+		paths, known := out.paths(dir)
+		out.unknown = out.unknown || !known
+		for _, p := range paths {
+			out.project[p] = true
+		}
+	}
+	return out, ctx.Err()
+}
+
+// read calls visit, side by side, with every file that holds one of names and
+// can be built with one of the declaring files, and with whether it imports a
+// package of the project.
+func (e *Engine) read(ctx context.Context, tree vendorTree, declaring, names []string, visit func(file string, src []byte, specs []string, ofProject bool)) error {
+	programs := index.ProgramsOf(ctx, e.st)
+	programs.Seal(nil, declaring)
+	sideBySide(ctx, len(tree.files), func(i int) {
+		file := tree.files[i]
+		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file)))
+		if err != nil || !slices.ContainsFunc(declaring, func(to string) bool { return programs.LinksSource(file, src, to) }) {
+			return
+		}
+		// Of a file that does not parse, the imports read so far count.
+		f, _ := parser.ParseFile(token.NewFileSet(), file, src, parser.ImportsOnly)
+		if f == nil {
+			return
+		}
+		var specs []string
+		ofProject := tree.unknown
+		for _, s := range f.Imports {
+			if p, err := strconv.Unquote(s.Path.Value); err == nil {
+				specs, ofProject = append(specs, p), ofProject || tree.project[p]
+			}
+		}
+		if slices.ContainsFunc(names, func(n string) bool { return bytes.Contains(src, []byte(n)) }) {
+			visit(file, src, specs, ofProject)
+		} else if ofProject {
+			visit(file, nil, specs, ofProject)
+		}
+	})
+	return ctx.Err()
+}
+
+// declOf is the package-level declaration el as a vendored file would name it,
+// false where no other package can.
+func (e *Engine) declOf(tree vendorTree, el store.Element) (namedGoType, bool) {
+	t := namedGoType{name: el.Name, dir: path.Dir(el.FilePath), value: el.ElementType != "type"}
+	t.pkg = e.packageName(el.FilePath)
+	t.paths, _ = tree.paths(t.dir)
+	return t, t.pkg != "" && t.pkg != "main" && !strings.HasSuffix(el.FilePath, "_test.go")
+}
+
+// namedIn reports that the vendored file may name t through its package.
+func (tree vendorTree) namedIn(t namedGoType, file string, src []byte, specs []string) bool {
+	// Without go.mod only the end of a path tells the package.
+	imported := slices.ContainsFunc(specs, func(s string) bool {
+		return slices.Contains(t.paths, s) || tree.unknown && t.imports(s)
+	})
+	if !imported || !bytes.Contains(src, []byte(t.name)) {
+		return false
+	}
+	lines, ok := t.lines(file, src)
+	return !ok || len(lines) > 0
+}
+
+// vendoredUsers names the vendored files that may use one of targets, "" for
+// none.
+func (e *Engine) vendoredUsers(ctx context.Context, targets []string, keep func(string) bool) (string, error) {
+	tree, err := e.vendorTree(ctx, keep)
+	if err != nil || len(tree.files) == 0 {
+		return "", err
+	}
+	reads := e.graphReads()
+	var decls []namedGoType
+	var names, declaring []string
+	methods := map[string]bool{}
+	for _, qn := range targets {
+		el, ok, err := elementByQN(ctx, reads, qn)
+		if err != nil {
+			return "", err
+		}
+		if !ok || path.Ext(el.FilePath) != ".go" || el.ElementType == "file" {
+			continue
+		}
+		t, importable := e.declOf(tree, el)
+		switch {
+		case !importable:
+			continue
+		case el.ElementType == "method":
+			methods[el.Name] = true
+		default:
+			decls = append(decls, t)
+		}
+		names, declaring = append(names, el.Name), append(declaring, el.FilePath)
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	var mu sync.Mutex
+	var hit []string
+	err = e.read(ctx, tree, declaring, names, func(file string, src []byte, specs []string, ofProject bool) {
+		found := slices.ContainsFunc(decls, func(t namedGoType) bool { return tree.namedIn(t, file, src, specs) })
+		// The receiver of a method is not typed: any value may be a target's.
+		if !found && ofProject && len(methods) > 0 && src != nil {
+			uses, err := index.GoUses(src)
+			found = err != nil || slices.ContainsFunc(uses, func(u index.GoUse) bool { return u.Method && methods[u.Name] })
+		}
+		if found {
+			mu.Lock()
+			defer mu.Unlock()
+			hit = append(hit, file)
+		}
+	})
+	slices.Sort(hit)
+	return someFiles("not searched, vendored code that uses it: ", hit), err
+}
+
+// vendoredImplementers names the vendored files that may hold an implementer of
+// iface: they name it, declare all of its methods in one package, or embed it or
+// a listed implementer. "" for none.
+func (e *Engine) vendoredImplementers(ctx context.Context, iface store.Element, methods []string, listed []store.Element) (string, error) {
+	tree, err := e.vendorTree(ctx, func(string) bool { return true })
+	if err != nil || len(tree.files) == 0 {
+		return "", err
+	}
+	t, importable := e.declOf(tree, iface)
+	embeddable := map[string]bool{iface.Name: true}
+	for _, el := range listed {
+		embeddable[el.Name] = true
+	}
+	names := slices.Concat(methods, slices.Collect(maps.Keys(embeddable)))
+	// An unexported method can be had from another package only by embedding.
+	structural := !slices.ContainsFunc(methods, func(m string) bool { return !token.IsExported(m) })
+	var mu sync.Mutex
+	var hit []string
+	projects := false
+	declared := map[string]map[string][]string{} // package dir, method -> files
+	err = e.read(ctx, tree, []string{iface.FilePath}, names, func(file string, src []byte, specs []string, ofProject bool) {
+		found := importable && tree.namedIn(t, file, src, specs)
+		var has []string
+		if src != nil {
+			if f, _ := parser.ParseFile(token.NewFileSet(), file, src, parser.SkipObjectResolution); f != nil {
+				ast.Inspect(f, func(n ast.Node) bool {
+					switch n := n.(type) {
+					case *ast.FuncDecl:
+						if n.Recv != nil && slices.Contains(methods, n.Name.Name) {
+							has = append(has, n.Name.Name)
+						}
+					case *ast.StructType:
+						for _, field := range n.Fields.List {
+							if len(field.Names) == 0 && embeddable[embeddedName(field.Type)] {
+								found = found || ofProject
+							}
+						}
+					}
+					return true
+				})
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		projects = projects || ofProject
+		if found {
+			hit = append(hit, file)
+		}
+		dir := path.Dir(file)
+		for _, m := range has {
+			if declared[dir] == nil {
+				declared[dir] = map[string][]string{}
+			}
+			declared[dir][m] = append(declared[dir][m], file)
+		}
+	})
+	if projects && structural {
+		for _, has := range declared {
+			if len(has) == len(methods) {
+				for _, files := range has {
+					hit = append(hit, files...)
+				}
+			}
+		}
+	}
+	slices.Sort(hit)
+	return someFiles("vendored code is not indexed and may implement it: ", slices.Compact(hit)), err
+}
