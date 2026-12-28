@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// HoldsIndex reports whether the store of one project holds an index: code, or
-// a run that did not finish.
+// HoldsIndex reports whether the store of one project holds an index: code, a
+// run that did not finish, or the record of one over a folder without code.
 func HoldsIndex(ctx context.Context, st interface {
 	KV
 	ElementPresence(context.Context) (int, error)

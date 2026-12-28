@@ -84,3 +84,20 @@ func TestIndexAllSkipsTheHomeFolderAndItsParents(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// An index of a folder without code is an index: an update finds it.
+func TestAnIndexWithoutCodeIsStillAnIndex(t *testing.T) {
+	isolateIndex(t)
+	t.Setenv(store.StoreLayoutEnv, "")
+	dir := t.TempDir()
+	gittest.WriteFile(t, dir, "notes.txt", "nothing to parse\n")
+	if hasIndex(t, dir) {
+		t.Fatal("indexed before any run")
+	}
+	if err := cmdIndex(context.Background(), []string{dir}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasIndex(t, dir) {
+		t.Error("the run left no index")
+	}
+}
