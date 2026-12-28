@@ -281,6 +281,38 @@ func fileCounts(rows []Relation) string {
 	return strings.Join(parts, ", ")
 }
 
+// possibleFiles is how many files an impact answer names the possible sites of,
+// and fileLines how many lines of each.
+const possibleFiles, fileLines = 8, 8
+
+// byFile is the sites as one row "file:line,line" per file, in the order the
+// files first appear, and how many sites the rows name. Unless all, only the
+// first files and lines are named.
+func byFile(sites []string, all bool) (rows []string, named int) {
+	var files []string
+	lines := map[string][]string{}
+	for _, site := range sites {
+		at, _, _ := strings.Cut(site, " | ")
+		file, line := splitSite(at)
+		if lines[file] == nil {
+			files = append(files, file)
+		}
+		lines[file] = append(lines[file], strconv.Itoa(line))
+	}
+	for i, file := range files {
+		if !all && i == possibleFiles {
+			break
+		}
+		of := lines[file]
+		if !all {
+			of = of[:min(len(of), fileLines)]
+		}
+		named += len(of)
+		rows = append(rows, file+":"+strings.Join(of, ","))
+	}
+	return rows, named
+}
+
 // cutRows drops rows from the end of res until it renders within the budget;
 // full is what the answer takes uncut.
 func cutRows(verb, symbol string, style CompactStyle, res Relations, full int) Relations {
@@ -974,8 +1006,20 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			}
 		}
 	}
+	// An impact answer names its possible sites by file.
+	named := len(res.Possible)
+	if short {
+		var rows []string
+		rows, named = byFile(res.Possible, res.listAll)
+		for _, row := range rows {
+			b.line("%s possible", row)
+		}
+	}
 	previous := ""
 	for _, site := range res.Possible {
+		if short {
+			break
+		}
 		at, src, _ := strings.Cut(site, " | ")
 		if file, line := splitSite(at); file == previous {
 			at, pathLeftOut = ":"+strconv.Itoa(line), true
@@ -986,7 +1030,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 	}
 	// every is the limit that lists all rows and all possible sites.
 	every := everyLimit(res.LineTotal, res.PossibleTotal)
-	if n := res.PossibleTotal - len(res.Possible); n > 0 {
+	if n := res.PossibleTotal - named; n > 0 {
 		call := style.limit(every)
 		switch budgetCut := res.fullBytes > 0 && len(res.Possible) < res.possibleListed; {
 		case budgetCut && res.possibleListed == res.PossibleTotal:

@@ -74,8 +74,10 @@ type Relations struct {
 	// those that are near no asked symbol, possibleBytes what all of them take
 	// at most and needBytes what the whole answer then does.
 	possibleListed, possibleBytes, needBytes int
-	leftOut                                  []Relation // rows the token budget dropped
-	far                                      map[string]bool
+	// listAll: the question asked for a limit that lists every possible site.
+	listAll bool
+	leftOut []Relation // rows the token budget dropped
+	far     map[string]bool
 	// doubt is why each symbol that no certain row names is doubtful, over all
 	// rows, listed or not.
 	doubt   map[string]string
@@ -597,6 +599,7 @@ func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w 
 		limit = graphSiteLimit
 	}
 	out.Rows, out.LineTotal, out.Cut = limitLines(rows, limit)
+	out.listAll = ask.limit >= everyLimit(out.LineTotal, out.PossibleTotal)
 	// The possible sites take the lines of the limit that the rows leave.
 	out.Possible = e.listed(&missed, limit, min(limit, out.LineTotal), true)
 	out.Unverified = missed.Unverified
