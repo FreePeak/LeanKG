@@ -2,8 +2,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiGet, apiPost } from '@/api/client';
 import type { FolderFacts, FolderListing, IndexJob, IndexStatus, Project } from '@/api/types';
-import { fmtInt, fmtWhen, plural } from '@/lib/format';
-import { indexRows, keepProject, projectName } from '@/lib/projects';
+import { fmtInt, fmtWhen } from '@/lib/format';
+import { indexRows, keepProject, projectName, stateText } from '@/lib/projects';
 import { busy, twiceText } from '@/lib/repos';
 import { chosenText, jobText, safeReason, waitsText } from '@/lib/runs';
 import type { View } from '@/view';
@@ -68,7 +68,6 @@ export function ProjectsPanel({ view }: { view: View }) {
   const unlisted = (runs.status?.jobs ?? []).filter((j) => !projects.some((p) => jobsOf(runs, p).includes(j)));
   const added = unlisted.filter((j, i) => unlisted.findIndex((o) => o.root === j.root) === i);
   const batch = (runs.status?.jobs ?? []).filter((j) => j.batch);
-  const state = (p: Project) => (p.index.state === 'stale' ? `behind by ${plural(p.index.files_changed ?? 0, 'file')}` : p.index.state === 'fresh' ? 'up to date' : p.index.state.replace('_', ' '));
   return (
     <Box title="Projects" id="projects" act={actions ? (
       <span className="acts">
@@ -90,7 +89,7 @@ export function ProjectsPanel({ view }: { view: View }) {
               <li key={p.id} data-project={p.id}>
                 <b>{name}</b>
                 <span className="dim">{hide ? '' : p.path_label}</span>
-                <span>{state(p)}{p.index.indexed_at ? `, indexed ${fmtWhen(p.index.indexed_at)}` : ''}</span>
+                <span>{stateText(p.index)}{p.index.indexed_at ? `, indexed ${fmtWhen(p.index.indexed_at)}` : ''}</span>
                 {actions && !busy(job) ? (
                   <span className="do">
                     <button type="button" className="t" aria-label={`Update index of ${name}`} onClick={() => void runs.post('index', { project: p.id })}>Update index</button>
@@ -163,6 +162,21 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
     await runs.post('index', { path: f.path, confirm: !f.git });
   };
   const files = facts ? `${facts.more ? 'more than ' : ''}${fmtInt(facts.files)}` : '';
+  // The folder itself as one project.
+  const single = facts ? (
+    <div className="facts">
+        {facts.refusal ? <p role="alert">{facts.refusal}</p> : job && (busy(job) || job.state === 'done') ? (
+          <p><span role="status" className="dim">{chosenText(job, jobs, hide)}</span> <Stop runs={runs} /></p>
+        ) : (
+          <>
+            <p>{facts.git ? `A git repository with ${files} tracked files.` : `This folder is not a git repository. Indexing reads ${files} files.`}{facts.indexed ? ' It is indexed already.' : ''}</p>
+            {job ? <p role="status" className="problem">{chosenText(job, jobs, hide)}</p> : null}
+            {facts.part_of ? <p role="alert">{twiceText(projectName(projects, facts.part_of, hide))}</p> : facts.holds ? <p role="alert">This folder holds the project {projectName(projects, facts.holds, hide)}; its code would be stored twice.</p> : null}
+            <button type="button" className="btn k" onClick={() => void start(facts)}>{facts.git ? 'Index this folder' : `Index all ${files} files`}</button>
+          </>
+        )}
+      </div>
+  ) : null;
   return (
     <Box title="Add project" id="add" act={<button type="button" className="t" onClick={onClose}>Close</button>}>
       <form onSubmit={submit} className="path">
@@ -170,25 +184,13 @@ export function Chooser({ view, onClose }: { view: View; onClose: () => void }) 
         <button type="submit" className="btn">Open</button>
       </form>
       {runs.error ? <p className="problem" role="alert">{runs.error}</p> : null}
+      {facts && (facts.git || !facts.repos) ? single : null}
       {facts?.repos ? (
         <div className="facts many">
           {batch.length ? <Batch jobs={batch} hide={hide} names={facts.repos.map((r) => r.path)} /> : null}
           {adding ? <Stop runs={runs} /> : (
             <RepoList key={facts.path + facts.repos.map((r) => +r.indexed).join('')} facts={facts} projects={projects} hide={hide}
               onStart={(repos) => void runs.post('index', { path: facts.path, repos })} />
-          )}
-        </div>
-      ) : facts ? (
-        <div className="facts">
-          {facts.refusal ? <p role="alert">{facts.refusal}</p> : job && (busy(job) || job.state === 'done') ? (
-            <p><span role="status" className="dim">{chosenText(job, jobs, hide)}</span> <Stop runs={runs} /></p>
-          ) : (
-            <>
-              <p>{facts.git ? `A git repository with ${files} tracked files.` : `This folder is not a git repository. Indexing reads ${files} files.`}{facts.indexed ? ' It is indexed already.' : ''}</p>
-              {job ? <p role="status" className="problem">{chosenText(job, jobs, hide)}</p> : null}
-              {facts.part_of ? <p role="alert">{twiceText(projectName(projects, facts.part_of, hide))}</p> : facts.holds ? <p role="alert">This folder holds the project {projectName(projects, facts.holds, hide)}; its code would be stored twice.</p> : null}
-              <button type="button" className="btn k" onClick={() => void start(facts)}>{facts.git ? 'Index this folder' : `Index all ${files} files`}</button>
-            </>
           )}
         </div>
       ) : null}

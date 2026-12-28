@@ -126,6 +126,10 @@ func (s *Server) folder(ctx context.Context, path string, all []project) (folder
 	if gitobj.IsRepoRoot(ctx, dir) {
 		if blobs, err := gitobj.ListHEAD(ctx, dir); err == nil {
 			f.Git, f.Files = true, len(blobs)
+			// An umbrella repository also offers the ones below it.
+			if found := index.FindRepos(ctx, dir); len(found.Paths) > 0 {
+				f.Repos, f.Limits = s.repos(ctx, dir, found.Paths, all), found.Limits
+			}
 			return f, 0
 		}
 	}

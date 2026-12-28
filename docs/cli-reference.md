@@ -26,6 +26,11 @@ the same store stay. A rebuild that stops or fails leaves the index marked
 incomplete, and code questions are refused until a run finishes.
 `leankg index --all` runs every registered project that has an index, one after
 the other; it combines with `--rebuild`.
+`leankg index --repos <folder>` indexes every repository below the folder, each as
+its own project, one after the other, and ends with `3 new, 1 updated`; the exit
+code is 1 when any failed. A repository has a `.git` folder and is not searched
+inside; hidden and skipped folders and symbolic links are left out; the search
+goes 5 levels down, to 200 repositories, for about 5 seconds.
 
 ## Relation queries
 

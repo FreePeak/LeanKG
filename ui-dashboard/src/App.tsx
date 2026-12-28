@@ -9,7 +9,7 @@ import { useFirstAdded } from '@/components/repos';
 import { Problem } from '@/components/ui';
 import { clientName, fmtInt } from '@/lib/format';
 import { keyAction, NAV } from '@/lib/keys';
-import { chosenProject, codeSelector, keepProject, lastProject, projectChoices, projectName } from '@/lib/projects';
+import { chosenProject, codeSelector, keepProject, lastProject, projectGroups, projectName } from '@/lib/projects';
 import { parseHash, patch, toHash, type UrlState } from '@/lib/url';
 import { FailuresPage } from '@/pages/failures';
 import { KnowledgePage } from '@/pages/knowledge';
@@ -104,7 +104,10 @@ export default function App() {
             {projects.length ? (
               <select aria-label="Project" aria-busy={wanted !== null} value={url.project ?? project?.id ?? ''} onChange={(e) => (e.target.value === '+' ? setAdding(true) : open(e.target.value))}>
                 {url.project && !projects.some((p) => p.id === url.project) ? <option value={url.project}>Not found</option> : null}
-                {projectChoices(projects, !!url.hide).map((p) => <option key={p.id} value={p.id} title={p.path}>{p.label}</option>)}
+                {projectGroups(projects, !!url.hide).map((g) => {
+                  const options = g.choices.map((p) => <option key={p.id} value={p.id} title={p.path}>{p.label}</option>);
+                  return g.label ? <optgroup key={g.label} label={g.label}>{options}</optgroup> : options;
+                })}
                 {runs.status?.actions ? <option value="+">Add project</option> : null}
               </select>
             ) : caps.data ? (

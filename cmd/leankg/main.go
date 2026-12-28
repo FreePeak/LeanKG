@@ -1154,6 +1154,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 	noEmbed := fs.Bool("no-embed", false, "index only; wins over --embed and the environment")
 	rebuild := fs.Bool("rebuild", false, "forget the code facts and extract every file again; documents, memory, notes, git history, conversations and requirements stay")
 	all := fs.Bool("all", false, "every registered project that has an index, one after the other (see `leankg projects`)")
+	repos := fs.Bool("repos", false, "every repository below the directory, one after the other, each as its own project")
 	stopOnEOF := fs.Bool("stop-on-eof", false, "for the dashboard: stop between directories when standard input closes; no first-run question, summaries or embedding; fail at once if another process indexes")
 	positional, err := parseInterspersed("index", fs, args, 1)
 	if err != nil {
@@ -1164,6 +1165,12 @@ func cmdIndex(ctx context.Context, args []string) error {
 	}
 	if *rebuild && *hook {
 		return errors.New("index: --rebuild and --hook are mutually exclusive")
+	}
+	if *repos {
+		if *all || len(positional) != 1 || *source != "" || *project != "" || *hook || *stopOnEOF || *rebase {
+			return errors.New("index: --repos takes one directory and no --all, --project, --source, --hook or --rebase-root")
+		}
+		return indexRepos(ctx, positional[0], args)
 	}
 	if *all {
 		if len(positional) > 0 || *source != "" || *project != "" || *hook || *stopOnEOF || *rebase {

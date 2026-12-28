@@ -1,5 +1,6 @@
 // Which projects are listed, and how they are named on screen.
 import type { Project } from '@/api/types';
+import { plural } from './format';
 
 // The server lists only projects that have an index.
 const newest = (projects: Project[]) => [...projects].sort((a, b) => (b.index.indexed_at ?? '').localeCompare(a.index.indexed_at ?? ''));
@@ -38,6 +39,22 @@ export function projectChoices(projects: Project[], hide: boolean) {
     const label = hide ? `Project ${i + 1}` : twin && folder ? `${p.name} (in ${folder})` : p.name;
     return { id: p.id, label, path: hide ? undefined : p.path_label };
   });
+}
+
+const parentOf = (p: Project) => p.path_label.split('/').slice(0, -1).join('/');
+
+/** The selector's choices under their parent folders, when there are two or more; hidden, in one unnamed group. */
+export function projectGroups(projects: Project[], hide: boolean) {
+  const choices = projectChoices(projects, hide);
+  const parents = [...new Set(projects.map(parentOf))];
+  if (hide || parents.length < 2) return [{ label: '', choices }];
+  return parents.map((label) => ({ label, choices: choices.filter((_, i) => parentOf(projects[i]) === label) }));
+}
+
+/** How current a project's index is. */
+export function stateText({ state, files_changed: changed }: Project['index']): string {
+  if (state === 'stale') return changed ? `behind by ${plural(changed, 'file')}` : 'changed since the index';
+  return state === 'fresh' ? 'up to date' : state.replace('_', ' ');
 }
 
 /** Shares per project with those of projects without an index as one row, unnamed. */

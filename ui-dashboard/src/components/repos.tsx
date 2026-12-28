@@ -39,7 +39,9 @@ export function RepoList({ facts, projects, hide, onStart }: { facts: FolderFact
       {twice ? <p role="alert">{twiceText(projectName(projects, twice, hide))}</p> : null}
       {chosen.length ? (
         <p className="acts"><span>{tickedText(chosen)}</span> <button type="submit" className="btn k">{indexLabel(chosen.length)}</button></p>
-      ) : <p className="dim">{all || 'No repository is ticked.'}</p>}
+      ) : all ? (
+        <p className="acts"><span className="dim">{all}</span> <button type="button" className="btn k" onClick={() => onStart(repos.map((r) => r.path))}>Update all {repos.length}</button></p>
+      ) : <p className="dim">No repository is ticked.</p>}
     </form>
   );
 }

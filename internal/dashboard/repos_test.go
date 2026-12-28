@@ -214,3 +214,23 @@ func TestCodeStoredTwiceIsSaid(t *testing.T) {
 		t.Errorf("holds a project: %+v", got)
 	}
 }
+
+// A repository that also holds others offers both, and none is stored twice.
+func TestAnUmbrellaRepositoryOffersBothChoices(t *testing.T) {
+	var suite string
+	f, _ := repoSetup(t, func(s string) string {
+		suite = s
+		gittest.WriteFile(t, s, "top.go", "package top\n")
+		gittest.Git(t, s, "init", "-q")
+		gittest.Git(t, s, "add", "top.go")
+		gittest.Git(t, s, "commit", "-qm", "init")
+		return s
+	})
+	got := f.check(t, suite)
+	if len(got.Repos) != 3 || got.Refusal != "" || got.PartOf != "" || got.Repos[0].PartOf != "" {
+		t.Errorf("%+v", got)
+	}
+	if code, out := f.post(t, "index", pathBody(suite)); code != http.StatusAccepted {
+		t.Errorf("the repository itself: %d %s", code, out)
+	}
+}

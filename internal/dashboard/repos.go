@@ -41,10 +41,12 @@ func sameProject(all []project, dir string) (project, bool) {
 	return all[i], true
 }
 
-// holder names the project that holds dir and is not dir itself.
+// holder names the project that holds dir and is not dir itself. A repository
+// does not hold the code of a repository inside it.
 func holder(all []project, dir string) string {
+	repo := index.IsRepoFolder(dir)
 	for _, p := range all {
-		if index.Within(dir, p.dir) && !index.Within(p.dir, dir) {
+		if !(repo && index.IsRepoFolder(p.dir)) && index.Within(dir, p.dir) && !index.Within(p.dir, dir) {
 			return p.Name
 		}
 	}

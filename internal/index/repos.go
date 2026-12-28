@@ -29,6 +29,12 @@ type Repos struct {
 	Limits []string
 }
 
+// IsRepoFolder reports whether dir has a .git folder of its own.
+func IsRepoFolder(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil && info.IsDir()
+}
+
 // FindRepos lists the repositories below dir, not dir itself. A repository has a
 // .git folder and is not entered; a .git file (a linked worktree, a submodule)
 // makes none. Hidden and skipped folders and symbolic links are left out.
@@ -58,12 +64,12 @@ func findRepos(ctx context.Context, dir string, limit int) Repos {
 				continue
 			}
 			sub := path.Join(rel, e.Name())
-			info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(sub), ".git"))
+			repo := IsRepoFolder(filepath.Join(dir, filepath.FromSlash(sub)))
 			switch {
-			case err == nil && info.IsDir() && len(out.Paths) >= limit:
+			case repo && len(out.Paths) >= limit:
 				hit(countLimit)
 				return
-			case err == nil && info.IsDir():
+			case repo:
 				out.Paths = append(out.Paths, sub)
 			case depth < repoDepth:
 				walk(sub, depth+1)

@@ -1,4 +1,4 @@
-// `leankg index --all` and the input-bound stop of `index --stop-on-eof`.
+// `leankg index --all`, `index --repos` and the input-bound stop of `index --stop-on-eof`.
 package main
 
 import (
@@ -9,6 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/FreePeak/LeanKG/internal/index"
@@ -24,12 +27,7 @@ func indexAll(ctx context.Context, args []string) error {
 	if err != nil && !errors.Is(err, portfolioreg.ErrNoRegistry) {
 		return fmt.Errorf("index: %w", err)
 	}
-	var rest []string
-	for _, a := range args {
-		if a != "--all" && a != "-all" && a != "--all=true" && a != "-all=true" {
-			rest = append(rest, a)
-		}
-	}
+	rest := childArgs(args, "all", "")
 	// The shared store file is there for every folder, so ask what it holds.
 	probe := store.NewProbe(os.Getenv("LEANKG_DB_ENGINE"))
 	defer probe.Close()
@@ -72,6 +70,70 @@ func indexAll(ctx context.Context, args []string) error {
 	}
 	if done == 0 {
 		fmt.Println("no registered project has an index; run `leankg index <dir>` first")
+	}
+	return nil
+}
+
+// childArgs are args without the flag that named the list, and without dir.
+func childArgs(args []string, list, dir string) []string {
+	return slices.DeleteFunc(slices.Clone(args), func(a string) bool {
+		name := strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-")
+		return a == dir || strings.HasPrefix(a, "-") && (name == list || name == list+"=true")
+	})
+}
+
+// indexRepos runs `index` with args on each repository below dir, each in its
+// own process. One indexed before keeps the folder it is registered with.
+func indexRepos(ctx context.Context, dir string, args []string) error {
+	root := index.CanonicalRoot(dir)
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return fmt.Errorf("index: %s is not a folder", dir)
+	}
+	if home, _ := userHomeDir(); index.Within(home, root) {
+		return errors.New("index: the home folder, or a folder that holds it, is not searched; name a folder inside it")
+	}
+	known, err := portfolioreg.Projects(ctx, portfolioOptions("", "."))
+	if err != nil && !errors.Is(err, portfolioreg.ErrNoRegistry) {
+		return fmt.Errorf("index: %w", err)
+	}
+	found := index.FindRepos(ctx, root)
+	for _, limit := range found.Limits {
+		fmt.Println(limit)
+	}
+	if len(found.Paths) == 0 {
+		return fmt.Errorf("index: no repository below %s", dir)
+	}
+	probe := store.NewProbe(os.Getenv("LEANKG_DB_ENGINE"))
+	defer probe.Close()
+	rest := childArgs(args, "repos", dir)
+	added, updated, failed := 0, 0, 0
+	for _, rel := range found.Paths {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		sub := filepath.Join(root, filepath.FromSlash(rel))
+		if info, err := os.Stat(sub); err == nil {
+			for _, p := range known {
+				if other, err := os.Stat(p.Dir); err == nil && os.SameFile(info, other) {
+					sub = p.Dir
+					break
+				}
+			}
+		}
+		// A store that cannot be asked is for the run to report.
+		had, _ := probe.Indexed(ctx, anchorProjectDir(sub), projectcfg.PGURL(sub))
+		if err := indexInChild(ctx, append(rest[:len(rest):len(rest)], sub)); err != nil {
+			fmt.Fprintf(os.Stderr, "index: %s: %v\n", rel, err)
+			failed++
+		} else if had {
+			updated++
+		} else {
+			added++
+		}
+	}
+	fmt.Printf("%d new, %d updated\n", added, updated)
+	if failed > 0 {
+		return fmt.Errorf("index: %d of %d repositories failed", failed, len(found.Paths))
 	}
 	return nil
 }

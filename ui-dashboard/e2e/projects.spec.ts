@@ -135,7 +135,7 @@ test('three repositories are added, one fails, and its reason stays', async ({ p
   await chooser.getByRole('checkbox', { name: /amber/ }).press('Space');
   await chooser.getByRole('checkbox', { name: /amber/ }).press('Space');
   await chooser.getByRole('button', { name: 'Index 3 repositories' }).press('Enter');
-  expect(server.posts.at(-1)).toContain('"path":"/home/u/suite"');
+  await expect.poll(() => server.posts.at(-1)).toContain('"path":"/home/u/suite"');
   await expect(chooser.getByText('1 of 3, birch').or(chooser.getByText('1 of 3, amber'))).toBeVisible();
   const second = server.jobs[1].name;
   end();
@@ -159,7 +159,7 @@ test('one repository indexed earlier, its parent is added later', async ({ page 
   await expect(chooser.getByRole('checkbox', { name: /amber.*indexed/ })).not.toBeChecked();
   await expect(chooser.getByRole('checkbox', { checked: true })).toHaveCount(2);
   await chooser.getByRole('button', { name: 'Index 2 repositories' }).click();
-  expect(server.posts.at(-1)).toContain('"repos":["birch","cedar"]');
+  await expect.poll(() => server.posts.at(-1)).toContain('"repos":["birch","cedar"]');
   await chooser.getByRole('button', { name: 'Close' }).click();
   await expect(page.locator('#projects').getByText('1 of 2, birch')).toBeVisible();
   end();
@@ -172,4 +172,20 @@ test('one repository indexed earlier, its parent is added later', async ({ page 
   await expect(chooser.getByText('All 3 repositories are indexed')).toBeVisible();
   await chooser.getByRole('checkbox', { name: /amber/ }).check();
   await expect(chooser.getByRole('button', { name: 'Index 1 repository' })).toBeVisible();
+});
+
+test('projects of two parent folders are grouped, and an indexed folder updates all', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const { server, open } = await suite(page, ['amber', 'birch', 'cedar']);
+  server.projects = [...server.projects, made];
+  await page.goto('/#/measurements?section=index');
+  const select = page.locator('select[aria-label="Project"]');
+  await expect(select.locator('optgroup')).toHaveCount(2);
+  await select.evaluate((e: HTMLSelectElement) => { e.size = 8; });
+  await shot(page, 'selector-grouped-dark');
+  await select.evaluate((e: HTMLSelectElement) => { e.size = 0; });
+  await page.locator('#projects').getByRole('button', { name: 'Add project' }).click();
+  await open();
+  await page.locator('#add').getByRole('button', { name: 'Update all 3' }).click();
+  await expect.poll(() => server.posts.at(-1)).toContain('"repos":["amber","birch","cedar"]');
 });
