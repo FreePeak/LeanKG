@@ -548,5 +548,9 @@ func elementText(_ *sqlite.FunctionContext, a []driver.Value) (driver.Value, err
 	if off < 0 || off+n > int64(len(text)) {
 		return "", nil
 	}
-	return string(text[off : off+n]), nil
+	out := string(text[off : off+n])
+	if strings.HasPrefix(out, blobMark) { // so that no reader takes it for the blob form
+		return blobContent(nil, []byte(out)), nil
+	}
+	return out, nil
 }
