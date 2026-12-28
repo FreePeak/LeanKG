@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
@@ -24,6 +26,7 @@ func hasIndex(t *testing.T, dir string) bool {
 
 // In the shared store the file is there for every folder, indexed or not.
 func TestARegisteredFolderIsNotTakenAsIndexed(t *testing.T) {
+	needCLI(t)
 	isolateIndex(t)
 	t.Setenv(store.StoreLayoutEnv, "")
 	indexedRepo(t) // the shared store exists
@@ -59,6 +62,7 @@ func TestARegisteredFolderIsNotTakenAsIndexed(t *testing.T) {
 }
 
 func TestIndexAllSkipsTheHomeFolderAndItsParents(t *testing.T) {
+	needCLI(t)
 	isolateIndex(t)
 	above, other := indexedRepo(t), indexedRepo(t)
 	home := filepath.Join(above, "sub")
@@ -99,5 +103,40 @@ func TestAnIndexWithoutCodeIsStillAnIndex(t *testing.T) {
 	}
 	if !hasIndex(t, dir) {
 		t.Error("the run left no index")
+	}
+}
+
+// The memory ceiling ends a process, so each project of --all has its own.
+func TestAProjectAtTheMemoryCeilingDoesNotEndTheList(t *testing.T) {
+	needCLI(t)
+	isolateIndex(t)
+	for range 2 {
+		dir := t.TempDir()
+		for f := range 1500 {
+			gittest.WriteFile(t, dir, fmt.Sprintf("p%d/f%d.go", f%20, f), fmt.Sprintf("package p\n\nfunc F%d() {}\n", f))
+		}
+		if err := cmdIndex(context.Background(), []string{dir}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("LEANKG_INDEX_MAX_MB", "1")
+	err := cmdIndex(context.Background(), []string{"--all", "--rebuild"})
+	if err == nil || !strings.Contains(err.Error(), "2 of 2 projects failed") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// The dashboard shows why such a run ended.
+func TestTheDashboardSaysWhyARunAtTheCeilingEnded(t *testing.T) {
+	needCLI(t)
+	isolateIndex(t)
+	dir := t.TempDir()
+	for f := range 1500 {
+		gittest.WriteFile(t, dir, fmt.Sprintf("p%d/f%d.go", f%20, f), fmt.Sprintf("package p\n\nfunc F%d() {}\n", f))
+	}
+	t.Setenv("LEANKG_INDEX_MAX_MB", "1")
+	_, err := childIndex(cliBin, "")(context.Background(), dir, false)
+	if err == nil || !strings.HasPrefix(err.Error(), "stopped because it needed more than 1 MB of memory") {
+		t.Errorf("err = %v", err)
 	}
 }

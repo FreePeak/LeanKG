@@ -76,6 +76,7 @@ func TestIndexRebuildExtractsUnchangedFilesAgain(t *testing.T) {
 }
 
 func TestIndexAllRunsEveryIndexedProjectOfTheRegistry(t *testing.T) {
+	needCLI(t)
 	isolateIndex(t)
 	a, b, gone := indexedRepo(t), indexedRepo(t), indexedRepo(t)
 	addGhost(t, a)

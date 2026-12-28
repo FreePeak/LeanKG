@@ -86,6 +86,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		cliBin = bin
+		indexExe = func() (string, error) { return bin, nil }
 	}
 	code := m.Run()
 	if buildDir != "" {

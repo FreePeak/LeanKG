@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 
@@ -59,7 +60,7 @@ func indexAll(ctx context.Context, args []string) error {
 			fmt.Printf("skipped %s: %s\n", p.Dir, why)
 			continue
 		}
-		if err := cmdIndex(ctx, append(rest[:len(rest):len(rest)], p.Dir)); err != nil {
+		if err := indexInChild(ctx, append(rest[:len(rest):len(rest)], p.Dir)); err != nil {
 			fmt.Fprintf(os.Stderr, "index: %s: %v\n", p.Dir, err)
 			failed++
 			continue
@@ -73,6 +74,23 @@ func indexAll(ctx context.Context, args []string) error {
 		fmt.Println("no registered project has an index; run `leankg index <dir>` first")
 	}
 	return nil
+}
+
+// indexExe is the binary --all runs for each project.
+var indexExe = os.Executable
+
+// indexInChild runs `index` in its own process: a run that reaches the memory
+// ceiling ends its process, and the list goes on.
+func indexInChild(ctx context.Context, args []string) error {
+	exe, err := indexExe()
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, exe, append([]string{"index"}, args...)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = stopGrace
+	return cmd.Run()
 }
 
 // stopOnClose is ctx with a time budget that is spent when standard input
