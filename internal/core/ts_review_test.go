@@ -252,3 +252,23 @@ func TestScriptDeclareGlobal(t *testing.T) {
 		}
 	}
 }
+
+// An alias is one of B only when it is B or an intersection with B.
+func TestScriptAliasHeritage(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"a.ts": "export interface Row { id: string }\nexport interface Box<T> { v: T }\n" +
+			"export type Rows = Row[]\nexport type Ids = Row[\"id\"]\n" +
+			"export type Same = Row\nexport type Both = Row & { x: 1 }\nexport type Gen = Box<string>\n" +
+			"export interface Sub extends Row {}\nexport type Cut = Row[] & { x: 1 }\n",
+	})
+	// An impact row names the relation it was reached through.
+	text := compactText(t, e, core.QueryRequest{Action: "impact", Query: "a.ts::Row", Args: map[string]any{"depth": 1}})
+	for _, want := range []string{"Rows references", "Ids references", "Cut references", "Same inherits_from", "Both inherits_from", "Sub inherits_from"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in\n%s", want, text)
+		}
+	}
+	if text := compactText(t, e, core.QueryRequest{Action: "impact", Query: "a.ts::Box"}); !strings.Contains(text, "Gen inherits_from") {
+		t.Errorf("generic alias:\n%s", text)
+	}
+}

@@ -415,7 +415,15 @@ func (p *parser) intersected(i, end, sym int) {
 	for {
 		at := i
 		i = p.typeOperand(i)
-		if p.ident(at) && p.chainEnd(at) < i && !p.is(at, "typeof") && !p.is(at, "keyof") {
+		// "B[]" and B["x"] are not one of B: the member is the name alone, with
+		// its type arguments.
+		last := p.chainEnd(at) + 1
+		if p.is(last, "<") {
+			if c := p.typeArgs(last); c >= 0 {
+				last = c + 1
+			}
+		}
+		if p.ident(at) && last == i && !p.is(at, "typeof") && !p.is(at, "keyof") {
 			named = append(named, at)
 		}
 		if !p.is(i, "&") || i <= at {
