@@ -153,12 +153,14 @@ func (p *tsProject) collectServices() {
 		if tsStandIn(rel) {
 			continue
 		}
-		src, ok := p.read(rel)
-		if !ok || !gives(src) {
-			continue
-		}
-		m := p.module(rel)
+		// A file that is parsed already is not read again.
+		m := p.mods[rel]
 		if m == nil {
+			if src, ok := p.read(rel); ok && gives(src) {
+				m = p.module(rel)
+			}
+		}
+		if m == nil || !m.gives {
 			continue
 		}
 		for n, pr := range m.file.Provides {
@@ -390,21 +392,37 @@ func (fe fileElements) addReached(to map[string]bool) {
 // object is a new element and renames none, whatever it now holds.
 func keepNames(rel, lang string, read []jsts.Def, defs []indexDef, fe fileElements) {
 	added := func(i int) bool { return i < len(read) && read[i].Returned }
-	var old []indexDef
-	for i, d := range defs {
-		if !added(i) {
-			old = append(old, d)
+	// An added element changes the name of another only when it is around one
+	// that is named by what holds it, or took its name first.
+	some, renamed := false, false
+	for i := range defs {
+		if added(i) {
+			some = true
+			continue
 		}
+		e := fe.elements[i]
+		renamed = renamed || strings.HasSuffix(e.qn, ")") || e.recv == "" && (e.etype == "method" || e.etype == "constant") && e.parent >= 0 && added(e.parent)
 	}
-	if len(old) == len(defs) {
+	if !some {
 		return
 	}
-	names := indexDefsToElements(rel, lang, old).elements
+	var names []indexedElem
+	if renamed {
+		var old []indexDef
+		for i, d := range defs {
+			if !added(i) {
+				old = append(old, d)
+			}
+		}
+		names = indexDefsToElements(rel, lang, old).elements
+	}
 	qns, next := make([]string, len(defs)), 0
 	var order []int // the old elements first: they keep their names
 	for i := range defs {
 		if !added(i) {
-			qns[i], next = names[next].qn, next+1
+			if qns[i] = fe.elements[i].qn; renamed {
+				qns[i], next = names[next].qn, next+1
+			}
 			order = append(order, i)
 		}
 	}

@@ -104,7 +104,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 			}
 		}
 	}
-	fe.script, fe.unread, fe.cli, fe.onProcess = file, unread, cli, onProcess
+	fe.script, fe.unread, fe.cli, fe.onProcess, fe.gives = file, unread, cli, onProcess, gives(src)
 	if file.Incomplete {
 		fe.fallbackErr = errors.New("not parsed to its end, so no answer about a name in it is complete")
 	}
@@ -126,6 +126,7 @@ type tsModule struct {
 	cli     bool              // imports a command line library
 	// onProcess: the text calls process.on or process.once.
 	onProcess bool
+	gives     bool // the text may give a tag an object, see gives
 }
 
 // A member is told apart by its owner's definition, at: two objects of one
@@ -221,7 +222,7 @@ func scriptFiles(dirCands map[string][]candidate) map[string]string {
 }
 
 func (p *tsProject) add(rel string, fe fileElements) *tsModule {
-	m := &tsModule{rel: rel, file: fe.script, cli: fe.cli, onProcess: fe.onProcess}
+	m := &tsModule{rel: rel, file: fe.script, cli: fe.cli, onProcess: fe.onProcess, gives: fe.gives}
 	for i := range fe.elements {
 		if fe.elements[i].etype == tsModuleKind {
 			m.top = fe.elements[i].qn
