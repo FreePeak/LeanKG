@@ -117,3 +117,26 @@ export function open(x: any) { x.run(); }
 		t.Errorf("want level 1 complete beside the possible site:\n%s", text)
 	}
 }
+
+// The end line of a whole answer says what was looked at, so that nothing is
+// searched again; an open one claims nothing.
+func TestCompleteSaysWhatItCovered(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\ntype Store interface{ Put() }\n\ntype Disk struct{}\n\nfunc (Disk) Put() {}\n\nfunc Target() {}\n\nfunc Run() { Target() }\n",
+	})
+	for req, want := range map[*core.QueryRequest]string{
+		{Action: "callers", Query: "Target"}:                                        "; index fresh; every indexed file naming it checked, tests included\n",
+		{Action: "impact", Query: "Target"}:                                         "; index fresh; every indexed file naming these checked, tests included\n",
+		{Action: "implementers", Query: "Store"}:                                    "; index fresh; embedded method sets counted, tests included\n",
+		{Action: "callers", Query: "Target", Args: map[string]any{"scope": "prod"}}: "; index fresh; every indexed non-test file naming it checked\n",
+	} {
+		if text := compactText(t, e, *req); !strings.HasSuffix(text, want) {
+			t.Errorf("%s: want %q at the end:\n%s", req.Action, want, text)
+		}
+	}
+	e = indexed(t, map[string]string{"src/a.ts": "export function target() {}\nexport function open(x: any) { x.target(); }\n"})
+	if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "target"}); strings.Contains(text, "checked") {
+		t.Errorf("an open answer claims coverage:\n%s", text)
+	}
+}

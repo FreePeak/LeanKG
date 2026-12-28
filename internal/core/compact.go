@@ -1146,9 +1146,40 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		uncertain = recursion + uncertain
 	}
 	end := state(words, uncertain, index, style)
-	if level := style.deep.level(res, len(words) == 0 && index == indexFresh); level != "" {
+	whole := len(words) == 0 && index == indexFresh
+	if level := style.deep.level(res, whole); level != "" {
 		end += "; " + level
+	}
+	if whole {
+		end += covered(verb, res)
 	}
 	b.line("%s%s", counted, end)
 	return b.String()
+}
+
+// covered says what a whole answer looked at, "" when nothing is claimed. An
+// answer is whole only when the indexed files that may use the name were
+// checked and no file the index left out holds it.
+func covered(verb string, res Relations) string {
+	said := ""
+	switch {
+	case res.Every || res.Note != "":
+		return ""
+	case verb == "callers" && res.Depth < 2:
+		said = "every indexed file naming it checked"
+	case verb == "callers", verb == "impact":
+		said = "every indexed file naming these checked"
+	case verb == verbImplementers:
+		// Only those of a Go interface are ever whole.
+		said = "embedded method sets counted"
+	default:
+		return ""
+	}
+	switch {
+	case !res.ProdOnly:
+		said += ", tests included"
+	case verb != verbImplementers:
+		said = strings.Replace(said, "indexed file", "indexed non-test file", 1)
+	}
+	return "; " + said
 }

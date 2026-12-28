@@ -31,7 +31,7 @@ func QuestionTable() string {
 }
 
 // ReadRule is what an agent may take from an answer without looking again.
-const ReadRule = "A shown line needs no reopening, `complete` no check."
+const ReadRule = "A shown line needs no reopening, `complete` no check or search."
 
 // DepthRule is how an agent asks two levels of callers in one call.
 const DepthRule = "Callers of the callers too: one call, callers with depth 2, no call per caller."
