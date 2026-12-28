@@ -736,6 +736,13 @@ func (p *parser) provide(tag int, ctor string, v, end int) {
 			read(b)
 		}
 	default:
+		// A constant of the function around is read here: the index sees the
+		// constants of a module alone.
+		if v == last && p.ident(v) {
+			if _, in, ok := p.declOf(v, 0); ok && in != p.module() {
+				body.at = in.from
+			}
+		}
 		if open, of, ok := p.literal(v, body, nil, 0); ok && ctor == "succeed" {
 			out.Object = p.keepObject(Object{Members: p.objectMembers(open, owner), Of: of})
 			return

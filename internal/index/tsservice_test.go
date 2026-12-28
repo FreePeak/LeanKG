@@ -188,6 +188,18 @@ func TestScriptServiceMembers(t *testing.T) {
 			"app.ts":   use("  const s = yield* Push.Service\n  s.get()"),
 		}}
 	}
+	// An object held by a constant of the function around is read where the
+	// constant gives it to a tag.
+	held := func(name, between string) edgeCase {
+		return edgeCase{name, "app.ts::run", "calls", "extra.ts::Extra.set", map[string]string{
+			"extra.ts": "import { Context, Effect, Layer } from 'effect'\nexport class Extra extends Context.Tag('e')<Extra, {}>() {}\nexport const second = Layer.effectContext(\n  Effect.gen(function* () {\n    const service = Extra.of({ set: () => 1, other: () => 2 })\n    " + between + "\n    return Context.empty().pipe(Context.add(Extra, service))\n  }),\n)\n",
+			"app.ts":   "import { Effect } from 'effect'\nimport { Extra } from './extra'\nexport const run = Effect.fn('run')(function* () {\n  const e = yield* Extra\n  e.set()\n})\n",
+		}}
+	}
+	checkEdges(t, []edgeCase{
+		held("a local constant added to a context", ""),
+		held("a local constant with another member written", "service.other = () => 3"),
+	})
 	// A mock layer replaces the members it names; the others die when called.
 	mock := func(name, call string) edgeCase {
 		return edgeCase{name, "app.ts::run", "calls", to, map[string]string{
@@ -319,6 +331,18 @@ func TestScriptServiceNotProven(t *testing.T) {
 		"a curried mock layer that names the member": {
 			"push.ts":  pushTag,
 			"other.ts": "import { Layer } from 'effect'\nimport { Push } from './push'\nexport const l = Layer.mock(Push.Service)({ put: () => 1, get() { return 2 } })\n",
+		},
+		"a local constant with the member written": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nexport const f = (c) => {\n  const service = { get: () => 2 }\n  service.get = () => 3\n  return Context.add(c, Push.Service, service)\n}\n",
+		},
+		"a local constant of another object": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nexport const f = (c) => {\n  const service = { get: () => 2 }\n  return Context.add(c, Push.Service, service)\n}\n",
+		},
+		"a parameter that hides a local constant": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nexport const f = (c) => {\n  const service = Push.Service.of({ get: () => 2 })\n  return (service) => Context.add(c, Push.Service, service)\n}\n",
 		},
 		"a mock layer with a spread": {
 			"push.ts":  pushTag,
