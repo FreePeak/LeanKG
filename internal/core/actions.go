@@ -934,6 +934,13 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 			}
 			targets = append(slices.Clone(walk), deeper...)
 		}
+		via, err := e.calledBelow(ctx, graph.SiteEnds(sites), more, depth)
+		if err != nil {
+			return nil, err
+		}
+		if len(via) > 0 {
+			resp["transitive_via"] = via
+		}
 		resp["depth"], resp["transitive_total"] = depth, len(lines)
 		resp["transitive_callers"] = lines[:min(len(lines), limit)]
 		if cut {

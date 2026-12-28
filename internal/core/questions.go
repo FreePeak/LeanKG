@@ -33,6 +33,9 @@ func QuestionTable() string {
 // ReadRule is what an agent may take from an answer without looking again.
 const ReadRule = "A shown line needs no reopening, `complete` no check."
 
+// DepthRule is how an agent asks two levels of callers in one call.
+const DepthRule = "Callers of the callers too: one call, callers with depth 2, no call per caller."
+
 // BehaviourRule is how an agent searches for what code does, taught by the MCP
 // instructions and `leankg query -h`: the agent's model is the semantic part.
 const BehaviourRule = "For behaviour, not the question: send in English 4-8 likely names, 6-10 other words, " +

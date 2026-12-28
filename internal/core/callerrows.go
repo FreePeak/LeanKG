@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -66,4 +68,155 @@ func (e *Engine) nameRows(ctx context.Context, verb string, res *Relations) erro
 		}
 	}
 	return nil
+}
+
+// calledAmong is, for each function that calls or uses one of targets, those it
+// does, as the callers answer of each target lists them.
+func (e *Engine) calledAmong(ctx context.Context, targets []string) (map[string][]string, error) {
+	out := map[string][]string{}
+	for _, target := range targets {
+		walk, bySeed, _, err := e.walkSites(ctx, []string{target}, true, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, seed := range walk {
+			for _, site := range bySeed[seed] {
+				if !slices.Contains(out[site.QN], target) {
+					out[site.QN] = append(out[site.QN], target)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// calledBelow is what each caller listed calls of the callers above the last
+// level: level1 and more, the rows past it.
+func (e *Engine) calledBelow(ctx context.Context, level1 []string, more []Relation, depth int) (map[string][]string, error) {
+	targets, listed := slices.Clone(level1), map[string]bool{}
+	for _, qn := range level1 {
+		listed[qn] = true
+	}
+	for _, r := range more {
+		listed[r.Symbol] = true
+		if r.Depth < depth {
+			targets = append(targets, r.Symbol)
+		}
+	}
+	called, err := e.calledAmong(ctx, targets)
+	if err != nil {
+		return nil, err
+	}
+	for qn, of := range called {
+		of = slices.DeleteFunc(of, func(t string) bool { return t == qn })
+		if called[qn] = of; !listed[qn] || len(of) == 0 {
+			delete(called, qn)
+		}
+	}
+	return called, nil
+}
+
+// rowKey is one row of the answer for seed, by the name it is listed under.
+type rowKey struct{ seed, file, symbol string }
+
+// deepWords is what a callers answer with a depth says beside the rows of the
+// plain one.
+type deepWords struct {
+	rows     map[rowKey]string // what follows a row's level
+	oneWhole map[string]bool   // the seeds whose level one is whole, the deeper not
+}
+
+// level ends the state line of an answer with a depth.
+func (d deepWords) level(res Relations, whole bool) string {
+	switch {
+	case res.Depth < 2:
+		return ""
+	case whole && res.Depth == 2:
+		return "both levels"
+	case whole:
+		return "all " + strconv.Itoa(res.Depth) + " levels"
+	case d.oneWhole[res.Seed]:
+		return "level 1 " + stateComplete
+	}
+	return ""
+}
+
+// deepWords says, for a callers answer with a depth, which listed functions
+// each row calls, and whether level one is whole where the answer is not.
+func (e *Engine) deepWords(ctx context.Context, verb, scope, relType string, limit int, res Relations) (deepWords, error) {
+	out := deepWords{rows: map[rowKey]string{}, oneWhole: map[string]bool{}}
+	if verb != "callers" {
+		return out, nil
+	}
+	answers := res.Groups
+	if len(answers) == 0 {
+		answers = []Relations{res}
+	}
+	reads := e.graphReads()
+	for _, a := range answers {
+		if a.Depth < 2 || len(a.Rows) == 0 {
+			continue
+		}
+		var level1 []string
+		var more []Relation
+		names, count := map[string]string{}, map[string]int{}
+		for _, r := range a.Rows {
+			if r.Rel == relImplements {
+				continue
+			}
+			if r.Depth == 1 {
+				level1 = append(level1, r.Symbol)
+			} else {
+				more = append(more, r)
+			}
+		}
+		called, err := e.calledBelow(ctx, level1, more, a.Depth)
+		if err != nil {
+			return out, err
+		}
+		// The names as the rows print them, told apart by file where two agree.
+		short := map[string]string{}
+		for _, r := range a.Rows {
+			name := strings.TrimPrefix(r.Symbol, r.File+"::")
+			outer, err := enclosingName(ctx, reads, r.Symbol)
+			if err != nil {
+				return out, err
+			}
+			if outer != "" {
+				name = outer + " > " + name
+			}
+			short[r.Symbol], names[r.Symbol] = name, name
+			count[name]++
+		}
+		for qn, name := range names {
+			if count[name] > 1 {
+				names[qn] = name + " in " + fileOfQN(qn)
+			}
+		}
+		back, err := e.calledAmong(ctx, level1)
+		if err != nil {
+			return out, err
+		}
+		for _, r := range a.Rows {
+			said := ""
+			if of := called[r.Symbol]; len(of) > 0 && r.Rel != relImplements {
+				via := make([]string, len(of))
+				for i, t := range of {
+					via[i] = names[t]
+				}
+				said = " via " + strings.Join(via, ",")
+			}
+			// The seed is no row, so that it calls a level one function is said there.
+			if r.Depth == 1 && slices.Contains(back[a.Seed], r.Symbol) && r.Symbol != a.Seed {
+				said += " (" + bareName(a.Seed) + " calls it back)"
+			}
+			out.rows[rowKey{a.Seed, r.File, short[r.Symbol]}] += said
+		}
+		one, err := e.Relations(ctx, "callers", a.Seed, 1, limit, scope, relType)
+		if err != nil {
+			return out, err
+		}
+		out.oneWhole[a.Seed] = !one.Partial && len(one.openWords(CompactStyle{})) == 0 && one.indexState() == indexFresh
+	}
+	return out, nil
 }

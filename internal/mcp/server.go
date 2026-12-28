@@ -557,7 +557,7 @@ func (s *Server) registerTools() {
 	s.srv.AddTool(&mcp.Tool{
 		Name: core.ToolQuery,
 		Description: "Code search, graph and memory (agent_recall). Actions: " +
-			core.QuestionTable() + " " + core.ReadRule + " " + toolGuidance,
+			core.QuestionTable() + " " + core.DepthRule + " " + core.ReadRule + " " + toolGuidance,
 		InputSchema: s.schema(`{
 			"type": "object",
 			"x-contract": 1,

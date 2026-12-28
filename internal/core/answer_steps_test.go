@@ -51,3 +51,69 @@ func TestNestedCallerNamesTheOuterDeclaration(t *testing.T) {
 		}
 	}
 }
+
+// A depth 2 answer says which level one function each row calls, and whether
+// both levels are whole.
+func TestDepthTwoNamesWhatEachRowCalls(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"src/a.ts": `export function target() {}
+export function one() { target(); }
+export function two() {
+  one();
+  target();
+}
+export function three() {
+  one();
+  two();
+}
+export function four() {
+  two();
+}
+`,
+		// one is called back by the function it calls.
+		"src/b.ts": `export function seed() { ping(); }
+export function ping() { seed(); }
+`,
+	})
+	deep := core.QueryRequest{Action: "callers", Query: "target", Args: map[string]any{"depth": 2}}
+	text := compactText(t, e, deep)
+	for _, want := range []string{
+		"one calls d1 |", "two calls d1 via one |", "three calls d2 via one,two |", "four calls d2 via two |",
+		"(depth 2): 4, complete; index fresh; both levels",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q:\n%s", want, text)
+		}
+	}
+	ans, err := e.QueryAnswer(t.Context(), deep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(ans.Body)
+	if want := `"src/a.ts::three":["src/a.ts::one","src/a.ts::two"]`; !strings.Contains(string(raw), want) {
+		t.Errorf("json: no %s:\n%s", want, raw)
+	}
+	text = compactText(t, e, core.QueryRequest{Action: "callers", Query: "seed", Args: map[string]any{"depth": 2}})
+	if want := "ping calls d1 (seed calls it back) |"; !strings.Contains(text, want) {
+		t.Errorf("no %q:\n%s", want, text)
+	}
+	if one := compactText(t, e, core.QueryRequest{Action: "callers", Query: "target"}); strings.Contains(one, " via ") || strings.Contains(one, "level") {
+		t.Errorf("one level answer speaks of levels:\n%s", one)
+	}
+}
+
+// Level one is whole where only level two has an open call.
+func TestDepthTwoSaysLevelOneIsWhole(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"src/a.ts": `export function target() {}
+export class Box {
+  run() { target(); }
+}
+export function open(x: any) { x.run(); }
+`,
+	})
+	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "target", Args: map[string]any{"depth": 2}})
+	if !strings.Contains(text, "possible=1") || !strings.Contains(text, "; level 1 complete") {
+		t.Errorf("want level 1 complete beside the possible site:\n%s", text)
+	}
+}
