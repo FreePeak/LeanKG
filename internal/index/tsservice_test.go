@@ -233,3 +233,15 @@ func TestScriptReturnedMemberRenamesNothing(t *testing.T) {
 	mustFind(t, st, "push.ts::make.subscriber")
 	mustFind(t, st, "push.ts::make.subscribe")
 }
+
+// "this" in an object that a method builds stays the class's.
+func TestScriptThisInAReturnedObjectIsTheClass(t *testing.T) {
+	st, dir := newCrossTree(t)
+	putFiles(t, dir, map[string]string{
+		"app.ts": "export class View {\n  shown() {}\n  host() {\n    const make = () => ({ visible: () => this.shown() })\n    return make()\n  }\n}\n",
+	})
+	indexTree(t, st, dir)
+	if got := targetsFrom(t, st, "app.ts::make.visible", "calls"); !slices.Contains(got, "app.ts::View.shown") {
+		t.Fatalf("calls = %v", got)
+	}
+}

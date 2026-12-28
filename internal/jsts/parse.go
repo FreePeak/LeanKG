@@ -1785,16 +1785,21 @@ func (p *parser) enclosing(at int) int {
 
 // class of the definition that holds token i.
 func (p *parser) classAt(i int) string {
+	// "this" in a function of a returned object is that of the class around the
+	// object, and the object itself only where there is none.
+	object := ""
 	for k := p.enclosing(i); k >= 0; k = p.defs.parent[k] {
 		p.spend(1)
 		switch d := p.f.Defs[k]; {
 		case d.Kind == "class":
 			return d.Name
+		case d.Returned:
+			object = cmp.Or(object, d.Owner)
 		case d.Owner != "":
 			return d.Owner
 		}
 	}
-	return ""
+	return object
 }
 
 func (p *parser) called(i int) bool {

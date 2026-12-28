@@ -120,6 +120,17 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - TypeScript and JavaScript: no Node or type checker. Uses resolve through
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
+  A function written in an object that a function returns, or that an `effect`
+  service tag is given, is an element (`file.ts::makePush.register`,
+  `file.ts::Service.get`). It resolves through a variable, field or
+  destructured name set from the function (`makePush()`, `await`, `yield*`,
+  `Effect.gen`) or from the tag (`yield* Tag`, `(yield* Tag).m()`,
+  `Tag.use((x) => x.m())`); a shorthand or alias member resolves to what it
+  names. The tag must be of `effect` by its import, and every `Tag.of` or
+  `Layer` that gives it an object, outside tests and mocks, must name the same
+  definition. Left as possible: several different or unreadable providers, a
+  member a later spread may replace, returns that do not all name it, a nested
+  object, and a name given a second value.
   A member of any other receiver is listed as possible, as is a call on a class
   that the target's class extends or implements. A property a function is stored
   under (`{ save }`, `{ user: getUser }`, `Card.Header = CardHeader`) is another
