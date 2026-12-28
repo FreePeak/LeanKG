@@ -107,7 +107,7 @@ func TestAKilledServerEndsItsIndexRun(t *testing.T) {
 		}
 	}
 	server := exec.Command(os.Args[0], "-test.short", "-test.run=^TestHelperServer$")
-	server.Env = append(os.Environ(), serverHelperEnv+"="+cliBin+"\n"+dir)
+	server.Env = append(os.Environ(), serverHelperEnv+"="+cliBin+"\n"+dir, "TMPDIR="+t.TempDir())
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
