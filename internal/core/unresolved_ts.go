@@ -185,7 +185,7 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 		}
 		a.wanted[qn], a.names[el.Name] = true, true
 		a.methods[el.Name] = a.methods[el.Name] || el.ElementType == "method"
-		a.types = a.types || isTypeKind(el.ElementType)
+		a.types = a.types || el.ElementType == "type" || el.ElementType == "class"
 		a.values = a.values || el.ElementType != "type"
 		a.data = a.data && el.ElementType == "constant"
 	}
@@ -225,7 +225,7 @@ func (a *scriptAsk) ancestors(ctx context.Context, reads qnReads, scan *index.TS
 		if err != nil {
 			return err
 		}
-		if ok && isTypeKind(el.ElementType) {
+		if ok && (el.ElementType == "type" || el.ElementType == "class") {
 			a.global = a.global || scan.Global(el.FilePath)
 		}
 		if !ok || el.ElementType != "method" {
@@ -914,7 +914,3 @@ func (n *nameAnswers) of(name string) bool {
 	}
 	return found
 }
-
-// isTypeKind reports a kind of element that can be named in a type and is
-// declared as one.
-func isTypeKind(kind string) bool { return kind == "type" || kind == "class" || kind == "enum" }
