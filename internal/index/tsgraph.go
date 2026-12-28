@@ -2,6 +2,7 @@ package index
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -79,7 +80,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 	}
 	top := 0
 	for _, r := range file.Refs {
-		if r.Def < 0 && (r.RecvKind == jsts.Bare && (r.Bind.Kind == jsts.Imported || r.Bind.Kind == jsts.Defined) ||
+		if r.Def == -1 && (r.RecvKind == jsts.Bare && (r.Bind.Kind == jsts.Imported || r.Bind.Kind == jsts.Defined || ofSymbol(file, r.Bind)) ||
 			r.RecvKind == jsts.Named && r.Bind.Kind != jsts.Unbound) {
 			top = r.Line
 			break
@@ -104,6 +105,7 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 			}
 		}
 	}
+	addSymbols(rel, lang, file.Symbols, &fe, lines)
 	fe.script, fe.unread, fe.cli, fe.onProcess, fe.gives = file, unread, cli, onProcess, gives(src)
 	if file.Incomplete {
 		fe.fallbackErr = errors.New("not parsed to its end, so no answer about a name in it is complete")
@@ -111,11 +113,59 @@ func scriptElements(rel, lang string, src []byte, lines []string) fileElements {
 	return fe
 }
 
+// ofSymbol reports that b is a name of f that a symbol declares.
+func ofSymbol(f *jsts.File, b jsts.Binding) bool {
+	switch b.Kind {
+	case jsts.Declared:
+		return true
+	case jsts.Local, jsts.Loose:
+		return b.Def > 0 && f.Values[b.Def-1].Sym > 0
+	}
+	return false
+}
+
+// addSymbols adds the elements of the declarations that are no definition after
+// every other element of fe, which so keeps its name: constants before types,
+// so a value and a type of one name are "N" and "N (2)".
+func addSymbols(rel, lang string, symbols []jsts.Symbol, fe *fileElements, lines []string) {
+	var order []int
+	for _, kind := range []string{"constant", "type"} {
+		for i, s := range symbols {
+			if s.Kind == kind {
+				order = append(order, i)
+			}
+		}
+	}
+	if len(order) == 0 {
+		return
+	}
+	used := make(map[string]bool, len(fe.elements))
+	for _, e := range fe.elements {
+		used[e.qn] = true
+	}
+	names := make([]string, len(order))
+	for k, i := range order {
+		names[k] = rel + "::" + symbols[i].Name
+	}
+	added := make([]indexedElem, len(order))
+	fe.syms = make([]string, len(symbols))
+	for k, qn := range uniqueQNs(used, names) {
+		s := symbols[order[k]]
+		added[k] = indexedElem{qn: qn, name: s.Name, etype: s.Kind, lang: lang, start: s.Start, end: max(s.Start, s.End), parent: -1}
+		fe.syms[order[k]] = qn
+	}
+	if lines != nil {
+		boundContent(added, lines)
+	}
+	fe.elements, fe.nsyms = append(fe.elements, added...), len(added)
+}
+
 // tsModule is one file as the resolver sees it.
 type tsModule struct {
 	rel  string
 	file *jsts.File
 	qns  []string // qualified name of file.Defs[i]
+	syms []string // of file.Symbols[i], "" for one that was dropped
 	top  string   // qualified name of the module element, "" without one
 	bare bool     // the uses are dropped: full parses the file again for them
 	// members is the definitions that have an owner, named the definitions by
@@ -221,9 +271,25 @@ func scriptFiles(dirCands map[string][]candidate) map[string]string {
 	return out
 }
 
+// sym is the element of the symbol n, counted from 1, "" without one.
+func (m *tsModule) sym(n int) string {
+	if n > 0 && n <= len(m.syms) {
+		return m.syms[n-1]
+	}
+	return ""
+}
+
+// valueSym is the element of the constant that declares what b names.
+func (m *tsModule) valueSym(b jsts.Binding) string {
+	if b.Def > 0 && b.Def <= len(m.file.Values) {
+		return m.sym(int(m.file.Values[b.Def-1].Sym))
+	}
+	return ""
+}
+
 func (p *tsProject) add(rel string, fe fileElements) *tsModule {
-	m := &tsModule{rel: rel, file: fe.script, cli: fe.cli, onProcess: fe.onProcess, gives: fe.gives}
-	for i := range fe.elements {
+	m := &tsModule{rel: rel, file: fe.script, syms: fe.syms, cli: fe.cli, onProcess: fe.onProcess, gives: fe.gives}
+	for i := range fe.elements[:len(fe.elements)-fe.nsyms] {
 		if fe.elements[i].etype == tsModuleKind {
 			m.top = fe.elements[i].qn
 			continue
@@ -364,6 +430,9 @@ type tsValue struct {
 	instance bool
 	// made: what a variable of mod was set from, 1-based into its Exprs.
 	made int32
+	// sym: the symbol that declares the name, "" without one. A use of the name
+	// is one of the symbol, whatever else it resolves to.
+	sym string
 }
 
 var (
@@ -375,6 +444,15 @@ func (v tsValue) isDef() bool    { return v.mod != nil && v.def >= 0 }
 func (v tsValue) isModule() bool { return v.mod != nil && v.def < 0 && v.made == 0 }
 func (v tsValue) isMade() bool   { return v.made > 0 }
 func (v tsValue) qn() string     { return v.mod.qns[v.def] }
+func (v tsValue) found() bool    { return v.mod != nil || v.sym != "" }
+
+// target is the element v is: the definition, else the symbol.
+func (v tsValue) target() string {
+	if v.isDef() {
+		return v.qn()
+	}
+	return v.sym
+}
 
 func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
 	if depth > tsMaxFollows {
@@ -386,43 +464,77 @@ func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
 			return tsValue{mod: m, def: b.Def}
 		}
 	case jsts.Imported:
-		target, internal := p.resolve(m.rel, b.Spec)
-		if target == nil {
-			return tsValue{def: -1, open: internal}
-		}
-		if b.Name == "*" {
-			if eq, ok := target.file.Exports["="]; ok {
-				return p.value(target, eq, depth+1)
-			}
-			return tsValue{mod: target, def: -1}
-		}
-		return p.export(target, b.Name, depth+1)
+		return p.imported(m, b, "", depth)
+	case jsts.Declared:
+		return tsValue{def: -1, sym: m.sym(b.Def + 1)}
 	case jsts.Loose:
 		v := tsOpen
 		if b.Made > 0 {
 			v = p.given(m, b.Made, b.Name, depth+1)
 		}
+		v.sym = m.valueSym(b)
 		if !v.isDef() {
-			v.built = p.built(m, b)
+			v.built = v.sym == "" && p.built(m, b)
 		}
 		return v
 	case jsts.Local:
+		sym := m.valueSym(b)
+		built := sym == "" && p.built(m, b)
 		if b.Made > 0 {
-			return tsValue{mod: m, def: -1, made: b.Made, built: p.built(m, b)}
+			return tsValue{mod: m, def: -1, made: b.Made, built: built, sym: sym}
 		}
-		return tsValue{def: -1, built: p.built(m, b)}
+		return tsValue{def: -1, built: built, sym: sym}
 	}
 	return tsNothing
+}
+
+// typeSpace begins the name of an export that a type asks for.
+const typeSpace = "\x00"
+
+// imported is what b of m imports, space being typeSpace where a type is asked.
+func (p *tsProject) imported(m *tsModule, b jsts.Binding, space string, depth int) tsValue {
+	target, internal := p.resolve(m.rel, b.Spec)
+	if target == nil {
+		return tsValue{def: -1, open: internal}
+	}
+	if b.Name == "*" {
+		if eq, ok := target.file.Exports["="]; ok {
+			return p.value(target, eq, depth+1)
+		}
+		return tsValue{mod: target, def: -1}
+	}
+	return p.export(target, space+b.Name, depth+1)
+}
+
+// typed is what b of m is where a type is expected.
+func (p *tsProject) typed(m *tsModule, b jsts.Binding, depth int) tsValue {
+	if depth > tsMaxFollows {
+		return tsOpen
+	}
+	var v tsValue
+	switch b.Kind {
+	case jsts.Imported:
+		v = p.imported(m, b, typeSpace, depth)
+	case jsts.Local, jsts.Loose:
+		return tsNothing
+	default:
+		v = p.value(m, b, depth)
+	}
+	// A function or a variable is no type, so a type never names one.
+	if v.isDef() && !v.isClass() {
+		return tsNothing
+	}
+	return v
 }
 
 // built reports that b is a variable of m whose call may run code of the
 // project: what its value is made of is not packages alone.
 func (p *tsProject) built(m *tsModule, b jsts.Binding) bool {
-	if b.Def == 0 || b.Def > len(m.file.Built) {
+	if b.Def == 0 || b.Def > len(m.file.Values) {
 		return false
 	}
-	specs := m.file.Built[b.Def-1]
-	return specs == nil || slices.ContainsFunc(specs, func(spec string) bool { return p.external(m.rel, spec) == "" })
+	v := m.file.Values[b.Def-1]
+	return v.Runs && (v.Specs == nil || slices.ContainsFunc(v.Specs, func(spec string) bool { return p.external(m.rel, spec) == "" }))
 }
 
 type tsKey struct {
@@ -457,19 +569,27 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 	if depth > tsMaxFollows {
 		return tsOpen
 	}
-	if b, ok := m.file.Exports[name]; ok {
-		return p.value(m, b, depth)
+	bare, typed := strings.CutPrefix(name, typeSpace)
+	read := p.value
+	if typed {
+		read = p.typed
+		if b, ok := m.file.Types[bare]; ok {
+			return read(m, b, depth)
+		}
+	}
+	if b, ok := m.file.Exports[bare]; ok {
+		return read(m, b, depth)
 	}
 	if eq, ok := m.file.Exports["="]; ok {
 		v := p.value(m, eq, depth+1)
-		if name == "default" {
+		if bare == "default" {
 			return v
 		}
-		return p.member(v, name, depth+1)
+		return p.member(v, bare, depth+1)
 	}
 	// A module that was not read to its end may export anything.
 	out := tsValue{def: -1, open: m.file.Incomplete}
-	if name != "default" {
+	if bare != "default" {
 		for _, spec := range m.file.Stars {
 			target, internal := p.resolve(m.rel, spec)
 			if target == nil {
@@ -477,7 +597,7 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 				continue
 			}
 			v := p.export(target, name, depth+1)
-			if v.mod != nil {
+			if v.found() {
 				return v
 			}
 			out.open, out.built = out.open || v.open, out.built || v.built
@@ -517,12 +637,38 @@ var wellKnown = map[string]bool{"console": true, "Math": true, "JSON": true, "Ob
 func (p *tsProject) ref(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	v, conf := p.useOf(m, r)
 	if v.instance {
-		return tsOpen, 0
+		open := tsOpen
+		open.sym = v.sym
+		return open, 0
 	}
 	return v, conf
 }
 
+// typeUse resolves one name of a type.
+func (p *tsProject) typeUse(m *tsModule, r jsts.Ref) tsValue {
+	if r.Bind.Kind == jsts.Unbound {
+		return tsOpen
+	}
+	v := p.typed(m, r.Bind, 0)
+	if r.RecvKind == jsts.Bare {
+		return v
+	}
+	if r.Via != "" && v.isModule() {
+		v = p.export(v.mod, typeSpace+r.Via, 0)
+	}
+	switch {
+	case v.isModule():
+		return p.export(v.mod, typeSpace+r.Name, 0)
+	case v.open:
+		return tsOpen
+	}
+	return tsNothing // a member of an enum, or of what is outside
+}
+
 func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
+	if r.Type {
+		return p.typeUse(m, r), tsConf
+	}
 	switch r.RecvKind {
 	case jsts.Bare:
 		return p.value(m, r.Bind, 0), tsConf
@@ -637,7 +783,36 @@ func (m *tsModule) source(r jsts.Ref) (qn, kind string) {
 	if r.Def >= 0 && r.Def < len(m.qns) {
 		return m.qns[r.Def], m.file.Defs[r.Def].Kind
 	}
+	if k := -2 - r.Def; k >= 0 && k < len(m.file.Symbols) {
+		return m.sym(k + 1), m.file.Symbols[k].Kind
+	}
 	return m.top, tsModuleKind
+}
+
+// heritageEdges adds what each class, interface and alias says it is one of.
+func (p *tsProject) heritageEdges(m *tsModule, set *edgeSet) {
+	add := func(from string, b jsts.Binding, rel string) {
+		if to := p.typed(m, b, 0).target(); from != "" && to != "" {
+			set.add(store.Relationship{Source: from, Target: to, RelType: rel, Confidence: tsConf})
+		}
+	}
+	for _, class := range slices.Sorted(maps.Keys(m.file.Implements)) {
+		if v, ok := m.classDef(class); ok {
+			for _, b := range m.file.Implements[class] {
+				add(v.qn(), b, "implements")
+			}
+		}
+	}
+	for _, class := range slices.Sorted(maps.Keys(m.file.Extends)) {
+		if v, ok := m.classDef(class); ok {
+			add(v.qn(), m.file.Extends[class], "inherits_from")
+		}
+	}
+	for i, s := range m.file.Symbols {
+		for _, b := range s.Bases {
+			add(m.sym(i+1), b, "inherits_from")
+		}
+	}
 }
 
 // shed drops what no other file asks of m: of its sites all but those that can
@@ -646,6 +821,9 @@ func (m *tsModule) source(r jsts.Ref) (qn, kind string) {
 func (m *tsModule) shed() {
 	f := m.file
 	f.Supers = nil
+	for i := range f.Symbols {
+		f.Symbols[i].Bases = nil
+	}
 	var keep []jsts.Site
 	for _, s := range f.Sites {
 		if s.Decorator || !m.isFunction(s.Def) {
@@ -708,16 +886,22 @@ func (p *tsProject) link(fe *fileElements) {
 		if form := p.seenForm(m, r, v); form != "" && !slices.Contains(seen, form) {
 			seen = append(seen, form)
 		}
-		if !v.isDef() || src == "" {
+		if src == "" {
 			continue
 		}
 		rel := "references"
 		if r.Call && kind != "class" {
 			rel = "calls"
 		}
-		set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
+		if v.isDef() {
+			set.addAt(store.Relationship{Source: src, Target: v.qn(), RelType: rel, Confidence: conf}, r.Line)
+		}
+		if v.sym != "" {
+			set.addAt(store.Relationship{Source: src, Target: v.sym, RelType: rel, Confidence: cmp.Or(conf, tsConf)}, r.Line)
+		}
 	}
 	m.returnedEdges(set)
+	p.heritageEdges(m, set)
 	p.records[m.rel] = p.entries(m, fe.unread, made, seen)
 	// What other files still ask of m is its wrappers and its Made: the sites,
 	// which hold every argument, are dropped with the uses.
@@ -741,6 +925,7 @@ type TSUse struct {
 	Built  bool
 	Member bool // a property access
 	Write  bool // the property is assigned to, not read
+	Type   bool // a name in a type, which runs no code
 	// Calls that cannot reach the project: External is the npm or runtime
 	// module called into, Builtin a global's member, Value a local value.
 	External       string
@@ -864,9 +1049,12 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 	}
 	for i, r := range m.file.Refs {
 		v, _ := s.p.ref(m, r)
-		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open}
+		u := TSUse{Line: r.Line, Name: r.Name, Call: r.Call, Member: r.RecvKind != jsts.Bare, Write: r.Write, Open: v.open, Type: r.Type}
 		u.Source, _ = m.source(r)
-		u.On, u.Under, u.Built = s.p.receiver(m, r), under[i], r.Call && v.built
+		u.Under, u.Built = under[i], r.Call && v.built
+		if !r.Type {
+			u.On = s.p.receiver(m, r)
+		}
 		if h, ok := handed[i]; ok {
 			u.Local = r.RecvKind == jsts.Bare && r.Bind.Kind == jsts.Local
 			if h.Into < 0 {
@@ -887,9 +1075,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 				}
 			}
 		}
-		if v.isDef() {
-			u.Target = v.qn()
-		}
+		u.Target = v.target()
 		if r.Call && u.Target == "" && !u.Open {
 			switch {
 			case r.RecvKind == jsts.Bare && r.Bind.Kind == jsts.Imported:
@@ -954,8 +1140,8 @@ func (s *TSScan) Exported(rel string) map[string]string {
 		if st.Ref >= 0 {
 			continue
 		}
-		if v := s.p.value(m, m.file.Exports[st.Name], 0); v.isDef() {
-			out[st.Name] = v.qn()
+		if to := s.p.value(m, m.file.Exports[st.Name], 0).target(); to != "" {
+			out[st.Name] = to
 		}
 	}
 	return out

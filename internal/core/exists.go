@@ -153,7 +153,8 @@ func languageOf(file string) string {
 // given, in the language only when one is. Declarations of several languages
 // say nothing of which was meant, and none is named. It reads the type elements
 // (indexed only), else the top-level declarations of the TypeScript and
-// JavaScript sources, which hold the kinds the index has no element for.
+// JavaScript sources: the index has no element for a plain value, or for what a
+// "declare" block declares.
 func (e *Engine) declarations(ctx context.Context, name, file, only string, indexed bool) (string, error) {
 	in := func(f string) bool {
 		return (file == "" || f == file || strings.HasSuffix(f, "/"+file)) && (only == "" || languageOf(f) == only)

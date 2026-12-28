@@ -308,8 +308,11 @@ type fileElements struct {
 	pkg string
 	// build is the file's //go:build expression.
 	build string
-	// script is the parsed TypeScript or JavaScript file (tsgraph.go).
+	// script is the parsed TypeScript or JavaScript file (tsgraph.go). Its
+	// last nsyms elements are of script.Symbols, and syms names those by index.
 	script *jsts.File
+	syms   []string
+	nsyms  int
 	// unread is the frameworks a script file imports that are not read.
 	unread []string
 	// cli: a script file imports a command line library; onProcess: it listens

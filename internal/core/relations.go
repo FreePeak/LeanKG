@@ -462,7 +462,10 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 		if impls, err = e.implementers(ctx, seed); err != nil {
 			return nil, err
 		}
-		out.Implementers, out.ImplementersUnsure = len(impls.list), len(impls.unsure)
+		// Those of a TypeScript type are impact rows: their edges are walked.
+		if !isScriptType(seed) {
+			out.Implementers, out.ImplementersUnsure = len(impls.list), len(impls.unsure)
+		}
 		w.rows, w.sought, out.Partial, err = e.impactRows(ctx, reads, []string{out.Seed}, depth, limit, keep)
 		if err == nil {
 			then := w.sought.then
@@ -678,6 +681,9 @@ func dropStale(ctx context.Context, reads qnReads, p pending, verb string, rows 
 }
 
 const relImplements = "implements"
+
+// relInherits is what a class or interface extends.
+const relInherits = "inherits_from"
 
 var errCalleeDepth = badValue("callees lists direct calls only: depth applies to callers and impact", "drop depth, or ask callers or impact")
 
@@ -906,6 +912,9 @@ func (e *Engine) siteRows(ctx context.Context, reads qnReads, seed store.Element
 			if impls.unsure[m.QualifiedName] {
 				r.Doubt = doubtName
 			}
+			if impls.extends[m.QualifiedName] {
+				r.Rel = relInherits
+			}
 			out = append(out, r)
 		}
 	}
@@ -917,7 +926,7 @@ func (e *Engine) implementerRows(ctx context.Context, reads qnReads, seed store.
 	rows, impls, truncated, err := e.siteRows(ctx, reads, seed, qn, true, relImplements)
 	seen := map[string]bool{}
 	rows = slices.DeleteFunc(rows, func(r Relation) bool {
-		drop := r.Rel != relImplements || seen[r.Symbol]
+		drop := r.Rel != relImplements && !impls.extends[r.Symbol] || seen[r.Symbol]
 		seen[r.Symbol] = true
 		return drop
 	})
@@ -927,6 +936,9 @@ func (e *Engine) implementerRows(ctx context.Context, reads qnReads, seed store.
 // implementersNote says why a list of implementers is not the whole truth:
 // seed is nothing one implements, or one whose implementers are not checked.
 func (e *Engine) implementersNote(ctx context.Context, reads qnReads, seed store.Element, impls goImplementers) (note string, unverified bool, err error) {
+	if isScriptType(seed) {
+		return structuralNote, true, nil
+	}
 	if seed.Language != "go" {
 		return "", true, nil // a class can match without saying so
 	}

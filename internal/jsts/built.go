@@ -14,6 +14,7 @@ type unheld struct {
 	name, export string // export: the key of File.Exports that holds a value without a name
 	from, to     int    // to < from: it has no value
 	constant     bool   // a const, so never given another value
+	sym          int    // 1-based into File.Symbols: the constant it declares, 0 for none
 }
 
 // declaredUnheld records the variables of one declarator: name, or the names of
@@ -41,8 +42,8 @@ func (p *parser) unnamed(as string, k int) {
 	p.unheld = append(p.unheld, unheld{export: as, from: k, to: p.exprEnd(k), constant: true})
 }
 
-// markBuilt sets Def, and File.Built, of each variable and export whose call may
-// run code of the project.
+// markBuilt sets Def, and File.Values, of each variable and export whose call may
+// run code of the project or that a symbol declares.
 func (p *parser) markBuilt() {
 	var again map[string]bool     // names that are given a value after they are declared
 	literals := map[string]bool{} // the constants of the module that are one literal
@@ -68,15 +69,26 @@ func (p *parser) markBuilt() {
 			fixed = !again[v.name]
 		}
 		specs, outside := p.outside(v.from, v.to, literals)
+		value := Value{Runs: true}
 		switch {
 		case !fixed || !outside:
-			specs = nil
 		case len(specs) == 0:
+			value.Runs = false
+		default:
+			slices.Sort(specs)
+			value.Specs = slices.Compact(specs)
+		}
+		// A variable that is given a value again is not the one it was built as.
+		if v.sym > 0 && fixed {
+			value.Sym = int32(v.sym)
+		} else if v.sym > 0 {
+			p.f.Symbols[v.sym-1].Kind = ""
+		}
+		if !value.Runs && value.Sym == 0 {
 			continue
 		}
-		slices.Sort(specs)
-		p.f.Built = append(p.f.Built, slices.Compact(specs))
-		b.Def = len(p.f.Built)
+		p.f.Values = append(p.f.Values, value)
+		b.Def = len(p.f.Values)
 		scope[key] = b
 	}
 }

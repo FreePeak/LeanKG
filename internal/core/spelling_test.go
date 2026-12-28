@@ -58,12 +58,15 @@ func TestAnotherSpellingIsSaidAndNeverComplete(t *testing.T) {
 	}
 }
 
-// A name that the project declares and no element holds is not answered for a
-// symbol of another case: its place is said, and the other only offered.
+// A name that the project declares and no element holds (an ambient type, a
+// plain constant) is not answered for a symbol of another case: its place is
+// said, and the other only offered.
 func TestDeclaredNameIsNotAnsweredInAnotherCase(t *testing.T) {
 	e := indexed(t, map[string]string{
-		"web/types.ts": `export interface Store { get(): void }
-export type Mode = 'a' | 'b'
+		"web/types.ts": `declare global {
+interface Store { get(): void }
+type Mode = 'a' | 'b'
+}
 export const Limit = 10
 export let Depth = 3
 `,
@@ -74,8 +77,8 @@ export function depth() {}
 export function use() { store(); mode(); limit(); depth() }
 `,
 	})
-	declared := map[string]string{"Store": "web/types.ts:1", "Mode": "web/types.ts:2", "Limit": "web/types.ts:3",
-		"Depth": "web/types.ts:4"}
+	declared := map[string]string{"Store": "web/types.ts:2", "Mode": "web/types.ts:3", "Limit": "web/types.ts:5",
+		"Depth": "web/types.ts:6"}
 	for name, at := range declared {
 		want := name + " is declared at " + at + " and is not an indexed symbol, so the index holds no relations of it"
 		hint := "did you mean web/fns.ts::" + strings.ToLower(name) + "?"

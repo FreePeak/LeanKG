@@ -52,6 +52,14 @@ type parser struct {
 	inScope, around []int
 	// argBuf is the storage of argSpans.
 	argBuf []span
+	// What the types of the file take from elsewhere, what its classes and
+	// interfaces say they are one of, and where its symbols are written
+	// (types.go). typeIn is where an "infer" binds its name.
+	typeUses    []typeUse
+	heritages   []heritage
+	symbolSpans []symbolSpan
+	namespaces  map[int]bool // by the "{" of their body
+	typeIn      span
 	// effects is set once a name of the "effect" library is bound.
 	effects bool
 	// writes is, by name, where it is written (writes.go); nil until asked.
@@ -73,7 +81,6 @@ const handedOver = -2
 
 type pending struct {
 	at       int // token
-	impl     bool
 	ref      int // index into f.Refs, -1 for an export or a class, or handedOver
 	export   string
 	name     string
@@ -172,6 +179,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.brackets()
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
+	p.namespaces = map[int]bool{}
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
@@ -199,6 +207,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	for i := 0; i < n; i++ {
 		p.use(i)
 	}
+	p.noteTypes()
 	p.bind()
 	p.bindExprs()
 	p.collectSites()
@@ -340,11 +349,21 @@ func (p *parser) onlyTypes(i, c int) bool {
 	return true
 }
 
-// skipType marks the type that starts at i and returns the token after it.
+// skipType marks the type that starts at i, reads its names, and returns the
+// token after it.
 func (p *parser) skipType(i int) int {
 	j := p.typeEnd(i)
 	p.mark(i, j-1)
+	p.readType(i, j-1)
 	return j
+}
+
+// readType reads the names of the type from i to end.
+func (p *parser) readType(i, end int) {
+	if p.typed && i <= end && i < len(p.t) {
+		p.typeIn = span{i, end}
+		p.typeAt(i)
+	}
 }
 
 func (p *parser) typeEnd(i int) int {
@@ -551,9 +570,20 @@ func (p *parser) declare(i int) {
 		case t.text == "{" && !p.skip[i] && p.objectStart(i):
 			p.object(i, "")
 		case t.text == "<" && !p.skip[i]:
-			// The type arguments of a call, or the type parameters of an arrow.
-			if c := p.typeArgs(i); c >= 0 && p.is(c+1, "(") && p.onlyTypes(i, c) {
+			// The type arguments of a call or a tagged template, or the type
+			// parameters of an arrow.
+			if c := p.typeArgs(i); c >= 0 && (p.is(c+1, "(") || p.template(c+1)) && p.onlyTypes(i, c) {
 				p.mark(i, c)
+				switch {
+				case p.ident(i-1) && !reserved[p.t[i-1].text] || p.is(i-1, ")") || p.is(i-1, "]"):
+					p.typeList(i+1, c)
+				case p.is(c+1, "("):
+					after := p.end(c+1) + 1
+					for after < len(p.t) && !p.is(after, "=>") && !p.is(after, ";") {
+						after++
+					}
+					p.typeParams(i, c, span{i, max(c, p.bodySpan(i, after+1).to)})
+				}
 			}
 		}
 		return
@@ -601,7 +631,11 @@ func (p *parser) declare(i int) {
 		}
 		if p.ident(i+1) && p.is(j, "=") {
 			p.mark(i, j)
-			p.skipType(j + 1)
+			if p.typed {
+				p.aliasDecl(i, j)
+			} else {
+				p.skipType(j + 1)
+			}
 		}
 	case "catch":
 		if p.is(i+1, "(") {
@@ -677,15 +711,26 @@ func (p *parser) typeBody(i int) {
 		j++
 	}
 	end := p.end(j)
+	declared := p.is(i-1, "declare") || p.is(i-2, "declare") || p.is(p.stmtStart(i), "declare")
 	switch {
-	case p.t[i].text == "interface" || p.is(i-1, "declare") || p.is(i-2, "declare") || p.is(p.stmtStart(i), "declare"):
+	case p.t[i].text == "interface":
 		p.mark(i, p.end(j))
+		if p.typed && p.ident(i+1) {
+			p.interfaceDecl(i)
+		}
+	case declared:
+		p.mark(i, p.end(j))
+		switch {
+		case !p.typed:
+		case p.t[i].text == "enum":
+			p.enumDecl(i, end)
+		default:
+			p.ambient(j+1, end)
+		}
 	case p.t[i].text == "enum":
 		p.mark(i, j)
-		// A barrel that re-exports the file has to find the enum that a label
-		// names.
-		if p.sites.want != nil && (p.is(i-1, "export") || p.is(i-1, "const") && p.is(i-2, "export")) && i >= p.nsEnd {
-			p.f.Exports[strings.Clone(p.t[i+1].text)] = Binding{Kind: Unbound}
+		if p.typed {
+			p.enumDecl(i, end)
 		}
 		// A member's name is no use, and it hides the name in the other members.
 		// An unclosed body would be read again for each enum inside it.
@@ -704,6 +749,7 @@ func (p *parser) typeBody(i int) {
 	default:
 		p.mark(i, j)
 		p.nsEnd = max(p.nsEnd, end)
+		p.namespaces[j] = true
 	}
 }
 
@@ -732,6 +778,7 @@ func (p *parser) arrow(i int) {
 	if p.is(j, ":") {
 		if k := p.typeEnd(j + 1); p.is(k, "=>") {
 			p.mark(j, k-1)
+			p.readType(j+1, k-1)
 			j = k
 		}
 	}
@@ -771,7 +818,9 @@ func (p *parser) params(open, close int, s span, class string) {
 			// The compiler hands the type of a decorated parameter to the
 			// framework, so its name stays a use.
 			if decorated {
-				i = p.typeEnd(i + 1)
+				end := p.typeEnd(i + 1)
+				p.readType(i+1, end-1)
+				i = end
 			} else {
 				i = p.skipType(i + 1)
 			}
@@ -872,10 +921,11 @@ func (p *parser) pattern(open int, s span, from *Binding, made int) {
 // the last token it read, and whether that ends a body: an overload has none,
 // and its return type is read here so that nothing takes it for code.
 func (p *parser) head(i, from int, class string) (int, bool) {
+	lt, gt := -1, -1
 	if p.is(i, "<") {
 		if c := p.typeArgs(i); c >= 0 {
 			p.mark(i, c)
-			i = c + 1
+			lt, gt, i = i, c, c+1
 		}
 	}
 	if !p.is(i, "(") {
@@ -885,6 +935,13 @@ func (p *parser) head(i, from int, class string) (int, bool) {
 	j := c + 1
 	if p.is(j, ":") {
 		j = p.skipType(j + 1)
+	}
+	if lt >= 0 { // over the parameters and the body that they are of
+		s := span{lt, max(c, j-1)}
+		if p.is(j, "{") {
+			s = span{min(from, lt), p.end(j)}
+		}
+		p.typeParams(lt, gt, s)
 	}
 	if !p.is(j, "{") {
 		p.params(i, c, span{i, c}, class)
@@ -930,11 +987,19 @@ func (p *parser) class(i int) {
 	// "extends ns.Base" is base Base of through ns. No binding is named ".", so
 	// a longer chain stays open.
 	base, through := "", ""
+	// The type parameters, and the lists of types that the head names.
+	lt, args, implemented := -1, []int(nil), -1
+	if p.is(j, "<") {
+		lt = j
+	}
 	for j < len(p.t) && !p.is(j, "{") {
 		switch {
 		case p.is(j, "<"):
 			if c := p.typeArgs(j); c >= 0 {
 				p.mark(j, c)
+				if j != lt {
+					args = append(args, j)
+				}
 				j = c
 			}
 		case p.is(j, "extends") && p.ident(j+1):
@@ -950,6 +1015,7 @@ func (p *parser) class(i int) {
 			}
 			j++
 		case p.is(j, "implements"):
+			implemented = j + 1
 			for j+1 < len(p.t) && !p.is(j+1, "{") {
 				j++
 				p.skip[j] = true
@@ -958,8 +1024,6 @@ func (p *parser) class(i int) {
 						p.mark(j, c)
 						j = c
 					}
-				} else if name != "" && p.ident(j) && (p.is(j-1, "implements") || p.is(j-1, ",")) {
-					p.pend = append(p.pend, pending{at: i, ref: -1, name: p.t[j].text, recvName: name, impl: true})
 				}
 			}
 		case p.is(j, "("):
@@ -983,6 +1047,19 @@ func (p *parser) class(i int) {
 				base = through + "." + base
 			}
 			p.pend = append(p.pend, pending{at: i, ref: -1, name: base, recvName: name})
+		}
+	}
+	if p.typed {
+		if lt >= 0 {
+			if c := p.typeArgs(lt); c >= 0 {
+				p.typeParams(lt, c, span{lt, p.end(j)})
+			}
+		}
+		for _, at := range args {
+			p.typeList(at+1, p.typeArgs(at))
+		}
+		if implemented >= 0 {
+			p.bases(implemented, name, -1)
 		}
 	}
 	p.skip[j] = true
@@ -1066,6 +1143,12 @@ func (p *parser) members(open int, class string) {
 		}
 		if !p.ident(i) {
 			if p.is(i, "[") {
+				if p.ident(i+1) && p.is(i+2, ":") { // an index signature
+					p.readType(i+3, p.end(i)-1)
+					if c := p.end(i); p.is(c+1, ":") {
+						p.readType(c+2, p.typeEnd(c+2)-1)
+					}
+				}
 				i = p.exprEnd(i)
 			}
 			continue
@@ -1746,10 +1829,10 @@ func (p *parser) exportDecl(i int) {
 		}
 		p.exportValue(k, as)
 	default:
-		for p.is(j, "async") || p.is(j, "abstract") || p.is(j, "declare") {
+		for p.is(j, "async") || p.is(j, "abstract") || p.is(j, "declare") || p.is(j, "const") && p.is(j+1, "enum") {
 			j++
 		}
-		if p.is(j, "function") || p.is(j, "class") {
+		if p.is(j, "function") || p.is(j, "class") || p.typed && (p.is(j, "interface") || p.is(j, "type") || p.is(j, "enum")) {
 			k := j + 1
 			if p.is(k, "*") {
 				k++
@@ -1770,6 +1853,8 @@ func (p *parser) exportValue(k int, as string) {
 		k++
 	}
 	switch {
+	case p.typed && p.is(k, "interface") && p.ident(k+1):
+		p.pend = append(p.pend, pending{at: k + 1, ref: -1, export: as, name: p.t[k+1].text})
 	case p.is(k, "function") || p.is(k, "class"):
 		n := k + 1
 		if p.is(n, "*") {
@@ -1878,7 +1963,7 @@ func (p *parser) syntax(i int) bool {
 // read.
 func (p *parser) ref(r Ref, at int, recvName string) {
 	bound(len(p.f.Refs)+1, maxRefs)
-	r.Def = p.enclosing(at)
+	r.Def = p.holder(at)
 	if name, ok := p.under[at]; ok {
 		p.f.Stored = append(p.f.Stored, Stored{Name: name, Ref: len(p.f.Refs)})
 	}
@@ -2013,7 +2098,7 @@ func (p *parser) use(i int) {
 	// "require('./job')()" calls what the module exports.
 	if t.text == "require" && p.is(i+1, "(") && i+2 < len(p.t) && p.t[i+2].kind == tString && p.is(i+3, ")") && p.is(i+4, "(") {
 		b := Binding{Kind: Imported, Spec: p.t[i+2].text, Name: "*"}
-		p.f.Refs = append(p.f.Refs, Ref{Line: int(t.line), Def: p.enclosing(i), Name: t.text, Call: true, Bind: b})
+		p.f.Refs = append(p.f.Refs, Ref{Line: int(t.line), Def: p.holder(i), Name: t.text, Call: true, Bind: b})
 		return
 	}
 	if t.text == "return" && p.is(i+1, "[") {
@@ -2167,10 +2252,14 @@ func (p *parser) bind() {
 		switch {
 		case q.ref >= 0:
 			r := &p.f.Refs[q.ref]
+			look := p.lookup
+			if r.Type {
+				look = p.lookupType
+			}
 			if r.RecvKind == Bare {
-				r.Bind = p.lookup(q.at, q.name)
+				r.Bind = look(q.at, q.name)
 			} else if q.recvName != "" {
-				r.Bind = p.lookup(q.at, q.recvName)
+				r.Bind = look(q.at, q.recvName)
 				if r.RecvKind == Field || r.RecvKind == Typed {
 					r.Bind.Type = q.recvName
 				}
@@ -2181,12 +2270,23 @@ func (p *parser) bind() {
 				}
 			}
 		case q.export != "":
-			b := p.lookup(min(q.at, len(p.t)-1), q.name)
+			at := min(q.at, len(p.t)-1)
+			b := p.lookup(at, q.name)
 			if b.Kind == Local {
 				b = p.scopes[p.module()][q.name]
 			}
-			p.f.Exports[q.export] = b
-			p.exportedValue(q.export, q.name)
+			// A name that is a type, and no value, is exported as that alone.
+			t, typed := p.scopes[p.module()][typeKey(q.name)]
+			if typed && !(b.Kind == Defined && p.f.Defs[b.Def].Kind == "class") {
+				if p.f.Types == nil {
+					p.f.Types = map[string]Binding{}
+				}
+				p.f.Types[q.export] = t
+			}
+			if !typed || b != (Binding{}) {
+				p.f.Exports[q.export] = b
+				p.exportedValue(q.export, q.name)
+			}
 		case q.ref == handedOver:
 			// An unknown wrapper may run it for whoever imports the result, under
 			// any name: no answer over this file is complete. It wraps a function
@@ -2195,11 +2295,6 @@ func (p *parser) bind() {
 			if b.Kind == Defined && p.f.Defs[b.Def].Kind != "constant" || b.Kind == Imported && p.is(q.at+1, ")") {
 				p.f.Incomplete = true
 			}
-		case q.impl:
-			if p.f.Implements == nil {
-				p.f.Implements = map[string][]Binding{}
-			}
-			p.f.Implements[q.recvName] = append(p.f.Implements[q.recvName], p.lookup(q.at, q.name))
 		default: // base class
 			name, member, dotted := strings.Cut(q.name, ".")
 			b := p.lookup(q.at, name)
@@ -2217,6 +2312,8 @@ func (p *parser) bind() {
 			}
 		}
 	}
+	p.bindBases()
+	p.settle()
 	p.handedOn()
 }
 

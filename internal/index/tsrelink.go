@@ -31,13 +31,16 @@ const (
 func (m *tsModule) surface() string {
 	var b strings.Builder
 	bind := func(name string, x jsts.Binding) {
+		sym := ""
 		switch {
 		case x.Kind == jsts.Defined && x.Def < len(m.qns):
 			x.Name, x.Def = m.qns[x.Def], 0
+		case x.Kind == jsts.Declared:
+			sym, x.Def = m.sym(x.Def+1), 0
 		case x.Kind == jsts.Local || x.Kind == jsts.Loose:
-			x.Def = 0 // File.Built is read by a query, no edge comes of it
+			sym, x.Def = m.valueSym(x), 0 // of File.Values, only the symbol makes an edge
 		}
-		fmt.Fprintf(&b, "%q %v\n", name, x)
+		fmt.Fprintf(&b, "%q %v %q\n", name, x, sym)
 	}
 	fmt.Fprintln(&b, m.file.Incomplete, m.file.Stars)
 	for _, name := range slices.Sorted(maps.Keys(m.file.Exports)) {
@@ -45,6 +48,9 @@ func (m *tsModule) surface() string {
 	}
 	for _, class := range slices.Sorted(maps.Keys(m.file.Extends)) {
 		bind(class, m.file.Extends[class])
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.file.Types)) {
+		bind("type "+name, m.file.Types[name])
 	}
 	for i, d := range m.file.Defs {
 		if (d.Owner != "" || d.Kind == "class" || d.Tag) && i < len(m.qns) {
@@ -145,7 +151,7 @@ func relinkScripts(ctx context.Context, st Store, p *tsProject, cands []candidat
 			return err
 		}
 		for _, fe := range fes {
-			if err := st.ReplaceFileRelationships(wctx, fe.rel, callEdgeTypes, callEdges(fe.rels)); err != nil {
+			if err := st.ReplaceFileRelationships(wctx, fe.rel, edgeTypesOf(fe), callEdges(fe, fe.rels)); err != nil {
 				return err
 			}
 		}
@@ -156,13 +162,21 @@ func relinkScripts(ctx context.Context, st Store, p *tsProject, cands []candidat
 // aliases is the definitions that m exports under a name that is not theirs.
 func (p *tsProject) aliases(m *tsModule) []string {
 	var out []string
-	for _, name := range slices.Sorted(maps.Keys(m.file.Exports)) {
-		if name == "=" {
-			continue
-		}
-		if v := p.value(m, m.file.Exports[name], 0); v.isDef() && v.mod.file.Defs[v.def].Name != name {
+	add := func(name string, v tsValue) {
+		if v.isDef() && v.mod.file.Defs[v.def].Name != name {
 			out = append(out, name+"\t"+v.qn())
 		}
+		if _, own, _ := strings.Cut(v.sym, "::"); v.sym != "" && own != name && !strings.HasPrefix(own, name+" (") {
+			out = append(out, name+"\t"+v.sym)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.file.Exports)) {
+		if name != "=" {
+			add(name, p.value(m, m.file.Exports[name], 0))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.file.Types)) {
+		add(name, p.typed(m, m.file.Types[name], 0))
 	}
 	return out
 }
