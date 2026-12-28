@@ -1934,6 +1934,9 @@ func (p *parser) use(i int) {
 	if t.kind == tString && p.is(i-1, "[") && p.is(i+1, "]") && i >= 2 && (p.ident(i-2) || p.is(i-2, ")") || p.is(i-2, "]")) && !p.skip[i] {
 		call := p.is(i+2, "(") || p.is(i+2, "?.") && p.is(i+3, "(")
 		p.ref(Ref{Line: int(t.line), Name: t.text, Call: call, RecvKind: Unknown}, i, "")
+		if p.is(i+2, "=") { // "api['save'] = fn" is read back as "api.save"
+			p.store(i+3, p.exprEnd(i+3), t.text)
+		}
 		return
 	}
 	if t.kind != tIdent || p.skip[i] {

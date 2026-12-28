@@ -310,6 +310,7 @@ func TestScriptWrittenMemberStaysOpen(t *testing.T) {
 			"import { makePush } from './push'\nimport { other } from './other'\nexport function run() { const p = makePush(); const q = p; q.save = other; p.save() }\n"},
 		"defineProperty":   {built("  const api = { save: real }\n  Object.defineProperty(api, 'save', { value: fake })\n  return api"), call},
 		"Reflect.set":      {built("  const api = { save: real }\n  Reflect.set(api, 'save', fake)\n  return api"), call},
+		"a computed key":   {built("  const api = { save: real }\n  api['save'] = fake\n  return api"), call},
 		"this in a member": {built("  const api = { save: real, swap() { this.save = fake } }\n  return api"), call},
 	} {
 		t.Run(name, func(t *testing.T) {
