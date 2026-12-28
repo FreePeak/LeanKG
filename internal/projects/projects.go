@@ -23,6 +23,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/embed"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
@@ -115,6 +116,9 @@ type Config struct {
 	// engines refuse the fleet paths. The home store is not routed, so it is
 	// unaffected.
 	Hosted bool
+	// Index gives the runner that extracts into a project's store; nil extracts
+	// in this process.
+	Index func(store.OpenOptions) index.Runner
 	// Logf receives one line per lazily-opened project (may be nil).
 	Logf func(format string, args ...any)
 }
@@ -850,7 +854,8 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	if !exists {
 		return nil, notIndexedError(dir, engineName, projectDir)
 	}
-	st, err := store.OpenBackend(ctx, store.OpenOptions{ProjectDir: projectDir, Engine: engineName, PGURL: cfg.PGURL, DBPath: "", Mode: cfg.Mode})
+	spec := store.OpenOptions{ProjectDir: projectDir, Engine: engineName, PGURL: cfg.PGURL, DBPath: "", Mode: cfg.Mode}
+	st, err := store.OpenBackend(ctx, spec)
 	if err != nil {
 		return nil, fmt.Errorf("projects: open store for %s: %w", dir, err)
 	}
@@ -877,7 +882,11 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	if setupcfg.EmbedOffBy(dir) != "" {
 		embedder = nil // "embed": false: no query of this project reaches a provider
 	}
-	eng := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: reg, Hosted: cfg.Hosted})
+	var run index.Runner
+	if cfg.Index != nil {
+		run = cfg.Index(spec)
+	}
+	eng := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: reg, Hosted: cfg.Hosted, Index: run})
 	return &Project{Dir: dir, Name: filepath.Base(dir), Store: st, Engine: eng, Memory: mem}, nil
 }
 

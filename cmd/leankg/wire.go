@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/maintain"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -44,20 +43,17 @@ func cmdWriter(ctx context.Context, args []string) error {
 	if _, aerr := langReg.Activate(ctx, dir); aerr != nil {
 		return fmt.Errorf("language detection: %v", aerr)
 	}
-	unlock, err := index.Lock(ctx, dir)
+	run := envRunner(dir)
+	res, err := run(ctx, dir)
 	if err != nil {
 		return fmt.Errorf("initial index: %w", err)
-	}
-	res, err := index.IndexDirWith(ctx, st, dir, langReg)
-	unlock()
-	if err != nil {
-		return fmt.Errorf("initial index: %v", err)
 	}
 	log.Printf("writer: initial index %s: files=%d elements=%d relationships=%d skipped=%d failed=%d %s",
 		dir, res.Files, res.Elements, res.Relationships, res.Skipped, res.Failed, res.NotPresentNote())
 
 	w, err := watch.Start(ctx, st, dir, watch.Options{
 		Registry: langReg,
+		Index:    run,
 		OnEvent: func(path, kind string) {
 			log.Printf("writer: %s %s", kind, path)
 		},

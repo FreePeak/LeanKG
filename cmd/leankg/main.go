@@ -582,7 +582,7 @@ func serve(ctx context.Context, args []string) error {
 	}
 	// The LEANKG_SETUP=1 post-bind setup trigger, in the background so the
 	// listener binds immediately.
-	go maybeRunServeSetup(ctx, dir)
+	go maybeRunServeSetup(ctx, dir, envRunner)
 
 afterSidecars:
 
@@ -608,7 +608,7 @@ afterSidecars:
 	// the background. It reads the store to decide, so it starts once the store
 	// exists: a first start finds it empty and indexes.
 	if projectcfg.StandaloneDBPath(dir) == "" {
-		go maybeAutoIndexOnStart(ctx, dir, *readOnly)
+		go maybeAutoIndexOnStart(ctx, dir, *readOnly, envRunner(dir))
 	}
 
 	// Process-wide capture sink (plan v4.15): a no-op unless the user granted
@@ -702,7 +702,8 @@ afterSidecars:
 			defer agentMem.Close()
 		}
 	}
-	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg, Hosted: *hosted, AgentMemory: agentMem})
+	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg, Hosted: *hosted, AgentMemory: agentMem,
+		Index: childRunner(store.OpenOptions{ProjectDir: dir, Engine: eng, DBPath: *dbFlag, Mode: mode})})
 	defer engine.Close()
 
 	// Multi-project serving (LEANKG_PROJECT_DIRS): register the extra
@@ -719,6 +720,7 @@ afterSidecars:
 		Embedder:   embedder,
 		Hosted:     *hosted,
 		Logf:       log.Printf,
+		Index:      childRunner,
 	})
 	router.SeedDefault(&projects.Project{
 		Dir: dir, Name: filepath.Base(dir), Store: st, Engine: engine, Memory: mem,
@@ -833,7 +835,7 @@ afterSidecars:
 		// that returned handler, so serving the original one served everything
 		// except /api/v1/mcp/auto-config. Auto-config is the one write route on
 		// this listener, so it alone is gated (CX-02).
-		autoConfig := restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
+		autoConfig := restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs), restauto.WithIndex(envRunner),
 			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr, false), embedPolicy(embedCfg, embedCfgErr)))
 		h = gateAutoConfig(st, h, autoConfig)
 		eps = append(eps, endpoint{addr: addr, h: h, open: openGate(st)})
@@ -848,7 +850,7 @@ afterSidecars:
 		h := routeByProject(router, st, nil, rest.Handler(engine, mem, restOpts...), func(p *projects.Project) http.Handler {
 			return rest.Handler(p.Engine, p.Memory, restOpts...)
 		})
-		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
+		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs), restauto.WithIndex(envRunner),
 			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr, false), embedPolicy(embedCfg, embedCfgErr)))
 		cap := rest.NewCaptureHandler(rec, telemetry.TransportREST)
 		h = cap.Wrap(h)
@@ -1155,6 +1157,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 	rebuild := fs.Bool("rebuild", false, "forget the code facts and extract every file again; documents, memory, notes, git history, conversations and requirements stay")
 	all := fs.Bool("all", false, "every registered project that has an index, one after the other (see `leankg projects`)")
 	repos := fs.Bool("repos", false, "every repository below the directory, one after the other, each as its own project")
+	worker := fs.Bool("worker", false, "internal: the extraction a serving process asks for")
 	stopOnEOF := fs.Bool("stop-on-eof", false, "for the dashboard: stop between directories when standard input closes; no first-run question, summaries or embedding; fail at once if another process indexes")
 	positional, err := parseInterspersed("index", fs, args, 1)
 	if err != nil {
@@ -1203,6 +1206,9 @@ func cmdIndex(ctx context.Context, args []string) error {
 		if !info.IsDir() {
 			return fmt.Errorf("index: refusing to index %s: not a directory", target)
 		}
+	}
+	if *worker {
+		return indexWorker(ctx, indexStoreDir(*project, target), target)
 	}
 	// The hook's time budget covers the size gate, the index and the embed. The
 	// size gate and the embed stop at the hard deadline hardCtx; the index stops

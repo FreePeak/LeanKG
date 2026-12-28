@@ -185,7 +185,7 @@ func TestAutoEmbedStartsProviderOnce(t *testing.T) {
 		starts.Add(1)
 		return embed.Deterministic(8), func() {}, nil
 	}
-	startAutoEmbed(context.Background(), dir, 0, start, refresh.EmbedPolicy{})
+	startAutoEmbed(context.Background(), dir, 0, start, refresh.EmbedPolicy{}, nil)
 	if n := starts.Load(); n != 1 {
 		t.Fatalf("provider started %d times, want 1", n)
 	}

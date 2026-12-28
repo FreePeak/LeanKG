@@ -87,6 +87,9 @@ func TestMain(m *testing.M) {
 		}
 		cliBin = bin
 		indexExe = func() (string, error) { return bin, nil }
+	} else {
+		// Else a child index would run this test binary, and so every test again.
+		indexExe = func() (string, error) { return "", errors.New("the binary is not built with -short") }
 	}
 	code := m.Run()
 	if buildDir != "" {
