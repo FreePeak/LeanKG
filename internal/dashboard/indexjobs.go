@@ -39,6 +39,7 @@ type indexJob struct {
 	Reason  string `json:"reason"`
 
 	started time.Time
+	base    context.Context // outlives the request that asked
 	stop    context.CancelFunc
 }
 
@@ -62,7 +63,7 @@ type indexer struct {
 }
 
 // add queues the jobs; one whose project is already waiting or running joins it.
-func (x *indexer) add(jobs []*indexJob) {
+func (x *indexer) add(ctx context.Context, jobs []*indexJob) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.shut {
@@ -72,6 +73,7 @@ func (x *indexer) add(jobs []*indexJob) {
 		x.jobs = nil
 	}
 	for _, j := range jobs {
+		j.base = context.WithoutCancel(ctx)
 		i := slices.IndexFunc(x.jobs, func(o *indexJob) bool { return o.Root == j.Root })
 		switch {
 		case i < 0:
@@ -100,7 +102,7 @@ func (x *indexer) loop() {
 			return
 		}
 		j := x.jobs[i]
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(j.base)
 		j.State, j.started, j.stop = jobRunning, x.now(), cancel
 		x.mu.Unlock()
 		files, err := x.run(ctx, j.Root, j.Rebuild)
@@ -247,7 +249,7 @@ func (s *Server) indexPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.jobs.add(jobs)
+	s.jobs.add(r.Context(), jobs)
 	w.WriteHeader(http.StatusAccepted)
 }
 
