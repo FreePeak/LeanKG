@@ -68,6 +68,15 @@ type objects struct {
 	fields map[[2]string]int // class, field -> 1-based Expr, -1: several
 	inits  map[[2]string]int // class, field -> first token of its value
 	tags   []int             // definitions that are service tags
+	// Built when a returned name is first looked up: the scopes that declare
+	// names, and the "const" token of each name by its scope.
+	scopes nesting
+	consts map[declared]int
+}
+
+type declared struct {
+	in   span
+	name string
 }
 
 // found is an object literal read once: its members, and whether it may hold
@@ -254,22 +263,40 @@ func (p *parser) literal(v int, b fnBody, of []int, depth int) (int, []int, bool
 	if len(path) > 0 || !p.whole(v) {
 		return 0, nil, false
 	}
-	for k := b.at; k < b.end; k++ {
-		if i, ok := p.obj.starts[k]; ok && k != b.at {
-			k = max(k, p.obj.bodies[i].end)
-			continue
+	if k, ok := p.constOf(v, b); ok {
+		j := k + 2
+		if p.is(j, ":") {
+			j = p.typeEnd(j + 1)
 		}
-		if p.is(k, "const") && p.is(k+1, p.t[v].text) {
-			j := k + 2
-			if p.is(j, ":") {
-				j = p.typeEnd(j + 1)
-			}
-			if p.is(j, "=") {
-				return p.literal(j+1, b, of, depth+1)
-			}
+		if p.is(j, "=") {
+			return p.literal(j+1, b, of, depth+1)
 		}
 	}
 	return 0, nil, false
+}
+
+// constOf is the "const" token that declares the name at v, as seen there: ok
+// when the declaration v sees is a constant written in the body b.
+func (p *parser) constOf(v int, b fnBody) (int, bool) {
+	if p.obj.consts == nil {
+		p.obj.scopes = nest(slices.Collect(maps.Keys(p.scopes)), make([]int, len(p.t)+1))
+		p.obj.consts = map[declared]int{}
+		for i := range p.t {
+			if p.t[i].text == "const" && p.ident(i+1) {
+				p.obj.consts[declared{p.block(i), p.t[i+1].text}] = i
+			}
+		}
+	}
+	name := p.t[v].text
+	for k := p.obj.scopes.at[v]; k >= 0; k = p.obj.scopes.parent[k] {
+		p.spend(1)
+		in := p.obj.scopes.spans[k]
+		if _, ok := p.scopes[in][name]; ok {
+			at, ok := p.obj.consts[declared{in, name}]
+			return at, ok && in.from >= b.at
+		}
+	}
+	return 0, false
 }
 
 // objectMembers reads the object at open, defining under owner the functions written

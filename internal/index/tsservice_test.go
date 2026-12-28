@@ -94,6 +94,10 @@ func TestScriptReturnedObjectMembers(t *testing.T) {
 			"push.ts": "export function makeOps() {\n  return { clear() {} }\n}\nexport function makePush() {\n  const ops = makeOps()\n  return { wipe: ops.clear }\n}\n",
 			"app.ts":  app("export function run() { const p = makePush(); p.wipe() }\n"),
 		}},
+		{"the const that the return sees", "app.ts::run", "calls", "push.ts::real", map[string]string{
+			"push.ts": "function fake() {}\nfunction real() {}\nexport function makePush(f) {\n  if (f) { const api = { save: fake } }\n  const api = { save: real }\n  return api\n}\n",
+			"app.ts":  app("export function run() { makePush(0).save() }\n"),
+		}},
 		{"the maker hands on what it writes", "push.ts::makePush", "references", "push.ts::makePush.register", map[string]string{
 			"push.ts": plain,
 		}},
@@ -102,18 +106,20 @@ func TestScriptReturnedObjectMembers(t *testing.T) {
 
 func TestScriptReturnedObjectNotProven(t *testing.T) {
 	for name, files := range map[string]map[string]string{
-		"a return without the member":   {"push.ts": "export function makePush(x) {\n  if (x) return { other: 1 }\n  return { save() {} }\n}\n"},
-		"a return that is not seen":     {"push.ts": "export function makePush(x) {\n  if (x) return x\n  return { save() {} }\n}\n"},
-		"a spread after the member":     {"push.ts": "export function makePush(x) {\n  return { save() {}, ...x }\n}\n"},
-		"an async function not awaited": {"push.ts": "export async function makePush() {\n  return { save() {} }\n}\n"},
-		"the member of the function":    {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run() { makePush.save() }\n"},
-		"a variable given twice":        {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(x) { let p = makePush(); p = x; p.save() }\n"},
-		"one name or another":           {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const x = { save: real }, y = { save: fake }\n  return x ?? y\n}\n"},
-		"one name or another, below":    {"push.ts": "function real() {}\nexport function makePush(y) {\n  const x = { save: real }\n  return x\n    || y\n}\n"},
-		"a name or an object":           {"push.ts": "function real() {}\nexport function makePush() {\n  const c = { save: real }\n  return c ? { save() {} } : { save: real }\n}\n"},
-		"an object or another value":    {"push.ts": "export function makePush(y) {\n  return { save() {} } && y\n}\n"},
-		"a parenthesized object or not": {"push.ts": "export function makePush(y) {\n  return ({ save() {} }) ?? y\n}\n"},
-		"the object of X.of or another": {"push.ts": "import { Context } from 'effect'\nexport class Api extends Context.Tag('a')<Api, {}>() {}\nexport function makePush(y) {\n  return Api.of({ save() {} }) ?? y\n}\n"},
+		"a return without the member":      {"push.ts": "export function makePush(x) {\n  if (x) return { other: 1 }\n  return { save() {} }\n}\n"},
+		"a return that is not seen":        {"push.ts": "export function makePush(x) {\n  if (x) return x\n  return { save() {} }\n}\n"},
+		"a spread after the member":        {"push.ts": "export function makePush(x) {\n  return { save() {}, ...x }\n}\n"},
+		"an async function not awaited":    {"push.ts": "export async function makePush() {\n  return { save() {} }\n}\n"},
+		"the member of the function":       {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run() { makePush.save() }\n"},
+		"a variable given twice":           {"push.ts": "export function makePush() {\n  return { save() {} }\n}\n", "app.ts": "import { makePush } from './push'\nexport function run(x) { let p = makePush(); p = x; p.save() }\n"},
+		"a parameter under an inner const": {"push.ts": "function fake() {}\nexport function makePush(api) {\n  if (api) { const api = { save: fake } }\n  return api\n}\n"},
+		"a const of another function":      {"push.ts": "function fake() {}\nconst api = load()\nexport function makePush() {\n  const f = () => { const api = { save: fake } }\n  return api\n}\n"},
+		"one name or another":              {"push.ts": "function real() {}\nfunction fake() {}\nexport function makePush() {\n  const x = { save: real }, y = { save: fake }\n  return x ?? y\n}\n"},
+		"one name or another, below":       {"push.ts": "function real() {}\nexport function makePush(y) {\n  const x = { save: real }\n  return x\n    || y\n}\n"},
+		"a name or an object":              {"push.ts": "function real() {}\nexport function makePush() {\n  const c = { save: real }\n  return c ? { save() {} } : { save: real }\n}\n"},
+		"an object or another value":       {"push.ts": "export function makePush(y) {\n  return { save() {} } && y\n}\n"},
+		"a parenthesized object or not":    {"push.ts": "export function makePush(y) {\n  return ({ save() {} }) ?? y\n}\n"},
+		"the object of X.of or another":    {"push.ts": "import { Context } from 'effect'\nexport class Api extends Context.Tag('a')<Api, {}>() {}\nexport function makePush(y) {\n  return Api.of({ save() {} }) ?? y\n}\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, dir := newCrossTree(t)
