@@ -61,7 +61,7 @@ func runEnv(dir, own string) []string {
 	return nil
 }
 
-func childIndex(exe, own string) dashboard.IndexFunc {
+func childIndex(exe, own string, ownStore ...string) dashboard.IndexFunc {
 	return func(ctx context.Context, dir string, rebuild bool) (int, error) {
 		args := []string{exe, "index", "--stop-on-eof"}
 		if rebuild {
@@ -73,6 +73,9 @@ func childIndex(exe, own string) dashboard.IndexFunc {
 		}
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 		cmd.Env = append(os.Environ(), runEnv(dir, own)...)
+		if own != "" && index.SameFolder(dir, own) {
+			cmd.Env = append(cmd.Env, ownStore...)
+		}
 		out, err := runStoppable(cmd)
 		if err != nil {
 			return 0, err

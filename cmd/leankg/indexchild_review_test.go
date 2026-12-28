@@ -37,11 +37,11 @@ func TestAChildKeepsTheStoreItsServerOpened(t *testing.T) {
 	isolateIndex(t)
 	t.Setenv("LEANKG_SKIP_FRESHNESS_CHECK", "1")
 	dir, other := writeSourceTree(t, 3), filepath.Join(t.TempDir(), "other.db")
-	got, _ := serveImport(t, dir, func() {
+	got := serveSteps(t, dir, nil, func() {
 		if err := os.WriteFile(filepath.Join(dir, "leankg.yaml"), []byte("db:\n  standalone_db_path: "+other+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-	})
+	}, importCall)[0]
 	if _, err := os.Stat(other); !os.IsNotExist(err) {
 		t.Errorf("the child wrote the store the repository named later: %.200s", got)
 	}

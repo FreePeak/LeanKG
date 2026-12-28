@@ -63,6 +63,9 @@ type Options struct {
 	Policy EmbedPolicy
 	// Index does the extraction of the code stage; nil extracts in this process.
 	Index index.Runner
+	// Store is the open store of a serving process, which every stage writes; nil
+	// opens the one Project and the environment name. The caller closes it.
+	Store store.Backend
 }
 
 // EmbedPolicy is what EmbedStage weighs before it starts a provider.
@@ -113,11 +116,16 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.Path = indexPath
 
-	st, err := store.OpenBackend(ctx, store.OpenOptions{ProjectDir: project, Engine: os.Getenv("LEANKG_DB_ENGINE"), PGURL: os.Getenv("LEANKG_PG_URL"), DBPath: "", Mode: store.RW})
-	if err != nil {
-		return res, fmt.Errorf("refresh: open store: %w", err)
+	st := opts.Store
+	if st == nil {
+		opened, err := store.OpenBackend(ctx, store.OpenOptions{ProjectDir: project, Engine: os.Getenv("LEANKG_DB_ENGINE"), PGURL: os.Getenv("LEANKG_PG_URL"), DBPath: "", Mode: store.RW})
+		if err != nil {
+			return res, fmt.Errorf("refresh: open store: %w", err)
+		}
+		defer opened.Close()
+		st = opened
 	}
-	defer st.Close()
+	var err error
 	if err := st.Migrate(ctx); err != nil {
 		return res, fmt.Errorf("refresh: migrate: %w", err)
 	}

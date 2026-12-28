@@ -27,7 +27,8 @@ import (
 // listener binds immediately (Rust spawned it for exactly that reason — a
 // freshness reindex over a polyrepo used to block /health for tens of
 // minutes).
-func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool, run index.Runner) {
+func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool, run index.Runner, at ...*store.OpenOptions) {
+	server := append(at, nil)[0]
 	if info, err := os.Stat(filepath.Join(dir, ".leankg")); err != nil || !info.IsDir() {
 		return
 	}
@@ -36,7 +37,7 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool, run i
 	decide := func() (indexgate.Decision, bool) {
 		// The store may live under the config's project_path anchor, not the
 		// serve dir itself (cmdServe applies the same anchor above).
-		st, err := openStore(ctx, dir, "", store.RO)
+		st, err := openAt(ctx, server, dir, store.RO)
 		if err != nil {
 			log.Printf("auto-index: cannot read store state: %v", err)
 			return 0, false
@@ -100,12 +101,12 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool, run i
 		defer done()
 		release()
 	}
-	if err := runIndex(ctx, log.Writer(), "", dir, "", "", "", indexMode{run: run}); err != nil {
+	if err := runIndex(ctx, log.Writer(), "", dir, "", "", "", indexMode{run: run, at: server}); err != nil {
 		log.Printf("auto-index failed: %v", err)
 		return
 	}
 	release()
-	summarizeAfterIndex(ctx, log.Writer(), indexStoreDir("", dir))
+	summarizeAfterIndex(ctx, log.Writer(), indexStoreDir("", dir), server)
 }
 
 // maybeRunServeSetup ports the Rust LEANKG_SETUP=1 trigger (main.rs:462-494):

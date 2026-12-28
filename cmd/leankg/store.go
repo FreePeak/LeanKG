@@ -42,6 +42,16 @@ func openStoreWith(ctx context.Context, dir, engine, dbPath string, mode store.M
 	return store.OpenBackend(ctx, store.OpenOptions{ProjectDir: dir, Engine: engine, PGURL: projectcfg.PGURL(dir), DBPath: dbPath, Mode: mode})
 }
 
+// openAt opens the store at names, in mode; nil is the one openStore gives dir.
+func openAt(ctx context.Context, at *store.OpenOptions, dir string, mode store.Mode) (store.Backend, error) {
+	if at == nil {
+		return openStore(ctx, dir, "", mode)
+	}
+	o := *at
+	o.Mode = mode
+	return store.OpenBackend(ctx, o)
+}
+
 // openStoreOfParent opens, in `index --worker`, the store the parent process
 // named (workerEnv): not openStore, whose location the repository can choose.
 func openStoreOfParent(ctx context.Context, dir string) (store.Backend, error) {

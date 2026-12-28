@@ -16,6 +16,7 @@ export const allIndexedText = (repos: RepoFacts[]) => (repos.length && repos.eve
 
 export function repoNote(r: RepoFacts): string {
   const files = r.no_commits ? 'no commits yet' : r.files < 0 ? 'files not counted' : plural(r.files, 'tracked file');
+  if (r.indexed === null) return `${files}, not read in time`;
   return r.indexed ? `${files}, indexed${r.indexed_at ? ` ${fmtWhen(r.indexed_at)}` : ''}` : files;
 }
 

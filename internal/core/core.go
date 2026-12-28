@@ -40,6 +40,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/ontology"
 	"github.com/FreePeak/LeanKG/internal/orgknowledge"
 	"github.com/FreePeak/LeanKG/internal/pathguard"
+	"github.com/FreePeak/LeanKG/internal/refresh"
 	"github.com/FreePeak/LeanKG/internal/session"
 	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -236,8 +237,12 @@ func (e *Engine) IndexDir(ctx context.Context, dir string, reg *langs.Registry) 
 	return res, err
 }
 
-// Runner is Options.Index.
-func (e *Engine) Runner() index.Runner { return e.runner }
+// ForRefresh points a refresh at the store this engine serves and at its
+// runner, so that nothing is looked up again in the project's files.
+func (e *Engine) ForRefresh(o refresh.Options) refresh.Options {
+	o.Store, o.Index = e.st, e.runner
+	return o
+}
 
 // extract indexes dir, waiting at most wait for another writer of the store:
 // flock.ErrHeld after it. The returned func frees the lock still held here.

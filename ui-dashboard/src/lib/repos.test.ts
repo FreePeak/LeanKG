@@ -14,6 +14,10 @@ describe('a folder of repositories', () => {
     expect(indexLabel(1)).toBe('Index 1 repository');
     expect(indexLabel(3)).toBe('Index 3 repositories');
   });
+  it('says when the state was not read in time', () => {
+    expect(repoNote(repo('late', { indexed: null }))).toBe('3 tracked files, not read in time');
+  });
+
   it('says when all are indexed', () => {
     expect(allIndexedText(list)).toBe('');
     expect(allIndexedText(Array.from({ length: 4 }, (_, i) => repo(`r${i}`, { indexed: true })))).toBe('All 4 repositories are indexed');
