@@ -75,10 +75,12 @@ func (p *parser) giving(i int) {
 	case module == "":
 		// A function of the project may give a tag what it is handed beside it,
 		// "override(Tag, impl)" or "override(Tag)(impl)". One that is handed
-		// nothing that could implement the tag has nothing to give it.
+		// nothing that could implement the tag has nothing to give it, and
+		// neither has one of this file that only yields the tag.
 		a := p.argSpans(open)
-		if c := p.end(open) + 1; p.is(c, "(") {
-			p.argBuf = p.addArgs(a, c)
+		curried := p.is(p.end(open)+1, "(")
+		if curried {
+			p.argBuf = p.addArgs(a, p.end(open)+1)
 			a = p.argBuf
 		}
 		// What could implement is looked for only when a tag may be named.
@@ -93,11 +95,80 @@ func (p *parser) giving(i int) {
 		}
 		for k, tag := range a {
 			// A tag is not what implements itself.
-			if impls > 1 || impls == 1 && impl != tag {
+			if (impls > 1 || impls == 1 && impl != tag) && p.namesTag(tag) && (curried || first != i || !p.onlyYields(i, a[:k+1])) {
 				p.unseen(a[k : k+1])
 			}
 		}
 	}
+}
+
+// onlyYields reports that the function of this file called by the name at i
+// does no more with the last of args than "yield*" it: that gets the service of
+// a tag and gives the tag nothing.
+func (p *parser) onlyYields(i int, args []span) bool {
+	for _, a := range args {
+		if p.is(a.from, "...") {
+			return false
+		}
+	}
+	d, _, ok := p.declOf(i, 0)
+	if !ok {
+		return false
+	}
+	// The "(" of its parameters.
+	j := d + 1
+	switch p.t[d].text {
+	case "function":
+		if p.is(j, "*") {
+			j++
+		}
+		if p.rewritten(p.block(d), p.t[i].text, j) {
+			return false
+		}
+		j++
+	case "const":
+		j++
+		if p.is(j, ":") {
+			j = p.typeEnd(j + 1)
+		}
+		if !p.is(j, "=") {
+			return false
+		}
+		if j++; p.is(j, "async") {
+			j++
+		}
+	default:
+		return false
+	}
+	if p.is(j, "<") {
+		if j = p.typeArgs(j); j < 0 {
+			return false
+		}
+		j++
+	}
+	p.sortBodies()
+	n, found := slices.BinarySearchFunc(p.obj.bodies, j, func(b fnBody, at int) int { return b.head - at })
+	params := p.addArgs(nil, j)
+	if !found || !p.is(j, "(") || len(params) < len(args) {
+		return false
+	}
+	at := params[len(args)-1].from
+	for k, q := range params {
+		// A rest parameter before it moves it; a default may hand it on.
+		if k < len(args) && p.is(q.from, "...") || slices.ContainsFunc(p.t[q.from:q.to+1], func(t token) bool { return t.kind == tPunct && t.text == "=" }) {
+			return false
+		}
+	}
+	if !p.ident(at) {
+		return false
+	}
+	for k, b := p.obj.bodies[n].at, p.obj.bodies[n]; k <= b.end && k < len(p.t); k++ {
+		p.spend(1)
+		if p.is(k, "arguments") || p.is(k, p.t[at].text) && !p.is(k-1, ".") && !(p.is(k-1, "*") && p.is(k-2, "yield")) {
+			return false
+		}
+	}
+	return true
 }
 
 // couldImplement reports that the argument a may be what implements a tag: an

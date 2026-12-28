@@ -179,7 +179,18 @@ func TestScriptServiceMembers(t *testing.T) {
 			"app.ts":   use("  const s = yield* Push.Service\n  s.get()"),
 		}}
 	}
+	// A helper of the file that only reads the tag gives it nothing, whatever
+	// function is handed beside it.
+	reader := func(name, helper string) edgeCase {
+		return edgeCase{name, "app.ts::run", "calls", to, map[string]string{
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { here } from './util'\nexport const make = (push) => {\n" + helper + "\n  return { get: () => from(Push.Service, push, (p) => p.get()) }\n}\n",
+			"app.ts":   use("  const s = yield* Push.Service\n  s.get()"),
+		}}
+	}
 	checkEdges(t, []edgeCase{
+		reader("a helper of the file that yields the tag", "  const from = <I, S>(service: Effect.Effect<S, never, I>, current: S, use: (service: S) => unknown) => {\n    if (here) return use(current)\n    return Effect.gen(function* () {\n      return use(yield* service)\n    })\n  }"),
+		reader("a function of the file that yields the tag", "  function from(service, current, use) {\n    return Effect.gen(function* () {\n      return use(here ? current : yield* service)\n    })\n  }"),
 		beside("makeRuntime(Push.Service, defaultLayer)"),
 		beside("instrument(Push.Service, 'svc')"),
 		beside("new Reg(Push.Service, 1)"),
@@ -297,6 +308,26 @@ func TestScriptServiceNotProven(t *testing.T) {
 		"a Layer constructor that is not read": {
 			"push.ts":  pushTag,
 			"other.ts": "import { Context, Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nexport const l = Layer.mock(Push.Service, { get: () => 2 })\n",
+		},
+		"a helper of the file that hands the tag on": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nconst from = (service, use) => override(service, use)\nexport const l = from(Push.Service, () => ({ get: () => 2 }))\n",
+		},
+		"a helper of the file that provides the tag": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nconst from = (service, use) => Effect.gen(function* () {\n  const s = yield* service\n  return use(s).pipe(Effect.provideService(service, use()))\n})\nexport const l = from(Push.Service, () => ({ get: () => 2 }))\n",
+		},
+		"a helper of the file given the tag by spread": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { rest, override } from './util'\nfunction from(a, service, use) {\n  return Effect.gen(function* () { return yield* a })\n}\nexport const l = from(...rest, Push.Service, () => ({ get: () => 2 }))\n",
+		},
+		"a helper of the file whose default hands the tag on": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nconst from = (service, use, l = override(service, use)) => l\nexport const l = from(Push.Service, () => ({ get: () => 2 }))\n",
+		},
+		"a helper that is a name of another": {
+			"push.ts":  pushTag,
+			"other.ts": "import { Effect, Layer } from 'effect'\nimport { Push } from './push'\nimport { override } from './util'\nconst from = override\nexport const l = from(Push.Service, () => ({ get: () => 2 }))\n",
 		},
 		"a helper of the project": {
 			"push.ts":  pushTag,
