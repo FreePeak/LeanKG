@@ -241,6 +241,20 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 	check("uncommitted", map[string]any{"action": "callers", "query": "ParseOrder"})
 }
 
+// A tree git could not check is stale, and "not verified" beside it opens no
+// question.
+func TestReadCompactUncheckedIndex(t *testing.T) {
+	for body, action := range map[string]string{
+		"a/a.go:3 one\n-- callers of a/x.go::T: 1, not verified; index unchecked, git status failed\n": "callers",
+		"a/a.go:3 one\n-- not verified; index unchecked, git status took over 1 s\n":                   "search",
+		"-- not found: Widget; index unchecked, git status failed\n":                                   "callers",
+	} {
+		if a := readCompact(answer{}, action, body); !a.stale || a.open || a.incomplete {
+			t.Errorf("%q: stale=%v open=%v incomplete=%v", body, a.stale, a.open, a.incomplete)
+		}
+	}
+}
+
 // Lines the fixture cannot produce: a row with no line, and a name lookup that
 // stopped before it had every candidate.
 func TestReadCompactRareLines(t *testing.T) {

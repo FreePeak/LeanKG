@@ -101,9 +101,11 @@ func (e *Engine) committed(ctx context.Context) func(store.FileRecord) bool {
 		if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
 			return false
 		}
-		if dirty, ok = e.worktreeFiles(ctx); !ok {
+		tree := e.worktreeState(ctx)
+		if tree.unchecked != "" {
 			return false
 		}
+		dirty = tree.files
 		incomplete, err := store.IndexIncomplete(ctx, e.st)
 		if err != nil {
 			return false

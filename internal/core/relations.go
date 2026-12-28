@@ -31,6 +31,7 @@ type Relations struct {
 	Uncertain  int         // rows of Total with a Doubt
 	Head       string      // freshness against HEAD, or the store's freshness label
 	Dirty      int         // uncommitted indexable files the index does not hold
+	Unchecked  string      // why git could not say what is uncommitted
 	SeedsUsed  int         // elements seeded from a file; 0 for a symbol
 	Depth      int         // levels of callers walked, when more than one
 	ProdOnly   bool        // the scope left test files out
@@ -259,13 +260,14 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	}
 	out.ProdOnly = scopeName != ScopeAll
 	// git status takes about as long as the rest of the answer: run it beside.
-	dirty := make(chan []string, 1)
+	checked := make(chan treeState, 1)
 	go func() {
 		if e.onGit != nil {
 			e.onGit()
 		}
-		dirty <- e.changedFiles(ctx)
+		checked <- e.worktreeState(ctx)
 	}()
+	tree := sync.OnceValue(func() treeState { return <-checked })
 
 	out.relType = rel
 	reads := e.graphReads()
@@ -280,7 +282,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 	if verb == "callers" && depth > 1 {
 		out.Depth = depth
 	}
-	ask := question{verb: verb, rel: rel, depth: depth, limit: limit, keep: keep, dirty: sync.OnceValue(func() []string { return <-dirty })}
+	ask := question{verb: verb, rel: rel, depth: depth, limit: limit, keep: keep, dirty: func() []string { return tree().files }}
 	var file string
 	var fileSet []string
 	if verb == "impact" {
@@ -305,7 +307,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 			out.Asked = symbol
 		}
 		if len(seeds) > answeredCandidates {
-			out.Candidates, out.Dirty = seeds, len(ask.dirty())
+			out.Candidates, out.Dirty, out.Unchecked = seeds, len(ask.dirty()), tree().unchecked
 			out.Head, err = e.headState(ctx)
 			return out, err
 		}
@@ -344,7 +346,7 @@ func (e *Engine) Relations(ctx context.Context, verb, symbol string, depth, limi
 		if !w.done {
 			w.out.Head = head
 		}
-		w.out.Asked = out.Asked
+		w.out.Asked, w.out.Unchecked = out.Asked, tree().unchecked
 	}
 	if len(walks) == 1 {
 		return walks[0].out, nil

@@ -171,18 +171,20 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 		return "", nil, err
 	}
 	text := fitRelations(req.Action, req.Query, req.Style, res)
-	freshness := store.FreshnessFresh
+	freshness, unchecked := store.FreshnessFresh, ""
 	var hits []any
 	for _, g := range append([]Relations{res}, res.Groups...) {
 		if g.Head == store.HeadSyncStale || g.Head == store.FreshnessPossiblyStale || g.Dirty > 0 {
 			freshness = store.FreshnessPossiblyStale
 		}
+		unchecked = cmp.Or(unchecked, g.Unchecked)
 		for _, r := range g.Rows {
 			hits = append(hits, map[string]any{"file_path": r.File})
 		}
 	}
 	raw := map[string]any{"freshness": freshness,
 		"retrieval": map[string]any{"rung": "graph", "reason": req.Action + " from seed " + res.Seed}}
+	stampUnchecked(raw, unchecked)
 	// No row of a known or ambiguous name is no miss: as the JSON answer, say
 	// nothing about hits rather than none.
 	if len(hits) > 0 {
@@ -641,11 +643,15 @@ const (
 	indexFresh      = "fresh"
 	indexBehind     = "behind"
 	indexDirty      = "dirty"
+	indexUnchecked  = "unchecked" // followed by why: see uncheckedIndex
 )
 
+// uncheckedIndex is the state of an index whose tree git could not check.
+func uncheckedIndex(why string) string { return indexUnchecked + ", " + why }
+
 // state ends the state line: what the answer lists (complete, cut, possible=N,
-// not verified), detail, and the index (fresh, behind, dirty). complete is said
-// only of a whole answer from a fresh index.
+// not verified), detail, and the index (fresh, behind, dirty, unchecked).
+// complete is said only of a whole answer from a fresh index.
 func state(words []string, detail, index string, style CompactStyle) string {
 	switch {
 	case len(words) > 0:
@@ -665,6 +671,10 @@ func answerIndex(resp map[string]any) string {
 	if resp["head_sync"] == store.HeadSyncStale {
 		return indexBehind
 	}
+	// Set only on an answer that was fresh: see stampUnchecked.
+	if why, ok := resp[uncheckedField].(string); ok {
+		return uncheckedIndex(why)
+	}
 	if resp["freshness"] != store.FreshnessPossiblyStale {
 		return indexFresh
 	}
@@ -681,11 +691,10 @@ func (e *Engine) Miss(ctx context.Context, what string, suggestions []string, re
 	index := answerIndex(resp)
 	if index == indexFresh {
 		// Any uncommitted file or commit may hold the name.
-		switch {
-		case store.HeadSync(ctx, e.st) == store.HeadSyncStale:
+		if store.HeadSync(ctx, e.st) == store.HeadSyncStale {
 			index = indexBehind
-		case len(e.changedFiles(ctx)) > 0:
-			index = indexDirty
+		} else {
+			index = e.worktreeState(ctx).indexState()
 		}
 	}
 	line := "-- not found: " + what
@@ -767,7 +776,7 @@ func (res Relations) openWords(style CompactStyle) []string {
 func (u *unreadFiles) words() string {
 	name := u.names[0]
 	switch name { // a word of the state line is not to be read as one
-	case stateComplete, "cut", "possible", indexFresh, indexBehind, indexDirty:
+	case stateComplete, "cut", "possible", indexFresh, indexBehind, indexDirty, indexUnchecked:
 		name = strconv.Quote(name)
 	}
 	if n := len(u.names) - 1; n > 0 {
@@ -791,15 +800,28 @@ func (res Relations) indexState() string {
 		return indexBehind
 	case res.UncommittedTotal > 0 || res.Stale > 0 || res.Dirty > 0 || res.Added:
 		return indexDirty
+	case res.Unchecked != "":
+		return uncheckedIndex(res.Unchecked)
+	}
+	return indexFresh
+}
+
+// indexState is what the tree alone says of an index that holds HEAD.
+func (t treeState) indexState() string {
+	switch {
+	case len(t.files) > 0:
+		return indexDirty
+	case t.unchecked != "":
+		return uncheckedIndex(t.unchecked)
 	}
 	return indexFresh
 }
 
 // worstIndex is the most out of date of the states.
 func worstIndex(states ...string) string {
-	for _, state := range []string{indexBehind, indexDirty} {
-		if slices.Contains(states, state) {
-			return state
+	for _, worst := range []string{indexBehind, indexDirty, indexUnchecked} {
+		if i := slices.IndexFunc(states, func(s string) bool { return strings.HasPrefix(s, worst) }); i >= 0 {
+			return states[i]
 		}
 	}
 	return indexFresh

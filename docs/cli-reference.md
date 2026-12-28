@@ -69,8 +69,8 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   (`--depth` lowers it) and stops at 5,000 symbols. Without a path it says how
   far each end got, and prints the reverse path when B reaches A (`only the
   reverse exists` when the whole graph was walked). A name of several symbols is
-  searched from, or to, all of them. A path is `index fresh` only when no
-  indexable file has uncommitted changes.
+  searched from, or to, all of them. A path is `index fresh` only when `git
+  status` finds no indexable file with uncommitted changes.
 - `impact` rows are short: a row that starts with `:12` is in the file of the
   row before it, no relation means `calls` and no `dN` means depth 1.
   `internal/x/a.go:12 Engine.run` then `:40 Engine.stop references d2`. Search,
@@ -92,8 +92,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   is `not verified`.
 - State line: `complete` (nothing cut, no open use), `cut ...`, `possible=N`
   (`possible>=N` is a lower bound; check each `path:line possible` line) or
-  `not verified`, then `index fresh`, `behind` or `dirty`. It never says
-  `complete` when something was cut, possible or out of date. A search says
+  `not verified`, then `index fresh`, `behind`, `dirty` or `unchecked, <why>`
+  (`git status` failed or took over 1 s, so uncommitted files are unknown). It
+  never says `complete` when something was cut, possible, out of date or
+  unchecked. A search says
   nothing when it is whole and fresh. Go, TypeScript and JavaScript are
   checked for unresolved call sites; other code says `not verified`.
 - A search of several words leaves weak matches out and says
