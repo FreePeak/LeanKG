@@ -176,21 +176,30 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 	var foreign []string      // names of targets no open-use check covers
 	var named []store.Element // targets whose calls are found by name
 	var types []namedGoType   // Go type targets, whose uses are found by syntax
+	var typed, rest []string  // the targets found by syntax, and the others
+	unchecked := false        // a target whose uses nothing here looks for
 	for _, qn := range targets {
 		el, ok, err := elementByQN(ctx, reads, qn)
 		if err != nil {
 			return out, err
 		}
+		t, isType := namedGoType{}, false
+		if ok {
+			t, isType = e.namedGoTypeOf(el)
+		}
+		// A variable or a constant is looked for only in a walk that reaches it.
+		if isType && (!t.value || len(targets) > 1) {
+			types, typed = append(types, t), append(typed, qn)
+			continue
+		}
+		rest = append(rest, qn)
 		if ok && index.NameFamily(el.FilePath) != "" && runs(el.ElementType) {
 			named = append(named, el)
 			continue
 		}
 		if !ok || el.ElementType != "function" && el.ElementType != "method" {
-			if ok {
-				if t, known := e.namedGoTypeOf(el); known {
-					types = append(types, t)
-				}
-			}
+			// A declaration of the root package, or one asked by itself.
+			unchecked = unchecked || ok && el.ElementType != "file" && path.Ext(el.FilePath) == ".go"
 			continue
 		}
 		if path.Ext(el.FilePath) != ".go" {
@@ -212,8 +221,16 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 			w.renamed = w.renamed || e.renamedPackage(el.FilePath)
 		}
 	}
-	if len(types) > 0 && len(types) == len(targets) {
-		return e.goTypeSites(ctx, targets, types, keep)
+	if len(types) > 0 {
+		found, err := e.goTypeSites(ctx, typed, types, keep)
+		if err != nil || len(rest) == 0 {
+			return found, err
+		}
+		// A walk from a type reaches functions too: each kind is checked.
+		others := *ask
+		others.targets = rest
+		out, err = e.findCallers(ctx, &others, keep)
+		return e.joinSites(out, found), err
 	}
 	if len(named) > 0 || len(foreign) > 0 || len(wanted) == 0 {
 		var err error
@@ -298,6 +315,7 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 		}
 		return w.dirs[path.Dir(file)]
 	})
+	out.Unverified = out.Unverified || unchecked
 	if err != nil || out.Total > 0 {
 		return out, err
 	}
@@ -305,6 +323,19 @@ func (e *Engine) findCallers(ctx context.Context, ask *sought, keep func(string)
 	out.Unsearched, err = e.unsearched(ctx, names, func(f string) bool { return strings.HasSuffix(f, ".go") && keep(f) })
 	out.Unverified = out.Unverified || out.Unsearched != ""
 	return out, err
+}
+
+// joinSites is the sites of a and b, each listed once, with what either could
+// not check.
+func (e *Engine) joinSites(a, b unresolvedSites) unresolvedSites {
+	found := maps.Clone(a.found)
+	if found == nil {
+		found = map[string]string{}
+	}
+	maps.Copy(found, b.found)
+	out := unresolvedSites{Unverified: a.Unverified || b.Unverified, Note: a.Note, Unread: a.Unread,
+		Unsearched: joinLines(slices.Compact([]string{a.Unsearched, b.Unsearched}))}
+	return e.listSites(out, found)
 }
 
 // accounted is the sites an edge already explains. An edge to a target, or to

@@ -16,9 +16,11 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// namedGoType is one Go type whose uses are asked, with what a file needs to name it.
+// namedGoType is one package-level Go type, variable or constant whose uses are
+// asked, with what a file needs to name it.
 type namedGoType struct {
 	name, dir, pkg string
+	value          bool     // a variable or a constant
 	paths          []string // the import paths go.mod gives dir
 }
 
@@ -26,7 +28,8 @@ type namedGoType struct {
 // package at the root of the project has an import path the tree does not spell.
 func (e *Engine) namedGoTypeOf(el store.Element) (namedGoType, bool) {
 	t := namedGoType{name: el.Name, dir: path.Dir(el.FilePath)}
-	if el.ElementType != "type" || path.Ext(el.FilePath) != ".go" || t.dir == "." {
+	t.value = el.ElementType == "variable" || el.ElementType == "constant"
+	if el.ElementType != "type" && !t.value || path.Ext(el.FilePath) != ".go" || t.dir == "." {
 		return t, false
 	}
 	t.pkg = e.packageName(el.FilePath)
@@ -161,7 +164,8 @@ func (t namedGoType) lines(file string, src []byte) (lines []int, ok bool) {
 				named[id] = true
 			}
 		case *ast.KeyValueExpr:
-			if id, is := n.Key.(*ast.Ident); is {
+			// A constant may be the key of a map or an array.
+			if id, is := n.Key.(*ast.Ident); is && !t.value {
 				named[id] = true
 			}
 		case *ast.SelectorExpr:
@@ -171,7 +175,7 @@ func (t namedGoType) lines(file string, src []byte) (lines []int, ok bool) {
 				return false
 			}
 		case *ast.Ident:
-			if bare && n.Name == t.name && !named[n] && !otherwiseDeclared(n) {
+			if bare && n.Name == t.name && !named[n] && !t.shadowed(f, n) {
 				at(n)
 			}
 		}
@@ -179,6 +183,14 @@ func (t namedGoType) lines(file string, src []byte) (lines []int, ok bool) {
 	}
 	ast.Inspect(f, walk)
 	return lines, err == nil
+}
+
+// shadowed reports that id names something else than t in f.
+func (t namedGoType) shadowed(f *ast.File, id *ast.Ident) bool {
+	if t.value {
+		return id.Obj != nil && id.Obj.Kind != ast.Bad && id.Obj != f.Scope.Lookup(t.name)
+	}
+	return otherwiseDeclared(id)
 }
 
 // otherwiseDeclared reports that the file binds id to a variable, a constant, a
