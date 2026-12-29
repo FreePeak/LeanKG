@@ -30,8 +30,9 @@ type storedFiles struct {
 type embedders func(key string) ([]string, error)
 
 // storedUses splits records into the files whose stored uses of names stand for
-// them and the files that have to be read, which are all of them when sources.
-func (e *Engine) storedUses(ctx context.Context, records []store.FileRecord, names []string, sources bool) (stored storedFiles, read []string, err error) {
+// them and the files that have to be read, which are all of them when sources,
+// and those of must.
+func (e *Engine) storedUses(ctx context.Context, records []store.FileRecord, names []string, sources bool, must map[string]bool) (stored storedFiles, read []string, err error) {
 	st, ok := e.st.(store.GoUseStore)
 	var marks map[string]string
 	if ok && !sources {
@@ -45,7 +46,7 @@ func (e *Engine) storedUses(ctx context.Context, records []store.FileRecord, nam
 	}
 	covered := map[string]bool{}
 	for _, f := range records {
-		if mark, ok := marks[f.Path]; ok && mark == f.ContentHash && unchanged(f) {
+		if mark, ok := marks[f.Path]; ok && mark == f.ContentHash && !must[f.Path] && unchanged(f) {
 			covered[f.Path] = true
 		} else {
 			read = append(read, f.Path)

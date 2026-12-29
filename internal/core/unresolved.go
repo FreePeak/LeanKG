@@ -315,7 +315,15 @@ func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string)
 	// A function that shadows a predeclared name is called by an unqualified
 	// use, which the index does not store.
 	shadows := func(name string) bool { return len(wanted[name].dirs) > 0 && !store.StoresBareUses(name) }
-	stored, files, err := e.storedUses(ctx, records, names, slices.ContainsFunc(names, shadows))
+	// The stored uses keep one method call of a name a line, so a file where a
+	// row says one is read, to see whether the line makes another.
+	rowsIn := map[string]bool{}
+	for k := range attributed {
+		if w := wanted[k.name]; w != nil && w.method {
+			rowsIn[k.file] = true
+		}
+	}
+	stored, files, err := e.storedUses(ctx, records, names, slices.ContainsFunc(names, shadows), rowsIn)
 	if err != nil {
 		return out, err
 	}
@@ -329,9 +337,10 @@ func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string)
 		sources = append(sources, f.Path)
 	}
 	programs.Seal(sources, targetFiles)
+	rows := newGoRows(attributed)
 	out, err = e.scanUses(ctx, files, names, stored, func(file string, u index.GoUse) bool {
 		w := wanted[u.Name]
-		if w == nil || attributed[useKey{file, u.Line, u.Name}] ||
+		if w == nil || rows.said(file, u) ||
 			!slices.ContainsFunc(w.files, func(to string) bool { return programs.Links(file, to) }) {
 			return false
 		}
