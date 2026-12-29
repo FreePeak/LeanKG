@@ -1353,8 +1353,15 @@ func (p *tsProject) readJSON(rel string, into any) bool {
 }
 
 func (p *tsProject) config(rel string, seen map[string]bool) []tsConfig {
+	return p.appendConfig(nil, rel, seen)
+}
+
+// appendConfig adds to out what rel and the files behind it say. One list is
+// filled: a list made at every step of a chain of "extends" is copied again at
+// each step above it.
+func (p *tsProject) appendConfig(out []tsConfig, rel string, seen map[string]bool) []tsConfig {
 	if seen[rel] {
-		return nil
+		return out
 	}
 	seen[rel] = true
 	c, ok := p.configFiles[rel]
@@ -1362,9 +1369,9 @@ func (p *tsProject) config(rel string, seen map[string]bool) []tsConfig {
 		c = p.configFile(rel)
 		p.configFiles[rel] = c
 	}
-	out := slices.Clone(c.own)
+	out = append(out, c.own...)
 	for _, f := range c.next {
-		out = append(out, p.config(f, seen)...)
+		out = p.appendConfig(out, f, seen)
 	}
 	return out
 }
