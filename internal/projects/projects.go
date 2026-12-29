@@ -932,6 +932,9 @@ func (r *Router) Close() error {
 		if p.Engine != nil {
 			p.Engine.Close()
 		}
+		if p.Memory != nil { // waits for its background writes
+			_ = p.Memory.Close()
+		}
 		if err := p.Store.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("projects: close %s: %w", dir, err)
 		}
