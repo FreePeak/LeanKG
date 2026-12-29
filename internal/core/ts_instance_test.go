@@ -171,3 +171,31 @@ func TestScriptCallersOfInstanceUnderAnotherAnnotation(t *testing.T) {
 		})
 	}
 }
+
+// A "var" in a block belongs to its function: it hides the import from every
+// use there, a plain call and a member call.
+func TestScriptBlockVarHidesImport(t *testing.T) {
+	for name, block := range map[string]string{
+		"if":      "if (o) { var x = o }",
+		"pattern": "if (o) { var {x} = o }",
+		"try":     "try { var x = o } catch (e) {}",
+		"for":     "for (const k of o) { var x = k }",
+		"else":    "if (!o) {} else { var x = o }",
+		"nested":  "while (o) { switch (o.k) { default: break } if (o) { var x = o; break } }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{
+				"c.ts":   "export class C { mVar() {} }\n",
+				"app.ts": "import { C } from './c'\nexport const x = new C()\n",
+				"f.ts":   "export function x() {}\n",
+				"use.ts": "import { x } from './app'\nexport function a(o: any) {\n  " + block + "\n  x.mVar()\n}\n",
+				"run.ts": "import { x } from './f'\nexport function b(o: any) {\n  " + block + "\n  x()\n}\n",
+			})
+			for query, caller := range map[string]string{"c.ts::C.mVar": " a calls", "f.ts::x": " b calls"} {
+				if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: query}); strings.Contains(text, caller) {
+					t.Errorf("%s certain caller:\n%s", query, text)
+				}
+			}
+		})
+	}
+}

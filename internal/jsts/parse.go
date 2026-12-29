@@ -1462,7 +1462,11 @@ func (p *parser) variables(i int) {
 	exported := p.is(i-1, "export") && i >= p.nsEnd
 	from := p.stmtStart(i)
 	scope := p.block(i)
-	if loop, ok := p.loop(i); ok && !p.is(i, "var") {
+	// A "var" of a module stays one of its variables when a block is around it.
+	top := scope == p.module()
+	if p.is(i, "var") {
+		scope = p.varScope(i)
+	} else if loop, ok := p.loop(i); ok {
 		scope = loop
 	}
 	p.skip[i] = true
@@ -1505,7 +1509,7 @@ func (p *parser) variables(i int) {
 			case p.fnValue(start, end):
 				d := p.define("function", name, "", from, end)
 				value = &Binding{Kind: Defined, Def: d}
-			case scope == p.module() && p.factory(start, end) != "":
+			case top && p.factory(start, end) != "":
 				d := p.define(p.factory(start, end), name, "", from, end)
 				value = &Binding{Kind: Defined, Def: d}
 			case p.is(start, "{") && p.hasMethods(start):
@@ -1552,7 +1556,7 @@ func (p *parser) variables(i int) {
 		default:
 			p.add(scope, name, Binding{Kind: Local, Type: typ, Made: int32(made)})
 		}
-		if value == nil && scope == p.module() && !p.is(i-1, "declare") {
+		if value == nil && top && !p.is(i-1, "declare") {
 			first := len(p.unheld)
 			names := p.declaredUnheld(pattern, name, start, end, p.t[i].text == "const")
 			p.constants(first, pattern, name, from, start, end)
@@ -1571,6 +1575,29 @@ func (p *parser) variables(i int) {
 		}
 		j = end + 2
 	}
+}
+
+// varScope is the block that a "var" at i belongs to: a statement block holds
+// none.
+func (p *parser) varScope(i int) span {
+	s := p.block(i)
+	for s.from > 0 && p.statementBlock(s.from) {
+		s = p.block(s.from)
+	}
+	return s
+}
+
+// statementBlock reports that the "{" at open is no body of a function, class or
+// namespace.
+func (p *parser) statementBlock(open int) bool {
+	k := open - 1
+	if p.is(k, ")") && p.match[k] > 0 {
+		h := p.match[k] - 1
+		return p.is(h, "if") || p.is(h, "for") || p.is(h, "while") || p.is(h, "switch") || p.is(h, "catch") ||
+			p.is(h, "await") && p.is(h-1, "for")
+	}
+	return p.is(k, "else") || p.is(k, "try") || p.is(k, "catch") || p.is(k, "finally") || p.is(k, "do") ||
+		p.is(k, "{") || p.is(k, ";")
 }
 
 // declaredIn is where a write can reach what the keyword at i declares in scope:
