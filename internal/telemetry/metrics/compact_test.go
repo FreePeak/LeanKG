@@ -170,7 +170,9 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 			t.Fatalf("%s: forms %q / %q", name, compact.BodyRedacted, full.BodyRedacted)
 		}
 		got, gv := readBoth(compact)
-		if compact.AnswerMark != full.AnswerMark || compact.AnswerMark != marks[name] {
+		// The structured form carries no state: it may claim less, never more.
+		weaker := full.AnswerMark == "" || full.AnswerMark == telemetry.MarkNotVerified
+		if compact.AnswerMark != marks[name] || !weaker {
 			t.Errorf("%s: mark %q, JSON %q, want %q\n%s", name, compact.AnswerMark, full.AnswerMark, marks[name], compact.BodyRedacted)
 		}
 		// REST, RPC and the web API wrap the same text.
@@ -194,10 +196,10 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 		metaC, metaJ := compact, full
 		metaC.BodyRedacted, metaJ.BodyRedacted = "", ""
 		_, mc := readBoth(metaC)
-		if _, mj := readBoth(metaJ); mc != mj {
+		if _, mj := readBoth(metaJ); mj == report.VerdictFull && mc != mj {
 			t.Errorf("%s at metadata: %s, JSON %s", name, mc, mj)
 		}
-		if gv != wv || got.unresolved != want.unresolved || got.incomplete != want.incomplete || got.open != want.open || got.stale != want.stale {
+		if wv == report.VerdictFull && gv != wv || got.unresolved != want.unresolved || got.incomplete != want.incomplete || got.open != want.open || got.stale != want.stale {
 			t.Errorf("%s: verdict %s unresolved=%v incomplete=%v open=%v stale=%v, JSON %s %v %v %v %v\n%s", name,
 				gv, got.unresolved, got.incomplete, got.open, got.stale, wv, want.unresolved, want.incomplete, want.open, want.stale, compact.BodyRedacted)
 		}

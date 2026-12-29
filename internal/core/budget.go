@@ -59,14 +59,12 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 	}
 	body, st := EnforceBudget(out, req.Action, override)
 	if wanted {
-		// The structured form carries no state of its own: the compact form of
-		// the same question states it. Its text is dropped.
-		req.Style.maxBytes = compactBudget(req.Action, override)
-		if _, _, err := e.Compact(ctx, req); err != nil {
-			mark = ""
-		}
-		if st.Truncated {
-			req.Style.note(telemetry.MarkPartial)
+		// Read from the answer in hand. Its fields cannot show that every use
+		// was checked, so a structured answer is never marked complete: it is
+		// not verified when a field says so, else it makes no claim.
+		mark = ""
+		if state := ReadState(out); st.Truncated || state.Stale || state.Open || state.Incomplete {
+			mark = telemetry.MarkNotVerified
 		}
 	}
 	return Answer{Body: body, Raw: out, Stats: st}, nil

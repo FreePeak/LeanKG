@@ -88,35 +88,9 @@ func readAnswer(c telemetry.CallEvent) answer {
 		return readCompact(a, c.Action, text)
 	}
 	a.known = true
-	if v, ok := m["resolved"].(bool); ok && !v {
-		a.unresolved = true
-	}
-	a.stale = m["head_sync"] == "stale" || m["freshness"] == "possibly_stale"
+	said := core.ReadState(m)
+	a.unresolved, a.stale, a.open, a.incomplete = said.Unresolved, said.Stale, said.Open, said.Incomplete
 	a.relation = m["sites"] != nil || m["impact"] != nil
-	// Files that hold the name and were not searched may hold more.
-	a.open = m["not_searched"] != nil && m["not_searched"] != ""
-	for k, v := range m {
-		switch {
-		case strings.HasPrefix(k, "possible"):
-			switch x := v.(type) {
-			case float64:
-				a.open = a.open || x > 0
-			case []any:
-				a.open = a.open || len(x) > 0
-			}
-		case k == "truncated" || strings.HasSuffix(k, "_truncated"):
-			if b, ok := v.(bool); ok && b {
-				a.incomplete = true
-			}
-		case strings.HasPrefix(k, "unresolved"):
-			switch x := v.(type) {
-			case float64:
-				a.incomplete = a.incomplete || x > 0
-			case []any:
-				a.incomplete = a.incomplete || len(x) > 0
-			}
-		}
-	}
 	found := false
 	for _, k := range []string{"callers", "callees", "hits", "results", "nodes"} {
 		list, ok := m[k].([]any)
@@ -303,10 +277,10 @@ func verdict(c telemetry.CallEvent, a answer, next report.NextStep) (string, str
 		return report.VerdictPartial, report.BasisAnswer
 	case next.Kind == report.NextSearchedAgain:
 		return report.VerdictPartial, report.BasisNextStep
-	// The engine's own mark counts for every language; a row without one is
-	// judged by its body.
+	// The engine's own mark counts for every language; only a row from before
+	// the mark is judged by its body.
 	case c.Outcome == telemetry.OutcomeOK && (c.AnswerMark == telemetry.MarkComplete ||
-		(c.AnswerMark == "" || c.AnswerMark == telemetry.MarkUnrecorded) && a.complete(c.Action)):
+		c.AnswerMark == telemetry.MarkUnrecorded && a.complete(c.Action)):
 		return report.VerdictFull, report.BasisAnswer
 	}
 	return report.VerdictUnknown, report.BasisNone
