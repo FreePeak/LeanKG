@@ -34,14 +34,25 @@ func ClientGroup(name string) string {
 	return ScriptsClient
 }
 
+// The kinds of client a view may be narrowed to.
+const (
+	KindAgents  = "agents"
+	KindScripts = ScriptsClient
+)
+
+// shows reports whether the client group belongs to the view.
+func (v View) shows(group string) bool {
+	return (v.Client == "" || group == v.Client) && (v.Kind == "" || (group == ScriptsClient) == (v.Kind == KindScripts))
+}
+
 // memory is the memory events of f for the view's client group.
 func (v View) memory(ctx context.Context, st telemetry.Store, f telemetry.CallFilter) ([]telemetry.MemoryEvent, error) {
 	f.Client = ""
 	all, err := st.MemoryEvents(ctx, f)
-	if err != nil || v.Client == "" {
+	if err != nil || v.Client == "" && v.Kind == "" {
 		return all, err
 	}
-	return slices.DeleteFunc(all, func(m telemetry.MemoryEvent) bool { return ClientGroup(m.ClientName) != v.Client }), nil
+	return slices.DeleteFunc(all, func(m telemetry.MemoryEvent) bool { return !v.shows(ClientGroup(m.ClientName)) }), nil
 }
 
 // ProjectName is the last folder of path. An agent stores a working directory

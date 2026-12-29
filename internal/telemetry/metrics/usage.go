@@ -20,6 +20,7 @@ type View struct {
 	Until   time.Time // zero = now
 	Level   telemetry.Level
 	Client  string
+	Kind    string // KindAgents or KindScripts; "" is all
 	Project string
 	Now     time.Time
 	Granted func(client string) bool // transcript grant; nil grants nobody
@@ -65,7 +66,7 @@ func (v View) sessions(ctx context.Context, st telemetry.Store, id string) ([]ju
 	by := map[string][]telemetry.CallEvent{}
 	for _, c := range calls {
 		c.ClientName = ClientGroup(c.ClientName)
-		if IsLookup(c) && (v.Client == "" || c.ClientName == v.Client) {
+		if IsLookup(c) && v.shows(c.ClientName) {
 			by[c.SessionID] = append(by[c.SessionID], c)
 		}
 	}
@@ -311,6 +312,7 @@ func Totals(ctx context.Context, st telemetry.Store, v View) (report.Usage, erro
 	sort.SliceStable(asked, func(i, j int) bool { return asked[i].call.TS.Before(asked[j].call.TS) })
 	for _, l := range asked {
 		out.Totals.Lookups++
+		count(&out.Judgement, l)
 		clients = append(clients, l.call.ClientName)
 		var day report.UsageDay
 		i, ok := index[dayKey(l.call.TS)]

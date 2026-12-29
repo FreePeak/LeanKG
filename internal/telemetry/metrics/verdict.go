@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/sessionlink"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"github.com/FreePeak/LeanKG/internal/telemetry/report"
@@ -260,6 +261,31 @@ func (a answer) complete(action string) bool {
 		return false
 	}
 	return a.relation && len(a.files) > 0 && !slices.ContainsFunc(a.files, func(f string) bool { return path.Ext(f) != ".go" })
+}
+
+// count adds one look-up to j. Without the mark or a body no row can be full,
+// so none of its outcomes counts among the judged.
+func count(j *report.Judgement, l judged) {
+	c, v := l.call, l.lookup.Verdict
+	unmarked := c.AnswerMark == telemetry.MarkUnrecorded
+	switch {
+	case !core.ClaimsCompleteness(l.lookup.Action):
+		j.CannotJudge.NoClaim++
+		return
+	case unmarked && (c.BodyRedacted == "" || v == report.VerdictUnknown):
+		j.CannotJudge.BeforeMark++
+		return
+	case v == report.VerdictFull:
+		j.Full++
+	case v == report.VerdictPartial:
+		j.Partial++
+	case v == report.VerdictNone:
+		j.Failed++
+	default:
+		j.CannotJudge.NoClaim++
+		return
+	}
+	j.Judged++
 }
 
 // verdict rests on what the look-up recorded when it ran and on a repeated

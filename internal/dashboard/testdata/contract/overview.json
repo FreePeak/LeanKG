@@ -6,6 +6,16 @@
     "failed": 1,
     "unknown": 2
   },
+  "judgement": {
+    "judged": 4,
+    "full": 2,
+    "partial": 1,
+    "failed": 1,
+    "cannot_judge": {
+      "before_mark": 0,
+      "no_claim": 2
+    }
+  },
   "daily": [
     {
       "date": "2026-01-14",
