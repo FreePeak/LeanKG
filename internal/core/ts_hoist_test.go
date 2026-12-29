@@ -244,6 +244,29 @@ func TestScriptBlockVarHidesOtherNames(t *testing.T) {
 	}
 }
 
+// What a hidden name is exported again, extended or handed to a wrapper as is
+// anything, so no answer past it is complete on less.
+func TestScriptBlockVarHidesPastItsFile(t *testing.T) {
+	const hide = "import { x, Base } from './f'\nif (c) { var x = c; var Base = c }\n"
+	for name, tc := range map[string]struct{ use, far, query, want string }{
+		"exported again": {"export { x }", "import { x } from './use'\nexport function far() { x() }", "f.ts::x", "far.ts"},
+		"extended":       {"export class K extends Base { m() {} }", "import { Base } from './f'\nexport function far(b: Base) { b.m() }", "use.ts::K.m", "far.ts"},
+		"wrapped":        {"import { wrap } from 'lib'\nexport default wrap(x)\nexport function here() {}", "", "use.ts::here", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{
+				"f.ts":   "export function x() {}\nexport class Base { m() {} }\n",
+				"use.ts": hide + tc.use + "\n",
+				"far.ts": tc.far + "\n",
+			})
+			text := compactText(t, e, core.QueryRequest{Action: "callers", Query: tc.query})
+			if certainFrom(text, "far.ts") || !strings.Contains(text, tc.want) || strings.Contains(text, ", complete") {
+				t.Errorf("complete on less:\n%s", text)
+			}
+		})
+	}
+}
+
 // A "var" in a method of an object in a function gives no certain row to a use
 // outside, and takes no use away.
 func TestScriptVarStaysInAnObject(t *testing.T) {
