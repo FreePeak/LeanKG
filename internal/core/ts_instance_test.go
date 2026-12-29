@@ -143,3 +143,31 @@ func TestScriptInstanceCallSkipsStaticMethod(t *testing.T) {
 		}
 	}
 }
+
+// Under an annotation of another type than the class built, the compiler names
+// the annotation and the run takes the built class: neither answer is closed.
+func TestScriptCallersOfInstanceUnderAnotherAnnotation(t *testing.T) {
+	const classes = "export class A { mStr() {} }\nexport class B { mStr() {} }\n"
+	const head = "import { A, B } from './c'\n"
+	for name, app := range map[string]string{
+		"direct":      head + "export const x: A = new B()\n",
+		"alias":       head + "const made = new B()\nexport const x: A = made\n",
+		"default":     head + "const x: A = new B()\nexport default x\n",
+		"conditional": head + "export const x: A = Math.random() ? new B() : new A()\n",
+		"factory":     head + "const make = () => new B()\nexport const x: A = make()\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			take := "import { x } from './app'\n"
+			if name == "default" {
+				take = "import x from './app'\n"
+			}
+			e := indexed(t, map[string]string{"c.ts": classes, "app.ts": app, "use.ts": take + "export function a() { x.mStr() }\n"})
+			for _, class := range []string{"A", "B"} {
+				text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "c.ts::" + class + ".mStr"})
+				if strings.Contains(text, " a calls") || !strings.Contains(text, "possible=1") {
+					t.Errorf("%s.mStr:\n%s", class, text)
+				}
+			}
+		})
+	}
+}

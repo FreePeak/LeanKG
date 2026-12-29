@@ -214,9 +214,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
   An exported `const x = new C()` (or `export default new C()`) is a `C`
-  wherever it is imported; one annotated `C` is too, and a subclass override of
-  the method stays possible. A `let`, a CommonJS property and a constant
-  annotated with another type are not.
+  wherever it is imported, also when annotated `C`. A `let`, a CommonJS property,
+  a constant annotated with another type and one set to anything but
+  `new C()` are not: their calls stay `possible`. A static method is never one
+  of an instance call.
   A function written in an object that a function returns, or that an `effect`
   service tag is given, is an element (`file.ts::makePush.register`,
   `file.ts::Service.get`). It resolves through a variable, field or

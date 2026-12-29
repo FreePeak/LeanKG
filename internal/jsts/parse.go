@@ -49,7 +49,7 @@ type parser struct {
 	unheld   []unheld // the variables of the module that no definition holds
 	// instances is, by constant of the module, and newDefaults by export, the
 	// class it is surely one of.
-	instances, newDefaults map[string]surelyOf
+	instances, newDefaults map[string]string
 	// cjsNames holds the names that a CommonJS assignment exports.
 	cjsNames map[string]bool
 	sites    siteState
@@ -901,50 +901,40 @@ func (p *parser) params(open, close int, s span, class string) {
 	}
 }
 
-// surelyOf is the class a constant is one of; declared: its annotation says so,
-// so at run time it may be a subclass.
-type surelyOf struct {
-	class    string
-	declared bool
-}
-
 // surely is the class that a constant annotated at annotated (-1: not) and set
-// to the tokens from start to end is one of, else "". Only what the compiler
-// types as that class counts: the annotation is its name alone, and without one
-// the value is "new C(…)" and nothing more.
-func (p *parser) surely(annotated, start, end int) surelyOf {
-	if annotated >= 0 {
-		c := p.typeName(annotated)
-		k := annotated + 1
-		if a := p.typeArgs(k); p.is(k, "<") && a >= 0 {
-			k = a + 1
-		}
-		if k < len(p.t) && !p.is(k, "=") && !p.is(k, ";") && !p.is(k, ",") &&
-			(!p.t[k].nl || p.is(k, "|") || p.is(k, "&")) {
-			return surelyOf{}
-		}
-		return surelyOf{c, true}
-	}
+// to the tokens from start to end is one of, else "". The value has to be
+// "new C(…)" and nothing more, and an annotation C alone: under another one the
+// compiler names a member of that type while the run takes C's.
+func (p *parser) surely(annotated, start, end int) string {
 	if !p.is(start, "new") {
-		return surelyOf{}
+		return ""
 	}
 	c, k := p.typeName(start+1), start+2
 	if a := p.typeArgs(k); p.is(k, "<") && a >= 0 {
 		k = a + 1
 	}
 	if k <= end && (!p.is(k, "(") || p.end(k) != end) {
-		return surelyOf{}
+		return ""
 	}
-	return surelyOf{class: c}
+	if annotated >= 0 {
+		k = annotated + 1
+		if a := p.typeArgs(k); p.is(k, "<") && a >= 0 {
+			k = a + 1
+		}
+		if p.typeName(annotated) != c || !p.is(k, "=") {
+			return ""
+		}
+	}
+	return c
 }
 
 // note puts class under name, when there is one.
-func note(m *map[string]surelyOf, name string, c surelyOf) {
-	if c.class == "" {
+func note(m *map[string]string, name, c string) {
+	if c == "" {
 		return
 	}
 	if *m == nil {
-		*m = map[string]surelyOf{}
+		*m = map[string]string{}
 	}
 	(*m)[name] = c
 }
@@ -2405,7 +2395,7 @@ func (p *parser) bind() {
 			}
 			if !typed || b != (Binding{}) {
 				p.f.Exports[q.export] = b
-				if c := p.instances[q.name]; c.class != "" && b.Kind == Local {
+				if c := p.instances[q.name]; c != "" && b.Kind == Local {
 					p.instance(q.export, c)
 				}
 				p.exportedValue(q.export, q.name)
@@ -2449,13 +2439,10 @@ func (p *parser) bind() {
 
 // instance records that the export as is one of the class that the module names
 // class; a name it declares nothing for is a global, and no class of a project.
-func (p *parser) instance(as string, c surelyOf) {
-	b := p.scopes[p.module()][c.class]
+func (p *parser) instance(as, c string) {
+	b := p.scopes[p.module()][c]
 	if b.Kind != Defined && b.Kind != Imported {
 		return
-	}
-	if c.declared {
-		b.Type = c.class
 	}
 	if p.f.Instances == nil {
 		p.f.Instances = map[string]Binding{}
