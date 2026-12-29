@@ -119,6 +119,8 @@ type Config struct {
 	// Index gives the runner that extracts into a project's store; nil extracts
 	// in this process.
 	Index func(store.OpenOptions) index.Runner
+	// Fields types Go struct fields apart from this process.
+	Fields core.FieldRunner
 	// Logf receives one line per lazily-opened project (may be nil).
 	Logf func(format string, args ...any)
 }
@@ -886,7 +888,7 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	if cfg.Index != nil {
 		run = cfg.Index(spec.Pinned(st))
 	}
-	eng := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: reg, Hosted: cfg.Hosted, Index: run})
+	eng := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: reg, Hosted: cfg.Hosted, Index: run, Fields: cfg.Fields})
 	return &Project{Dir: dir, Name: filepath.Base(dir), Store: st, Engine: eng, Memory: mem}, nil
 }
 

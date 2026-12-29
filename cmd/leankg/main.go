@@ -67,9 +67,10 @@ type verbFunc func(ctx context.Context, args []string) error
 
 // verbs routes every command name to its handler.
 var verbs = map[string]verbFunc{
-	"serve": cmdServe,
-	"index": cmdIndex,
-	"query": cmdQuery,
+	"serve":        cmdServe,
+	"index":        cmdIndex,
+	fieldTypesVerb: cmdFieldTypes,
+	"query":        cmdQuery,
 	"impact": func(ctx context.Context, args []string) error {
 		return cmdQuery(ctx, append([]string{args[0], "--kind", "impact"}, args[1:]...))
 	},
@@ -706,7 +707,7 @@ afterSidecars:
 		}
 	}
 	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg, Hosted: *hosted, AgentMemory: agentMem,
-		Index: childRunner(store.OpenOptions{ProjectDir: dir, PGURL: pgURL, Mode: mode}.Pinned(st))})
+		Index: childRunner(store.OpenOptions{ProjectDir: dir, PGURL: pgURL, Mode: mode}.Pinned(st)), Fields: childFields})
 	defer engine.Close()
 
 	// Multi-project serving (LEANKG_PROJECT_DIRS): register the extra
@@ -724,6 +725,7 @@ afterSidecars:
 		Hosted:     *hosted,
 		Logf:       log.Printf,
 		Index:      childRunner,
+		Fields:     childFields,
 	})
 	router.SeedDefault(&projects.Project{
 		Dir: dir, Name: filepath.Base(dir), Store: st, Engine: engine, Memory: mem,
