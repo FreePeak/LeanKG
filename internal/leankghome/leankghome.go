@@ -29,6 +29,15 @@ func Dir() string {
 	return Under(home)
 }
 
+// testHome stands in for the account's home in a test process.
+func testHome() string {
+	return filepath.Join(os.TempDir(), "leankg-test-home-"+strconv.Itoa(os.Getpid()))
+}
+
+// RemoveTestHome removes what this test process wrote into its stand-in home. A
+// TestMain calls it after its tests.
+func RemoveTestHome() { _ = os.RemoveAll(testHome()) }
+
 // Under is the LeanKG directory inside home, whatever LEANKG_HOME says. Under
 // go test the account's own home is replaced by a temporary directory, so a
 // test that forgets to set a home cannot reach the user's files.
@@ -38,7 +47,7 @@ func Under(home string) string {
 	}
 	if testing.Testing() {
 		if u, err := user.Current(); err == nil && filepath.Clean(home) == filepath.Clean(u.HomeDir) {
-			home = filepath.Join(os.TempDir(), "leankg-test-home-"+strconv.Itoa(os.Getpid()))
+			home = testHome()
 		}
 	}
 	return filepath.Join(home, ".leankg")
