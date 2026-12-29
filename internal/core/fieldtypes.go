@@ -100,12 +100,10 @@ func FieldUses(ctx context.Context, req FieldRequest) (FieldReply, error) {
 		var known bool
 		t.paths, known = importPaths(t.dir)
 		sites, seen := l.uses(d, t)
-		places := FieldPlaces{Possible: map[string]string{}, Unverified: sites.unverified || !known || l.unread != "", Unread: l.unread,
+		places := FieldPlaces{Possible: sites.possible, Unverified: sites.unverified || !known || l.unread != "", Unread: l.unread,
 			Seen: seen}
-		for node, site := range sites.open {
-			if !sites.sure[node] {
-				places.Possible[site[0]] = site[1]
-			}
+		for at := range sites.lines {
+			delete(places.Possible, at)
 		}
 		for _, r := range sites.rows {
 			places.Rows = append(places.Rows, *r)
@@ -645,11 +643,9 @@ func (l *goLoader) exposes(p *types.Package, f FieldDecl) bool {
 
 // fieldSites is what the sources say of one field.
 type fieldSites struct {
-	rows map[[3]string]*Relation // file, enclosing declaration, reads or writes
-	// open is the uses no type settled, by node: its "file:line" and source.
-	// sure is the nodes that one did, in this build or another.
-	open       map[[2]token.Pos][2]string
-	sure       map[[2]token.Pos]bool
+	rows       map[[3]string]*Relation // file, enclosing declaration, reads or writes
+	possible   map[string]string       // "file:line" -> source
+	lines      map[string]bool         // the certain "file:line"
 	unverified bool
 }
 
@@ -674,9 +670,9 @@ func (l *goLoader) scan(s *goSource, info *types.Info, f FieldDecl, out *fieldSi
 		if line < 1 || line > len(lines) {
 			return
 		}
-		node := [2]token.Pos{n.Pos(), n.End()}
+		at := file + ":" + strconv.Itoa(line)
 		if !certain {
-			out.open[node] = [2]string{file + ":" + strconv.Itoa(line), strings.Clone(cutSource(lines[line-1]))}
+			out.possible[at] = strings.Clone(cutSource(lines[line-1]))
 			return
 		}
 		rel := "reads"
@@ -691,7 +687,7 @@ func (l *goLoader) scan(s *goSource, info *types.Info, f FieldDecl, out *fieldSi
 		if r := out.rows[key]; !slices.Contains(r.Lines, line) {
 			r.Lines, r.Source = append(r.Lines, line), append(r.Source, strings.Clone(cutSource(lines[line-1])))
 		}
-		out.sure[node] = true
+		out.lines[at] = true
 	}
 	structOf := func(lit *ast.CompositeLit) (*types.Struct, bool) {
 		t := info.Types[lit].Type
@@ -968,7 +964,7 @@ func isPkgName(o types.Object) bool { _, ok := o.(*types.PkgName); return ok }
 // one, and for an exported field those that import it or a package that hands
 // its type on. seen is those packages.
 func (l *goLoader) uses(f FieldDecl, t namedGoType) (out *fieldSites, seen []string) {
-	out = &fieldSites{rows: map[[3]string]*Relation{}, open: map[[2]token.Pos][2]string{}, sure: map[[2]token.Pos]bool{}}
+	out = &fieldSites{rows: map[[3]string]*Relation{}, possible: map[string]string{}, lines: map[string]bool{}}
 	home := path.Dir(t.file)
 	exported := token.IsExported(l.name)
 	importers := map[string][]string{}

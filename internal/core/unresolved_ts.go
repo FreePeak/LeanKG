@@ -46,6 +46,15 @@ func scriptTargets(targets []string) bool {
 	return len(targets) > 0 && !slices.ContainsFunc(targets, func(qn string) bool { return !index.IsScriptPath(fileOfQN(qn)) })
 }
 
+// scriptPlace is what a row about callers lists: a line in the element that
+// holds it. Every use there is listed with the row, one of another element on
+// the same line is not.
+type scriptPlace struct {
+	file string
+	line int
+	in   string
+}
+
 // scriptAsk is what one set of targets looks for in the script files, and what
 // the files hold of it.
 type scriptAsk struct {
@@ -79,7 +88,7 @@ type scriptAsk struct {
 	bases   map[string]map[string]bool
 	anyBase map[string]bool
 	// A use bound by an import may spell no name: "import f from './a'".
-	attributed map[scriptUse]bool
+	attributed map[scriptPlace]bool
 	bound      map[string]bool
 
 	search    map[string]bool // names the current round looks for
@@ -105,7 +114,7 @@ type declared struct {
 
 func newScriptAsk(targets []string) *scriptAsk {
 	return &scriptAsk{targets: targets, wanted: map[string]bool{}, names: map[string]bool{}, methods: map[string]bool{},
-		bases: map[string]map[string]bool{}, anyBase: map[string]bool{}, attributed: map[scriptUse]bool{}, bound: map[string]bool{},
+		bases: map[string]map[string]bool{}, anyBase: map[string]bool{}, attributed: map[scriptPlace]bool{}, bound: map[string]bool{},
 		read: map[string]bool{}, uses: map[string][]index.TSUse{}, templates: map[string][]index.TSUse{},
 		stored: map[string]bool{}, later: newLateSites(), looked: map[string]bool{}}
 }
@@ -211,7 +220,7 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 		return nil, nil
 	}
 	if err := eachSite(ctx, reads, targets, true, func(s graph.Site) {
-		a.attributed[scriptUse{s.File, s.Line, s.QN}], a.bound[s.File] = true, true
+		a.attributed[scriptPlace{s.File, s.Line, s.QN}], a.bound[s.File] = true, true
 	}); err != nil {
 		return nil, err
 	}
@@ -365,7 +374,7 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 			open := u.Open && a.names[u.Name] && a.may(u) && (!u.Member || u.Call || u.Type || a.methods[u.Name] || a.stored[u.Name] && !u.Write && (!a.data || a.own[u.Name]) || u.Under != "")
 			virtual := u.Member && u.On != "" && (a.bases[u.Name][u.On] || a.anyBase[u.Name])
 			hit := a.wanted[u.Target] && u.Source != u.Target || open || virtual
-			if hit && !a.said(file, u) {
+			if hit && !a.attributed[scriptPlace{file, u.Line, u.Source}] {
 				sites = append(sites, u.Line)
 			}
 			if a.wanted[u.Target] && u.Into != "" {
@@ -380,7 +389,7 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 	for file, lines := range a.rest {
 		addSites(found, file, lines)
 	}
-	if err := e.handedCalls(ctx, scan, given, keep, a.said, found); err != nil {
+	if err := e.handedCalls(ctx, scan, given, keep, a.attributed, found); err != nil {
 		return out, err
 	}
 	out = e.listSites(out, found)
@@ -432,7 +441,7 @@ const handedLimit = 32
 // attribute the uses of its name, the calls before the reads. A value handed on
 // from there is followed too.
 func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[handedTo]bool,
-	keep func(string) bool, said func(string, index.TSUse) bool, found map[string]string,
+	keep func(string) bool, attributed map[scriptPlace]bool, found map[string]string,
 ) error {
 	reads := e.graphReads()
 	queue := slices.SortedFunc(maps.Keys(given), func(a, b handedTo) int {
@@ -470,7 +479,7 @@ func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[
 				}
 			}
 			switch {
-			case said(el.FilePath, u):
+			case attributed[scriptPlace{el.FilePath, u.Line, u.Source}]:
 			// "saved.current()" runs what a ref was last given, "this.worker()"
 			// what a constructor was.
 			case to.prop == "" && u.Call && (u.Value || u.Open && (u.Name == "current" || u.On == to.into)):

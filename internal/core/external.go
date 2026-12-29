@@ -32,9 +32,9 @@ import (
 const externalShown = 3
 
 type outbound struct {
-	seed   store.Element
-	rows   goRows
-	inRepo func(string) bool
+	seed       store.Element
+	attributed map[useKey]bool
+	inRepo     func(string) bool
 	// has reports an indexed Go element of this name and type, in dir when
 	// dir is set. Only the names the seed calls are looked up.
 	has       func(name, elementType, dir string) bool
@@ -45,7 +45,7 @@ type outbound struct {
 }
 
 func (e *Engine) newOutbound(ctx context.Context, seed store.Element, attributed map[useKey]bool) (*outbound, error) {
-	o := &outbound{seed: seed, rows: newGoRows(attributed), stdlib: map[string]bool{}, value: map[string]bool{}}
+	o := &outbound{seed: seed, attributed: attributed, stdlib: map[string]bool{}, value: map[string]bool{}}
 	found := map[string][]store.Element{}
 	o.has = func(name, elementType, dir string) bool {
 		els, seen := found[name]
@@ -76,7 +76,7 @@ func (e *Engine) newOutbound(ctx context.Context, seed store.Element, attributed
 // that may stay inside the repository but has no edge; a call that leaves is
 // recorded for the note.
 func (o *outbound) classify(file string, u index.GoUse) bool {
-	if !u.Call || u.Line < o.seed.LineStart || u.Line > o.seed.LineEnd || o.rows.said(file, u) {
+	if !u.Call || u.Line < o.seed.LineStart || u.Line > o.seed.LineEnd || o.attributed[useKey{file, u.Line, u.Name}] {
 		return false
 	}
 	site := path.Base(file) + ":" + strconv.Itoa(u.Line)
