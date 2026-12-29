@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // enclosingName is the name of the outermost function or method that qn is
@@ -87,10 +88,26 @@ func declaredAround(ctx context.Context, reads qnReads, file string, line int) (
 
 // namePossible names the declaration of each possible site of res.
 func (e *Engine) namePossible(ctx context.Context, res *Relations) error {
+	if len(res.Possible) == 0 {
+		return nil
+	}
+	// A name is found by line numbers, which a changed file no longer shares
+	// with the index.
+	records, err := e.st.Files(ctx)
+	if err != nil {
+		return err
+	}
+	unchanged, asIndexed := e.unchanged(ctx), map[string]store.FileRecord{}
+	for _, f := range records {
+		asIndexed[f.Path] = f
+	}
 	reads := e.graphReads()
 	for _, site := range res.Possible {
 		at, _, _ := strings.Cut(site, " | ")
 		file, line := splitSite(at)
+		if f, ok := asIndexed[file]; !ok || !unchanged(f) {
+			continue
+		}
 		name, err := declaredAround(ctx, reads, file, line)
 		if err != nil {
 			return err
@@ -102,6 +119,7 @@ func (e *Engine) namePossible(ctx context.Context, res *Relations) error {
 			res.possibleIn = map[string]string{}
 		}
 		res.possibleIn[at] = name
+		res.possibleBytes += len(" " + name)
 	}
 	return nil
 }
