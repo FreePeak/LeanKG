@@ -60,10 +60,11 @@ type parser struct {
 	symbolSpans []symbolSpan
 	namespaces  map[int]bool // by the "{" of their body
 	funcBodies  map[int]bool // the "{" of each function body (returned.go)
-	// paramScopes is, by the last token of a function, what its parameters are
-	// bound over.
-	paramScopes map[int]span
-	infers      []string
+	// outer is the scopes around the block of the "var" that is being declared,
+	// and hidden what add has noted of them, for hide.
+	outer  []span
+	hidden []hiding
+	infers []string
 	// effects is set once a name of the "effect" library is bound.
 	effects bool
 	// writes is, by name, where it is written (writes.go); nil until asked.
@@ -184,7 +185,6 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
 	p.namespaces, p.funcBodies = map[int]bool{}, map[int]bool{}
-	p.paramScopes = map[int]span{}
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
@@ -195,6 +195,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
+	p.hide()
 	sc.inScope = sized(sc.inScope, n+1)
 	p.inScope = sc.inScope
 	p.shapes()
@@ -533,6 +534,9 @@ func (p *parser) add(s span, name string, b Binding) {
 		p.scopes[s] = map[string]Binding{}
 	}
 	p.scopes[s][name] = b
+	for _, o := range p.outer {
+		p.hidden = append(p.hidden, hiding{o, name})
+	}
 	p.effects = p.effects || effectImport(b)
 	if contextual[name] {
 		p.declared[name] = true
@@ -833,7 +837,6 @@ func (p *parser) arrow(i int) {
 // params binds the parameter list between the parentheses at open and close over
 // s. Fields of class are recorded for constructor parameter properties.
 func (p *parser) params(open, close int, s span, class string) {
-	p.paramScopes[s.to] = s
 	place := 0
 	for i := open + 1; i < close; i++ {
 		property, decorated := false, p.is(i, "@")
@@ -1414,12 +1417,16 @@ func (p *parser) variables(i int) {
 	exported := p.is(i-1, "export") && i >= p.nsEnd
 	from := p.stmtStart(i)
 	scope := p.block(i)
-	// A "var" of a module stays one of its variables when a block is around it.
-	top := scope == p.module()
-	if p.is(i, "var") {
-		scope = p.varScope(i)
-	} else if loop, ok := p.loop(i); ok {
+	if loop, ok := p.loop(i); ok && !p.is(i, "var") {
 		scope = loop
+	}
+	// A "var" is a name of its whole function: the blocks around its own, up to
+	// it, know the name and not the value.
+	var outer []span
+	for s := scope; p.is(i, "var") && s != p.module() && p.statementBlock(s.from); {
+		p.spend(1)
+		s = p.block(s.from)
+		outer = append(outer, s)
 	}
 	p.skip[i] = true
 	for j := i + 1; j < len(p.t); {
@@ -1461,7 +1468,7 @@ func (p *parser) variables(i int) {
 			case p.fnValue(start, end):
 				d := p.define("function", name, "", from, end)
 				value = &Binding{Kind: Defined, Def: d}
-			case top && p.factory(start, end) != "":
+			case scope == p.module() && p.factory(start, end) != "":
 				d := p.define(p.factory(start, end), name, "", from, end)
 				value = &Binding{Kind: Defined, Def: d}
 			case p.is(start, "{") && p.hasMethods(start):
@@ -1497,20 +1504,17 @@ func (p *parser) variables(i int) {
 				}
 			}
 		}
-		if pattern >= 0 {
+		p.outer = outer
+		switch {
+		case pattern >= 0:
 			p.pattern(pattern, scope, value, made)
-		} else {
-			b := Binding{Kind: Local, Type: typ, Made: int32(made)}
-			if value != nil {
-				b = *value
-			}
-			// Out of a block, a var is a name of the whole function.
-			if block := p.block(i); p.t[i].text == "var" && block != scope {
-				b = p.hoisted(block, scope, name, nameAt, b)
-			}
-			p.add(scope, name, b)
+		case value != nil:
+			p.add(scope, name, *value)
+		default:
+			p.add(scope, name, Binding{Kind: Local, Type: typ, Made: int32(made)})
 		}
-		if value == nil && top && !p.is(i-1, "declare") {
+		p.outer = nil
+		if value == nil && scope == p.module() && !p.is(i-1, "declare") {
 			first := len(p.unheld)
 			names := p.declaredUnheld(pattern, name, start, end, p.t[i].text == "const")
 			p.constants(first, pattern, name, from, start, end, exported && pattern < 0 && p.t[i].text == "const")
@@ -1531,134 +1535,52 @@ func (p *parser) variables(i int) {
 	}
 }
 
-// hoisted is what name is in the function scope after a "var" in block sets it to
-// b. Inside the block it is b. Outside, where the block may not have run, it is
-// b only when nothing else declares the name with another value or writes it.
-func (p *parser) hoisted(block, scope span, name string, decl int, b Binding) Binding {
-	p.add(block, name, b)
-	other := func(s span) bool {
-		prev, ok := p.scopes[s][name]
-		return ok && (classTyped(b) == "" || classTyped(prev) != classTyped(b))
-	}
-	if other(scope) || other(p.paramScopes[scope.to]) || p.rewritten(scope, name, decl) {
-		return Binding{Kind: Local}
-	}
-	return b
+// hiding is a name that a "var" declares in a block inside scope.
+type hiding struct {
+	scope span
+	name  string
 }
 
-// classTyped is the type of the variable b, "" when it has none.
-func classTyped(b Binding) string {
-	if b.Kind != Local {
-		return ""
+// hide makes a name that is seen from outside the block of its "var" one of
+// unknown value: a use there is possible, and certain of nothing. So a brace
+// that statementBlock takes wrongly costs certainty only. Binding.Spec keeps
+// the name it may still be, that of what was imported under another one.
+func (p *parser) hide() {
+	for _, h := range p.hidden {
+		was, ok := p.scopes[h.scope][h.name]
+		if !ok {
+			was = p.scopes[p.module()][h.name]
+		}
+		name := h.name
+		switch {
+		case was.Kind == Imported && was.Name != "default" && was.Name != "*":
+			name = was.Name
+		case was.Kind == Unbound:
+			name = cmp.Or(was.Spec, was.Name, name)
+		}
+		p.add(h.scope, h.name, Binding{Spec: name})
 	}
-	return b.Type
 }
 
-// varScope is the block that a "var" at i belongs to: a statement block holds
-// none.
-func (p *parser) varScope(i int) span {
-	s := p.block(i)
-	for s.from > 0 && p.statementBlock(s.from) {
-		s = p.block(s.from)
-	}
-	return s
-}
-
-// statementBlock reports that the "{" at open is known to be a plain statement
-// block. Any other brace ends the hoisting, as a function body does: that of a
-// method named by a string or a computed key is one that no list of bodies holds.
+// statementBlock reports that the "{" at open looks like that of a statement
+// block, which holds no "var" of its own, and not like a function body.
 func (p *parser) statementBlock(open int) bool {
 	k := open - 1
 	switch {
-	case k < 0 || p.funcBodies[open]:
+	case p.funcBodies[open]:
 		return false
-	case p.is(k, "else") || p.is(k, "do") || p.is(k, "try") || p.is(k, "finally"):
+	case k < 0 || p.is(k, ";") || p.is(k, "{") || p.is(k, ":") || p.is(k, "else") || p.is(k, "do") || p.is(k, "try") || p.is(k, "finally") || p.is(k, "catch"):
 		return true
-	case p.is(k, "catch"):
-		return p.catches(k)
+	case p.is(k, "}"):
+		// Not the "}" of a return type written as an object.
+		return !p.is(p.match[k]-1, ":")
 	case p.is(k, ")") && p.match[k] > 0:
 		w := p.match[k] - 1
 		if p.is(w, "await") {
 			w--
 		}
-		switch {
-		case p.is(w-1, "."): // a member call
-		// "with" is no statement in a module or in strict code.
-		case p.is(w, "if") || p.is(w, "for") || p.is(w, "while") || p.is(w, "switch"):
-			return true
-		case p.is(w, "catch"):
-			return p.catches(w)
-		}
-	}
-	return p.holdsStatements(p.block(open)) && p.startsStatement(open)
-}
-
-// catches reports that the "catch" at i is that of a "try", and no method.
-func (p *parser) catches(i int) bool {
-	return p.is(i-1, "}") && p.match[i-1] > 0 && p.is(p.match[i-1]-1, "try")
-}
-
-// holdsStatements reports that s is known to hold statements: an object and a
-// class body hold members, and a "{" after one of their names is no block.
-func (p *parser) holdsStatements(s span) bool {
-	return s.from <= 0 || p.funcBodies[s.from] || p.namespaces[s.from] || p.statementBlock(s.from)
-}
-
-// startsStatement reports that the "{" at open, among statements, begins one:
-// after another statement, a case or a label.
-func (p *parser) startsStatement(open int) bool {
-	k := open - 1
-	switch {
-	case p.is(k, ";") || p.is(k, "{"):
-		return true
-	case p.is(k, "}"):
-		// Not the "}" of a return type written as an object.
-		o := p.match[k]
-		return o > 0 && (p.funcBodies[o] || !p.is(o-1, ":") && p.statementBlock(o))
-	case p.is(k, ")") && p.t[open].nl && p.match[k] > 0:
-		// "o.go()" and a block on the next line.
-		w := p.match[k] - 1
-		if !p.ident(w) {
-			return false
-		}
-		for p.is(w-1, ".") && p.ident(w-2) {
-			w -= 2
-		}
-		return !p.is(w-1, "extends") && (p.t[w].nl || p.is(w-1, ";") || p.is(w-1, "{") || p.is(w-1, "}"))
-	case p.is(k, ":") && !p.ofConditional(k):
-		label := k - 1
-		if p.is(label, "default") || p.ident(label) && (p.is(label-1, ";") || p.is(label-1, "{") || p.is(label-1, "}") || p.is(label-1, ")") || p.t[label].nl && p.canEnd(label-1)) {
-			return true
-		}
-		for j := label; j >= 0 && !p.is(j, ";") && !p.is(j, "{") && !p.is(j, "}"); j-- {
-			switch {
-			case p.is(j, "case"):
-				return true
-			case (p.is(j, ")") || p.is(j, "]")) && p.match[j] >= 0:
-				j = p.match[j]
-			}
-		}
-	}
-	return false
-}
-
-// ofConditional reports that the ":" at k is that of a "? :", which neither a
-// label nor a "case" ends with.
-func (p *parser) ofConditional(k int) bool {
-	open := 0
-	for j := k - 1; j >= 0 && !p.is(j, ";") && !p.is(j, "{") && !p.is(j, "}"); j-- {
-		p.spend(1)
-		switch {
-		case p.is(j, ":"):
-			open++
-		case p.is(j, "?"):
-			if open == 0 {
-				return true
-			}
-			open--
-		case (p.is(j, ")") || p.is(j, "]")) && p.match[j] >= 0:
-			j = p.match[j]
-		}
+		// Else "o.go()" and a block on the next line, not a method and its body.
+		return p.is(w, "if") || p.is(w, "for") || p.is(w, "while") || p.is(w, "switch") || p.is(w, "catch") || p.is(w, "with") || p.t[open].nl && p.ident(p.match[k]-1)
 	}
 	return false
 }
@@ -2489,7 +2411,7 @@ func (p *parser) bind() {
 			// any name: no answer over this file is complete. It wraps a function
 			// or class of this file, or the one name that it is given.
 			b := p.lookup(q.at, q.name)
-			if b.Kind == Defined && p.f.Defs[b.Def].Kind != "constant" || b.Kind == Imported && p.is(q.at+1, ")") {
+			if b.Kind == Defined && p.f.Defs[b.Def].Kind != "constant" || (b.Kind == Imported || b.Spec != "") && p.is(q.at+1, ")") {
 				p.f.Incomplete = true
 			}
 		default: // base class

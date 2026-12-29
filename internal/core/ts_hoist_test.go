@@ -50,7 +50,6 @@ func TestScriptVarStaysInUnrecognisedBrace(t *testing.T) {
 		`export class A { "c"() {} catch(e) { V } }`,
 		`on({ catch(e) { V } })`,
 		`export class A { if(a) { V } }`,
-		`with (o) { V }`,
 	}
 	files := map[string]string{"h.ts": "export function helper() {}\n", "b.ts": "export class B { m() {} }\n"}
 	for i, form := range forms {
@@ -88,6 +87,7 @@ func TestScriptVarLeavesStatementBlock(t *testing.T) {
 		`switch (o) { case f(o.a): { var x = o } }`,
 		`if (o) x2(); else if (o.b) { var x = o }`,
 		`if (o) { if (o.a) {} { var x = o } }`,
+		`with (o) { var x = o }`,
 	}
 	files := map[string]string{"f.ts": "export function x() {}\n"}
 	for i, form := range forms {
@@ -128,8 +128,8 @@ func TestScriptBlockVarHidesImport(t *testing.T) {
 				"f.ts":   "export function x() {}\n",
 				"use.ts": "import { x } from './f'\nexport function b(o: any) {\n  " + block + "\n  x()\n}\n",
 			})
-			if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "f.ts::x"}); strings.Contains(text, " b calls") {
-				t.Errorf("certain caller:\n%s", text)
+			if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "f.ts::x"}); strings.Contains(text, " b calls") || !strings.Contains(text, "possible=1") {
+				t.Errorf("want possible only:\n%s", text)
 			}
 		})
 	}
@@ -139,6 +139,8 @@ func TestScriptBlockVarHidesImport(t *testing.T) {
 func TestScriptVarStaysInItsFunction(t *testing.T) {
 	for name, block := range map[string]string{
 		"function":      "function g() { var x = o }",
+		"next line":     "function g()\n  { var x = o }",
+		"method line":   "class K { run()\n  { var x = o } }",
 		"return type":   "function g(): { k: number } { var x = o; return x }",
 		"arrow":         "const g = () => { var x = o }",
 		"short arrow":   "o.map(k => { var x = k })",
@@ -163,111 +165,87 @@ func TestScriptVarStaysInItsFunction(t *testing.T) {
 
 const tsTwoShapes = "export class A { m() {} }\nexport class B { m() {} }\n"
 
-// possibleOnly asks who calls each of the methods: none may name a caller, and
-// none may leave the use out of its count.
-func possibleOnly(t *testing.T, use string, methods ...string) {
-	t.Helper()
-	e := indexed(t, map[string]string{"m.ts": tsTwoShapes, "use.ts": "import { A, B } from './m'\n" + use})
-	for _, method := range methods {
-		text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "m.ts::" + method})
-		if strings.Contains(text, " a calls") || !strings.Contains(text, "possible=1") {
-			t.Errorf("%s:\n%s", method, text)
-		}
-	}
-}
-
-// Outside its block a "var" is sure to hold an instance only when nothing else
-// declares the name with another value or writes it.
-func TestScriptBlockVarOfTwoValues(t *testing.T) {
-	for name, body := range map[string]string{
-		"redeclared":       "var x = new A(); if (c) { var x = new B() }",
-		"two blocks":       "if (c) { var x = new A() } else { var x = new B() }",
-		"set again":        "if (c) { var x = new A() } x = new B()",
-		"set to a value":   "if (c) { var x = new A() } x = make()",
-		"coalesced":        "if (c) { var x = new A() } x ??= new B()",
-		"handed to assign": "if (c) { var x = new A() } Object.assign(x, make())",
-		"then a function":  "var x = new A(); if (c) { var x = function () {} }",
-		"after a function": "var x = function () {}; if (c) { var x = new A() }",
-		"then a value":     "var x = new A(); if (c) { var x = make() }",
-		"after a value":    "var x = make(); if (c) { var x = new A() }",
-		"then an object":   "var x = new A(); if (c) { var x = { m() {} } }",
-	} {
-		t.Run(name, func(t *testing.T) {
-			possibleOnly(t, "declare function make(): any\nexport function a(c: boolean) {\n  "+body+"\n  x.m()\n}\n", "A.m")
-		})
-	}
-}
-
-// Inside its block a "var" is what the block gave it, whatever else the function
-// does with the name; outside, one of a single class stays of it.
-func TestScriptBlockVarOfOneValue(t *testing.T) {
-	for name, body := range map[string]string{
-		"alone":         "if (c) { var x = new A() } x.m()",
-		"both blocks":   "if (c) { var x = new A() } else { var x = new A() } x.m()",
-		"used inside":   "if (c) { var x = new A(); x.m(); x = null }",
-		"other outside": "var x = new B(); if (c) { var x = new A(); x.m() }",
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := indexed(t, map[string]string{
-				"m.ts":   tsTwoShapes,
-				"use.ts": "import { A, B } from './m'\nexport function a(c: boolean) {\n  " + body + "\n}\n",
-			})
-			if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "m.ts::A.m"}); !strings.Contains(text, " a calls") {
-				t.Errorf("lost the caller:\n%s", text)
-			}
-		})
-	}
-}
-
 // certainFrom reports that the answer has a certain row of the file.
 func certainFrom(text, file string) bool {
 	return regexp.MustCompile(`(^|\n)` + regexp.QuoteMeta(file) + `:[\d,]+ \S+ calls`).MatchString(text)
 }
 
-// A block "var" that declares a parameter again gives it an instance only where
-// the block runs.
-func TestScriptBlockVarOfParameter(t *testing.T) {
+// Seen from outside its block, a "var" takes certainty away and gives none: not
+// for its own value, nor for the parameter, the catch binding or the variable of
+// that name.
+func TestScriptBlockVarSeenFromOutside(t *testing.T) {
 	const set = "if (!x) { var x = new B() } x.m()"
-	forms := []struct {
-		code    string
-		certain bool
-	}{
-		{"function f(x) { SET }", false},
-		{"const f = (x) => { SET }", false},
-		{"class K { run(x) { SET } }", false},
-		{"const o = { run(x) { SET } }", false},
-		{"async function* f(a, x) { for (;;) { var x = new B(); break } x.m() }", false},
-		{"function f({ a }, x = 1) { try { var x = new B() } catch {} x.m() }", false},
-		{"function f(x: A) { SET }", false},
-		{"function f(...x) { SET }", false},
-		{"function f(x?) { switch (o) { case 1: var x = new B() } x.m() }", false},
-		{"class K { set v(x) { SET } }", false},
-		{"function f({ x }) { SET }", false},
-		{"const f = async (x): Promise<void> => { SET }", false},
-		{"function f(x) { if (!x) { var x = make() } x.m() }\nfunction make() { return new B() }", false},
-		{"function f(x) { var x = new B(); x.m() }", true},
-		{"function f(x) { if (!x) { var x = new B(); x.m() } }", true},
-		{"function f(x: B) { SET }", true},
-		{"function f(y) { if (!y) { var x = new B() } x.m() }", true},
-		{"function g(x) {}\nfunction f() { if (o) { var x = new B() } x.m() }", true},
+	forms := []string{
+		"function f(x) { SET }",
+		"const f = x => { SET }",
+		"const f = async x => { SET }",
+		"class K { [\"go\"](x) { SET } }",
+		"const o = { [k](x) { SET } }",
+		"try {} catch (x) { var x = new B() } x.m()",
+		"function f(x: B) { SET }",
+		"function f() { if (c) { var x = new B() } x.m() }",
+		"if (c) { var x = new B() } x.m()",
+		"{ var x = new B() } x.m()",
+		"var x = new B(); if (c) { var x = new B() } x.m()",
+		"if (c) { var x = new B() } var x = new B(); x.m()",
+		"function f() { if (a) { if (b) { var x = new B() } x.m() } }\nvar x = new B()",
+		"function f() { if (c) { var {x} = o } x.m() }",
+		"function f() { if (c) { var x = function () {} } x.m() }",
+	}
+	controls := []string{
+		"function f(x) { var x = new B(); x.m() }",
+		"function f(x) { if (!x) { var x = new B(); x.m() } }",
+		"var x = new B(); if (c) { var x = new A() } function f() { var x = new B(); x.m() }",
+		"function f(x: B) { x.m() }",
+		"try {} catch (x) { var x = new B(); x.m() }",
+		"function g() { if (c) { var x = new A() } }\nfunction f() { var x = new B(); x.m() }",
 	}
 	files := map[string]string{"m.ts": tsTwoShapes}
-	for i, f := range forms {
-		files[fmt.Sprintf("u%d.ts", i)] = "import { A, B } from './m'\n" + strings.ReplaceAll(f.code, "SET", set) + "\n"
+	for i, code := range forms {
+		files[fmt.Sprintf("u%d.ts", i)] = "import { A, B } from './m'\n" + strings.ReplaceAll(code, "SET", set) + "\n"
 	}
-	text := compactText(t, indexed(t, files), core.QueryRequest{Action: "callers", Query: "m.ts::B.m", Limit: 200})
-	for i, f := range forms {
-		if certainFrom(text, fmt.Sprintf("u%d.ts", i)) != f.certain {
-			t.Errorf("form %d %q: want certain %v", i, f.code, f.certain)
+	for i, code := range controls {
+		files[fmt.Sprintf("c%d.ts", i)] = "import { A, B } from './m'\n" + code + "\n"
+	}
+	e := indexed(t, files)
+	for _, method := range []string{"A.m", "B.m"} {
+		text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "m.ts::" + method, Limit: 200})
+		for i, code := range forms {
+			file := fmt.Sprintf("u%d.ts", i)
+			if certainFrom(text, file) || !strings.Contains(text, file) {
+				t.Errorf("%s of %q: want possible", method, code)
+			}
 		}
-	}
-	if t.Failed() {
-		t.Log(text)
+		for i, code := range controls {
+			if certainFrom(text, fmt.Sprintf("c%d.ts", i)) != (method == "B.m") {
+				t.Errorf("%s of control %q", method, code)
+			}
+		}
+		if t.Failed() {
+			t.Log(text)
+		}
 	}
 }
 
-// An object in a function stays an object: a "var" in one of its methods is not
-// one of the function. The ":" of a "? :" is no label and ends no "case".
+// A hidden name stays possible for what it may be: an import under another name,
+// and whoever imports it again.
+func TestScriptBlockVarHidesOtherNames(t *testing.T) {
+	for name, use := range map[string]string{
+		"alias":     "import { x as h } from './f'\nexport function b(o: any) {\n  if (o) { var h = o }\n  h()\n}\n",
+		"top level": "import { x } from './f'\nif (c) { var x = c }\nx()\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{"f.ts": "export function x() {}\n", "use.ts": use})
+			text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "f.ts::x"})
+			if certainFrom(text, "use.ts") || !strings.Contains(text, "possible=1") {
+				t.Errorf("want possible only:\n%s", text)
+			}
+		})
+	}
+}
+
+// A "var" in a method of an object in a function gives no certain row to a use
+// outside, and takes no use away.
 func TestScriptVarStaysInAnObject(t *testing.T) {
 	const v = "var helper = 1; var y = new B()"
 	forms := []string{
@@ -286,7 +264,7 @@ func TestScriptVarStaysInAnObject(t *testing.T) {
 	method := compactText(t, e, core.QueryRequest{Action: "callers", Query: "b.ts::B.m", Limit: 200})
 	for i, form := range forms {
 		file := fmt.Sprintf("u%d.ts", i)
-		if !certainFrom(helper, file) || certainFrom(method, file) {
+		if !strings.Contains(helper, file) || certainFrom(method, file) {
 			t.Errorf("leak of %q", form)
 		}
 	}

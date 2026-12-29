@@ -495,6 +495,10 @@ func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
 		return tsOpen
 	}
 	switch b.Kind {
+	case jsts.Unbound:
+		if b.Spec != "" { // hidden by a block "var": anything
+			return tsOpen
+		}
 	case jsts.Defined:
 		if b.Def < len(m.qns) {
 			return tsValue{mod: m, def: b.Def}
@@ -812,7 +816,7 @@ func (p *tsProject) lineage(v tsValue, classes map[string]bool) (unknown bool) {
 				classes[to.qn()] = true
 				unknown = p.lineage(to, classes) || unknown
 			}
-		case !extends || b.Kind == jsts.Unbound:
+		case !extends || b.Kind == jsts.Unbound && b.Spec == "":
 			// An interface, or a global.
 		case b.Kind == jsts.Imported && p.external(m.rel, b.Spec) != "":
 		default: // a mixin, a parameter, a namespace member
@@ -1157,7 +1161,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 			case jsts.Loose:
 				u.Name, u.Member = r.Bind.Name, true
 			case jsts.Unbound:
-				u.Open = true
+				u.Name, u.Open = cmp.Or(r.Bind.Spec, u.Name), true
 			case jsts.Imported:
 				if r.Bind.Name != "default" && r.Bind.Name != "*" {
 					u.Name = r.Bind.Name

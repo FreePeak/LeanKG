@@ -221,11 +221,9 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - TypeScript and JavaScript: no Node or type checker. Uses resolve through
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
-  A `var` of a block belongs to its function; only braces that are known to be
-  statement blocks are left. Inside its block it is what the block gave it. In
-  the rest of the function it stays that only while the function declares no
-  other value of the name (another class, a parameter) and writes neither the
-  name nor a member of it, else the calls there are `possible`.
+  A `var` in a block can only take certainty away from a use outside that
+  block: in the rest of its function the name is one of unknown value, so a use
+  there is `possible`, and inside the block it is what the block gave it.
   A function written in an object that a function returns, or that an `effect`
   service tag is given, is an element (`file.ts::makePush.register`,
   `file.ts::Service.get`). It resolves through a variable, field or

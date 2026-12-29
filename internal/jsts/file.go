@@ -43,9 +43,11 @@ type Binding struct {
 	Kind BindKind
 	// Made is, 1-based, the File.Exprs a variable was set from (Local), or that
 	// it was destructured from (Loose).
-	Made int32  // beside Kind, so that a use grows by nothing
-	Def  int    // Defined: index into File.Defs. Declared: into File.Symbols. Local, Loose: 1 + index into File.Values, 0 for none
-	Spec string // Imported: the module specifier
+	Made int32 // beside Kind, so that a use grows by nothing
+	Def  int   // Defined: index into File.Defs. Declared: into File.Symbols. Local, Loose: 1 + index into File.Values, 0 for none
+	// Imported: the module specifier. Unbound: set for a name that a block
+	// "var" hides, to the name it may still be.
+	Spec string
 	Name string // Imported: the exported name ("default", "*" for the module); Loose: the property
 	Type string // Local: the class named by an annotation or "new"
 }
