@@ -1,6 +1,7 @@
 package store
 
 import (
+	"io"
 	"log"
 	"os"
 	"strings"
@@ -11,6 +12,9 @@ import (
 // that writes it is exiting and may hold the store's write lock itself. A
 // store of another engine records nothing.
 type stopNoted interface{ stopNotePath() string }
+
+// stopNoteMax is how much of the reason file is read.
+const stopNoteMax = 4 << 10
 
 func (s *Store) stopNotePath() string { return s.path + ".stopped-" + s.project }
 
@@ -35,7 +39,17 @@ func StoppedReason(st any) string {
 	if !ok {
 		return ""
 	}
-	b, err := os.ReadFile(p.stopNotePath())
+	// The folder can be a repository's: a link or a FIFO there is not a reason.
+	path := p.stopNotePath()
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, stopNoteMax))
 	if err != nil {
 		return ""
 	}
