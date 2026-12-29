@@ -17,11 +17,12 @@ const extraRows = 3
 
 // rowExtras is what follows each of the first rows of a search, so that the
 // reader need not open the file for it: the body line holding query words the
-// row lacks, and after the first what it calls. rows are the rows of els.
-func (e *Engine) rowExtras(ctx context.Context, req QueryRequest, resp map[string]any, hits []map[string]any, els []store.Element, rows []string) ([]string, error) {
+// row lacks, and after the first what it calls. rows are the rows of els. The
+// index may be behind the file, or number a clipped element wrong, so only what
+// the file on disk holds now is said.
+func (e *Engine) rowExtras(ctx context.Context, req QueryRequest, hits []map[string]any, els []store.Element, rows []string) ([]string, error) {
 	out := make([]string, min(len(els), extraRows))
-	// The lines of an index behind the tree may have moved.
-	if index := answerIndex(resp); len(out) == 0 || index == indexBehind || index == indexOutdated {
+	if len(out) == 0 {
 		return out, nil
 	}
 	whole := els[:len(out)]
@@ -31,16 +32,11 @@ func (e *Engine) rowExtras(ctx context.Context, req QueryRequest, resp map[strin
 			return nil, err
 		}
 	}
-	held := store.HeldWords(req.Query)
+	held, live := store.HeldWords(req.Query), e.sourceLines()
 	for i, el := range whole {
-		if hits[i]["file_changed"] != true {
-			out[i] = bodyLine(el, held(rows[i]), held)
-		}
+		out[i] = bodyLine(el, held(rows[i]), held, live)
 	}
-	if hits[0]["file_changed"] == true {
-		return out, nil
-	}
-	calls, err := e.callsLine(ctx, whole[0])
+	calls, err := e.callsLine(ctx, whole[0], live)
 	out[0] += calls
 	return out, err
 }
@@ -52,9 +48,9 @@ const callsNamed = 8
 const callsPrefix = "  calls: "
 
 // callsLine names what a function or method calls in the repository, in source
-// order, from the rows of the callees answer that are certain. It is no promise
-// of every call.
-func (e *Engine) callsLine(ctx context.Context, el store.Element) (string, error) {
+// order, from the rows of the callees answer that are certain and whose call
+// line still holds the name. It is no promise of every call.
+func (e *Engine) callsLine(ctx context.Context, el store.Element, live func(string, int) (string, error)) (string, error) {
 	if el.ElementType != "function" && el.ElementType != "method" {
 		return "", nil
 	}
@@ -73,7 +69,14 @@ func (e *Engine) callsLine(ctx context.Context, el store.Element) (string, error
 	slices.SortStableFunc(rows, func(a, b Relation) int { return cmp.Compare(at(a), at(b)) })
 	var names []string
 	for _, r := range rows {
-		if _, name, _ := strings.Cut(r.Symbol, "::"); name != "" && !slices.Contains(names, name) {
+		_, name, _ := strings.Cut(r.Symbol, "::")
+		short := name[strings.LastIndexByte(name, '.')+1:]
+		here := slices.ContainsFunc(r.At, func(n int) bool {
+			// A file that cannot be read holds nothing.
+			src, err := live(el.FilePath, n)
+			return err == nil && strings.Contains(src, short)
+		})
+		if name != "" && here && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}
@@ -88,43 +91,21 @@ func (e *Engine) callsLine(ctx context.Context, el store.Element) (string, error
 }
 
 // bodyLine is the line below el's first one that holds the most query words
-// among those holding one that shown lacks, the first of equals; "" if none.
-func bodyLine(el store.Element, shown uint64, held func(string) uint64) string {
-	if el.Content == "" || store.SourceMissing(el.Content) {
-		return ""
-	}
+// among those holding one that shown lacks, the first of equals; "" if none. A
+// line counts only when the file holds it at that number.
+func bodyLine(el store.Element, shown uint64, held func(string) uint64, live func(string, int) (string, error)) string {
 	lines, first := storedLines(el)
-	// A number that is not certain is not printed. The numbers hold when the
-	// line the element starts at declares it and no line was left out.
-	if at := el.LineStart - first; at < 0 || at >= len(lines) || !declares(lines[at], el.Name) {
-		return ""
-	}
-	if len(el.Content) >= clippedContent {
-		if el.ElementType == "doc" { // a section leaves other sections' lines out
-			return ""
-		}
-		// The bound may have cut the last line.
-		lines = lines[:min(len(lines), strings.Count(el.Content, "\n"))]
-	} else if len(lines) <= el.LineEnd-el.LineStart {
-		return ""
-	}
 	best, out := 0, ""
 	for i := max(el.LineStart+1-first, 0); i < len(lines) && first+i <= el.LineEnd; i++ {
 		// Only what is printed counts: a long line is cut.
 		src := cutSource(lines[i])
-		if words := held(src); words&^shown != 0 && bits.OnesCount64(words) > best {
+		if words := held(src); words&^shown == 0 || bits.OnesCount64(words) <= best {
+			continue
+		} else if now, err := live(el.FilePath, first+i); err == nil && now == src {
 			best, out = bits.OnesCount64(words), OneLine(fmt.Sprintf("  :%d | %s", first+i, src))+"\n"
 		}
 	}
 	return out
-}
-
-// declares reports whether line can be where the element named name starts: it
-// holds the name, or is an annotation over it.
-func declares(line, name string) bool {
-	line = strings.TrimSpace(line)
-	return name != "" && strings.Contains(line, name) ||
-		strings.HasPrefix(line, "@") || strings.HasPrefix(line, "#[") || strings.HasPrefix(line, "[")
 }
 
 // underRow reports whether line is one a search adds under a row.

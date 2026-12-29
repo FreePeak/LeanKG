@@ -29,6 +29,11 @@ func TestSearchBodyLineOfAClippedElementIsCertain(t *testing.T) {
 			"Check walrusgrant"},
 		{"markdown heading", "doc.md", "# Guide\n\none\ntwo\nthree\nthe zebrafish rule\n" + filler("text ", 100, 100), "Guide zebrafish"},
 		{"c include", "a.c", "#include <stdio.h>\n\nstatic int one;\nstatic int two;\nstatic int zebrafish;\n" + filler("int pad; // ", 100, 100), "stdio zebrafish"},
+		// The first line of these two cannot be told from the stored content.
+		{"c# attribute", "a.cs", "class A {\n// SharpOne does things\n[Obsolete]\npublic void SharpOne() {\nvar x = quokka;\n" +
+			filler("var pad = 0; // ", 100, 100) + "}\n}\n", "SharpOne quokka"},
+		{"c comment after code", "b.c", "int handleTwo_count; /* handleTwo */\nvoid handleTwo(void) {\nint wombat;\n" +
+			filler("int pad; // ", 100, 100) + "}\n", "handleTwo wombat"},
 	} {
 		e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.24\n", c.file: c.src})
 		got := compactText(t, e, core.QueryRequest{Query: c.query})

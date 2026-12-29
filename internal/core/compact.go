@@ -468,7 +468,7 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 	if low, _ := resp["retrieval"].(map[string]any); low["confidence"] == "low" {
 		tail = "-- low confidence: may not be about this codebase\n"
 	}
-	extras, err := e.rowExtras(ctx, req, resp, hits, els, lines)
+	extras, err := e.rowExtras(ctx, req, hits, els, lines)
 	if err != nil {
 		return "", resp, err
 	}
