@@ -1495,14 +1495,19 @@ func (e *Engine) allGraphSeeds(ctx context.Context, seed string) (seeds []string
 	if seed == "" {
 		return []string{seed}, false, nil
 	}
+	// "name (1)" is the first of the declarations of one name, alone.
+	if first, ok := strings.CutSuffix(seed, " (1)"); ok {
+		return []string{first}, false, nil
+	}
 	els, err := e.st.FindNamed(ctx, seed)
 	if err != nil {
 		return nil, false, err
 	}
 	// Go identifiers are case-sensitive: callables whose name is exactly the seed
 	// answer alone; the case-folded ones (parse for Parse) are the fallback.
-	if _, ok := graph.ExactQN(els, seed); ok {
-		return []string{seed}, false, nil
+	if el, ok := graph.ExactQN(els, seed); ok {
+		seeds, err = e.withRepeats(ctx, []store.Element{el})
+		return seeds, false, err
 	}
 	var exact, folded []string
 	spelled := "" // an element of another kind that is named exactly the seed
@@ -1549,6 +1554,35 @@ func (e *Engine) allGraphSeeds(ctx context.Context, seed string) (seeds []string
 	return []string{seed}, false, nil
 }
 
+// withRepeats is the qualified names of els, each function or method followed by
+// those its file declares under the same name, "name (2)" and on: the name as
+// written means any of them.
+func (e *Engine) withRepeats(ctx context.Context, els []store.Element) (out []string, err error) {
+	callable := func(el store.Element) bool { return el.ElementType == "function" || el.ElementType == "method" }
+	reads := e.graphReads()
+	read := reads.ElementsInFile
+	if heads, ok := reads.ElementReader.(headReader); ok {
+		read = heads.ElementHeadsInFile
+	}
+	for _, el := range els {
+		out = append(out, el.QualifiedName)
+		if !callable(el) || !strings.Contains(el.QualifiedName, "::") {
+			continue
+		}
+		all, err := inFile(ctx, reads.heads, el.FilePath, read)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range all {
+			n, repeat := strings.CutPrefix(o.QualifiedName, el.QualifiedName+" (")
+			if repeat && callable(o) && strings.HasSuffix(n, ")") && !slices.Contains(out, o.QualifiedName) {
+				out = append(out, o.QualifiedName)
+			}
+		}
+	}
+	return out, nil
+}
+
 // aliasElementTypes are the element kinds a package or path seed may name: the
 // callables, types, constants and variables an agent writes as seeds.
 var aliasElementTypes = map[string]bool{
@@ -1588,6 +1622,7 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, er
 	if err != nil {
 		return nil, err
 	}
+	var named []store.Element
 	for _, el := range els {
 		if !aliasElementTypes[el.ElementType] {
 			continue
@@ -1603,11 +1638,12 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, er
 					(el.Name == tail || strings.HasSuffix(el.QualifiedName, "::"+tail))
 		}
 		if ok {
-			out = append(out, el.QualifiedName)
+			named = append(named, el)
 		}
 	}
+	out, err = e.withRepeats(ctx, named)
 	sort.Strings(out)
-	return out, nil
+	return slices.Compact(out), err
 }
 
 // didYouMeanLimit caps the candidate names an unknown seed is offered.

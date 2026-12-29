@@ -1063,3 +1063,5 @@ new run. Records without a level show as before.
 ```json
 {"group":"relation questions","level":"hard","token_change_pct":-12,"target_pct":-20,"met":false}
 ```
+
+A qualified name that several declarations of one file share (`a.ts::g` and `a.ts::g (2)`) is as ambiguous as the short name: `callers`, `callees` and `impact` answer each. `a.ts::g (2)` names one of them and `a.ts::g (1)` the first alone.
