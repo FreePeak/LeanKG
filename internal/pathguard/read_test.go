@@ -81,3 +81,50 @@ func TestReadFile(t *testing.T) {
 		}
 	}
 }
+
+// Nothing is kept open or remembered between two reads: a folder replaced by a
+// link in the middle of an answer is refused by the next one. A project folder
+// reached through a link is read, and followed where it then points.
+func TestReadFileAfterAChange(t *testing.T) {
+	base, out := t.TempDir(), t.TempDir()
+	base, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for dir, text := range map[string]string{filepath.Join(base, "one"): "one", filepath.Join(base, "two"): "two", out: "outside"} {
+		must(os.MkdirAll(filepath.Join(dir, "a"), 0o755))
+		must(os.WriteFile(filepath.Join(dir, "a", "f.go"), []byte(text), 0o644))
+	}
+	linked := filepath.Join(base, "current")
+	must(os.Symlink("one", linked))
+	want := func(root, text string) {
+		t.Helper()
+		for _, read := range []func(string, string, int64) ([]byte, error){ReadFile, ReadInside} {
+			if src, err := read(root, "a/f.go", 100); err != nil || string(src) != text {
+				t.Errorf("%s = %q, %v; want %q", root, src, err, text)
+			}
+		}
+	}
+	want(filepath.Join(base, "one"), "one")
+	want(linked, "one")
+	must(os.Remove(linked))
+	must(os.Symlink("two", linked))
+	want(linked, "two")
+	for _, root := range []string{filepath.Join(base, "one"), linked} {
+		at := filepath.Join(root, "a")
+		must(os.RemoveAll(at))
+		must(os.Symlink(filepath.Join(out, "a"), at))
+		if src, err := ReadFile(root, "a/f.go", 100); !errors.Is(err, ErrLink) {
+			t.Errorf("%s = %q, %v; want a refused link", root, src, err)
+		}
+		if src, err := ReadInside(root, "a/f.go", 100); err == nil {
+			t.Errorf("ReadInside(%s) = %q", root, src)
+		}
+	}
+}
