@@ -502,7 +502,7 @@ func textResult(v any) (*mcp.CallToolResult, error) {
 // model reads the schema BEFORE it makes the call, which is the only place
 // the rule can still be followed.
 const (
-	projectPropertyOptional = `"project": {"type": "string", "description": "another project (dir or name)"}`
+	projectPropertyOptional = `"project": {"type": "string", "description": "another dir or name"}`
 	projectPropertyRequired = `"project": {"type": "string", "description": "REQUIRED: this repository's directory or project name"}`
 )
 
@@ -530,10 +530,10 @@ func (s *Server) schema(raw string) json.RawMessage {
 func (s *Server) registerTools() {
 	s.srv.AddTool(&mcp.Tool{
 		Name: core.ToolImport,
-		Description: "Index a repository or directory (action=repo|dir, path), docs, a PRD, git history or an ontology, " +
+		Description: "Index a repo or directory (action=repo|dir, path), docs, PRD, git history or ontology, " +
 			"or write agent memory (action=memory). To save a fact agent_recall returns later: command=remember; " +
 			"correct with supersede, drop with forget. create overwrites a file. " +
-			"Store: ~/.leankg/leankg.db, or LEANKG_DB_PATH, or <project>/.leankg/leankg.db (LEANKG_STORE_LAYOUT=project); status shows it.",
+			"Store: ~/.leankg/leankg.db, LEANKG_DB_PATH, db.standalone_db_path, <project>/.leankg/leankg.db (LEANKG_STORE_LAYOUT=project); status shows it. " + toolGuidance,
 		InputSchema: s.schema(`{
 			"type": "object",
 			"properties": {
@@ -570,7 +570,7 @@ func (s *Server) registerTools() {
 	s.srv.AddTool(&mcp.Tool{
 		Name: core.ToolQuery,
 		Description: "Code search, graph and memory (agent_recall). Actions: " +
-			core.QuestionTable() + " " + core.ReadRule + " In a parent folder, each indexed repo below answers, by name. " + toolGuidance,
+			core.QuestionTable() + " " + core.ReadRule + " In a parent folder, every repo below answers, by name. " + toolGuidance,
 		InputSchema: s.schema(`{
 			"type": "object",
 			"x-contract": 1,
@@ -588,7 +588,7 @@ func (s *Server) registerTools() {
 
 	s.srv.AddTool(&mcp.Tool{
 		Name:        core.ToolStatus,
-		Description: "Index health: inventory, freshness, backend, embeddings, uncommitted changes.",
+		Description: "Index health: inventory, freshness, backend, embeddings, worktree. " + toolGuidance,
 		InputSchema: s.schema(`{"type": "object", "properties": {` + projectPropertyOptional + `}, "required": []}`),
 	}, s.handleStatus)
 
