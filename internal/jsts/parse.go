@@ -67,6 +67,9 @@ type parser struct {
 	funcBodies  map[int]bool // the "{" of each function body (returned.go)
 	// classBodies is, by the "{" of a class body, its members that were read.
 	classBodies map[int]*classBody
+	// paramScopes is, by the last token of a function, what its parameters are
+	// bound over.
+	paramScopes map[int]span
 	infers      []string
 	// effects is set once a name of the "effect" library is bound.
 	effects bool
@@ -188,7 +191,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
 	p.namespaces, p.funcBodies = map[int]bool{}, map[int]bool{}
-	p.classBodies = map[int]*classBody{}
+	p.classBodies, p.paramScopes = map[int]*classBody{}, map[int]span{}
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
@@ -837,6 +840,7 @@ func (p *parser) arrow(i int) {
 // params binds the parameter list between the parentheses at open and close over
 // s. Fields of class are recorded for constructor parameter properties.
 func (p *parser) params(open, close int, s span, class string) {
+	p.paramScopes[s.to] = s
 	place := 0
 	for i := open + 1; i < close; i++ {
 		property, decorated := false, p.is(i, "@")
@@ -1625,6 +1629,14 @@ func (p *parser) variables(i int) {
 			}
 			if p.t[i].text == "var" {
 				b = p.redeclared(scope, name, b)
+				// In a block, a parameter declared again has the new value only
+				// where the block runs.
+				if block := p.block(i); block != scope {
+					if prev, param := p.scopes[p.paramScopes[scope.to]][name]; param && (classTyped(prev) == "" || classTyped(prev) != classTyped(b)) {
+						p.add(block, name, b)
+						b = Binding{Kind: Local}
+					}
+				}
 			}
 			p.add(scope, name, b)
 		}
