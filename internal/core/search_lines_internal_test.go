@@ -113,8 +113,8 @@ func TestNumbersOfAClippedElement(t *testing.T) {
 		t.Errorf("the cut last line = %q", got)
 	}
 	held := store.HeldWords("zebrafish")
-	live := func(string, int) (string, error) { return "int zebrafish;", nil }
-	if got := bodyLine(el, 0, held, live); got != "  :2 | int zebrafish;\n" {
+	lines, first := storedLines(el)
+	if got := bodyLine(el, lines, first, 0, held); got != "  :2 | int zebrafish;\n" {
 		t.Errorf("body line = %q", got)
 	}
 }
@@ -145,5 +145,19 @@ func TestNoExtraLinesTheFileNoLongerHolds(t *testing.T) {
 	}
 	if got := ask(); strings.Contains(got, "\n  ") {
 		t.Errorf("deleted: a line under a row:\n%s", got)
+	}
+}
+
+// A clipped element stands when its whole lines do: the cut last one is none of
+// them, however long it is.
+func TestAClippedElementStandsByItsWholeLines(t *testing.T) {
+	dir := t.TempDir()
+	whole := "int f(void) {\n" + strings.Repeat("int pad;\n", 900)
+	last := strings.Repeat("x", 200)
+	gittest.WriteFile(t, dir, "a.c", whole+last+" tail\n}\n")
+	el := store.Element{FilePath: "a.c", LineStart: 1, LineEnd: 903, Content: whole + last}
+	lines, first := (&Engine{projectDir: dir}).standing(el, map[string][]string{})
+	if first != 1 || len(lines) != 901 {
+		t.Errorf("%d lines from %d", len(lines), first)
 	}
 }

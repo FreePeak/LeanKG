@@ -18,8 +18,8 @@ const extraRows = 3
 // rowExtras is what follows each of the first rows of a search, so that the
 // reader need not open the file for it: the body line holding query words the
 // row lacks, and after the first what it calls. rows are the rows of els. The
-// index may be behind the file, or number a clipped element wrong, so only what
-// the file on disk holds now is said.
+// index may be behind the file, or number a clipped element wrong, so both are
+// said only of an element whose stored lines the file holds where they were.
 func (e *Engine) rowExtras(ctx context.Context, req QueryRequest, hits []map[string]any, els []store.Element, rows []string) ([]string, error) {
 	out := make([]string, min(len(els), extraRows))
 	if len(out) == 0 {
@@ -32,13 +32,43 @@ func (e *Engine) rowExtras(ctx context.Context, req QueryRequest, hits []map[str
 			return nil, err
 		}
 	}
-	held, live := store.HeldWords(req.Query), e.sourceLines()
+	held, files := store.HeldWords(req.Query), map[string][]string{}
+	last := 0 // the last line of the first element that stands
 	for i, el := range whole {
-		out[i] = bodyLine(el, held(rows[i]), held, live)
+		lines, first := e.standing(el, files)
+		out[i] = bodyLine(el, lines, first, held(rows[i]), held)
+		if i == 0 && len(lines) > 0 {
+			last = first + len(lines) - 1
+		}
 	}
-	calls, err := e.callsLine(ctx, whole[0], live)
+	calls, err := e.callsLine(ctx, whole[0], last)
 	out[0] += calls
 	return out, err
+}
+
+// standing is the stored lines of el and the file line of the first, when the
+// file on disk holds all of them there now; else none. files is what has been
+// read.
+func (e *Engine) standing(el store.Element, files map[string][]string) ([]string, int) {
+	disk, ok := files[el.FilePath]
+	if !ok {
+		// A file that cannot be read holds nothing.
+		if src, err := e.readFile(el.FilePath); err == nil {
+			disk = strings.Split(string(src), "\n")
+		}
+		files[el.FilePath] = disk
+	}
+	lines, first := storedLines(el)
+	if len(el.Content) >= clippedContent { // the bound may have cut the last one
+		lines = lines[:min(len(lines), strings.Count(el.Content, "\n"))]
+	}
+	end := first - 1 + len(lines)
+	if first < 1 || end > len(disk) || !slices.EqualFunc(disk[first-1:end], lines, func(a, b string) bool {
+		return strings.TrimSuffix(a, "\r") == strings.TrimSuffix(b, "\r")
+	}) {
+		return nil, 0
+	}
+	return lines, first
 }
 
 // callsNamed is how many callees a calls line names.
@@ -48,10 +78,10 @@ const callsNamed = 8
 const callsPrefix = "  calls: "
 
 // callsLine names what a function or method calls in the repository, in source
-// order, from the rows of the callees answer that are certain and whose call
-// line still holds the name. It is no promise of every call.
-func (e *Engine) callsLine(ctx context.Context, el store.Element, live func(string, int) (string, error)) (string, error) {
-	if el.ElementType != "function" && el.ElementType != "method" {
+// order, from the rows of the callees answer that are certain and are called on
+// a line up to last. It is no promise of every call.
+func (e *Engine) callsLine(ctx context.Context, el store.Element, last int) (string, error) {
+	if last == 0 || el.ElementType != "function" && el.ElementType != "method" {
 		return "", nil
 	}
 	rows, _, _, err := e.siteRows(ctx, e.graphReads(), el, el.QualifiedName, false, "")
@@ -70,12 +100,7 @@ func (e *Engine) callsLine(ctx context.Context, el store.Element, live func(stri
 	var names []string
 	for _, r := range rows {
 		_, name, _ := strings.Cut(r.Symbol, "::")
-		short := name[strings.LastIndexByte(name, '.')+1:]
-		here := slices.ContainsFunc(r.At, func(n int) bool {
-			// A file that cannot be read holds nothing.
-			src, err := live(el.FilePath, n)
-			return err == nil && strings.Contains(src, short)
-		})
+		here := slices.ContainsFunc(r.At, func(n int) bool { return n <= last })
 		if name != "" && here && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
@@ -91,17 +116,14 @@ func (e *Engine) callsLine(ctx context.Context, el store.Element, live func(stri
 }
 
 // bodyLine is the line below el's first one that holds the most query words
-// among those holding one that shown lacks, the first of equals; "" if none. A
-// line counts only when the file holds it at that number.
-func bodyLine(el store.Element, shown uint64, held func(string) uint64, live func(string, int) (string, error)) string {
-	lines, first := storedLines(el)
+// among those holding one that shown lacks, the first of equals; "" if none.
+// lines are el's from line first on.
+func bodyLine(el store.Element, lines []string, first int, shown uint64, held func(string) uint64) string {
 	best, out := 0, ""
 	for i := max(el.LineStart+1-first, 0); i < len(lines) && first+i <= el.LineEnd; i++ {
 		// Only what is printed counts: a long line is cut.
 		src := cutSource(lines[i])
-		if words := held(src); words&^shown == 0 || bits.OnesCount64(words) <= best {
-			continue
-		} else if now, err := live(el.FilePath, first+i); err == nil && now == src {
+		if words := held(src); words&^shown != 0 && bits.OnesCount64(words) > best {
 			best, out = bits.OnesCount64(words), OneLine(fmt.Sprintf("  :%d | %s", first+i, src))+"\n"
 		}
 	}

@@ -1,0 +1,43 @@
+package core
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
+)
+
+// Lines stand under a row only while the whole element is where the index says.
+func TestNoExtraLinesOfAnElementThatIsNotAsIndexed(t *testing.T) {
+	const gosrc = "package main\n\nfunc AlphaBill() {\n\thelper()\n\ttotal := computeInvoiceTax()\n\t_ = total\n}\n\n" +
+		"func helper() {}\n\nfunc computeInvoiceTax() int { return 0 }\n"
+	for _, c := range []struct{ name, file, src, edited, query string }{
+		{"longer names", "a.go", gosrc, strings.NewReplacer("\thelper()", "\thelperAll()",
+			"total := computeInvoiceTax()", "total := computeInvoiceTaxLater()").Replace(gosrc), "AlphaBill"},
+		{"names in a comment", "a.go", gosrc, strings.Replace(gosrc, "\thelper()", "\t// helper() is gone", 1), "AlphaBill"},
+		{"another function at the line", "a.go", gosrc, strings.Replace(gosrc, "func AlphaBill", "func Gamma", 1) +
+			"\nfunc AlphaBill() {}\n", "AlphaBill computeInvoiceTax total"},
+		{"longer last line", "a.py", "def settle_book():\n    return walrus\n", "def settle_book():\n    return walrus + 1\n",
+			"settle_book walrus"},
+	} {
+		dir := t.TempDir()
+		gittest.WriteFile(t, dir, c.file, c.src)
+		e := indexedEngine(t, dir)
+		ask := func() string {
+			got, _, err := e.Compact(context.Background(), QueryRequest{Query: c.query, Style: CompactStyle{CLI: true}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		if got := ask(); !strings.Contains(got, "\n  ") {
+			t.Fatalf("%s: an unchanged file has lines:\n%s", c.name, got)
+		}
+		gittest.WriteFile(t, dir, c.file, c.edited)
+		first, rest, _ := strings.Cut(ask(), "\n")
+		if strings.HasPrefix(rest, "  ") {
+			t.Errorf("%s: lines under %q:\n%s", c.name, first, rest)
+		}
+	}
+}
