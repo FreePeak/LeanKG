@@ -239,6 +239,7 @@ type tsProject struct {
 	// named is what an import specifier of a directory names: a run asks once
 	// per use, and every use of a file spells the same few.
 	named       map[tsSpec]tsNamed
+	stars       map[*tsModule]*tsStars  // barrel -> its `export *` by name
 	configFiles map[string]tsConfigFile // configuration file -> what it says
 	probed      map[string]string       // configuration file -> hash of what was read
 	// ofTags is the objects whose "X.of" chains the lookup now running has
@@ -631,8 +632,10 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 	// A module that was not read to its end may export anything.
 	out := tsValue{def: -1, open: m.file.Incomplete}
 	if bare != "default" {
-		for _, spec := range m.file.Stars {
-			target, internal := p.resolve(m.rel, spec)
+		ask, open := p.starsToAsk(m, bare, depth)
+		out.open = out.open || open
+		for _, i := range ask {
+			target, internal := p.resolve(m.rel, m.file.Stars[i])
 			if target == nil {
 				out.open = out.open || internal
 				continue
