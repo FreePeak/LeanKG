@@ -10,7 +10,8 @@ import { groupFailures } from '@/lib/errors';
 import { clientName, fmtDay, fmtInt, fmtValue } from '@/lib/format';
 import { dayTotal } from '@/lib/metrics';
 import { cannotReasons, dayCounts, overviewHeadline, VERDICTS, verdictLabel, type Verdict } from '@/lib/verdict';
-import { scopeOf, windowKey, windowParams, type View } from '@/view';
+import { HiddenNote, KindSwitch } from '@/components/kind';
+import { askedKey, askedParams, scopeOf, type View } from '@/view';
 import { ProjectsPanel } from '@/components/projects';
 import { folderName } from '@/lib/projects';
 
@@ -47,7 +48,7 @@ function Days({ view, data }: { view: View; data: Overview }) {
   const busy = days.filter((d) => d.values.some(Boolean));
   const few = busy.length < FEW_DAYS;
   return (
-    <Box title="Look-ups per day" act={<Period view={view} />}>
+    <Box title="Look-ups per day" act={<><Period view={view} /> <KindSwitch view={view} /></>}>
       <div className="kpi">
         {shown.map((i) => {
           const v = VERDICTS[i];
@@ -71,7 +72,7 @@ function Days({ view, data }: { view: View; data: Overview }) {
 }
 
 function Why({ view, unjudged }: { view: View; unjudged: number }) {
-  const state = useLoad(`failures ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal));
+  const state = useLoad(`failures ${askedKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', askedParams(view), signal));
   return (
     <Box title="Why look-ups failed" act={state.data?.total ? <a href={view.href({ page: 'failures' })}>all {fmtInt(state.data.total)}</a> : undefined}>
       <Loading state={state} what="the failures">
@@ -116,7 +117,7 @@ function Who({ view, data }: { view: View; data: Overview }) {
 }
 
 export function OverviewPage({ view }: { view: View }) {
-  const state = useLoad(`overview ${windowKey(view)} ${view.caps?.recording}`, scopeOf(view), (signal) => apiGet<Overview>('overview', windowParams(view), signal));
+  const state = useLoad(`overview ${askedKey(view)} ${view.caps?.recording}`, scopeOf(view), (signal) => apiGet<Overview>('overview', askedParams(view), signal));
   return (
     <Loading state={state} what="the overview" frame={<Box title="Look-ups per day"><p className="dim wait" role="status">Loading the overview</p></Box>}>
       {(data) => (
@@ -127,8 +128,9 @@ export function OverviewPage({ view }: { view: View }) {
           ) : view.url.project ? (
             <p className="s dim">Figures of the chosen project only. <a href={view.href({ project: undefined })}>Show all look-ups</a></p>
           ) : view.caps?.filtered ? null : (
-            <p className="s dim">Figures cover all recorded look-ups on this computer.{view.project ? <> <a href={view.href({ project: view.project.id })}>Show only the chosen project</a></> : null}</p>
+            <p className="s dim">Figures cover the look-ups recorded on this computer.{view.project ? <> <a href={view.href({ project: view.project.id })}>Show only the chosen project</a></> : null}</p>
           )}
+          <HiddenNote view={view} shown={data.totals.lookups} />
           <RecordingNotice view={view} data={data} />
           {view.folder ? <ProjectsPanel view={view} /> : null}
           <Days view={view} data={data} />

@@ -21,13 +21,15 @@ export interface UrlState {
   verdict?: string;
   again?: string;
   section?: string;
+  /** Whose look-ups: scripts or all; agents when absent. */
+  kind?: string;
   /** Hide project names, for screenshots. */
   hide?: string;
 }
 
-const TEXT_KEYS = ['project', 'client', 'day', 'session', 'lookup', 'symbol', 'file', 'cause', 'tests', 'verdict', 'again', 'section', 'hide'] as const;
+const TEXT_KEYS = ['project', 'client', 'day', 'session', 'lookup', 'symbol', 'file', 'cause', 'tests', 'verdict', 'again', 'section', 'kind', 'hide'] as const;
 /** Kept when the page changes; everything else belongs to one page. */
-const SHARED = ['project', 'client', 'hide'] as const;
+const SHARED = ['project', 'client', 'kind', 'hide'] as const;
 
 export function parseHash(hash: string): UrlState {
   const [path, query = ''] = hash.replace(/^#\/?/, '').split('?');

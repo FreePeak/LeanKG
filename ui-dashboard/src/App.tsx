@@ -17,7 +17,7 @@ import { MapPage } from '@/pages/map';
 import { MeasurementsPage } from '@/pages/measurements';
 import { OverviewPage } from '@/pages/overview';
 import { SessionsPage } from '@/pages/sessions';
-import { scopeOf, windowKey, windowParams, type View } from '@/view';
+import { askedKey, askedParams, scopeOf, type View } from '@/view';
 
 const SCREENS = { overview: OverviewPage, sessions: SessionsPage, map: MapPage, failures: FailuresPage, knowledge: KnowledgePage, measurements: MeasurementsPage };
 
@@ -90,7 +90,7 @@ export default function App() {
   useAutoRefresh(!!caps.data && caps.data.recording !== 'off');
 
   const view: View = { url, go, href, caps: caps.data, reloadCaps: caps.reload, project, folder, runs, addProject: () => setAdding(true) };
-  const failed = useLoad(caps.data ? `failures ${windowKey(view)}` : null, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal)).data?.total;
+  const failed = useLoad(caps.data ? `failures ${askedKey(view)}` : null, scopeOf(view), (signal) => apiGet<Failures>('failures', askedParams(view), signal)).data?.total;
   const Screen = SCREENS[url.page];
   const unauthorized = caps.error instanceof ApiError && caps.error.status === 401;
   const saveToken = (e: FormEvent<HTMLFormElement>) => {
