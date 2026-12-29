@@ -218,6 +218,9 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   a constant annotated with another type and one set to anything but
   `new C()` are not: their calls stay `possible`. A static method is never one
   of an instance call.
+  Inside a file too, `x: C = new D()` leaves the calls on `x` `possible`, as
+  does a `var` or `let` that is declared or set again with `new` of another
+  class. A `var` belongs to its function, not to the block around it.
   A function written in an object that a function returns, or that an `effect`
   service tag is given, is an element (`file.ts::makePush.register`,
   `file.ts::Service.get`). It resolves through a variable, field or

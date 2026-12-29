@@ -1526,8 +1526,9 @@ func (p *parser) variables(i int) {
 				}
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
-				// Given an instance of another class later, it is neither.
-				if p.t[i].text != "const" && p.rebuilt(scope, name, typ, nameAt) {
+				// Under another annotation, or given an instance of another class
+				// later, it is neither: the compiler and the run name different ones.
+				if annotated >= 0 && p.typeName(annotated) != typ || p.t[i].text != "const" && p.rebuilt(scope, name, typ, nameAt) {
 					typ = ""
 				}
 			case p.is(start, "this") && (end == start || p.is(start+1, "as") || p.is(start+1, "satisfies") || p.is(start+1, "!")):

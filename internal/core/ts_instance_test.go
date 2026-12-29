@@ -292,3 +292,17 @@ func TestScriptCallersOnVariableOfOneClass(t *testing.T) {
 		})
 	}
 }
+
+// Under another annotation the compiler and the run name different classes.
+func TestScriptCallersUnderAnotherAnnotation(t *testing.T) {
+	for name, use := range map[string]string{
+		"local":  "export function a() {\n  const x: A = new B()\n  x.m()\n}\n",
+		"module": "const x: A = new B()\nexport function a() { x.m() }\n",
+		"let":    "export function a() {\n  let x: A = new B()\n  x.m()\n}\n",
+		"union":  "export function a() {\n  const x: A | undefined = new B()\n  x.m()\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			possibleOnly(t, use, "A.m", "B.m")
+		})
+	}
+}
