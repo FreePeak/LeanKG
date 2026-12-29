@@ -1526,6 +1526,10 @@ func (p *parser) variables(i int) {
 				}
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
+				// Given an instance of another class later, it is neither.
+				if p.t[i].text != "const" && p.rebuilt(scope, name, typ, nameAt) {
+					typ = ""
+				}
 			case p.is(start, "this") && (end == start || p.is(start+1, "as") || p.is(start+1, "satisfies") || p.is(start+1, "!")):
 				// Another name of this; one that is given a second value is not.
 				if p.t[i].text == "const" || !p.reassigned(scope, name, j-1) {
@@ -1549,13 +1553,17 @@ func (p *parser) variables(i int) {
 		if pattern < 0 && value == nil && p.t[i].text == "const" && scope == p.module() {
 			note(&p.instances, name, p.surely(annotated, start, end))
 		}
-		switch {
-		case pattern >= 0:
+		if pattern >= 0 {
 			p.pattern(pattern, scope, value, made)
-		case value != nil:
-			p.add(scope, name, *value)
-		default:
-			p.add(scope, name, Binding{Kind: Local, Type: typ, Made: int32(made)})
+		} else {
+			b := Binding{Kind: Local, Type: typ, Made: int32(made)}
+			if value != nil {
+				b = *value
+			}
+			if p.t[i].text == "var" {
+				b = p.redeclared(scope, name, b)
+			}
+			p.add(scope, name, b)
 		}
 		if value == nil && top && !p.is(i-1, "declare") {
 			first := len(p.unheld)
@@ -1576,6 +1584,30 @@ func (p *parser) variables(i int) {
 		}
 		j = end + 2
 	}
+}
+
+// redeclared is what name is after a "var" declares it in s once more, as b:
+// when one of the two is an instance and the other is none of the same class, it
+// is neither. A function has no member of the instance, so it may stay.
+func (p *parser) redeclared(s span, name string, b Binding) Binding {
+	prev, ok := p.scopes[s][name]
+	if !ok || classTyped(prev) == classTyped(b) {
+		return b
+	}
+	for _, v := range []Binding{b, prev} {
+		if v.Kind == Defined && p.f.Defs[v.Def].Kind == "function" {
+			return v
+		}
+	}
+	return Binding{Kind: Local}
+}
+
+// classTyped is the type of the variable b, "" when it has none.
+func classTyped(b Binding) string {
+	if b.Kind != Local {
+		return ""
+	}
+	return b.Type
 }
 
 // varScope is the block that a "var" at i belongs to: a statement block holds

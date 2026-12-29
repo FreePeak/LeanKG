@@ -231,3 +231,64 @@ func TestScriptVarStaysInItsFunction(t *testing.T) {
 		})
 	}
 }
+
+const tsTwoShapes = "export class A { m() {} }\nexport class B { m() {} }\n"
+
+// possibleOnly asks who calls each of the methods: none may name a caller, and
+// none may leave the use out of its count.
+func possibleOnly(t *testing.T, use string, methods ...string) {
+	t.Helper()
+	e := indexed(t, map[string]string{"m.ts": tsTwoShapes, "use.ts": "import { A, B } from './m'\n" + use})
+	for _, method := range methods {
+		text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "m.ts::" + method})
+		if strings.Contains(text, " a calls") || !strings.Contains(text, "possible=1") {
+			t.Errorf("%s:\n%s", method, text)
+		}
+	}
+}
+
+// A "var" or "let" that is given an instance of another class is neither one.
+func TestScriptCallersOnRebuiltVariable(t *testing.T) {
+	for name, body := range map[string]string{
+		"redeclared":    "var x = new A(); if (c) { var x = new B() }",
+		"set again":     "var x = new A(); if (c) { x = new B() }",
+		"let set again": "let x = new A(); if (c) { x = new B() }",
+		"coalesced":     "let x = new A(); x ??= new B()",
+	} {
+		t.Run(name, func(t *testing.T) {
+			possibleOnly(t, "export function a(c: boolean) {\n  "+body+"\n  x.m()\n}\n", "A.m", "B.m")
+		})
+	}
+	for name, body := range map[string]string{
+		"then a function":  "var x = new A(); if (c) { var x = function () {} }",
+		"after a function": "var x = function () {}; if (c) { var x = new A() }",
+		"then a value":     "var x = new A(); if (c) { var x = make() }",
+		"after a value":    "var x = make(); if (c) { var x = new A() }",
+		"then an object":   "var x = new A(); if (c) { var x = { m() {} } }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			possibleOnly(t, "declare function make(): any\nexport function a(c: boolean) {\n  "+body+"\n  x.m()\n}\n", "A.m")
+		})
+	}
+}
+
+func TestScriptCallersOnVariableOfOneClass(t *testing.T) {
+	for name, body := range map[string]string{
+		"redeclared":     "var x = new A(); if (c) { var x = new A() }",
+		"set again":      "let x = new A(); if (c) { x = new A() }",
+		"cleared":        "let x = new A(); x.m(); x = null",
+		"annotated":      "const x: A = new A()",
+		"generic":        "const x: A<string> = new A<string>()",
+		"member written": "var x = new A(); x.k = new B()",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{
+				"m.ts":   tsTwoShapes,
+				"use.ts": "import { A, B } from './m'\nexport function a(c: boolean) {\n  " + body + "\n  x.m()\n}\n",
+			})
+			if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "m.ts::A.m"}); !strings.Contains(text, " a calls") {
+				t.Errorf("lost the caller:\n%s", text)
+			}
+		})
+	}
+}

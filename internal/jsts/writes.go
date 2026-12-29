@@ -52,6 +52,22 @@ func (p *parser) writtenOf(s span, name string, decl int) (all bool, members []s
 	return false, members
 }
 
+// rebuilt reports that name, an instance of class, is given one of another class
+// in s by another token than decl.
+func (p *parser) rebuilt(s span, name, class string, decl int) bool {
+	if p.writes == nil {
+		p.writes = p.findWrites()
+	}
+	at := p.writes[name]
+	i, _ := slices.BinarySearch(at, s.from)
+	for ; i < len(at) && at[i] <= s.to; i++ {
+		if k := at[i]; k != decl && k+3 < len(p.t) && assigns[p.t[k+1].text] && p.is(k+2, "new") && p.typeName(k+3) != class {
+			return true
+		}
+	}
+	return false
+}
+
 // writtenMember is the member that the write of the name at i gives another
 // value, "" when it may be any member or the name itself.
 func (p *parser) writtenMember(i int) string {
