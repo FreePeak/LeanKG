@@ -57,6 +57,9 @@ func (m *tsModule) surface() string {
 			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind, d.Returned, d.Tag, d.Replaced)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(m.file.Instances)) {
+		bind("instance "+name, m.file.Instances[name])
+	}
 	m.shapes(&b)
 	// What another file takes an application from, or registers by calling.
 	for _, name := range slices.Sorted(maps.Keys(m.file.Made)) {

@@ -146,6 +146,9 @@ type File struct {
 	Implements map[string][]Binding
 	Symbols    []Symbol
 	Types      map[string]Binding // exported name -> the type it is
+	// Instances is, by exported name, the class a value is surely one of: a
+	// "new C()", or a constant annotated C.
+	Instances map[string]Binding
 	// Sites and Made are filled by ParseSites only (site.go). Made is what gave
 	// each exported variable its value.
 	Sites []Site

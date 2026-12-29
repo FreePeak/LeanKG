@@ -47,7 +47,10 @@ type parser struct {
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	unheld   []unheld // the variables of the module that no definition holds
-	sites    siteState
+	// instances is, by constant of the module, and newDefaults by export, the
+	// class it is surely one of.
+	instances, newDefaults map[string]string
+	sites                  siteState
 	// inScope is the storage of nest, around that of obj.around.
 	inScope, around []int
 	// argBuf is the storage of argSpans.
@@ -896,6 +899,46 @@ func (p *parser) params(open, close int, s span, class string) {
 	}
 }
 
+// surely is the class that a constant annotated at annotated (-1: not) and set
+// to the tokens from start to end is one of, else "". Only what the compiler
+// types as that class counts: the annotation is its name alone, and without one
+// the value is "new C(…)" and nothing more.
+func (p *parser) surely(annotated, start, end int) string {
+	if annotated >= 0 {
+		c := p.typeName(annotated)
+		k := annotated + 1
+		if a := p.typeArgs(k); p.is(k, "<") && a >= 0 {
+			k = a + 1
+		}
+		if c == "" || k < len(p.t) && !p.is(k, "=") && !p.is(k, ";") && !p.is(k, ",") && !p.t[k].nl {
+			return ""
+		}
+		return c
+	}
+	if !p.is(start, "new") {
+		return ""
+	}
+	c, k := p.typeName(start+1), start+2
+	if a := p.typeArgs(k); p.is(k, "<") && a >= 0 {
+		k = a + 1
+	}
+	if k <= end && (!p.is(k, "(") || p.end(k) != end) {
+		return ""
+	}
+	return c
+}
+
+// note puts class under name, when there is one.
+func note(m *map[string]string, name, class string) {
+	if class == "" {
+		return
+	}
+	if *m == nil {
+		*m = map[string]string{}
+	}
+	(*m)[name] = class
+}
+
 // typeName is the plain class name of the type at i, or "".
 func (p *parser) typeName(i int) string {
 	if !p.ident(i) || p.is(i+1, ".") {
@@ -1428,9 +1471,9 @@ func (p *parser) variables(i int) {
 		if p.is(j, "!") {
 			j++
 		}
-		typ := ""
+		typ, annotated := "", -1
 		if p.is(j, ":") {
-			typ = p.typeName(j + 1)
+			typ, annotated = p.typeName(j+1), j+1
 			j = p.skipType(j + 1)
 		}
 		start, end := j, j-1
@@ -1486,6 +1529,9 @@ func (p *parser) variables(i int) {
 					p.f.Exprs[made-1].Written = written
 				}
 			}
+		}
+		if pattern < 0 && value == nil && p.t[i].text == "const" && scope == p.module() {
+			note(&p.instances, name, p.surely(annotated, start, end))
 		}
 		switch {
 		case pattern >= 0:
@@ -1940,6 +1986,7 @@ func (p *parser) exportValue(k int, as string) {
 		})
 	case p.ident(k):
 		end := p.exprEnd(k)
+		note(&p.newDefaults, as, p.surely(-1, k, end))
 		if spec, name, ok := p.source(k, end); ok {
 			p.f.Exports[as] = Binding{Kind: Imported, Spec: spec, Name: name}
 			p.mark(k, end)
@@ -2335,6 +2382,9 @@ func (p *parser) bind() {
 			}
 			if !typed || b != (Binding{}) {
 				p.f.Exports[q.export] = b
+				if c := p.instances[q.name]; c != "" && b.Kind == Local {
+					p.instance(q.export, c)
+				}
 				p.exportedValue(q.export, q.name)
 			}
 		case q.ref == handedOver:
@@ -2362,9 +2412,25 @@ func (p *parser) bind() {
 			}
 		}
 	}
+	for as, class := range p.newDefaults {
+		p.instance(as, class)
+	}
 	p.bindBases()
 	p.settle()
 	p.handedOn()
+}
+
+// instance records that the export as is one of the class that the module names
+// class; a name it declares nothing for is a global, and no class of a project.
+func (p *parser) instance(as, class string) {
+	b := p.scopes[p.module()][class]
+	if b.Kind != Defined && b.Kind != Imported {
+		return
+	}
+	if p.f.Instances == nil {
+		p.f.Instances = map[string]Binding{}
+	}
+	p.f.Instances[as] = b
 }
 
 // handedOn turns the callee tokens of f.Handed into uses, and drops the values

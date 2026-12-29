@@ -464,6 +464,9 @@ type tsValue struct {
 	// instance: a variable of the class def, whose members are the class's but
 	// which is not the class.
 	instance bool
+	// of: the class that the variable v is, is surely one of: its members are
+	// those of v, while v itself stays what it is.
+	of *tsValue
 	// made: what a variable of mod was set from, 1-based into its Exprs.
 	made int32
 	// sym: the symbol that declares the name, "" without one. A use of the name
@@ -620,7 +623,13 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 		}
 	}
 	if b, ok := m.file.Exports[bare]; ok {
-		return read(m, b, depth)
+		v := read(m, b, depth)
+		if c, ok := m.file.Instances[bare]; ok && !typed {
+			if class := p.value(m, c, depth+1); class.isClass() {
+				v.of = &class
+			}
+		}
+		return v
 	}
 	if eq, ok := m.file.Exports["="]; ok {
 		v := p.value(m, eq, depth+1)
@@ -648,6 +657,15 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 		}
 	}
 	return out
+}
+
+// asReceiver is what the members of v are looked up in: its class when it is surely
+// one of a class, else v itself.
+func (v tsValue) asReceiver() tsValue {
+	if v.of != nil {
+		return *v.of
+	}
+	return v
 }
 
 // member is v.name.
@@ -748,8 +766,12 @@ func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 			conf = tsTypedConf
 		}
 		v := p.value(m, r.Bind, 0)
+		if v.of != nil {
+			conf = tsTypedConf
+		}
+		v = v.asReceiver()
 		if r.Via != "" && (v.isDef() || v.isModule() || v.isMade()) {
-			if v = p.member(v, r.Via, 0); !v.isDef() && !v.isModule() {
+			if v = p.member(v, r.Via, 0).asReceiver(); !v.isDef() && !v.isModule() {
 				return tsOpen, 0
 			}
 		}
