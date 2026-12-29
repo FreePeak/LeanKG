@@ -185,6 +185,7 @@ func IndexDirWith(ctx context.Context, st Store, dir string, reg *langs.Registry
 	if err != nil {
 		return res, err
 	}
+	store.ClearStopped(st) // the run ended well, whatever was recorded during it
 	// Post-index LSP enrichment (Rust lsp/bridge parity): merge server symbols
 	// into the stored elements and upgrade typed call edges. Absent servers are
 	// recorded as reasons on the result, never errors — a codebase with no LSP
