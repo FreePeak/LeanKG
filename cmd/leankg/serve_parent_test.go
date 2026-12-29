@@ -63,6 +63,26 @@ func TestServeInAParentFolderAnswersFromBelow(t *testing.T) {
 	if out := postQuery(t, addr, `{"action":"callers","query":"Target","format":"compact"}`); !strings.Contains(out, "a/src/x.go:5") {
 		t.Errorf("after a restart: %s", out)
 	}
+	// The web view sends no format: it is told to choose a repository.
+	web := "127.0.0.1:" + freePortStr(t)
+	stopWeb := startStopped(t, "--project", parent, "--ui", web, "--rest", "127.0.0.1:"+freePortStr(t))
+	code, asked := post(t, web, "/api/query-graph", `{"question":"who calls Target"}`)
+	searched, found := send(t, http.MethodGet, web, "/api/search?q=Target", "")
+	for _, got := range []struct {
+		code int
+		out  string
+	}{{code, asked}, {searched, found}} {
+		if got.code != http.StatusBadRequest || !strings.Contains(got.out, "choose one repository") || strings.Contains(got.out, "format=") {
+			t.Errorf("web view answered %d: %s", got.code, got.out)
+		}
+	}
+	stopWeb()
+	oneWeb := "127.0.0.1:" + freePortStr(t)
+	startStopped(t, "--project", one, "--ui", oneWeb, "--rest", "127.0.0.1:"+freePortStr(t))
+	post(t, oneWeb, "/api/query-graph", `{"question":"who calls Target"}`) // waits for the listener
+	if code, out := send(t, http.MethodGet, oneWeb, "/api/search?q=Target", ""); code != http.StatusOK || !strings.Contains(out, "x.go") {
+		t.Errorf("web view of one repository: %d %s", code, out)
+	}
 }
 
 // In a parent folder too, serve reads the store that `auth` writes there: a
@@ -133,8 +153,19 @@ func postQuery(t *testing.T, addr, body string) string {
 // post posts body to path once the server listens.
 func post(t *testing.T, addr, path, body string) (int, string) {
 	t.Helper()
+	return send(t, http.MethodPost, addr, path, body)
+}
+
+// send sends one JSON request once the server listens.
+func send(t *testing.T, method, addr, path, body string) (int, string) {
+	t.Helper()
 	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
-		res, err := http.Post("http://"+addr+path, "application/json", strings.NewReader(body))
+		req, err := http.NewRequest(method, "http://"+addr+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
 		if err == nil {
 			defer res.Body.Close()
 			out, err := io.ReadAll(res.Body)

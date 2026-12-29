@@ -8,6 +8,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -44,6 +45,18 @@ func respondEnvelope(w http.ResponseWriter, status int, env apiEnvelope) {
 func respondErr(w http.ResponseWriter, err error) {
 	msg := httpx.Message(err)
 	respondEnvelope(w, httpx.StatusFor(err), apiEnvelope{Error: &msg, Code: httpx.CodeOf(err)})
+}
+
+// webRefusal puts the refusal of a parent folder in the web view's words: its
+// reader sends no format and picks no flag of a query.
+func webRefusal(err error) error {
+	var many *core.ParentFolderError
+	if !errors.As(err, &many) {
+		return err
+	}
+	return errs.NewError(errs.InvalidParam,
+		"this folder holds several repositories and the web view reads one at a time; indexed below: "+many.Indexed,
+		"choose one repository and start `leankg serve --ui --project <folder>/<repository>`")
 }
 
 // APIHandler serves the code API. It is mounted under /api/ on the --ui

@@ -140,9 +140,22 @@ func (e *Engine) oneProject(ctx context.Context, action string) error {
 	if len(rels) > 3 {
 		rels = append(rels[:3], "...")
 	}
-	return errs.NewError(errs.InvalidParam,
-		"this folder is no indexed project itself and format=json answers one project only; indexed below: "+strings.Join(rels, ", "), hint)
+	below := strings.Join(rels, ", ")
+	return &ParentFolderError{Indexed: below, coded: errs.NewError(errs.InvalidParam,
+		"this folder is no indexed project itself and format=json answers one project only; indexed below: "+below, hint)}
 }
+
+// ParentFolderError refuses a question that one project answers, asked in a
+// folder of repositories. A surface with its own words for the remedy reads
+// Indexed; every other one gets the catalog error it wraps.
+type ParentFolderError struct {
+	Indexed string // some repositories below, for a message
+	coded   *errs.Error
+}
+
+func (e *ParentFolderError) Error() string { return e.coded.Error() }
+
+func (e *ParentFolderError) Unwrap() error { return e.coded }
 
 // unlisted says why a folder with no index of its own cannot be asked about the
 // repositories below it: the registry is one only a run that writes can read.

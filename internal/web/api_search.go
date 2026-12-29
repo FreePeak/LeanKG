@@ -63,7 +63,7 @@ func (h *apiH) search(w http.ResponseWriter, r *http.Request) {
 func (h *apiH) ranked(ctx context.Context, q string) ([]core.Element, error) {
 	resp, err := h.engine.Query(ctx, core.QueryRequest{Query: q, Limit: searchLimit})
 	if err != nil {
-		return nil, err
+		return nil, webRefusal(err)
 	}
 	raw, err := json.Marshal(resp["hits"])
 	if err != nil {
