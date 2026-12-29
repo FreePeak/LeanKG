@@ -157,7 +157,7 @@ func addSymbols(rel, lang string, symbols []jsts.Symbol, fe *fileElements, lines
 	fe.syms = make([]string, len(symbols))
 	for k, qn := range uniqueQNs(used, names) {
 		s := symbols[order[k]]
-		added[k] = indexedElem{qn: qn, name: s.Name, etype: s.Kind, lang: lang, start: s.Start, end: max(s.Start, s.End), parent: -1}
+		added[k] = indexedElem{qn: qn, name: s.Name, etype: s.Kind, lang: lang, start: s.Start, end: max(s.Start, s.End), parent: -1, data: s.Data}
 		fe.syms[order[k]] = qn
 	}
 	for i, s := range symbols {

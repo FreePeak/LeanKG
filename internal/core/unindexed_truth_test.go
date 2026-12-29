@@ -14,8 +14,8 @@ func TestMissSaysWhatExists(t *testing.T) {
 	e := indexed(t, map[string]string{
 		"go.mod":        "module ex\n\ngo 1.24\n",
 		"a/a.go":        "package a\n\ntype T struct {\n\tName string\n}\n",
-		"web/types.ts":  "// options\nexport interface Options {\n  retries: number\n}\nexport const Retries = 3\n",
-		"web/limits.ts": "export const max = 3\nexport const min = 1\n",
+		"web/types.ts":  "// options\nexport interface Options {\n  retries: number\n}\nconst Retries = 3\n",
+		"web/limits.ts": "const max = 3\nconst min = 1\n",
 		"web/bar.ts":    "export class Bar {\n  size = 0\n  pour() {}\n}\n",
 	})
 	for _, c := range []struct{ action, symbol, want string }{

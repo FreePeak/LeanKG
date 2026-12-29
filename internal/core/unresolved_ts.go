@@ -59,7 +59,9 @@ type scriptAsk struct {
 	// data says that every target is a constant: a value that is stored is
 	// followed by its calls, as each read of the property that holds it is no
 	// use of its name. own is the names the targets have themselves.
-	data    bool
+	data bool
+	// literal: a target is a constant of index.LiteralKey.
+	literal bool
 	own     map[string]bool
 	targets []string
 	decls   []declared
@@ -203,6 +205,7 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 		a.types = a.types || el.ElementType == "type" || el.ElementType == "class"
 		a.values = a.values || el.ElementType != "type"
 		a.data = a.data && el.ElementType == "constant"
+		a.literal = a.literal || el.Metadata[index.LiteralKey] == true
 	}
 	if len(a.wanted) == 0 {
 		return nil, nil
@@ -395,6 +398,10 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 				break
 			}
 		}
+	}
+	if a.literal {
+		out.Unverified = true
+		out.Unsearched = strings.TrimPrefix(out.Unsearched+"\na literal constant: reads by a computed key, by destructuring or of its whole module are not all listed", "\n")
 	}
 	if positional != "" {
 		out.Unverified = true

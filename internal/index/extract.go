@@ -46,6 +46,7 @@ type indexedElem struct {
 	seeds  []goSeed
 	seeded bool
 	spec   bool   // a Go interface method spec (indexDef.Spec)
+	data   bool   // a literal constant (jsts.Symbol.Data)
 	pkg    string // Go package clause of the element's file ("" outside Go)
 }
 
@@ -397,6 +398,10 @@ func finishDefinitions(ctx context.Context, rel string, src []byte, lines []stri
 	return fe, nil
 }
 
+// LiteralKey marks, in its metadata, a constant that is an array or one
+// literal: not every read of it is walked.
+const LiteralKey = "literal_value"
+
 // toStore converts extracted elements to store rows.
 func (fe fileElements) toStore() []store.Element {
 	out := make([]store.Element, len(fe.elements))
@@ -411,6 +416,9 @@ func (fe fileElements) toStore() []store.Element {
 		}
 		if e.spec {
 			out[i].Metadata = map[string]any{"interface_spec": true}
+		}
+		if e.data {
+			out[i].Metadata = map[string]any{LiteralKey: true}
 		}
 		if e.parent >= 0 {
 			out[i].ParentQualified = fe.elements[e.parent].qn

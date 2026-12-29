@@ -5,9 +5,10 @@ package jsts
 
 // constants makes the symbols of one declarator of the module, whose unheld
 // variables are those from first on: its value, from "from" to end, is what a
-// call or an object builds.
-func (p *parser) constants(first, pattern int, name string, from, start, end int) {
-	if !p.builtValue(start, end) {
+// call or an object builds, or, for an exported constant, is data.
+func (p *parser) constants(first, pattern int, name string, from, start, end int, exported bool) {
+	built := p.builtValue(start, end)
+	if !built && !(exported && p.dataValue(start, end)) {
 		return
 	}
 	names := []string{name}
@@ -19,6 +20,7 @@ func (p *parser) constants(first, pattern int, name string, from, start, end int
 		if k < 0 {
 			return
 		}
+		p.f.Symbols[k].Data = !built
 		p.symbolSpans = append(p.symbolSpans, symbolSpan{span{from, end}, p.module(), k})
 		for i := first; i < len(p.unheld); i++ {
 			if p.unheld[i].name == n {
@@ -26,6 +28,25 @@ func (p *parser) constants(first, pattern int, name string, from, start, end int
 			}
 		}
 	}
+}
+
+// dataValue reports that the value from i to end is an array or one literal,
+// whatever it is cast to.
+func (p *parser) dataValue(i, end int) bool {
+	if p.is(i, "-") {
+		i++
+	}
+	if i > end || i >= len(p.t) {
+		return false
+	}
+	last := i
+	switch {
+	case p.is(i, "["):
+		last = p.end(i)
+	case p.t[i].kind != tString && p.t[i].kind != tNumber && !p.is(i, "true") && !p.is(i, "false"):
+		return false
+	}
+	return last == end || p.is(last+1, "as") || p.is(last+1, "satisfies")
 }
 
 // patternNames are the names that the destructuring pattern at open binds.

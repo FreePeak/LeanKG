@@ -67,7 +67,7 @@ func TestDeclaredNameIsNotAnsweredInAnotherCase(t *testing.T) {
 interface Store { get(): void }
 type Mode = 'a' | 'b'
 }
-export const Limit = 10
+const Limit = 10
 export let Depth = 3
 `,
 		"web/fns.ts": `export function store() {}

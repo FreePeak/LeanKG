@@ -1569,7 +1569,7 @@ func (p *parser) variables(i int) {
 		if value == nil && top && !p.is(i-1, "declare") {
 			first := len(p.unheld)
 			names := p.declaredUnheld(pattern, name, start, end, p.t[i].text == "const")
-			p.constants(first, pattern, name, from, start, end)
+			p.constants(first, pattern, name, from, start, end, exported && pattern < 0 && p.t[i].text == "const")
 			if exported && pattern >= 0 {
 				for _, n := range names {
 					p.pend = append(p.pend, pending{at: j - 1, ref: -1, export: n, name: n})

@@ -129,9 +129,12 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   A type clause that takes the type only as a type argument of a utility type
   of the language (`Readonly`, `Partial`, `Pick`) or of a project alias is
   `possible`; other generics are not read as passing its members on. TypeScript
-  is structural: a class or object that only matches the type is not found. Not
-  symbols: locals,
-  plain literals, `declare` blocks, default exports without a name.
+  is structural: a class or object
+  that only matches the type is not found. An `export const` that is an
+  array or one literal is a symbol too; its answer is never `complete`, as reads
+  by a computed key, by destructuring or of its whole module are not all listed.
+  Not symbols: locals, other plain literals, `declare` blocks, default exports
+  without a name.
   A type name that a file neither declares nor imports counts only for a type
   declared in a file with no `import` or `export` (ambient). A member of a
   namespace written with its name (`NS.T`) is `possible`. Only the first 5,000

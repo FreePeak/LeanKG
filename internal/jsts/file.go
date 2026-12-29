@@ -72,6 +72,9 @@ type Symbol struct {
 	// each counted from 1 and 0 for neither, when the type is no element.
 	Def, Twin    int32
 	Both, Member bool
+	// Data: an exported constant that is an array or one literal, which is read
+	// in more ways than are walked.
+	Data bool
 }
 
 // Value is what is known of a variable of the module, or default export, that no
