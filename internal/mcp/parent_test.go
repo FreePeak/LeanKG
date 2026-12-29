@@ -3,8 +3,10 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +31,10 @@ func (r onlyDirs) AuthorizeAs(_ context.Context, dir string, _ func(string) bool
 	return "", auth.ProjectDenied(dir)
 }
 
-func TestQueryFromTheParentFolderKeepsTheGrant(t *testing.T) {
+// parentServer is a server over a folder that holds the two indexed
+// repositories a and secretb, each with the given x.go.
+func parentServer(t *testing.T, source string) (*Server, func(context.Context, string, string) (string, error)) {
+	t.Helper()
 	ctx := context.Background()
 	t.Setenv("LEANKG_HOME", t.TempDir())
 	t.Setenv("LEANKG_PORTFOLIO_DB", filepath.Join(t.TempDir(), "portfolio.db"))
@@ -52,7 +57,7 @@ func TestQueryFromTheParentFolderKeepsTheGrant(t *testing.T) {
 	for _, name := range []string{"a", "secretb"} {
 		dir := filepath.Join(parent, name)
 		eng := open(dir)
-		if err := os.WriteFile(filepath.Join(dir, "x.go"), []byte("package x\n\nfunc Target() {}\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "x.go"), []byte(source), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := eng.Import(ctx, core.ImportRequest{Action: "repo", Path: dir}); err != nil {
@@ -64,11 +69,10 @@ func TestQueryFromTheParentFolderKeepsTheGrant(t *testing.T) {
 		}
 	}
 	srv := New(open(parent))
-	call := func(ctx context.Context, tool string) (string, error) {
-		args := json.RawMessage(`{}`)
-		handle := srv.handleStatus
+	return srv, func(ctx context.Context, tool, arguments string) (string, error) {
+		args, handle := json.RawMessage(arguments), srv.handleStatus
 		if tool == core.ToolQuery {
-			args, handle = json.RawMessage(`{"query":"Target"}`), srv.handleQuery
+			handle = srv.handleQuery
 		}
 		res, err := handle(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: tool, Arguments: args}})
 		if err != nil {
@@ -76,8 +80,13 @@ func TestQueryFromTheParentFolderKeepsTheGrant(t *testing.T) {
 		}
 		return res.Content[0].(*mcp.TextContent).Text, nil
 	}
+}
 
-	all, err := call(ctx, core.ToolQuery)
+func TestQueryFromTheParentFolderKeepsTheGrant(t *testing.T) {
+	ctx := context.Background()
+	const search = `{"query":"Target"}`
+	srv, call := parentServer(t, "package x\n\nfunc Target() {}\n")
+	all, err := call(ctx, core.ToolQuery, search)
 	if err != nil || !strings.Contains(all, "a/x.go:3 Target") || !strings.Contains(all, "secretb/x.go:3 Target") {
 		t.Fatalf("%v\n%s", err, all)
 	}
@@ -88,8 +97,8 @@ func TestQueryFromTheParentFolderKeepsTheGrant(t *testing.T) {
 			srv.SetProjectRouter(onlyDirs{admit: map[string]bool{"parent": true, "a": true}})
 		}
 		for _, tool := range []string{core.ToolQuery, core.ToolStatus} {
-			out, err := call(limited, tool)
-			if err != nil || strings.Contains(out, "secretb") || !strings.Contains(out, "a") || !strings.Contains(out, "not verified") {
+			out, err := call(limited, tool, search)
+			if err != nil || strings.Contains(out, "secretb") || !strings.Contains(out, "a") || !strings.Contains(out, "only the projects this token reads") {
 				t.Errorf("router=%v %s: %v\n%s", router, tool, err, out)
 			}
 		}
@@ -97,7 +106,40 @@ func TestQueryFromTheParentFolderKeepsTheGrant(t *testing.T) {
 
 	srv.SetProjectRouter(nil)
 	aOnly := auth.WithAuth(ctx, auth.AuthContext{Role: auth.Viewer, Via: auth.ViaToken, Scopes: []string{"project:a"}})
-	if out, err := call(aOnly, core.ToolQuery); err == nil || strings.Contains(out+err.Error(), "secretb") {
+	if out, err := call(aOnly, core.ToolQuery, search); err == nil || strings.Contains(out+err.Error(), "secretb") {
 		t.Errorf("a grant without the parent: %v\n%s", err, out)
+	}
+}
+
+// A cut answer counts and names what it left out, shows a row of every
+// repository with a result, and names a budget that holds all of it.
+func TestAnAnswerCutAcrossRepositories(t *testing.T) {
+	ctx := context.Background()
+	source := "package x\n\nfunc Target() {}\n"
+	for i := range 40 {
+		source += fmt.Sprintf("\nfunc CallerWithAQuiteLongName%02d() { Target() }\n", i)
+	}
+	_, call := parentServer(t, source)
+	ask := func(budget string) string {
+		t.Helper()
+		out, err := call(ctx, core.ToolQuery, `{"query":"Target","action":"callers","args":{"token_budget":`+budget+`}}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	cut := ask("150")
+	for _, want := range []string{"a/x.go:", "secretb/x.go:", "cut", "left out"} {
+		if !strings.Contains(cut, want) {
+			t.Errorf("missing %q in:\n%s", want, cut)
+		}
+	}
+	suggested := regexp.MustCompile(`token_budget=(\d+)`).FindStringSubmatch(cut)
+	if suggested == nil {
+		t.Fatalf("no budget suggested:\n%s", cut)
+	}
+	whole := ask(suggested[1])
+	if n := strings.Count(whole, "CallerWithAQuiteLongName39"); n < 2 || strings.Contains(whole, "cut") {
+		t.Errorf("token_budget=%s does not hold the answer:\n%s", suggested[1], whole)
 	}
 }

@@ -32,6 +32,10 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool, run i
 	if info, err := os.Stat(filepath.Join(dir, ".leankg")); err != nil || !info.IsDir() {
 		return
 	}
+	if repoParent(ctx, dir) {
+		log.Printf("auto-index on start: skipped: %s holds repositories and is indexed as none; they answer", dir)
+		return
+	}
 	cfg := projectcfg.LoadOrDefault(dir).MCP
 
 	decide := func() (indexgate.Decision, bool) {

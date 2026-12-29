@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 func parentRepo(t *testing.T, parent, name, source string) string {
@@ -55,7 +57,10 @@ func TestQueryAndStatusFromTheParentFolderOfRepositories(t *testing.T) {
 	}
 	out := ask("Target", "--action", "callers", "--compress")
 	has(out, "== a\n", "\na/src/x.go:5 ", "\nb/src/x.go:5 ", "-- no result in: c\n", "-- 3 repositories below: complete\n")
-	has(ask("Target"), "a/src/x.go:3 Target", "b/src/x.go:3 Target")
+	// A search lists its best hits, so its total claims no state.
+	found := ask("Target")
+	has(found, "a/src/x.go:3 Target", "b/src/x.go:3 Target", "-- 3 repositories below; index fresh\n")
+	has(ask("Target", "--kind", "impact"), "== a\n", "a/src/x.go:5 ", "-- 3 repositories below: ")
 	has(ask("Nothing", "--action", "callers", "--compress"), "-- no result in: a, b, c\n", "complete\n")
 
 	// A repository below that has no index is named with its command.
@@ -88,5 +93,60 @@ func TestQueryAndStatusFromTheParentFolderOfRepositories(t *testing.T) {
 	})
 	if err != nil || strings.Contains(own, "==") || strings.Contains(own, "repositories below") {
 		t.Errorf("%v\n%s", err, own)
+	}
+}
+
+// A server or a session hook started in the parent folder leaves it alone: no
+// index of the folder itself and nothing written into it.
+func TestTheParentFolderIsNeverIndexedOrWrittenByItself(t *testing.T) {
+	needCLI(t)
+	gittest.SkipWithoutGit(t)
+	isolateIndex(t)
+	t.Setenv("HOME", t.TempDir())
+	// The default store layout; the project layout puts the store in the folder.
+	t.Setenv("LEANKG_STORE_LAYOUT", "")
+	ctx := context.Background()
+	parent := t.TempDir()
+	parentRepo(t, parent, "a", "package x\n\nfunc Target() {}\n")
+	written := func() []string {
+		t.Helper()
+		entries, err := os.ReadDir(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+
+	serve := exec.Command(cliBin, "serve", "--stdio", "--memory")
+	serve.Dir = parent
+	serve.Stdin = strings.NewReader("")
+	if out, err := serve.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if names := written(); len(names) != 1 {
+		t.Errorf("serve wrote into the parent folder: %v", names)
+	}
+
+	// A .leankg folder an earlier run left must not start an index of it.
+	gittest.WriteFile(t, parent, ".leankg/keep", "")
+	held := func() bool {
+		st, err := openStore(ctx, parent, "", store.RO)
+		if err != nil {
+			return false
+		}
+		defer st.Close()
+		ok, err := store.HoldsIndex(ctx, st)
+		return err == nil && ok
+	}
+	maybeAutoIndexOnStart(ctx, parent, false, nil)
+	if held() {
+		t.Error("the automatic index took the parent folder for a project")
+	}
+	if err := cmdIndex(ctx, []string{"--hook", "--no-embed", parent}); err != nil || held() {
+		t.Errorf("the session hook indexed the parent folder: %v", err)
 	}
 }

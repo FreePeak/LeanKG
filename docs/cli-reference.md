@@ -42,11 +42,14 @@ form) answers from those projects and no others:
   `-- not asked:` (beyond `LEANKG_PORTFOLIO_MAX_REPOS`) name the rest;
 - the last line is the state of the whole answer: `complete` only when every
   repository below answered complete or is freshly indexed and does not hold
-  the name. The size budget is shared between the blocks, and a `token_budget`
-  named by a cut line is that block's share.
+  the name. A search claims no state there, only the freshness of the index.
+  The size budget is shared between the blocks, each with a result shows at
+  least one row, and the `token_budget` a cut line names holds the whole answer.
 
-The CLI prints this compact form there with or without `--compress`;
-`--kind impact` and `format=json` still ask the folder itself. A caller whose
+The CLI prints this compact form there with or without `--compress`, and
+`--kind impact` answers as `--action impact`; `format=json` still asks the folder
+itself. `serve` and `index --hook` started there do not index the folder and
+write nothing into it (with `--memory` the memory root is then the global one). A caller whose
 token is limited to some projects needs a grant for the parent folder, is told
 only of the repositories it may read, and is never told `complete`. `status`
 there lists the repositories below with their state. Relations between

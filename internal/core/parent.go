@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -123,7 +124,7 @@ func (b *Below) rel(p store.ProjectRecord) string {
 // each asks fn of every indexed repository, one after the other, under the
 // portfolio's hot-set cap. It returns those with no index, those that could not
 // be read with why, and those beyond the cap.
-func (b *Below) each(ctx context.Context, fn func(rel string, child *Engine, left int) error) (unindexed, failed, beyond []string, errs []error) {
+func (b *Below) each(ctx context.Context, fn func(rel string, child *Engine) error) (unindexed, failed, beyond []string, errs []error) {
 	unindexed = slices.Clone(b.other)
 	portfolioHotSet.RefreshCap()
 	hot, cold := portfolioHotSet.Plan(b.indexed)
@@ -132,7 +133,7 @@ func (b *Below) each(ctx context.Context, fn func(rel string, child *Engine, lef
 		beyond = append(beyond, b.rel(p))
 	}
 	slices.Sort(beyond)
-	for i, p := range hot {
+	for _, p := range hot {
 		rel := b.rel(p)
 		err := func() error {
 			child, closeStore, err := openChild(ctx, portfolioreg.Options{Engine: b.kind}, p.Dir, b.opts)
@@ -148,7 +149,7 @@ func (b *Below) each(ctx context.Context, fn func(rel string, child *Engine, lef
 				unindexed = append(unindexed, rel)
 				return nil
 			}
-			return fn(rel, child, len(hot)-i)
+			return fn(rel, child)
 		}()
 		if err != nil {
 			why := "could not be read"
@@ -178,6 +179,19 @@ func (b *Below) indexCommand(names []string, style CompactStyle) string {
 	}
 }
 
+// blockAnswer is one repository's answer before it is placed in the whole.
+type blockAnswer struct {
+	text, dir string
+	raw       map[string]any
+	open      bool
+	leftOut   int
+}
+
+var (
+	answerRow    = regexp.MustCompile(`(?m)^[^\s-]\S*:\d`)
+	budgetAdvice = regexp.MustCompile(`token_budget=\d+`)
+)
+
 // belowRoom is what the lines after the blocks take of the budget.
 const belowRoom = 300
 
@@ -189,33 +203,84 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 	if room <= 0 {
 		room = compactBudget(req.Action, 0)
 	}
-	var out answerText
-	var empty []string
-	var hits []any
-	open, asked := false, 0
-	unindexed, failed, beyond, errs := b.each(ctx, func(rel string, child *Engine, left int) error {
-		part, childOpen := req, false
-		part.Style.open = &childOpen
-		part.Style.maxBytes = max((room-belowRoom-out.Len())/left, 1)
+	// ask renders one repository's answer within maxBytes (0: whole).
+	ask := func(child *Engine, rel string, maxBytes int) (blockAnswer, error) {
+		part, a := req, blockAnswer{}
+		part.Style.open, part.Style.leftOut, part.Style.maxBytes = &a.open, &a.leftOut, maxBytes
 		text, raw, err := child.Compact(ctx, part)
+		a.text, a.raw, a.dir = text, raw, child.projectDir
+		return a, err
+	}
+	var rels, empty []string
+	blocks := map[string]blockAnswer{}
+	asked, stale := 0, false
+	open := false
+	unindexed, failed, beyond, errs := b.each(ctx, func(rel string, child *Engine) error {
+		a, err := ask(child, rel, 0)
 		if err != nil {
 			return err
 		}
 		asked++
-		open = open || childOpen || strings.Contains(text, "\n-- source not available: ")
-		if strings.HasPrefix(text, "-- not found: ") {
+		missing := strings.Contains(a.text, "\n-- source not available: ")
+		open = open || a.open || missing
+		if strings.HasPrefix(a.text, "-- not found: ") {
+			stale = stale || a.open || missing
 			empty = append(empty, rel)
 			return nil
 		}
+		stale = stale || answerIndex(a.raw) != indexFresh || missing
+		rels, blocks[rel] = append(rels, rel), a
+		return nil
+	})
+	// The blocks share the budget; the whole answer is what it takes uncut.
+	need, sizes := belowRoom, make([]int, len(rels))
+	for i, rel := range rels {
+		sizes[i] = len(blocks[rel].text)
+		need += sizes[i]
+	}
+	if need > room {
+		share := map[string]int{}
+		for i, n := range shares(sizes, room-belowRoom) {
+			share[rels[i]] = n
+		}
+		b.each(ctx, func(rel string, child *Engine) error {
+			whole, ok := blocks[rel]
+			if !ok || share[rel] >= len(whole.text) {
+				return nil
+			}
+			// A repository with results shows a row, whatever its share.
+			for maxBytes := max(share[rel], 1); ; maxBytes *= 2 {
+				a, err := ask(child, rel, maxBytes)
+				if err != nil {
+					return err
+				}
+				if answerRow.MatchString(a.text) || maxBytes >= len(whole.text) {
+					// The budget that holds the answer is the whole answer's,
+					// and the command line has none to raise.
+					advice := req.Style.tokenBudget(need)
+					if req.Style.CLI {
+						advice = "--project " + ShellQuote(rel)
+					}
+					a.text = budgetAdvice.ReplaceAllLiteralString(a.text, advice)
+					blocks[rel], open = a, open || a.open
+					return nil
+				}
+			}
+		})
+	}
+	var out answerText
+	var hits []any
+	for _, rel := range rels {
+		a := blocks[rel]
 		out.line("== %s", rel)
-		out.WriteString(underRepo(text, rel, child.projectDir))
-		for _, h := range hitsOf(raw) {
+		out.WriteString(underRepo(a.text, rel, a.dir))
+		req.Style.leave(a.leftOut)
+		for _, h := range hitsOf(a.raw) {
 			if file, ok := h["file_path"].(string); ok {
 				hits = append(hits, map[string]any{"file_path": path.Join(rel, file)})
 			}
 		}
-		return nil
-	})
+	}
 	// A request no repository could take (a bad argument) is the caller's error.
 	if asked == 0 && len(errs) > 0 && !slices.ContainsFunc(errs, func(err error) bool { return err.Error() != errs[0].Error() }) {
 		return "", nil, errs[0]
@@ -236,8 +301,21 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 		out.line("-- %s", limit)
 	}
 	total := asked + len(unindexed) + len(failed) + len(beyond)
-	open = open || total > asked || len(b.limits) > 0
-	out.line("-- %s below: %s", repositories(total), b.total(open))
+	unread := total > asked || len(b.limits) > 0
+	open = open || unread
+	// A search lists its best hits and claims no state, so its total has none.
+	if isSearchAction(req.Action) {
+		index := "index fresh"
+		if stale || unread {
+			index = "index not fresh or not all read"
+		}
+		if b.limited {
+			index += " (only the projects this token reads)"
+		}
+		out.line("-- %s below; %s", repositories(total), index)
+	} else {
+		out.line("-- %s below: %s", repositories(total), b.total(open))
+	}
 	raw := map[string]any{"freshness": store.FreshnessFresh, "retrieval": map[string]any{"rung": "parent", "reason": repositories(total) + " below"}}
 	if open {
 		raw["freshness"] = store.FreshnessPossiblyStale
@@ -271,7 +349,7 @@ func (b *Below) total(open bool) string {
 func (b *Below) Status(ctx context.Context) map[string]any {
 	list := []map[string]any{}
 	open := false
-	unindexed, failed, beyond, _ := b.each(ctx, func(rel string, child *Engine, _ int) error {
+	unindexed, failed, beyond, _ := b.each(ctx, func(rel string, child *Engine) error {
 		s, err := child.Status(ctx)
 		if err != nil {
 			return err

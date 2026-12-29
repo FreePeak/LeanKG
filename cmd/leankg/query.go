@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -221,8 +222,13 @@ func cmdQuery(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	if *kind == "name" || *kind == "" {
-		if handled, err := queryBelow(ctx, dir, core.QueryRequest{Query: q, Limit: *limit}); handled {
+	// From a parent folder, --kind impact answers as --action impact does.
+	asked := core.QueryRequest{Query: q, Limit: *limit}
+	if *kind == "impact" {
+		asked.Action, asked.Args = "impact", map[string]any{"depth": *depth}
+	}
+	if *kind == "name" || *kind == "" || *kind == "impact" {
+		if handled, err := queryBelow(ctx, dir, asked); handled {
 			return err
 		}
 	}
@@ -337,15 +343,31 @@ func compactRelations(ctx context.Context, dir string, req core.QueryRequest) er
 	return nil
 }
 
+// holdsIndex reports whether dir is an indexed project itself.
+func holdsIndex(ctx context.Context, dir string) bool {
+	st, err := openStore(ctx, dir, "", store.RO)
+	if err != nil {
+		return false
+	}
+	defer st.Close()
+	held, err := store.HoldsIndex(ctx, st)
+	return err != nil || held // an unreadable store is the folder's own to report
+}
+
+// repoParent reports whether dir only holds repositories: it is none itself and
+// has no index. Nothing that runs by itself may index it or write into it.
+func repoParent(ctx context.Context, dir string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil || holdsIndex(ctx, dir) {
+		return false
+	}
+	return len(index.FindRepos(ctx, dir).Paths) > 0
+}
+
 // belowFolder is the indexed repositories under dir when dir is no indexed
 // project itself.
 func belowFolder(ctx context.Context, dir string) (*core.Below, bool) {
-	if st, err := openStore(ctx, dir, "", store.RO); err == nil {
-		held, err := store.HoldsIndex(ctx, st)
-		_ = st.Close()
-		if err != nil || held {
-			return nil, false
-		}
+	if holdsIndex(ctx, dir) {
+		return nil, false
 	}
 	return core.FindBelow(ctx, dir, "", core.Options{Fields: childFields})
 }

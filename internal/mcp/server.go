@@ -533,7 +533,7 @@ func (s *Server) registerTools() {
 		Description: "Index a repository or directory (action=repo|dir, path), docs, a PRD, git history or an ontology, " +
 			"or write agent memory (action=memory). To save a fact agent_recall returns later: command=remember; " +
 			"correct with supersede, drop with forget. create overwrites a file. " +
-			"Store: ~/.leankg/leankg.db, or LEANKG_DB_PATH, db.standalone_db_path, or <project>/.leankg/leankg.db (LEANKG_STORE_LAYOUT=project); status shows it. " + toolGuidance,
+			"Store: ~/.leankg/leankg.db, or LEANKG_DB_PATH, or <project>/.leankg/leankg.db (LEANKG_STORE_LAYOUT=project); status shows it.",
 		InputSchema: s.schema(`{
 			"type": "object",
 			"properties": {
@@ -570,7 +570,7 @@ func (s *Server) registerTools() {
 	s.srv.AddTool(&mcp.Tool{
 		Name: core.ToolQuery,
 		Description: "Code search, graph and memory (agent_recall). Actions: " +
-			core.QuestionTable() + " " + core.ReadRule + " " + toolGuidance,
+			core.QuestionTable() + " " + core.ReadRule + " In a parent folder, each indexed repo below answers, by name. " + toolGuidance,
 		InputSchema: s.schema(`{
 			"type": "object",
 			"x-contract": 1,
@@ -588,7 +588,7 @@ func (s *Server) registerTools() {
 
 	s.srv.AddTool(&mcp.Tool{
 		Name:        core.ToolStatus,
-		Description: "Index health: inventory, freshness, backend, embeddings, uncommitted changes. " + toolGuidance,
+		Description: "Index health: inventory, freshness, backend, embeddings, uncommitted changes.",
 		InputSchema: s.schema(`{"type": "object", "properties": {` + projectPropertyOptional + `}, "required": []}`),
 	}, s.handleStatus)
 
