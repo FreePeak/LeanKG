@@ -358,6 +358,10 @@ func (s *heirSearch) base(file string, h *jsts.Heritage, b jsts.Base, typed bool
 	named := func(n string) bool { return s.names[n] }
 	inArgs := slices.ContainsFunc(b.Args, named)
 	spelled := inArgs || slices.ContainsFunc(b.Path, named)
+	// wraps: a type clause on one of the language's utility types takes one of
+	// the family as a type argument, so its members may be the family's. A
+	// project alias as the head is unsure already.
+	wraps := typed && !b.Call && len(b.Path) == 1 && jsts.PassesOn(b.Path[0]) && slices.ContainsFunc(b.TypeArgs, named)
 	// unsure is what a base that cannot be told comes to: with a type argument
 	// of the family, a generic alias may stand for it.
 	unsure := func() verdict {
@@ -388,7 +392,7 @@ func (s *heirSearch) base(file string, h *jsts.Heritage, b jsts.Base, typed bool
 		var external bool
 		if qn, external = s.scan.Named(file, imported.Spec, name, rest); external {
 			switch {
-			case inArgs:
+			case inArgs, wraps:
 				return headOpen, "", nil
 			case b.Call && slices.ContainsFunc(b.Args, func(a string) bool { return s.ofProject(file, h, a) }):
 				return headOpaque, "", nil
@@ -410,7 +414,7 @@ func (s *heirSearch) base(file string, h *jsts.Heritage, b jsts.Base, typed bool
 			}
 		}
 		switch {
-		case inArgs:
+		case inArgs, wraps:
 			return headOpen, "", nil
 		case b.Call && slices.ContainsFunc(b.Args, func(a string) bool { return s.ofProject(file, h, a) }):
 			return headOpaque, "", nil

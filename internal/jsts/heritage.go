@@ -510,7 +510,16 @@ func (h *Heritage) alias(i int) {
 			} else {
 				out.Of = append(out.Of, h.name(j))
 				if h.is(j+1, "<") {
-					j = max(h.angle(j+1), j)
+					c := h.angle(j + 1)
+					// What N<T> passes on, T may stand for too.
+					if PassesOn(h.name(j)) {
+						for k := j + 2; k < c; k++ {
+							if h.ident(k) {
+								out.Of = append(out.Of, h.name(k))
+							}
+						}
+					}
+					j = max(c, j)
 				}
 			}
 		}

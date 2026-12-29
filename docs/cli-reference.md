@@ -120,7 +120,11 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   class lists the classes that say they implement it, through other interfaces
   or base classes too. It is `complete` when every indexed file that names the
   type was checked for such a class, and the end line then says what was walked:
-  direct and indirect subclasses, implementers and sub-interfaces. TypeScript
+  direct and indirect subclasses, implementers and sub-interfaces. The end line
+  says "in indexed files": folders such as `vendor` and `build` are not indexed.
+  A type clause that takes the type only as a type argument of a utility type
+  of the language (`Readonly`, `Partial`, `Pick`) or of a project alias is
+  `possible`; other generics are not read as passing its members on. TypeScript
   is structural: a class or object that only matches the type is not found. Not
   symbols: locals,
   plain literals, `declare` blocks, default exports without a name.
