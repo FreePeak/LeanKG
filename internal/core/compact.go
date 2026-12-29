@@ -822,6 +822,8 @@ func (s CompactStyle) say(words []string) {
 		s.note(telemetry.MarkNotVerified)
 	case whole:
 		s.note(telemetry.MarkComplete)
+	case slices.Contains(words, stateKnownForms) && !has(unresolvedWord):
+		// Whole for the forms that are read only: no claim either way.
 	default:
 		s.note(telemetry.MarkPartial)
 	}

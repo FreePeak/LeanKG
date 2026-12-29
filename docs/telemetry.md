@@ -39,7 +39,7 @@ succeeded or not: only the labels that say which memory it was are kept.
 - tokens before and after the budget, the baseline estimate and tokens saved
 - client name and version, and client session id
 - argument keys and a SHA-256 hash of the arguments
-- the answer mark: what a callers, callees, impact, implementers, context, path or entrypoints answer says of its own completeness, as one word, `complete`, `partial` or `not_verified`; empty when the answer claims nothing. It holds no part of the question or the answer. A call asked with `format=json` renders the compact form once more to get it
+- the answer mark: what a callers, callees, impact, implementers, context, path or entrypoints answer says of its own completeness, as one word, `complete`, `partial` or `not_verified`, taken from the state the answer prints; empty when the answer claims nothing. An entry point list that says `complete for known forms` makes no claim about other forms, so its mark is empty. It holds no part of the question or the answer. A call asked with `format=json` renders the compact form once more to get it
 
 Redaction runs before anything is queued. It masks:
 - bearer tokens and JWTs
