@@ -23,8 +23,11 @@ import (
 
 const (
 	fieldTypesVerb = "field-types"
-	fieldMaxBytes  = 512 << 20 // the memory one child may use
-	fieldGCPercent = 30        // golang/go needs hundreds of packages
+	// The memory one child may hold. One allocation step and pages not yet given
+	// back put the process well past it: with 512 MB generic types that double
+	// reached 750 MB, with 384 MB under 500.
+	fieldMaxBytes  = 384 << 20
+	fieldGCPercent = 30 // golang/go needs hundreds of packages
 	fieldMaxReply  = 64 << 20
 )
 
