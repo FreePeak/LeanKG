@@ -22,10 +22,10 @@ func constantTree(t *testing.T) *core.Engine {
 func TestLiteralConstantAnswersAreNotVerified(t *testing.T) {
 	e := constantTree(t)
 	for _, c := range []struct{ action, query, to string }{
-		{"callees", "HANDLERS", ""}, {"callees", "ROUTES", ""}, {"callers", "LIMIT", ""},
+		{"callees", "HANDLERS", ""}, {"callers", "LIMIT", ""},
 		{"impact", "LIMIT", ""}, {"context", "LIMIT", ""}, {"explain", "LIMIT", ""},
-		{"implementers", "LIMIT", ""}, {"path", "ROUTES", "helper"}, {"path", "run", "LIMIT"},
-		{"path", "run", "helper"}, {"path", "helper", "ROUTES"},
+		{"implementers", "LIMIT", ""}, {"path", "HANDLERS", "alpha"}, {"path", "run", "LIMIT"},
+		{"path", "alpha", "HANDLERS"},
 	} {
 		req := core.QueryRequest{Action: c.action, Query: c.query}
 		if c.to != "" {
@@ -60,5 +60,17 @@ func TestConstantRowsKeepAFunctionComplete(t *testing.T) {
 	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "data.ts::alpha"})
 	if !strings.Contains(text, "data.ts:4 HANDLERS") || !strings.Contains(text, ": 1, complete; index fresh") {
 		t.Errorf("callers of alpha:\n%s", text)
+	}
+}
+
+// An object constant was a symbol before literal constants were: its answers
+// keep their state.
+func TestObjectConstantStaysComplete(t *testing.T) {
+	e := constantTree(t)
+	for _, c := range []struct{ action, query string }{{"callers", "ROUTES"}, {"callees", "ROUTES"}, {"impact", "ROUTES"}} {
+		text := compactText(t, e, core.QueryRequest{Action: c.action, Query: c.query})
+		if !strings.Contains(text, ", complete; index fresh") || strings.Contains(text, "a literal constant: ") {
+			t.Errorf("%s %s:\n%s", c.action, c.query, text)
+		}
 	}
 }

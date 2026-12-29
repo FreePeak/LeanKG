@@ -131,13 +131,13 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   `possible`; other generics are not read as passing its members on. TypeScript
   is structural: a class or object
   that only matches the type is not found. An `export const` whose
-  value is written as an array, an object, one string, template, number or
+  value is written as an array, one string, template, number or
   boolean, with or without `as` or `satisfies`, is a literal constant: an answer
   with one as its subject, its target or a step of its path is `not verified`,
   as reads by a computed key, by destructuring or of its whole module are not
   all listed. An answer about another symbol that only lists one as a row is not
-  affected. A value that a call or `new` builds (`new Map()`,
-  `Object.freeze(...)`) is a symbol, not a literal constant. Not symbols: locals,
+  affected. A value that a call, `new` or an object builds (`new Map()`,
+  `Object.freeze(...)`, `{ a: helper }`) is a symbol, not a literal constant. Not symbols: locals,
   other plain values (`<const>[1]`, `([1])`, `1 + 2`, `null`), `declare` blocks,
   default exports without a name.
   A type name that a file neither declares nor imports counts only for a type

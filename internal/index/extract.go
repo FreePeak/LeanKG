@@ -398,8 +398,8 @@ func finishDefinitions(ctx context.Context, rel string, src []byte, lines []stri
 	return fe, nil
 }
 
-// LiteralKey marks, in its metadata, a constant that is an array, an object or
-// one literal: not every read of it is walked.
+// LiteralKey marks, in its metadata, a constant that is an array or one
+// literal: not every read of it is walked.
 const LiteralKey = "literal_value"
 
 // toStore converts extracted elements to store rows.

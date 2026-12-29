@@ -5,8 +5,8 @@ import "testing"
 // Which exported values are a symbol, and which of those are data.
 func TestExportedConstantForms(t *testing.T) {
 	for value, want := range map[string]string{
-		"[1]": "data", "'a'": "data", "-1": "data", "true": "data", "[1] as const": "data", "{ a: 1 }": "data", "`a`": "data",
-		"new Map()": "built", "Object.freeze({ a: 1 })": "built",
+		"[1]": "data", "'a'": "data", "-1": "data", "true": "data", "[1] as const": "data", "`a`": "data",
+		"new Map()": "built", "{ a: 1 }": "built", "Object.freeze({ a: 1 })": "built",
 		"<const>[1]": "none", "([1])": "none", "1 + 2": "none", "other": "none", "null": "none",
 	} {
 		got := "none"
