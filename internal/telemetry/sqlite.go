@@ -189,6 +189,9 @@ CREATE TABLE gated_stores (
   first_seen INTEGER NOT NULL
 );
 INSERT INTO meta(key, value) VALUES ('gated_scan', 'pending');
+`, `
+-- NULL marks a row from before the answer mark; "" an answer that claims nothing.
+ALTER TABLE calls ADD COLUMN answer_mark TEXT;
 `}
 
 // isNewLedger reports whether path is a ledger that does not exist yet (or
@@ -480,14 +483,14 @@ func (s *SQLiteStore) InsertCalls(ctx context.Context, calls []CallEvent) error 
 				args_hash, arg_keys, args_redacted, outcome, outcome_reason, error_code,
 				rung, confidence, freshness, hits, hit_files,
 				out_tokens_pre, out_tokens_post, budget_trimmed_tokens, baseline_tokens, baseline_method,
-				tokens_saved, body_redacted)
-				VALUES (?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?, ?,?)`,
+				tokens_saved, body_redacted, answer_mark)
+				VALUES (?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?, ?,?,?)`,
 				c.ID, toNanos(c.TS), c.LatencyMS, c.Transport, c.Method, c.Tool, c.Action, c.Command, c.Project,
 				c.ClientName, c.ClientVersion, c.ClientSessionID, c.Cwd, c.SessionID, c.Correlation,
 				c.ArgsHash, c.ArgKeys, c.ArgsRedacted, c.Outcome, c.OutcomeReason, c.ErrorCode,
 				c.Rung, c.Confidence, c.Freshness, c.Hits, c.HitFiles,
 				c.OutTokensPre, c.OutTokensPost, c.BudgetTrimmedTokens, c.BaselineTokens, c.BaselineMethod,
-				c.TokensSaved, c.BodyRedacted); err != nil {
+				c.TokensSaved, c.BodyRedacted, c.AnswerMark); err != nil {
 				return fmt.Errorf("telemetry: insert call: %w", err)
 			}
 		}
@@ -684,6 +687,20 @@ const callColumns = `id, ts, latency_ms, transport, method, tool, action, comman
 	out_tokens_pre, out_tokens_post, budget_trimmed_tokens, baseline_tokens, baseline_method,
 	tokens_saved, body_redacted`
 
+// selectCalls is the column list scanCall reads, each column under prefix.
+func (s *SQLiteStore) selectCalls(ctx context.Context, prefix string) (string, error) {
+	missing := "'" + MarkUnrecorded + "'"
+	mark, err := s.column(ctx, "calls", "answer_mark", "COALESCE("+prefix+"answer_mark, "+missing+")", missing)
+	if err != nil {
+		return "", fmt.Errorf("telemetry: calls: %w", err)
+	}
+	cols := callColumns
+	if prefix != "" {
+		cols = prefixed(prefix, cols)
+	}
+	return cols + ", " + mark, nil
+}
+
 // rowScanner is satisfied by *sql.Row and *sql.Rows.
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -695,7 +712,7 @@ func scanCall(r rowScanner) (CallEvent, error) {
 		&c.ArgsHash, &c.ArgKeys, &c.ArgsRedacted, &c.Outcome, &c.OutcomeReason, &c.ErrorCode,
 		&c.Rung, &c.Confidence, &c.Freshness, &c.Hits, &c.HitFiles,
 		&c.OutTokensPre, &c.OutTokensPost, &c.BudgetTrimmedTokens, &c.BaselineTokens, &c.BaselineMethod,
-		&c.TokensSaved, &c.BodyRedacted)
+		&c.TokensSaved, &c.BodyRedacted, &c.AnswerMark)
 	c.TS = fromNanos(ts)
 	return c, err
 }
@@ -752,7 +769,11 @@ func (s *SQLiteStore) Calls(ctx context.Context, f CallFilter) ([]CallEvent, err
 		where = append(where, "tool = ?")
 		args = append(args, f.Tool)
 	}
-	q := `SELECT ` + callColumns + ` FROM calls`
+	cols, err := s.selectCalls(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	q := `SELECT ` + cols + ` FROM calls`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -776,7 +797,11 @@ func (s *SQLiteStore) Calls(ctx context.Context, f CallFilter) ([]CallEvent, err
 
 // Call returns one call by id.
 func (s *SQLiteStore) Call(ctx context.Context, id string) (CallEvent, bool, error) {
-	c, err := scanCall(s.db.QueryRowContext(ctx, `SELECT `+callColumns+` FROM calls WHERE id = ?`, id))
+	cols, err := s.selectCalls(ctx, "")
+	if err != nil {
+		return CallEvent{}, false, err
+	}
+	c, err := scanCall(s.db.QueryRowContext(ctx, `SELECT `+cols+` FROM calls WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return CallEvent{}, false, nil
 	}
@@ -934,7 +959,11 @@ func (s *SQLiteStore) UnlinkedCalls(ctx context.Context, olderThan time.Time, li
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+prefixed("c.", callColumns)+` FROM calls c
+	cols, err := s.selectCalls(ctx, "c.")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM calls c
 		LEFT JOIN session_links l ON l.call_id = c.id
 		WHERE l.call_id IS NULL AND c.ts < ? AND c.method = ?
 		ORDER BY c.ts ASC, c.id ASC LIMIT ?`, toNanos(olderThan), MethodToolsCall, limit)

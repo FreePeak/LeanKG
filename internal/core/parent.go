@@ -19,6 +19,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/portfolioreg"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 type repoGateKey struct{}
@@ -401,6 +402,9 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 		}
 		out.line("-- %s below; %s", repositories(total), index)
 	} else {
+		if open {
+			req.Style.note(telemetry.MarkNotVerified)
+		}
 		out.line("-- %s below: %s", repositories(total), b.total(open))
 	}
 	raw := map[string]any{"freshness": store.FreshnessFresh, "retrieval": map[string]any{"rung": "parent", "reason": repositories(total) + " below"}}

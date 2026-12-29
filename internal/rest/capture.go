@@ -133,6 +133,7 @@ func (c *CaptureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	cw := &captureWriter{ResponseWriter: w}
 	ctx, project := telemetry.WithProjectSlot(r.Context())
+	ctx, mark := telemetry.WithMarkSlot(ctx)
 	c.next.ServeHTTP(cw, r.WithContext(telemetry.WithIdentity(ctx, id, transport)))
 	ev.Project = project()
 
@@ -151,6 +152,7 @@ func (c *CaptureHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ev.Freshness = cls.Freshness
 	ev.Hits = cls.Hits
 	ev.HitFiles = strings.Join(cls.HitFiles, "\n")
+	ev.AnswerMark = mark()
 	if rec.Level() == telemetry.Bodies {
 		if raw != nil {
 			ev.ArgsRedacted = telemetry.Cap(telemetry.Redact(string(raw)), telemetry.DefaultMaxBodyBytes)

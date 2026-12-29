@@ -152,6 +152,12 @@ func TestAPossibleRowIsNoCallerWithOrWithoutADeclarationName(t *testing.T) {
 
 func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 	dir, ask := agent(t, shop())
+	// What each answer says of its own completeness; "" claims nothing.
+	marks := map[string]string{
+		"complete callers": "complete", "cut callers": "partial", "possible sites": "partial",
+		"no caller": "complete", "complete callees": "complete", "callees called twice": "complete",
+		"grouped callees": "complete", "uncommitted": "not_verified",
+	}
 	check := func(name string, args map[string]any) {
 		t.Helper()
 		compact := ask(args)
@@ -164,6 +170,9 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 			t.Fatalf("%s: forms %q / %q", name, compact.BodyRedacted, full.BodyRedacted)
 		}
 		got, gv := readBoth(compact)
+		if compact.AnswerMark != full.AnswerMark || compact.AnswerMark != marks[name] {
+			t.Errorf("%s: mark %q, JSON %q, want %q\n%s", name, compact.AnswerMark, full.AnswerMark, marks[name], compact.BodyRedacted)
+		}
 		// REST, RPC and the web API wrap the same text.
 		wrapped := compact
 		raw, err := json.Marshal(map[string]any{"text": compact.BodyRedacted})

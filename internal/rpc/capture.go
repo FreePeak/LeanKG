@@ -66,6 +66,7 @@ func (c captureInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc 
 		tool := snakeCase(procedure[strings.LastIndex(procedure, "/")+1:])
 		action, command := requestAction(req.Any())
 
+		ctx, mark := telemetry.WithMarkSlot(ctx)
 		res, err := next(telemetry.WithIdentity(ctx, id, telemetry.TransportRPC), req)
 
 		ev := telemetry.CallEvent{
@@ -101,6 +102,7 @@ func (c captureInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc 
 			ev.Hits = cls.Hits
 			ev.HitFiles = strings.Join(cls.HitFiles, "\n")
 		}
+		ev.AnswerMark = mark()
 		ev.LatencyMS = time.Since(start).Milliseconds()
 		if c.rec.Level() == telemetry.Bodies {
 			ev.ArgsRedacted = telemetry.Cap(telemetry.Redact(string(raw)), telemetry.DefaultMaxBodyBytes)

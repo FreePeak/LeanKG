@@ -221,6 +221,7 @@ func (s *Server) captureCall(ctx context.Context, level telemetry.Level, rec tel
 	started := time.Now()
 	sc := &callScratch{}
 	pctx, project := telemetry.WithProjectSlot(context.WithValue(ctx, scratchKey{}, sc))
+	pctx, mark := telemetry.WithMarkSlot(pctx)
 	res, err := next(pctx, method, req)
 	latency := time.Since(started)
 
@@ -242,6 +243,7 @@ func (s *Server) captureCall(ctx context.Context, level telemetry.Level, rec tel
 		Project:     project(),
 		Identity:    id,
 		Correlation: id.Correlation(),
+		AnswerMark:  mark(),
 	}
 	if !secret {
 		ev.ArgsHash = telemetry.ArgsHash(raw)

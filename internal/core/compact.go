@@ -19,6 +19,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/budget"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 // ContractVersion is the version of the input and output contract, stated by
@@ -52,11 +53,12 @@ type CompactStyle struct {
 	// SnippetOnly leaves a hit's source line out unless the hit's own snippet
 	// covers it, so that no element is read again.
 	SnippetOnly bool
-	maxBytes    int    // the token budget; 0 is uncut
-	leftOut     *int   // where a renderer adds the bytes the budget left out
-	open        *bool  // set when a state line does not say complete
-	literal     bool   // a literal constant is asked about, or on the path
-	rebuild     string // how to index, when "this folder" is not the one to
+	maxBytes    int     // the token budget; 0 is uncut
+	leftOut     *int    // where a renderer adds the bytes the budget left out
+	open        *bool   // set when a state line does not say complete
+	mark        *string // the worst state line, as an answer mark
+	literal     bool    // a literal constant is asked about, or on the path
+	rebuild     string  // how to index, when "this folder" is not the one to
 	deep        deepWords
 }
 
@@ -133,6 +135,7 @@ func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, ra
 	text, raw, err = e.compact(ctx, req)
 	if why := sourceMissed(misses); why != "" && err == nil {
 		text += "-- source not available: " + why + "\n"
+		req.Style.note(telemetry.MarkNotVerified)
 	}
 	return text, raw, err
 }
@@ -798,10 +801,33 @@ func state(words []string, detail, index string, style CompactStyle) string {
 	if style.open != nil && (len(words) != 1 || words[0] != stateComplete) {
 		*style.open = true
 	}
+	switch {
+	case slices.ContainsFunc(words, func(w string) bool { return strings.HasPrefix(w, stateUnverified) }):
+		style.note(telemetry.MarkNotVerified)
+	case len(words) == 1 && words[0] == stateComplete:
+		style.note(telemetry.MarkComplete)
+	default:
+		style.note(telemetry.MarkPartial)
+	}
 	if index == indexBehind || index == indexOutdated {
 		index += ", " + style.reindex()
 	}
 	return strings.Join(words, ", ") + detail + "; index " + index
+}
+
+// note keeps the worst of the marks of an answer's state lines.
+func (s CompactStyle) note(mark string) {
+	rank := []string{"", telemetry.MarkComplete, telemetry.MarkPartial, telemetry.MarkNotVerified}
+	if s.mark != nil && slices.Index(rank, mark) > slices.Index(rank, *s.mark) {
+		*s.mark = mark
+	}
+}
+
+// ClaimsCompleteness reports whether an answer of action says whether it is
+// whole. A search lists its best hits and claims nothing.
+func ClaimsCompleteness(action string) bool {
+	action = CanonicalAction(action)
+	return !isSearchAction(action) && Compactable(action)
 }
 
 // answerIndex is the state of the index behind a structured answer.
