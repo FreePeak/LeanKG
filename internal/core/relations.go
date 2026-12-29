@@ -85,6 +85,10 @@ type Relations struct {
 	// rows, listed or not.
 	doubt   map[string]string
 	relType string // args.rel_type, the sites asked for
+
+	// possibleIn is, by "<file>:<line>" of a possible site, the declaration its
+	// line is in.
+	possibleIn map[string]string
 }
 
 // UnreadFiles is how many other files may hold the name and were not read, 0

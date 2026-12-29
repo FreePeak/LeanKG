@@ -100,7 +100,7 @@ func H() { _ = ext.Cookie{Name: "external, no field of ours"} }
 	}
 	e := typedFields(indexed(t, files))
 	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "Shape.Name"})
-	for _, s := range []string{"use/v.go:10 possible", "use/w.go:5 possible", "possible=2"} {
+	for _, s := range []string{"use/v.go:10 G possible", "use/w.go:5 W possible", "possible=2"} {
 		if !strings.Contains(text, s) {
 			t.Errorf("missing %q:\n%s", s, text)
 		}
@@ -142,7 +142,7 @@ func TestGoFieldUsesLiteralForms(t *testing.T) {
 	// A file the build leaves out is not typed, so its literal is possible.
 	files["use/w.go"] = "//go:build never\n\npackage use\n\nimport \"x/lib\"\n\nvar W = lib.P{6}\n"
 	text := compactText(t, typedFields(indexed(t, files)), core.QueryRequest{Action: "callers", Query: "P.Age"})
-	for _, s := range []string{"use/conv.go:9 possible", "use/w.go:7 possible", "possible=2"} {
+	for _, s := range []string{"use/conv.go:9 C possible", "use/w.go:7 possible", "possible=2"} {
 		if !strings.Contains(text, s) {
 			t.Errorf("missing %q:\n%s", s, text)
 		}
@@ -164,7 +164,7 @@ func TestGoFieldUsesOutsideTypes(t *testing.T) {
 	}))
 	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "P.Age"})
 	// q.Age is promoted past a type that is not read, which may hold an Age.
-	for _, s := range []string{"use/u.go:9 F reads", ":10 possible", ":11 possible", "possible=2"} {
+	for _, s := range []string{"use/u.go:9 F reads", ":10 F possible", ":11 F possible", "possible=2"} {
 		if !strings.Contains(text, s) {
 			t.Errorf("missing %q:\n%s", s, text)
 		}

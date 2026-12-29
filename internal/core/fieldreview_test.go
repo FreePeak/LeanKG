@@ -32,8 +32,8 @@ func TestGoFieldTwoModulesOfOnePath(t *testing.T) {
 	files["out/o.go"] = "package out\n\nimport \"ex.com/m/lib\"\n\nfunc F(k lib.K) int { return k.Field }\n"
 	e = typedFields(indexed(t, files))
 	for _, m := range []string{"m1", "m2"} {
-		fieldAsk(t, e, m+"/lib/k.go::K.Field", []string{m + "/use/u.go:5 F reads", "out/o.go:5 possible", "not verified", "two modules declare ex.com/m/lib"},
-			[]string{"out/o.go:5 F", ", complete;"})
+		fieldAsk(t, e, m+"/lib/k.go::K.Field", []string{m + "/use/u.go:5 F reads", "out/o.go:5 F possible", "not verified", "two modules declare ex.com/m/lib"},
+			[]string{"out/o.go:5 F reads", ", complete;"})
 	}
 }
 
@@ -67,8 +67,8 @@ func TestGoFieldUnnamedStructAssigned(t *testing.T) {
 		"far/a.go": "package far\n\nimport (\n\t\"x/lib\"\n\t\"x/use\"\n)\n\nfunc A() {\n\tuse.Take(lib.Get())\n\tuse.Inner = lib.Get()\n\tk := lib.Get()\n\tk = use.Give()\n\t_ = k\n}\n",
 		"use/v.go": "package use\n\nimport \"x/lib\"\n\nfunc B(k lib.K) struct{ Field int } {\n\tvar x struct{ Field int } = k\n\t_ = x\n\treturn k\n}\n",
 		"use/w.go": "package use\n\nimport \"x/lib\"\n\nfunc C(x struct{ Field int }, c chan lib.K) (k lib.K) {\n\tc <- x\n\tk = x\n\treturn x\n}\n",
-	})), "K.Field", []string{"far/a.go:9 possible", "\n:10 possible", "\n:12 possible", "use/v.go:6 possible", "\n:8 possible |",
-		"use/w.go:6 possible", "\n:7 possible", "possible=8"}, []string{", complete;"})
+	})), "K.Field", []string{"far/a.go:9 A possible", "\n:10 A possible", "\n:12 A possible", "use/v.go:6 B possible", "\n:8 B possible |",
+		"use/w.go:6 C possible", "\n:7 C possible", "possible=8"}, []string{", complete;"})
 }
 
 // A Go file that is a link is left out of the index and is not read: named.

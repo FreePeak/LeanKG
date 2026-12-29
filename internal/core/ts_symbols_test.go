@@ -79,7 +79,7 @@ func TestScriptStoredConstant(t *testing.T) {
 		"a.ts":   "export function read(r) { return r.model.name }\nexport function call(r) { return r.model() }\n",
 	})
 	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "lib.ts::Model"})
-	for _, want := range []string{"Request references", "a.ts:2 possible", "possible=1", "reads of it there are not listed", "not verified"} {
+	for _, want := range []string{"Request references", "a.ts:2 call possible", "possible=1", "reads of it there are not listed", "not verified"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q:\n%s", want, text)
 		}

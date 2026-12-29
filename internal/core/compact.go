@@ -1075,10 +1075,14 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			break
 		}
 		at, src, _ := strings.Cut(site, " | ")
+		name := res.possibleIn[at]
 		if file, line := splitSite(at); file == previous {
 			at, pathLeftOut = ":"+strconv.Itoa(line), true
 		} else {
 			previous = file
+		}
+		if name != "" {
+			at += " " + name
 		}
 		b.line("%s possible | %s", at, src)
 	}
