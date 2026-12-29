@@ -134,9 +134,12 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	used := slices.Concat(forward.files, back.files)
 	tree := e.worktreeState(ctx)
 	index := tree.indexState()
-	if head == store.HeadSyncStale || head == store.FreshnessPossiblyStale {
+	switch {
+	case head == headOutdated:
+		index, raw[outdatedField] = indexOutdated, OutdatedReason
+	case head == store.HeadSyncStale || head == store.FreshnessPossiblyStale:
 		index = indexBehind
-	} else {
+	default:
 		stampUnchecked(raw, tree.unchecked)
 	}
 	if index != indexFresh {

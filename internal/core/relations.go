@@ -679,6 +679,9 @@ func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w 
 // headState is whether the index still mirrors HEAD, else the store's freshness
 // label.
 func (e *Engine) headState(ctx context.Context) (string, error) {
+	if e.outdated(ctx) {
+		return headOutdated, nil
+	}
 	if head := store.HeadSync(ctx, e.st); head != store.HeadSyncUnknown {
 		return head, nil
 	}
