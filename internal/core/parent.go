@@ -300,9 +300,15 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 		return nil
 	})
 	// The blocks share the budget; the whole answer is what it takes uncut.
+	// The lines under the rows of a search are not counted: they only take what
+	// the rows of every repository leave.
+	size := func(text string) int { return len(text) }
+	if isSearchAction(req.Action) {
+		size = rowBytes
+	}
 	need, sizes := belowRoom, make([]int, len(rels))
 	for i, rel := range rels {
-		sizes[i] = len(blocks[rel].text)
+		sizes[i] = size(blocks[rel].text)
 		need += sizes[i]
 	}
 	if need > room {
@@ -312,7 +318,7 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 		}
 		b.each(ctx, func(rel string, child *Engine) error {
 			whole, ok := blocks[rel]
-			if !ok || share[rel] >= len(whole.text) {
+			if !ok || share[rel] >= size(whole.text) {
 				return nil
 			}
 			// A repository with results shows a row, whatever its share.
@@ -321,7 +327,7 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 				if err != nil {
 					return err
 				}
-				if answerRow.MatchString(a.text) || maxBytes >= len(whole.text) {
+				if answerRow.MatchString(a.text) || maxBytes >= size(whole.text) {
 					// The budget that holds the answer is the whole answer's,
 					// and the command line has none to raise.
 					advice := req.Style.tokenBudget(need)
@@ -334,6 +340,17 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 				}
 			}
 		})
+	}
+	if isSearchAction(req.Action) {
+		left := room - belowRoom
+		for _, rel := range rels {
+			left -= rowBytes(blocks[rel].text)
+		}
+		for _, rel := range rels {
+			a := blocks[rel]
+			a.text = keepUnder(a.text, &left)
+			blocks[rel] = a
+		}
 	}
 	var out answerText
 	var hits []any

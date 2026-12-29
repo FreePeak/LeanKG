@@ -301,3 +301,11 @@ func TestReadCompactPathFooter(t *testing.T) {
 		t.Errorf("a path footer over a changed tree is stale: %+v", a)
 	}
 }
+
+// The lines under the rows of a search are no rows of their own.
+func TestReadCompactSkipsTheLinesUnderASearchRow(t *testing.T) {
+	a := readCompact(answer{}, "search", "a/a.go:3 one | func one() {\n  :5 | two()\n  calls: two, T.three +2 more\nb/b.go:1 two | func two() {}\n")
+	if !a.known || a.count != 2 || !slices.Equal(a.files, []string{"a/a.go", "b/b.go"}) {
+		t.Errorf("known %v count %d files %v", a.known, a.count, a.files)
+	}
+}
