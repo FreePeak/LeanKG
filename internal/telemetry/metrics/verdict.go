@@ -269,11 +269,15 @@ func verdict(c telemetry.CallEvent, a answer, next report.NextStep) (string, str
 	case cause(c, a) != "":
 		return report.VerdictNone, report.BasisAnswer
 	case a.incomplete || a.open || a.stale || c.BudgetTrimmedTokens > 0 ||
+		c.AnswerMark == telemetry.MarkPartial || c.AnswerMark == telemetry.MarkNotVerified ||
 		c.Outcome == telemetry.OutcomeDegraded || c.Outcome == telemetry.OutcomeStale:
 		return report.VerdictPartial, report.BasisAnswer
 	case next.Kind == report.NextSearchedAgain:
 		return report.VerdictPartial, report.BasisNextStep
-	case c.Outcome == telemetry.OutcomeOK && a.complete(c.Action):
+	// The engine's own mark counts for every language; a row without one is
+	// judged by its body.
+	case c.Outcome == telemetry.OutcomeOK && (c.AnswerMark == telemetry.MarkComplete ||
+		(c.AnswerMark == "" || c.AnswerMark == telemetry.MarkUnrecorded) && a.complete(c.Action)):
 		return report.VerdictFull, report.BasisAnswer
 	}
 	return report.VerdictUnknown, report.BasisNone
