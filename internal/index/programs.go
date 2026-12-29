@@ -6,6 +6,7 @@ package index
 // into the same program.
 
 import (
+	"bytes"
 	"context"
 	"go/build/constraint"
 	"slices"
@@ -59,6 +60,45 @@ func nameTags(rel string) []string {
 		return []string{last}
 	}
 	return nil
+}
+
+// Constraint is what the Go file rel, whose text is src, asks of a build: its
+// //go:build expression with the tags of its name, cut to constraintShown, and
+// "" for a file every build takes.
+func Constraint(rel string, src []byte) string {
+	head, _, _ := bytes.Cut(src, []byte("\npackage "))
+	r := ruleOf(rel, buildLine(head))
+	expr := r.expr
+	for _, tag := range slices.Backward(r.name) {
+		switch {
+		case expr == nil:
+			expr = &constraint.TagExpr{Tag: tag}
+		case !requires(expr, tag):
+			expr = &constraint.AndExpr{X: &constraint.TagExpr{Tag: tag}, Y: expr}
+		}
+	}
+	if expr == nil {
+		return ""
+	}
+	said := expr.String()
+	if len(said) > constraintShown {
+		said = strings.ToValidUTF8(said[:constraintShown-len("...")], "") + "..."
+	}
+	return said
+}
+
+const constraintShown = 48
+
+// requires reports that x holds only where tag is set, as far as its
+// conjunction says.
+func requires(x constraint.Expr, tag string) bool {
+	switch x := x.(type) {
+	case *constraint.TagExpr:
+		return x.Tag == tag
+	case *constraint.AndExpr:
+		return requires(x.X, tag) || requires(x.Y, tag)
+	}
+	return false
 }
 
 // buildRule is what one file asks of a build.

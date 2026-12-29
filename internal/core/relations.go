@@ -109,6 +109,10 @@ type Relation struct {
 	Depth   int
 	Doubt   string // why the row is not certain, "" when it is
 	Changed bool   // File has uncommitted changes, so the lines may be off
+	// build is what File asks of a Go build (index.Constraint); built says it
+	// is set, so File is not read for it.
+	build string
+	built bool
 }
 
 // UnknownSymbolError reports a symbol that names no indexed element.

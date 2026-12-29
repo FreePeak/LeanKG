@@ -76,6 +76,38 @@ func (e *Engine) nameRows(ctx context.Context, verb string, res *Relations) erro
 	return nil
 }
 
+// markBuilds gives the rows of a Go file that not every build takes its
+// constraint. read holds, by file, what this answer has read already, so no
+// file is read twice. A file that cannot be read is not marked.
+func (e *Engine) markBuilds(res *Relations, read map[string]string) {
+	for i := range res.Groups {
+		e.markBuilds(&res.Groups[i], read)
+	}
+	if e.projectDir == "" {
+		return
+	}
+	// A row whose source came from its file says it already.
+	for _, r := range res.Rows {
+		if r.built {
+			read[r.File] = r.build
+		}
+	}
+	for i := range res.Rows {
+		r := &res.Rows[i]
+		if !strings.HasSuffix(r.File, ".go") {
+			continue
+		}
+		build, ok := read[r.File]
+		if !ok {
+			if src, err := e.readFile(r.File); err == nil {
+				build = index.Constraint(r.File, src)
+			}
+			read[r.File] = build
+		}
+		r.build = build
+	}
+}
+
 // calledAmong is, for each function that calls or uses one of targets, those it
 // does, as the callers answer of each target lists them.
 func (e *Engine) calledAmong(ctx context.Context, targets []string) (map[string][]string, error) {

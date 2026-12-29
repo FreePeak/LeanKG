@@ -681,7 +681,8 @@ func (l *goLoader) scan(s *goSource, info *types.Info, f FieldDecl, out *fieldSi
 		}
 		key := [3]string{file, decl, rel}
 		if out.rows[key] == nil {
-			out.rows[key] = &Relation{File: file, Symbol: file + "::" + decl, Rel: rel, Depth: 1}
+			out.rows[key] = &Relation{File: file, Symbol: file + "::" + decl, Rel: rel, Depth: 1,
+				build: index.Constraint(file, s.src), built: true}
 		}
 		if r := out.rows[key]; !slices.Contains(r.Lines, line) {
 			r.Lines, r.Source = append(r.Lines, line), append(r.Source, strings.Clone(cutSource(lines[line-1])))

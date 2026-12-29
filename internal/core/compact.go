@@ -206,6 +206,9 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	if err == nil {
 		err = e.nameRows(ctx, req.Action, &res)
 	}
+	if err == nil {
+		e.markBuilds(&res, map[string]string{})
+	}
 	if err != nil {
 		return "", nil, err
 	}
@@ -1028,6 +1031,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		}
 		if !short || r.Depth != 1 {
 			row.WriteString(" d" + strconv.Itoa(r.Depth))
+		}
+		if r.build != "" {
+			row.WriteString(" [" + r.build + "]")
 		}
 		row.WriteString(style.deep.rows[rowKey{res.Seed, r.File, symbol}])
 		if r.Doubt != "" {

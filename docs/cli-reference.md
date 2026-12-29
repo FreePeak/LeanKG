@@ -77,7 +77,9 @@ per result, then one state line. Do not open a file for a line it shows. A
 callers line is a call site. A callees line is where the callee is declared,
 and `@60,72` after it are the lines of the asked symbol that call it (JSON
 `sites`). Callers and callees list 50 lines,
-impact 200; `--limit` changes that.
+impact 200; `--limit` changes that. A row of a Go file that not every build
+takes says its constraint, from its `//go:build` line and its `_GOOS`/`_GOARCH`
+name: `[windows]`, `[!linux]`.
 
 ```
 internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
