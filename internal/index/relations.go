@@ -141,7 +141,7 @@ func (nt nameTable) forFile(cx *crossIndex, fe fileElements) nameTable {
 	out := nt
 	out.cross = cx
 	out.file = fe.rel
-	out.imports = cx.importDirs(fe.imports)
+	out.imports = cx.importDirs(fe.imports, dirOf(fe.rel))
 	return out
 }
 

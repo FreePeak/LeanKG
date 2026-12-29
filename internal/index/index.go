@@ -457,8 +457,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // with the uses of both.
 // 41: a doc block too long for the stored content is thinned, so that the
 // declaration under it is stored.
+// 42: a Go import is linked inside the module of the importing file; of two
+// modules of one path, stores linked it to the first one.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "41" + extractorTier
+const extractorVersion = "42" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

@@ -452,13 +452,13 @@ func (cx *crossIndex) goElementsNamed(ctx context.Context, st Store, name string
 	return rows, len(rows) >= findExactLimit, err
 }
 
-// importDirs maps each import name of a file to the directory of the run that
-// holds the imported package. An import with no such directory (external or the
-// module root) is left out.
-func (cx *crossIndex) importDirs(imports map[string]string) map[string]string {
+// importDirs maps each import name of a file of the directory from to the
+// directory of the run that holds the imported package. An import with no such
+// directory (external or the module root), or with more than one, is left out.
+func (cx *crossIndex) importDirs(imports map[string]string, from string) map[string]string {
 	var out map[string]string
 	for name, imp := range imports {
-		d := cx.dirForImport(imp)
+		d := cx.dirForImport(imp, from)
 		if d == "" {
 			continue
 		}
@@ -471,18 +471,23 @@ func (cx *crossIndex) importDirs(imports map[string]string) map[string]string {
 }
 
 // dirForImport returns the directory of the run's package that the import path
-// names, or "" when none does. With a module table it is the module-boundary
-// resolution of gomod.go; without one it is the longest candidate directory that
-// the import path ends with (the fallback for a run no go.mod covers).
-func (cx *crossIndex) dirForImport(imp string) string {
+// names to a file of the directory from, or "" when none or more than one does.
+// With a module table it is the module-boundary resolution of gomod.go; without
+// one it is the longest candidate directory that the import path ends with (the
+// fallback for a run no go.mod covers).
+func (cx *crossIndex) dirForImport(imp, from string) string {
 	cx.use(importKey(baseOf(imp)))
-	return cx.lookupDir(imp)
+	if dirs := cx.lookupDirs(imp, from); len(dirs) == 1 {
+		return dirs[0]
+	}
+	return ""
 }
 
-// lookupDir is dirForImport without the record of what was asked.
-func (cx *crossIndex) lookupDir(imp string) string {
+// lookupDirs is every directory imp may name, without the record of what was
+// asked.
+func (cx *crossIndex) lookupDirs(imp, from string) []string {
 	if cx.mods != nil {
-		return cx.mods.resolve(imp, cx.dirSet)
+		return cx.mods.resolveFrom(imp, from, cx.dirSet)
 	}
 	best := ""
 	for _, d := range cx.base[baseOf(imp)] {
@@ -490,7 +495,10 @@ func (cx *crossIndex) lookupDir(imp string) string {
 			best = d
 		}
 	}
-	return best
+	if best == "" {
+		return nil
+	}
+	return []string{best}
 }
 
 // indexByLastElement maps the last path element of each directory to the
@@ -742,15 +750,15 @@ func (cx *crossIndex) baseType(dir string, r recvRef) (typeRef, bool) {
 	case r.Qual != "":
 		// A function of an imported package: external when the package is not in
 		// the run; otherwise its result, whose unqualified type is in that package.
-		dir := cx.dirForImport(r.Qual)
-		if dir == "" {
+		of := cx.dirForImport(r.Qual, dir)
+		if of == "" {
 			return typeRef{Path: r.Qual, Name: r.Ctor}, true
 		}
-		t, ok := cx.resultOf(dir, r.Ctor, r.Index)
+		t, ok := cx.resultOf(of, r.Ctor, r.Index)
 		if t.Path == "" {
 			t.Path = r.Qual
 		}
-		if !ok && cx.isType(dir, r.Ctor) {
+		if !ok && cx.isType(of, r.Ctor) {
 			return typeRef{Path: r.Qual, Name: r.Ctor}, true // a conversion
 		}
 		return t, ok
@@ -805,7 +813,7 @@ func (cx *crossIndex) typeDir(t typeRef, dir string) string {
 	if t.Path == "" {
 		return dir
 	}
-	return cx.dirForImport(t.Path)
+	return cx.dirForImport(t.Path, dir)
 }
 
 // typedTargets resolves name on a receiver of known type t, written in file of

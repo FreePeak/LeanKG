@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -352,6 +353,15 @@ func (e *Engine) findIndexed(ctx context.Context, ask *sought, keep func(string)
 		return w.dirs[path.Dir(file)]
 	})
 	out.Unverified = out.Unverified || unchecked
+	if err == nil {
+		var declared []string
+		for _, w := range wanted {
+			for _, file := range w.files {
+				declared = append(declared, path.Dir(file))
+			}
+		}
+		err = e.eitherModule(ctx, declared, &out)
+	}
 	if err != nil || out.Total > 0 {
 		return out, err
 	}
@@ -416,6 +426,57 @@ func (e *Engine) joinSites(a, b unresolvedSites) unresolvedSites {
 	out := unresolvedSites{Unverified: a.Unverified || b.Unverified, Note: a.Note, Unread: a.Unread,
 		Unsearched: joinLines(slices.Compact([]string{a.Unsearched, b.Unsearched}))}
 	return e.listSites(out, found)
+}
+
+// eitherModule leaves out not verified when a file of one of its sites imports
+// the package of one of declared by a path that two modules declare: the site
+// may mean the other one.
+func (e *Engine) eitherModule(ctx context.Context, declared []string, out *unresolvedSites) error {
+	if len(out.found) == 0 {
+		return nil
+	}
+	records, err := e.st.Files(ctx)
+	if err != nil {
+		return err
+	}
+	dirs := goDirsOf(records)
+	pathsOf, err := index.LoadGoImportPaths(e.projectDir, dirs)
+	if err != nil {
+		return err
+	}
+	dirsOf, err := index.ImportDirs(e.projectDir, dirs)
+	if err != nil {
+		return err
+	}
+	slices.Sort(declared)
+	seen := map[string]bool{}
+	for site := range out.found {
+		file := site[:strings.LastIndexByte(site, ':')]
+		if seen[file] || !strings.HasSuffix(file, ".go") {
+			continue
+		}
+		seen[file] = true
+		var src []byte
+		for _, dir := range slices.Compact(declared) {
+			paths, _ := pathsOf(dir)
+			for _, p := range paths {
+				if named := dirsOf(p, path.Dir(file)); len(named) < 2 || !slices.Contains(named, dir) {
+					continue
+				}
+				if src == nil {
+					// A site was found by reading the file; one gone since holds none.
+					if src, err = e.readFile(file); err != nil {
+						break
+					}
+				}
+				if bytes.Contains(src, []byte(strconv.Quote(p))) {
+					out.Unverified = true
+					return nil
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // accounted is the sites an edge already explains. An edge to a target, or to

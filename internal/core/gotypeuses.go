@@ -72,6 +72,10 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 			unsure.Store(true)
 		}
 	}
+	other, err := index.OtherImports(e.projectDir, goDirsOf(records))
+	if err != nil {
+		return out, err
+	}
 	// The scan holds the store's connection, so the build rules are read first.
 	programs := index.ProgramsOf(ctx, e.st)
 	var sources, declaring []string
@@ -88,7 +92,7 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 			if !bytes.Contains(src, []byte(t.name)) || !programs.Links(file, t.file) {
 				continue
 			}
-			lines, ok := t.lines(file, src)
+			lines, ok := t.lines(file, src, other)
 			if !ok {
 				unsure.Store(true)
 			}
@@ -101,9 +105,9 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 		return out, err
 	}
 	out = e.listSites(out, found)
-	names := make([]string, len(types))
+	names, declared := make([]string, len(types)), make([]string, len(types))
 	for i, t := range types {
-		names[i] = t.name
+		names[i], declared[i] = t.name, t.dir
 	}
 	// "complete" also needs the files the index leaves out.
 	if out.Total == 0 {
@@ -113,14 +117,15 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 	}
 	out.Unverified = unsure.Load() || out.Unsearched != ""
 	out.notChecked(lost.note())
-	return out, nil
+	return out, e.eitherModule(ctx, declared, &out)
 }
 
 // lines is the lines of the Go file that may name t: bare in its own package or
 // under a dot import, else through an import of its directory. Its own
-// declaration and the receivers of its methods are no use of it. ok is false
-// when the file could not be read whole and may name it.
-func (t namedGoType) lines(file string, src []byte) (lines []int, ok bool) {
+// declaration and the receivers of its methods are no use of it, nor is an
+// import that other gives another module. ok is false when the file could not
+// be read whole and may name it.
+func (t namedGoType) lines(file string, src []byte, other func(imp, from, dir string) bool) (lines []int, ok bool) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, file, src, 0)
 	if f == nil || f.Name == nil {
@@ -130,7 +135,7 @@ func (t namedGoType) lines(file string, src []byte) (lines []int, ok bool) {
 	qualifiers := map[string]bool{}
 	for _, spec := range f.Imports {
 		p, uerr := strconv.Unquote(spec.Path.Value)
-		if uerr != nil || !t.imports(p) {
+		if uerr != nil || !t.imports(p) || other != nil && other(p, path.Dir(file), t.dir) {
 			continue
 		}
 		switch {

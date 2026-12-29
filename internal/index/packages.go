@@ -89,7 +89,7 @@ func newPackageResolver(pkgs map[string]bool, mods goModules) packageResolver {
 func (r packageResolver) edges(dir string, imps pkgImports) []store.Relationship {
 	testOnly := map[string]bool{}
 	for imp, t := range imps {
-		target := r.cx.dirForImport(imp)
+		target := r.cx.dirForImport(imp, dir)
 		if target == "" || target == dir || !r.pkgs[target] {
 			continue
 		}
@@ -249,7 +249,7 @@ func refreshPackages(ctx context.Context, st Store, cands []candidate, goGone []
 			if changed[d] || refresh[d] {
 				continue
 			}
-			if !importsAny(r, recs[d], isNew) {
+			if !importsAny(r, d, recs[d], isNew) {
 				continue
 			}
 			if err := st.ReplaceFileRelationships(context.WithoutCancel(ctx), d, []string{importsRelType}, r.edges(d, recs[d])); err != nil {
@@ -260,10 +260,11 @@ func refreshPackages(ctx context.Context, st Store, cands []candidate, goGone []
 	return r, nil
 }
 
-// importsAny reports whether one of imps resolves to a directory in set.
-func importsAny(r packageResolver, imps pkgImports, set map[string]bool) bool {
+// importsAny reports whether one of imps, those of package dir, may name a
+// directory in set: a new package of a path already taken unsettles it too.
+func importsAny(r packageResolver, dir string, imps pkgImports, set map[string]bool) bool {
 	for imp := range imps {
-		if set[r.cx.dirForImport(imp)] {
+		if slices.ContainsFunc(r.cx.lookupDirs(imp, dir), func(d string) bool { return set[d] }) {
 			return true
 		}
 	}
@@ -294,19 +295,28 @@ func writeGoPackage(ctx context.Context, st Store, r packageResolver, dir string
 	return nil
 }
 
-// ImportDirs resolves an import path to the directory of the repository at root
-// that holds it, as cross-package linking does; dirs are the directories of its
-// Go files.
-func ImportDirs(root string, dirs map[string]bool) (func(imp string) (string, bool), error) {
+// ImportDirs resolves an import path, written in a file of the directory from,
+// to the directories of the repository at root that may hold it, as
+// cross-package linking does: more than one when the path does not say which.
+// dirs are the directories of its Go files.
+func ImportDirs(root string, dirs map[string]bool) (func(imp, from string) []string, error) {
 	mods, err := loadGoModules(root, dirs, nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	cx := &crossIndex{mods: mods, dirSet: dirs, base: indexByLastElement(slices.Collect(maps.Keys(dirs)))}
-	return func(imp string) (string, bool) {
-		d := cx.lookupDir(imp)
-		return d, d != ""
-	}, nil
+	return cx.lookupDirs, nil
+}
+
+// OtherImports reports, for the repository at root holding Go files in dirs,
+// that imp, written in a file of the directory from, is not the package of dir:
+// it is that of another module of the same path.
+func OtherImports(root string, dirs map[string]bool) (func(imp, from, dir string) bool, error) {
+	mods, err := loadGoModules(root, dirs, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return func(imp, from, dir string) bool { return mods.other(imp, from, dir, dirs) }, nil
 }
 
 // Unit is what holds the package of file: its directory, or the file itself
