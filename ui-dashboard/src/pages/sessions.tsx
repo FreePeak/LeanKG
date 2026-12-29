@@ -18,6 +18,7 @@ const PAGE = 50;
 export function Comparison({ view, lookup }: { view: View; lookup: Pick<Lookup, 'id' | 'no_compare' | 'verdict'> }) {
   return lookup.no_compare ? <NothingToCompare view={view} why={nothingToCompare(lookup.no_compare)} /> : <CompareBlock view={view} id={lookup.id} verdict={lookup.verdict} />;
 }
+import { repoNames } from '@/lib/projects';
 
 function NothingToCompare({ view, why }: { view: View; why: string }) {
   return <p className="dim">{why} <a href={view.href({ page: 'measurements', section: 'recording' })}>Recording</a></p>;
@@ -123,7 +124,7 @@ function Detail({ view, detail, name }: { view: View; detail: SessionDetail; nam
             <div className="step" key={s.id}>
               <div className={s.verdict ? undefined : 'dim'}>
                 {s.verdict ? <a aria-current={s.id === current?.id || undefined} href={view.href({ session: session.id, lookup: s.id })}>{safe(s.label)}</a> : safe(s.label)}
-                {s.verdict ? <div className="s dim">{verdictLabel(s.verdict)}{s.note ? `, ${safe(s.note)}` : ''}</div> : s.note ? <div className="s">{s.note}</div> : null}
+                {s.verdict ? <div className="s dim"><Repos view={view} ids={lookups.find((l) => l.id === s.id)?.repos} />{view.folder ? ': ' : ''}{verdictLabel(s.verdict)}{s.note ? `, ${safe(s.note)}` : ''}</div> : s.note ? <div className="s">{s.note}</div> : null}
               </div>
               <div className="tk" aria-hidden="true"><i className={s.verdict ? verdictKind(s.verdict) : 'agent'} style={{ left: `min(${s.left}%, calc(100% - 5px))`, width: `${s.width}%` }} /></div>
               <div className="r">{s.took === null ? <span className="dim">not known</span> : fmtMs(s.took)}</div>
@@ -146,10 +147,14 @@ function Detail({ view, detail, name }: { view: View; detail: SessionDetail; nam
 const MARKS = 12;
 const narrow = () => !!window.matchMedia?.('(max-width: 960px)').matches;
 
+/** Which repositories a row of a folder is of. */
+const Repos = ({ view, ids }: { view: View; ids?: string[] }) => (ids ? <span className="s dim">{repoNames(view.caps?.projects ?? [], ids, !!view.url.hide)}</span> : null);
+
 function Row({ view, session, name, current }: { view: View; session: SessionRow; name: string; current: boolean }) {
   return (
     <a className="pick" data-session={session.id} aria-current={current || undefined} href={view.href({ session: session.id })}>
       {name}
+      <Repos view={view} ids={session.repos} />
       <span className="s dim">{sessionLine(session)}</span>
       <span className="b" title={sessionSummary(session.lookups)}>
         {session.lookups.slice(0, MARKS).map((v, i) => <i key={i} className={verdictKind(v)} />)}

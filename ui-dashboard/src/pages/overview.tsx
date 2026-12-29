@@ -11,6 +11,8 @@ import { clientName, fmtDay, fmtInt, fmtValue } from '@/lib/format';
 import { dayTotal } from '@/lib/metrics';
 import { overviewHeadline, VERDICTS, verdictLabel, type Verdict } from '@/lib/verdict';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
+import { ProjectsPanel } from '@/components/projects';
+import { folderName } from '@/lib/projects';
 
 const COUNTS = ['first_time', 'second_search', 'failed', 'unknown'] as const;
 
@@ -105,12 +107,15 @@ export function OverviewPage({ view }: { view: View }) {
       {(data) => (
         <>
           <Head {...overviewHeadline(data.totals)} />
-          {view.url.project ? (
+          {view.folder ? (
+            <p className="s dim">Figures of the {view.folder.repos.length} repositories in {folderName(view.caps?.folders ?? [], view.folder, !!view.url.hide)}. <a href={view.href({ project: undefined })}>Show all look-ups</a></p>
+          ) : view.url.project ? (
             <p className="s dim">Figures of the chosen project only. <a href={view.href({ project: undefined })}>Show all look-ups</a></p>
           ) : view.caps?.filtered ? null : (
             <p className="s dim">Figures cover all recorded look-ups on this computer.{view.project ? <> <a href={view.href({ project: view.project.id })}>Show only the chosen project</a></> : null}</p>
           )}
           <RecordingNotice view={view} data={data} />
+          {view.folder ? <ProjectsPanel view={view} /> : null}
           <Days view={view} data={data} />
           <div className="two">
             <Why view={view} />

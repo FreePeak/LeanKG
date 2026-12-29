@@ -6,6 +6,7 @@ import { Bars, Box, Command, Head, Loading, Period, useKept } from '@/components
 import { perDay } from '@/lib/chart';
 import { groupFailures, safePaths, type Group } from '@/lib/errors';
 import { clientName, fmtInt, fmtWhen, plural } from '@/lib/format';
+import { repoNames } from '@/lib/projects';
 import { failuresHeadline } from '@/lib/verdict';
 import { questionWords } from '@/lib/words';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
@@ -24,9 +25,9 @@ function Cause({ view, group, dates }: { view: View; group: Group; dates: string
         <summary>Show the {plural(group.calls.length, 'look-up')}</summary>
         <div className="scroll">
           <table>
-            <thead><tr><th scope="col">What was asked</th><th scope="col">Agent</th><th scope="col">When</th><th scope="col">What LeanKG saw</th></tr></thead>
+            <thead><tr><th scope="col">What was asked</th>{view.folder ? <th scope="col">Repository</th> : null}<th scope="col">Agent</th><th scope="col">When</th><th scope="col">What LeanKG saw</th></tr></thead>
             <tbody>{group.calls.map((c) => (
-              <tr key={c.id}><td><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{safe(questionWords(c.question))}</a></td><td>{clientName(c.client)}</td><td>{fmtWhen(c.at)}</td><td>{safe(c.saw)}</td></tr>
+              <tr key={c.id}><td><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{safe(questionWords(c.question))}</a></td>{view.folder ? <td>{repoNames(view.caps?.projects ?? [], c.repos ?? [], !!view.url.hide)}</td> : null}<td>{clientName(c.client)}</td><td>{fmtWhen(c.at)}</td><td>{safe(c.saw)}</td></tr>
             ))}</tbody>
           </table>
         </div>

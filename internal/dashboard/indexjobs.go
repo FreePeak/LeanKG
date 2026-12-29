@@ -207,7 +207,7 @@ func (s *Server) listed(w http.ResponseWriter, r *http.Request) ([]project, bool
 }
 
 // indexPost starts a run: {"all":true}, {"project":id,"rebuild":bool} with an
-// id of the server's own list, or {"path":folder} for a folder not yet indexed,
+// id of the server's own list of projects or folders, or {"path":folder} for a folder not yet indexed,
 // which needs "confirm" when it is no git repository, or {"path":folder,
 // "repos":[...]} for repositories that the folder's own list names.
 func (s *Server) indexPost(w http.ResponseWriter, r *http.Request) {
@@ -252,10 +252,12 @@ func (s *Server) indexPost(w http.ResponseWriter, r *http.Request) {
 		}
 		jobs = chosen
 	} else {
-		for _, p := range all {
-			if req.All || p.ID == req.Project {
-				jobs = append(jobs, &indexJob{Project: p.ID, Name: p.Name, Root: p.dir, Rebuild: req.Rebuild, State: jobWaiting})
-			}
+		chosen := all
+		if !req.All {
+			chosen = s.named(all, req.Project)
+		}
+		for _, p := range chosen {
+			jobs = append(jobs, &indexJob{Project: p.ID, Name: p.Name, Root: p.dir, Rebuild: req.Rebuild, State: jobWaiting})
 		}
 		if req.Project != "" && len(jobs) == 0 {
 			httpx.WriteMessage(w, http.StatusNotFound, "unknown project")

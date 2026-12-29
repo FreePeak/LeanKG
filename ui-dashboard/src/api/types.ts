@@ -8,12 +8,15 @@ export interface Project {
   lookups: number;
   index: { state: 'fresh' | 'stale' | 'incomplete' | 'not_indexed' | 'unknown'; reason?: string; indexed_at: string | null; files_changed: number | null };
 }
+/** A folder that holds several of the listed repositories. */
+export interface Folder { id: string; name: string; path_label: string; repos: string[] }
 export interface Capabilities {
   recording: 'off' | 'metadata' | 'bodies';
   transcripts: Record<string, boolean>;
   code: boolean;
   knowledge: boolean;
   projects: Project[];
+  folders?: Folder[];
   /** The server was started for one project: the figures are limited to it. */
   filtered: boolean;
 }
@@ -37,7 +40,7 @@ export interface Benchmark {
   note: string;
   metrics: { metric: string; unit: string; with: Quartiles; without: Quartiles }[];
 }
-export interface DayLookup { id: string; session_id: string; question: string; verdict: string; action?: string; latency_ms?: number }
+export interface DayLookup { repos?: string[]; id: string; session_id: string; question: string; verdict: string; action?: string; latency_ms?: number }
 export interface Daily { date: string; first_time: number; second_search: number; failed: number; unknown: number; by_client: Record<string, number>; lookups?: DayLookup[] }
 export interface Overview {
   totals: { lookups: number; first_time: number; second_search: number; failed: number; unknown?: number };
@@ -52,6 +55,7 @@ export interface Overview {
 }
 
 export interface SessionRow {
+  repos?: string[];
   id: string;
   title: string;
   title_source: 'prompt' | 'none';
@@ -62,6 +66,7 @@ export interface SessionRow {
   searched_again: number;
 }
 export interface Lookup {
+  repos?: string[];
   id: string;
   at: string;
   question: string;
@@ -101,7 +106,7 @@ export interface Cause {
   explanation: string;
   fix: { text: string; command: string };
   count: number;
-  calls: { id: string; session_id: string; at: string; question: string; client: string; saw: string }[];
+  calls: { id: string; session_id: string; at: string; question: string; client: string; repos?: string[]; saw: string }[];
 }
 export interface Failures { total: number; causes: Cause[] }
 

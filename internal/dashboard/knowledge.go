@@ -15,6 +15,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/harnesssource"
 	"github.com/FreePeak/LeanKG/internal/httpx"
+	"github.com/FreePeak/LeanKG/internal/index"
 )
 
 const (
@@ -58,7 +59,7 @@ type knowledge struct {
 const noSourceHint = "No harness source yet. A source is a repository with a harness.yaml; serve one with this dashboard to see what differs."
 
 func (s *Server) knowledge(w http.ResponseWriter, r *http.Request) {
-	_, v, ok := s.view(w, r)
+	rc, v, ok := s.view(w, r)
 	if !ok {
 		return
 	}
@@ -66,7 +67,7 @@ func (s *Server) knowledge(w http.ResponseWriter, r *http.Request) {
 	var dirs []string
 	if s.opts.Harness != nil && s.opts.Dirs != nil {
 		for _, dir := range s.opts.Dirs() {
-			if v.Project != "" && dir != v.Project {
+			if rc.chosen != nil && !rc.chosen[index.CanonicalRoot(dir)] || rc.chosen == nil && v.Project != "" && dir != v.Project {
 				continue
 			}
 			if _, err := os.Stat(filepath.Join(dir, harnesssource.ManifestName)); err == nil {

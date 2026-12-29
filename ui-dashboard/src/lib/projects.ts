@@ -1,5 +1,5 @@
 // Which projects are listed, and how they are named on screen.
-import type { Project } from '@/api/types';
+import type { Folder, Project } from '@/api/types';
 import { plural } from './format';
 
 // The server lists only projects that have an index.
@@ -43,8 +43,32 @@ export function projectChoices(projects: Project[], hide: boolean) {
 
 const parentOf = (p: Project) => p.path_label.split('/').slice(0, -1).join('/');
 
-/** The selector's choices under their parent folders, when there are two or more; hidden, in one unnamed group. */
-export function projectGroups(projects: Project[], hide: boolean) {
+/** The name of a chosen folder; hidden, its place among the folders. */
+export const folderName = (folders: Folder[], folder: Folder, hide: boolean) => (hide ? `Folder ${folders.indexOf(folder) + 1}` : folder.name);
+
+/** The names of the repositories ids, as the selector writes them. */
+export function repoNames(projects: Project[], ids: string[], hide: boolean): string {
+  const choices = projectChoices(projects, hide);
+  return ids.map((id) => choices.find((c) => c.id === id)?.label ?? 'Another project').join(', ');
+}
+
+/** The selector's choices under their parent folders, when there are two or more; hidden, in one unnamed group.
+ * A folder of several repositories stands above the first of them. */
+export function projectGroups(projects: Project[], hide: boolean, folders: Folder[] = []) {
+  const groups = parentGroups(projects, hide);
+  for (const f of folders) {
+    const entry = { id: f.id, label: `${folderName(folders, f, hide)}, ${plural(f.repos.length, 'repository', 'repositories')}`, path: hide ? undefined : f.path_label };
+    for (const g of groups) {
+      const at = g.choices.findIndex((c) => f.repos.includes(c.id));
+      if (at < 0) continue;
+      g.choices.splice(at, 0, entry);
+      break;
+    }
+  }
+  return groups;
+}
+
+function parentGroups(projects: Project[], hide: boolean) {
   const choices = projectChoices(projects, hide);
   const parents = [...new Set(projects.map(parentOf))];
   if (hide || parents.length < 2) return [{ label: '', choices }];

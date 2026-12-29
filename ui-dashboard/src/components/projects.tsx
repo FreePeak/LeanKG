@@ -6,7 +6,7 @@ import { fmtInt, fmtWhen } from '@/lib/format';
 import { indexRows, keepProject, projectName, stateText } from '@/lib/projects';
 import { busy, twiceText } from '@/lib/repos';
 import { chosenText, jobText, safeReason, waitsText } from '@/lib/runs';
-import type { View } from '@/view';
+import { folderRepos, type View } from '@/view';
 import { Batch, RepoList } from './repos';
 import { Box } from './ui';
 
@@ -60,19 +60,21 @@ function Job({ jobs: [job, ...behind], hide }: { jobs: IndexJob[]; hide: boolean
 }
 
 export function ProjectsPanel({ view }: { view: View }) {
-  const projects = view.caps?.projects ?? [];
+  const all = view.caps?.projects ?? [];
+  const { folder } = view;
+  const projects = folder ? folderRepos(view) : all;
   const { runs } = view;
   const hide = !!view.url.hide;
   const actions = !!runs.status?.actions;
   const [confirm, setConfirm] = useState('');
-  const unlisted = (runs.status?.jobs ?? []).filter((j) => !projects.some((p) => jobsOf(runs, p).includes(j)));
-  const added = unlisted.filter((j, i) => unlisted.findIndex((o) => o.root === j.root) === i);
+  const unlisted = (runs.status?.jobs ?? []).filter((j) => !all.some((p) => jobsOf(runs, p).includes(j)));
+  const added = folder ? [] : unlisted.filter((j, i) => unlisted.findIndex((o) => o.root === j.root) === i);
   const batch = (runs.status?.jobs ?? []).filter((j) => j.batch);
   return (
     <Box title="Projects" id="projects" act={actions ? (
       <span className="acts">
         <Stop runs={runs} />
-        {projects.length && !runs.status?.running ? <button type="button" className="t" onClick={() => void runs.post('index', { all: true })}>Update all</button> : null}
+        {projects.length && !runs.status?.running ? <button type="button" className="t" onClick={() => void runs.post('index', folder ? { project: folder.id } : { all: true })}>Update all</button> : null}
         <button type="button" className="t" onClick={view.addProject}>Add project</button>
       </span>
     ) : undefined}>

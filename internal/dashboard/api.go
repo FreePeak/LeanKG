@@ -18,12 +18,22 @@ type reqCtx struct {
 	st   telemetry.Store
 	cfg  telemetry.Config
 	opts metrics.Options
+	// chosen are the folders of the project choice; nil when none is chosen.
+	chosen map[string]bool
 }
 
 // prepare is view for the routes that read metrics.Options.
 func (s *Server) prepare(w http.ResponseWriter, r *http.Request) (reqCtx, bool) {
 	rc, _, ok := s.view(w, r)
 	return rc, ok
+}
+
+// report is respond for a report whose rows are look-ups or sessions.
+func (s *Server) report(w http.ResponseWriter, rc reqCtx, v any, err error) {
+	if err == nil {
+		v, err = rc.labelled(v)
+	}
+	s.respond(w, v, err)
 }
 
 func (s *Server) respond(w http.ResponseWriter, v any, err error) {

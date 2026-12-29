@@ -24,7 +24,7 @@ func (s *Server) stateMetrics(ctx context.Context, rc reqCtx, level telemetry.Le
 	var age *float64
 	state := s.states(ctx, projects)
 	for _, p := range projects {
-		if rc.opts.Project != "" && p.path != rc.opts.Project {
+		if !rc.covers(p) {
 			continue
 		}
 		idx := state(p.dir)

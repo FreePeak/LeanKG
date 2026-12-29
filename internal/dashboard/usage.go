@@ -61,6 +61,7 @@ type capabilities struct {
 	Code        bool            `json:"code"`
 	Knowledge   bool            `json:"knowledge"`
 	Projects    []project       `json:"projects"`
+	Folders     []folder        `json:"folders"`  // hold several of Projects
 	Filtered    bool            `json:"filtered"` // --project limits the figures when none is chosen
 }
 
@@ -243,23 +244,33 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) (reqCtx, metrics.V
 		return reqCtx{}, none, false
 	}
 	path := s.opts.Project
+	var chosen map[string]bool
 	if id := q.Get("project"); id != "" {
 		all, err := s.projects(r.Context(), st)
 		if err != nil {
 			s.respond(w, nil, err)
 			return reqCtx{}, none, false
 		}
-		i := slices.IndexFunc(all, func(p project) bool { return p.ID == id })
-		if i < 0 {
+		named := s.named(all, id)
+		if len(named) == 0 {
 			httpx.WriteMessage(w, http.StatusNotFound, "unknown project")
 			return reqCtx{}, none, false
 		}
-		path = all[i].path
+		chosen = map[string]bool{}
+		for _, p := range named {
+			chosen[p.dir] = true
+		}
+		if named[0].ID == id {
+			path = named[0].path
+		} else {
+			// A folder: the ledger itself is narrowed to its repositories.
+			path, st = "", newFolderStore(st, named)
+		}
 	}
 	v := metrics.View{Level: telemetry.EffectiveLevel(cfg, os.Getenv("LEANKG_TELEMETRY")), Since: since, Client: q.Get("client"), Project: path, Now: now,
 		Granted: func(client string) bool { return telemetry.SessionsGranted(cfg, client) },
 	}
-	return reqCtx{st: st, cfg: cfg, opts: metrics.Options{Since: since, Client: v.Client, Project: path, Now: s.opts.Now}}, v, true
+	return reqCtx{st: st, cfg: cfg, chosen: chosen, opts: metrics.Options{Since: since, Client: v.Client, Project: path, Now: s.opts.Now}}, v, true
 }
 
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
@@ -278,6 +289,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 		Knowledge:   s.opts.Harness != nil,
 		Projects:    all,
 		Filtered:    s.opts.Project != "",
+		Folders:     s.folders(all),
 	}
 	for _, a := range s.opts.Adapters {
 		out.Transcripts[a.Client()] = telemetry.SessionsGranted(rc.cfg, a.Client())
@@ -303,7 +315,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = s.stateMetrics(r.Context(), rc, v.Level, &out)
 	}
-	s.respond(w, out, err)
+	s.report(w, rc, out, err)
 }
 
 func (s *Server) failures(w http.ResponseWriter, r *http.Request) {
@@ -312,7 +324,7 @@ func (s *Server) failures(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := metrics.Causes(r.Context(), rc.st, v)
-	s.respond(w, out, err)
+	s.report(w, rc, out, err)
 }
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
@@ -335,7 +347,7 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := metrics.Cards(r.Context(), rc.st, v, day, r.URL.Query().Get("cursor"), limit)
-	s.respond(w, out, err)
+	s.report(w, rc, out, err)
 }
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
@@ -352,7 +364,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteMessage(w, http.StatusNotFound, "session not found")
 		return
 	}
-	s.respond(w, out, err)
+	s.report(w, rc, out, err)
 }
 
 // localRequest reports whether r comes from this machine with no proxy between,
