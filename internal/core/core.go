@@ -1554,11 +1554,10 @@ func (e *Engine) allGraphSeeds(ctx context.Context, seed string) (seeds []string
 	return []string{seed}, false, nil
 }
 
-// withRepeats is the qualified names of els, each function or method followed by
-// those its file declares under the same name, "name (2)" and on: the name as
-// written means any of them.
+// withRepeats is the qualified names of els, each followed by those its file
+// declares under the same name, "name (2)" and on: the name as written means any
+// of them, whatever its kind.
 func (e *Engine) withRepeats(ctx context.Context, els []store.Element) (out []string, err error) {
-	callable := func(el store.Element) bool { return el.ElementType == "function" || el.ElementType == "method" }
 	reads := e.graphReads()
 	read := reads.ElementsInFile
 	if heads, ok := reads.ElementReader.(headReader); ok {
@@ -1566,7 +1565,7 @@ func (e *Engine) withRepeats(ctx context.Context, els []store.Element) (out []st
 	}
 	for _, el := range els {
 		out = append(out, el.QualifiedName)
-		if !callable(el) || !strings.Contains(el.QualifiedName, "::") {
+		if !strings.Contains(el.QualifiedName, "::") {
 			continue
 		}
 		all, err := inFile(ctx, reads.heads, el.FilePath, read)
@@ -1575,7 +1574,7 @@ func (e *Engine) withRepeats(ctx context.Context, els []store.Element) (out []st
 		}
 		for _, o := range all {
 			n, repeat := strings.CutPrefix(o.QualifiedName, el.QualifiedName+" (")
-			if repeat && callable(o) && strings.HasSuffix(n, ")") && !slices.Contains(out, o.QualifiedName) {
+			if repeat && strings.HasSuffix(n, ")") && !slices.Contains(out, o.QualifiedName) {
 				out = append(out, o.QualifiedName)
 			}
 		}
