@@ -80,12 +80,16 @@ func TestOverloadsByQualifiedName(t *testing.T) {
 	java.WriteString("  void use() { f(1); }\n}\n")
 	e := engineOver(t, map[string]string{"A.java": java.String()})
 	short := compactText(t, e, core.QueryRequest{Action: "callers", Query: "f"})
-	qualified := compactText(t, e, core.QueryRequest{Action: "callers", Query: "A.java::f"})
+	name := "A.java::f"
+	if strings.Contains(short, "A.java::A.f") { // as the tree-sitter tier names it
+		name = "A.java::A.f"
+	}
+	qualified := compactText(t, e, core.QueryRequest{Action: "callers", Query: name})
 	// The same list under the longer name, in another order.
 	lines := func(text, name string) []string {
 		return slices.Sorted(slices.Values(strings.Split(strings.ReplaceAll(strings.ReplaceAll(text, "match "+name+";", "match it;"), "of "+name+":", "of it:"), "\n")))
 	}
-	if !strings.Contains(short, "ambiguous: 12") || !slices.Equal(lines(short, "f"), lines(qualified, "A.java::f")) {
+	if !strings.Contains(short, "ambiguous: 12") || !slices.Equal(lines(short, "f"), lines(qualified, name)) {
 		t.Errorf("short name:\n%s\nqualified name:\n%s", short, qualified)
 	}
 }
