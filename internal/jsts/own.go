@@ -79,15 +79,6 @@ func (f *File) own() {
 		types[name] = binding(b)
 	}
 	f.Types = types
-	var instances map[string]Binding
-	for name, b := range f.Instances {
-		str(&name)
-		if instances == nil {
-			instances = map[string]Binding{}
-		}
-		instances[name] = binding(b)
-	}
-	f.Instances = instances
 	var implements map[string][]Binding
 	for name, list := range f.Implements {
 		str(&name)

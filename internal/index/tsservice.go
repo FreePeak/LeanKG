@@ -56,7 +56,6 @@ func (p *tsProject) given(m *tsModule, n int32, name string, depth int) tsValue 
 // expr is the value of the name chain of e in m.
 func (p *tsProject) expr(m *tsModule, e jsts.Expr, depth int) tsValue {
 	v := p.value(m, e.Root, depth+1)
-	v.ofInstance = v.ofInstance || e.Root.Type != ""
 	for _, seg := range e.Path {
 		v = p.member(v, seg, depth+1)
 	}

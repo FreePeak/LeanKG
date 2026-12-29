@@ -47,11 +47,6 @@ type parser struct {
 	// declared holds the contextual words that this file binds.
 	declared map[string]bool
 	unheld   []unheld // the variables of the module that no definition holds
-	// instances is, by constant of the module, and newDefaults by export, the
-	// class it is surely one of.
-	instances, newDefaults map[string]string
-	// cjsNames holds the names that a CommonJS assignment exports.
-	cjsNames map[string]bool
 	sites    siteState
 	// inScope is the storage of nest, around that of obj.around.
 	inScope, around []int
@@ -65,16 +60,10 @@ type parser struct {
 	symbolSpans []symbolSpan
 	namespaces  map[int]bool // by the "{" of their body
 	funcBodies  map[int]bool // the "{" of each function body (returned.go)
-	// classBodies is, by the "{" of a class body, its members that were read.
-	classBodies map[int]*classBody
 	// paramScopes is, by the last token of a function, what its parameters are
 	// bound over.
 	paramScopes map[int]span
-	// created holds the names that a declaration sets to "new C()", and
-	// memberWrites what is written of a name in one scope.
-	created      map[string]bool
-	memberWrites map[declared]writtenMembers
-	infers       []string
+	infers      []string
 	// effects is set once a name of the "effect" library is bound.
 	effects bool
 	// writes is, by name, where it is written (writes.go); nil until asked.
@@ -195,8 +184,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
 	p.namespaces, p.funcBodies = map[int]bool{}, map[int]bool{}
-	p.classBodies, p.paramScopes = map[int]*classBody{}, map[int]span{}
-	p.created, p.memberWrites = map[string]bool{}, map[declared]writtenMembers{}
+	p.paramScopes = map[int]span{}
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
@@ -914,52 +902,6 @@ func (p *parser) params(open, close int, s span, class string) {
 	}
 }
 
-// surely is the class that a constant annotated at annotated (-1: not) and set
-// to the tokens from start to end is one of, else "". The value has to be
-// "new C(…)" and nothing more, and an annotation C alone: under another one the
-// compiler names a member of that type while the run takes C's.
-func (p *parser) surely(annotated, start, end int) string {
-	if !p.is(start, "new") {
-		return ""
-	}
-	c, k := p.typeName(start+1), start+2
-	if a := p.typeArgs(k); p.is(k, "<") && a >= 0 {
-		k = a + 1
-	}
-	if k <= end && (!p.is(k, "(") || p.end(k) != end) {
-		return ""
-	}
-	if annotated >= 0 {
-		k = annotated + 1
-		if a := p.typeArgs(k); p.is(k, "<") && a >= 0 {
-			k = a + 1
-		}
-		if p.typeName(annotated) != c || !p.is(k, "=") {
-			return ""
-		}
-	}
-	return c
-}
-
-// note puts class under name, when there is one.
-func note(m *map[string]string, name, c string) {
-	if c == "" {
-		return
-	}
-	if *m == nil {
-		*m = map[string]string{}
-	}
-	(*m)[name] = c
-}
-
-// cjsExport notes a name that a CommonJS assignment exports.
-func (p *parser) cjsExport(name string) {
-	if p.cjsNames == nil {
-		p.cjsNames = map[string]bool{}
-	}
-	p.cjsNames[name] = true
-}
-
 // typeName is the plain class name of the type at i, or "".
 func (p *parser) typeName(i int) string {
 	if !p.ident(i) || p.is(i+1, ".") {
@@ -1207,55 +1149,8 @@ func (p *parser) classDecorators(i int) (out []int) {
 
 var modifiers = map[string]bool{"public": true, "private": true, "protected": true, "static": true, "readonly": true, "abstract": true, "override": true, "async": true, "get": true, "set": true, "declare": true, "accessor": true}
 
-// classBody is the members of one class, in the order written.
-type classBody struct {
-	class   string
-	members []classMember
-}
-
-// classMember is the tokens of one member whose start and end were read.
-type classMember struct {
-	span
-	side Side
-}
-
-// sideAt is the side of the member of class that holds token i.
-func (p *parser) sideAt(i int, class string) Side {
-	for s := p.block(i); s.from > 0; s = p.block(s.from) {
-		p.spend(1)
-		body := p.classBodies[s.from]
-		if body == nil {
-			continue
-		}
-		k, at := slices.BinarySearchFunc(body.members, i, func(m classMember, i int) int { return m.from - i })
-		if !at {
-			k--
-		}
-		if body.class == class && k >= 0 && i <= body.members[k].to {
-			return body.members[k].side
-		}
-		break
-	}
-	return AnySide
-}
-
-// initEnd is where the initializer from i to end is sure to still be it: a
-// string or a number on a line of its own after a value may name the next member.
-func (p *parser) initEnd(i, end int) int {
-	for j := i + 1; j <= end && j < len(p.t); j++ {
-		if p.is(j, "(") || p.is(j, "[") || p.is(j, "{") {
-			j = p.end(j)
-		} else if t := p.t[j]; t.nl && t.kind != tIdent && t.kind != tPunct && p.canEnd(j-1) {
-			return j - 1
-		}
-	}
-	return end
-}
-
 func (p *parser) members(open int, class string) {
 	close := p.end(open)
-	body := &classBody{class: class}
-	p.classBodies[open] = body
 	for i := open + 1; i < close; i++ {
 		at := i
 		i = p.decorators(i)
@@ -1269,10 +1164,8 @@ func (p *parser) members(open int, class string) {
 				at = p.end(at)
 			}
 		}
-		static := false
 		method := func(name string, from, end int) {
 			d := p.define("method", name, class, from, end)
-			p.f.Defs[d].Static = static
 			for _, n := range names {
 				p.f.Decorated = append(p.f.Decorated, Decorated{d, n})
 			}
@@ -1281,15 +1174,7 @@ func (p *parser) members(open int, class string) {
 			}
 		}
 		from := i
-		read := func(to int) {
-			side := InstanceSide
-			if static {
-				side = StaticSide
-			}
-			body.members = append(body.members, classMember{span{from, to}, side})
-		}
 		for p.ident(i) && modifiers[p.t[i].text] && (p.ident(i+1) || p.is(i+1, "*") || p.is(i+1, "[") || p.is(i+1, "{")) {
-			static = static || p.t[i].text == "static"
 			p.skip[i] = true
 			i++
 		}
@@ -1297,9 +1182,6 @@ func (p *parser) members(open int, class string) {
 			i++
 		}
 		if p.is(i, "{") { // static block
-			if static && p.is(i-1, "static") {
-				read(p.end(i))
-			}
 			i = p.end(i)
 			continue
 		}
@@ -1325,7 +1207,6 @@ func (p *parser) members(open int, class string) {
 			end, body := p.head(j, j, class)
 			if body {
 				method(name, from, end)
-				read(end)
 			}
 			i = max(end, i)
 			continue
@@ -1337,7 +1218,6 @@ func (p *parser) members(open int, class string) {
 		}
 		if p.is(j, "=") {
 			end := p.exprEnd(j + 1)
-			read(p.initEnd(j+1, end))
 			if p.fnValue(j+1, end) {
 				method(name, from, end)
 			} else if p.is(j+1, "new") && typ == "" {
@@ -1558,9 +1438,9 @@ func (p *parser) variables(i int) {
 		if p.is(j, "!") {
 			j++
 		}
-		typ, annotated := "", -1
+		typ := ""
 		if p.is(j, ":") {
-			typ, annotated = p.typeName(j+1), j+1
+			typ = p.typeName(j + 1)
 			j = p.skipType(j + 1)
 		}
 		start, end := j, j-1
@@ -1597,12 +1477,6 @@ func (p *parser) variables(i int) {
 				}
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
-				p.created[name] = true
-				// Under another annotation, or given an instance of another class
-				// later, it is neither: the compiler and the run name different ones.
-				if annotated >= 0 && p.typeName(annotated) != typ || p.t[i].text != "const" && p.rebuilt(scope, name, typ, nameAt) {
-					typ = ""
-				}
 			case p.is(start, "this") && (end == start || p.is(start+1, "as") || p.is(start+1, "satisfies") || p.is(start+1, "!")):
 				// Another name of this; one that is given a second value is not.
 				if p.t[i].text == "const" || !p.reassigned(scope, name, j-1) {
@@ -1623,9 +1497,6 @@ func (p *parser) variables(i int) {
 				}
 			}
 		}
-		if pattern < 0 && value == nil && p.t[i].text == "const" && scope == p.module() {
-			note(&p.instances, name, p.surely(annotated, start, end))
-		}
 		if pattern >= 0 {
 			p.pattern(pattern, scope, value, made)
 		} else {
@@ -1633,16 +1504,9 @@ func (p *parser) variables(i int) {
 			if value != nil {
 				b = *value
 			}
-			if p.t[i].text == "var" {
-				b = p.redeclared(scope, name, b)
-				// In a block, a parameter declared again has the new value only
-				// where the block runs.
-				if block := p.block(i); block != scope {
-					if prev, param := p.scopes[p.paramScopes[scope.to]][name]; param && (classTyped(prev) == "" || classTyped(prev) != classTyped(b)) {
-						p.add(block, name, b)
-						b = Binding{Kind: Local}
-					}
-				}
+			// Out of a block, a var is a name of the whole function.
+			if block := p.block(i); p.t[i].text == "var" && block != scope {
+				b = p.hoisted(block, scope, name, nameAt, b)
 			}
 			p.add(scope, name, b)
 		}
@@ -1667,20 +1531,19 @@ func (p *parser) variables(i int) {
 	}
 }
 
-// redeclared is what name is after a "var" declares it in s once more, as b:
-// when one of the two is an instance and the other is none of the same class, it
-// is neither. A function has no member of the instance, so it may stay.
-func (p *parser) redeclared(s span, name string, b Binding) Binding {
-	prev, ok := p.scopes[s][name]
-	if !ok || classTyped(prev) == classTyped(b) {
-		return b
+// hoisted is what name is in the function scope after a "var" in block sets it to
+// b. Inside the block it is b. Outside, where the block may not have run, it is
+// b only when nothing else declares the name with another value or writes it.
+func (p *parser) hoisted(block, scope span, name string, decl int, b Binding) Binding {
+	p.add(block, name, b)
+	other := func(s span) bool {
+		prev, ok := p.scopes[s][name]
+		return ok && (classTyped(b) == "" || classTyped(prev) != classTyped(b))
 	}
-	for _, v := range []Binding{b, prev} {
-		if v.Kind == Defined && p.f.Defs[v.Def].Kind == "function" {
-			return v
-		}
+	if other(scope) || other(p.paramScopes[scope.to]) || p.rewritten(scope, name, decl) {
+		return Binding{Kind: Local}
 	}
-	return Binding{Kind: Local}
+	return b
 }
 
 // classTyped is the type of the variable b, "" when it has none.
@@ -2202,7 +2065,6 @@ func (p *parser) exportValue(k int, as string) {
 		})
 	case p.ident(k):
 		end := p.exprEnd(k)
-		note(&p.newDefaults, as, p.surely(-1, k, end))
 		if spec, name, ok := p.source(k, end); ok {
 			p.f.Exports[as] = Binding{Kind: Imported, Spec: spec, Name: name}
 			p.mark(k, end)
@@ -2396,14 +2258,12 @@ func (p *parser) use(i int) {
 		if p.is(i+3, "=") {
 			p.exportValue(i+4, "=")
 		} else if p.is(i+3, ".") && p.is(i+5, "=") && p.ident(i+4) {
-			p.cjsExport(p.t[i+4].text)
 			p.f.Stored = append(p.f.Stored, Stored{Name: p.t[i+4].text, Ref: -1})
 			p.exportValue(i+6, p.t[i+4].text)
 		}
 		return
 	}
 	if t.text == "exports" && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
-		p.cjsExport(p.t[i+2].text)
 		p.f.Stored = append(p.f.Stored, Stored{Name: p.t[i+2].text, Ref: -1})
 		p.exportValue(i+4, p.t[i+2].text)
 		return
@@ -2490,7 +2350,6 @@ func (p *parser) member(i int) {
 	switch {
 	case p.self(o) || p.is(o, "super"):
 		r.RecvKind, r.Via, r.Super = This, p.classAt(i), p.is(o, "super")
-		r.Side = p.sideAt(i, r.Via)
 	case p.ident(o) && !p.is(o-1, ".") && !p.is(o-1, "?."):
 		r.RecvKind, recv = Named, p.t[o].text
 	case p.ident(o) && p.ident(o-2) && !p.self(o-2) && !p.is(o-3, ".") && !p.is(o-3, "?."):
@@ -2578,9 +2437,6 @@ func (p *parser) bind() {
 				if r.RecvKind == Field || r.RecvKind == Typed {
 					r.Bind.Type = q.recvName
 				}
-				if r.RecvKind == Named {
-					r.Rewritten = p.rewrittenMember(q.at, q.recvName, cmp.Or(r.Via, r.Name))
-				}
 				if r.Bind.Type != "" {
 					t := p.lookup(q.at, r.Bind.Type)
 					t.Type = r.Bind.Type
@@ -2604,10 +2460,6 @@ func (p *parser) bind() {
 			}
 			if !typed || b != (Binding{}) {
 				p.f.Exports[q.export] = b
-				// One whose member is written here is no sure instance anywhere.
-				if c := p.instances[q.name]; c != "" && b.Kind == Local && !p.membersWritten(p.module(), q.name).any() {
-					p.instance(q.export, c)
-				}
 				p.exportedValue(q.export, q.name)
 			}
 		case q.ref == handedOver:
@@ -2635,29 +2487,9 @@ func (p *parser) bind() {
 			}
 		}
 	}
-	for as, c := range p.newDefaults {
-		p.instance(as, c)
-	}
-	// An assigned property may be set again, to anything.
-	for as := range p.cjsNames {
-		delete(p.f.Instances, as)
-	}
 	p.bindBases()
 	p.settle()
 	p.handedOn()
-}
-
-// instance records that the export as is one of the class that the module names
-// class; a name it declares nothing for is a global, and no class of a project.
-func (p *parser) instance(as, c string) {
-	b := p.scopes[p.module()][c]
-	if b.Kind != Defined && b.Kind != Imported {
-		return
-	}
-	if p.f.Instances == nil {
-		p.f.Instances = map[string]Binding{}
-	}
-	p.f.Instances[as] = b
 }
 
 // handedOn turns the callee tokens of f.Handed into uses, and drops the values

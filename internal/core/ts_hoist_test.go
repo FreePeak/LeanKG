@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -96,6 +97,165 @@ func TestScriptVarLeavesStatementBlock(t *testing.T) {
 	for i, form := range forms {
 		if strings.Contains(text, fmt.Sprintf(" b%d calls", i)) {
 			t.Errorf("form %d: certain past a block var: %q", i, form)
+		}
+	}
+	if t.Failed() {
+		t.Log(text)
+	}
+}
+
+// A "var" in a block belongs to its function: it hides the import from every
+// use there.
+func TestScriptBlockVarHidesImport(t *testing.T) {
+	for name, block := range map[string]string{
+		"if":      "if (o) { var x = o }",
+		"pattern": "if (o) { var {x} = o }",
+		"try":     "try { var x = o } catch (e) {}",
+		"for":     "for (const k of o) { var x = k }",
+		"else":    "if (!o) {} else { var x = o }",
+		"nested":  "while (o) { switch (o.k) { default: break } if (o) { var x = o; break } }",
+		"case":    "switch (o) { case 1: { var x = o } }",
+		"default": "switch (o) { default: { var x = o } }",
+		"label":   "out: { var x = o }",
+		"bare":    "if (o) {}\n  { var x = o }",
+		"no semi": "o.go()\n  { var x = o }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{
+				"f.ts":   "export function x() {}\n",
+				"use.ts": "import { x } from './f'\nexport function b(o: any) {\n  " + block + "\n  x()\n}\n",
+			})
+			if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "f.ts::x"}); strings.Contains(text, " b calls") {
+				t.Errorf("certain caller:\n%s", text)
+			}
+		})
+	}
+}
+
+// A "var" in the body of a function or a namespace stays there.
+func TestScriptVarStaysInItsFunction(t *testing.T) {
+	for name, block := range map[string]string{
+		"function":      "function g() { var x = o }",
+		"return type":   "function g(): { k: number } { var x = o; return x }",
+		"arrow":         "const g = () => { var x = o }",
+		"short arrow":   "o.map(k => { var x = k })",
+		"async arrow":   "o.map(async (k: any): Promise<void> => { var x = k })",
+		"expression":    "o.on(function () { var x = o })",
+		"method":        "class K { run() { var x = o } }",
+		"object method": "const k = { run() { var x = o } }",
+		"static block":  "class K { static { var x = 1 } }",
+		"accessor":      "class K { get v(): number { var x = 1; return x } }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{
+				"f.ts":   "export function x() {}\n",
+				"use.ts": "import { x } from './f'\nexport function a(o: any) {\n  " + block + "\n  x()\n}\n",
+			})
+			if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "f.ts::x"}); !strings.Contains(text, " a calls") {
+				t.Errorf("lost the caller:\n%s", text)
+			}
+		})
+	}
+}
+
+const tsTwoShapes = "export class A { m() {} }\nexport class B { m() {} }\n"
+
+// possibleOnly asks who calls each of the methods: none may name a caller, and
+// none may leave the use out of its count.
+func possibleOnly(t *testing.T, use string, methods ...string) {
+	t.Helper()
+	e := indexed(t, map[string]string{"m.ts": tsTwoShapes, "use.ts": "import { A, B } from './m'\n" + use})
+	for _, method := range methods {
+		text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "m.ts::" + method})
+		if strings.Contains(text, " a calls") || !strings.Contains(text, "possible=1") {
+			t.Errorf("%s:\n%s", method, text)
+		}
+	}
+}
+
+// Outside its block a "var" is sure to hold an instance only when nothing else
+// declares the name with another value or writes it.
+func TestScriptBlockVarOfTwoValues(t *testing.T) {
+	for name, body := range map[string]string{
+		"redeclared":       "var x = new A(); if (c) { var x = new B() }",
+		"two blocks":       "if (c) { var x = new A() } else { var x = new B() }",
+		"set again":        "if (c) { var x = new A() } x = new B()",
+		"set to a value":   "if (c) { var x = new A() } x = make()",
+		"coalesced":        "if (c) { var x = new A() } x ??= new B()",
+		"handed to assign": "if (c) { var x = new A() } Object.assign(x, make())",
+		"then a function":  "var x = new A(); if (c) { var x = function () {} }",
+		"after a function": "var x = function () {}; if (c) { var x = new A() }",
+		"then a value":     "var x = new A(); if (c) { var x = make() }",
+		"after a value":    "var x = make(); if (c) { var x = new A() }",
+		"then an object":   "var x = new A(); if (c) { var x = { m() {} } }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			possibleOnly(t, "declare function make(): any\nexport function a(c: boolean) {\n  "+body+"\n  x.m()\n}\n", "A.m")
+		})
+	}
+}
+
+// Inside its block a "var" is what the block gave it, whatever else the function
+// does with the name; outside, one of a single class stays of it.
+func TestScriptBlockVarOfOneValue(t *testing.T) {
+	for name, body := range map[string]string{
+		"alone":         "if (c) { var x = new A() } x.m()",
+		"both blocks":   "if (c) { var x = new A() } else { var x = new A() } x.m()",
+		"used inside":   "if (c) { var x = new A(); x.m(); x = null }",
+		"other outside": "var x = new B(); if (c) { var x = new A(); x.m() }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{
+				"m.ts":   tsTwoShapes,
+				"use.ts": "import { A, B } from './m'\nexport function a(c: boolean) {\n  " + body + "\n}\n",
+			})
+			if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "m.ts::A.m"}); !strings.Contains(text, " a calls") {
+				t.Errorf("lost the caller:\n%s", text)
+			}
+		})
+	}
+}
+
+// certainFrom reports that the answer has a certain row of the file.
+func certainFrom(text, file string) bool {
+	return regexp.MustCompile(`(^|\n)` + regexp.QuoteMeta(file) + `:\d+ \S+ calls`).MatchString(text)
+}
+
+// A block "var" that declares a parameter again gives it an instance only where
+// the block runs.
+func TestScriptBlockVarOfParameter(t *testing.T) {
+	const set = "if (!x) { var x = new B() } x.m()"
+	forms := []struct {
+		code    string
+		certain bool
+	}{
+		{"function f(x) { SET }", false},
+		{"const f = (x) => { SET }", false},
+		{"class K { run(x) { SET } }", false},
+		{"const o = { run(x) { SET } }", false},
+		{"async function* f(a, x) { for (;;) { var x = new B(); break } x.m() }", false},
+		{"function f({ a }, x = 1) { try { var x = new B() } catch {} x.m() }", false},
+		{"function f(x: A) { SET }", false},
+		{"function f(...x) { SET }", false},
+		{"function f(x?) { switch (o) { case 1: var x = new B() } x.m() }", false},
+		{"class K { set v(x) { SET } }", false},
+		{"function f({ x }) { SET }", false},
+		{"const f = async (x): Promise<void> => { SET }", false},
+		{"function f(x) { if (!x) { var x = make() } x.m() }\nfunction make() { return new B() }", false},
+		{"function f(x) { var x = new B(); x.m() }", true},
+		{"function f(x) { if (!x) { var x = new B(); x.m() } }", true},
+		{"function f(x: B) { SET }", true},
+		{"function f(y) { if (!y) { var x = new B() } x.m() }", true},
+		{"function g(x) {}\nfunction f() { if (o) { var x = new B() } x.m() }", true},
+	}
+	files := map[string]string{"m.ts": tsTwoShapes}
+	for i, f := range forms {
+		files[fmt.Sprintf("u%d.ts", i)] = "import { A, B } from './m'\n" + strings.ReplaceAll(f.code, "SET", set) + "\n"
+	}
+	text := compactText(t, indexed(t, files), core.QueryRequest{Action: "callers", Query: "m.ts::B.m", Limit: 200})
+	for i, f := range forms {
+		if certainFrom(text, fmt.Sprintf("u%d.ts", i)) != f.certain {
+			t.Errorf("form %d %q: want certain %v", i, f.code, f.certain)
 		}
 	}
 	if t.Failed() {

@@ -201,8 +201,6 @@ type tsMember struct {
 	owner string
 	at    int
 	name  string
-	// static: a static method, told apart from the instance one of its name.
-	static bool
 }
 
 // holder is the innermost definition named owner around the line, or -1.
@@ -218,14 +216,8 @@ func (m *tsModule) holder(owner string, line int) int {
 }
 
 // own is the definition that declares owner.name of the definition at in m.
-// An instance has no static member.
-func (m *tsModule) own(owner string, at int, name string, instance bool) (int, bool) {
-	if !instance {
-		if i, ok := m.members[tsMember{owner, at, name, true}]; ok {
-			return i, true
-		}
-	}
-	i, ok := m.members[tsMember{owner, at, name, false}]
+func (m *tsModule) own(owner string, at int, name string) (int, bool) {
+	i, ok := m.members[tsMember{owner, at, name}]
 	return i, ok
 }
 
@@ -355,8 +347,8 @@ func (p *tsProject) add(rel string, fe fileElements) *tsModule {
 			continue
 		}
 		at := m.holder(d.Owner, d.Start)
-		if _, ok := m.members[tsMember{d.Owner, at, d.Name, d.Static}]; !ok {
-			m.members[tsMember{d.Owner, at, d.Name, d.Static}] = i
+		if _, ok := m.own(d.Owner, at, d.Name); !ok {
+			m.members[tsMember{d.Owner, at, d.Name}] = i
 		}
 	}
 	p.mods[rel] = m
@@ -472,11 +464,6 @@ type tsValue struct {
 	// instance: a variable of the class def, whose members are the class's but
 	// which is not the class.
 	instance bool
-	// of: the class that the variable v is, is surely one of: its members are
-	// those of v, while v itself stays what it is.
-	of *tsValue
-	// ofInstance: the members asked of the class are an instance's.
-	ofInstance bool
 	// made: what a variable of mod was set from, 1-based into its Exprs.
 	made int32
 	// sym: the symbol that declares the name, "" without one. A use of the name
@@ -633,13 +620,7 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 		}
 	}
 	if b, ok := m.file.Exports[bare]; ok {
-		v := read(m, b, depth)
-		if c, ok := m.file.Instances[bare]; ok && !typed {
-			if class := p.value(m, c, depth+1); class.isClass() {
-				v.of = &class
-			}
-		}
-		return v
+		return read(m, b, depth)
 	}
 	if eq, ok := m.file.Exports["="]; ok {
 		v := p.value(m, eq, depth+1)
@@ -669,17 +650,6 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 	return out
 }
 
-// asReceiver is what the members of v are looked up in: its class when it is surely
-// one of a class, else v itself.
-func (v tsValue) asReceiver() tsValue {
-	if v.of != nil {
-		class := *v.of
-		class.ofInstance = true
-		return class
-	}
-	return v
-}
-
 // member is v.name.
 func (p *tsProject) member(v tsValue, name string, depth int) tsValue {
 	switch {
@@ -693,15 +663,12 @@ func (p *tsProject) member(v tsValue, name string, depth int) tsValue {
 		return tsNothing
 	}
 	d := v.mod.file.Defs[v.def]
-	instance := v.ofInstance || v.instance
 	// A member of the object it returns is no member of the function.
-	if i, ok := v.mod.own(d.Name, v.def, name, instance); ok && !v.mod.file.Defs[i].Returned {
+	if i, ok := v.mod.own(d.Name, v.def, name); ok && !v.mod.file.Defs[i].Returned {
 		return tsValue{mod: v.mod, def: i}
 	}
 	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
-		up := p.value(v.mod, base, depth+1)
-		up.ofInstance = instance
-		return p.member(up, name, depth+1)
+		return p.member(p.value(v.mod, base, depth+1), name, depth+1)
 	}
 	// Put there by a spread, a shorthand, a mixin or an assignment.
 	return tsOpen
@@ -756,7 +723,13 @@ func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	case jsts.Bare:
 		return p.value(m, r.Bind, 0), tsConf
 	case jsts.This:
-		return p.thisUse(m, r)
+		if i, ok := m.own(r.Via, m.holder(r.Via, r.Line), r.Name); ok && !r.Super {
+			return tsValue{mod: m, def: i}, tsConf
+		}
+		if base, ok := m.file.Extends[r.Via]; ok {
+			return p.member(p.value(m, base, 0), r.Name, 0), tsConf
+		}
+		return tsOpen, 0
 	case jsts.Named, jsts.Field, jsts.Typed:
 		conf := tsConf
 		if r.Bind.Type != "" {
@@ -775,23 +748,10 @@ func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 			conf = tsTypedConf
 		}
 		v := p.value(m, r.Bind, 0)
-		if v.of != nil {
-			conf = tsTypedConf
-		}
-		instance := v.of != nil || r.Bind.Type != ""
-		v = v.asReceiver()
-		// A typed name and "new T()" hold an instance of the class, not the class.
-		v.ofInstance = v.ofInstance || r.Bind.Type != "" || r.RecvKind == jsts.Typed
 		if r.Via != "" && (v.isDef() || v.isModule() || v.isMade()) {
-			v = p.member(v, r.Via, 0)
-			instance = instance || v.of != nil
-			if v = v.asReceiver(); !v.isDef() && !v.isModule() {
+			if v = p.member(v, r.Via, 0); !v.isDef() && !v.isModule() {
 				return tsOpen, 0
 			}
-		}
-		// A member that the file writes may hold another function.
-		if r.Rewritten && instance {
-			return tsOpen, 0
 		}
 		if v.isDef() || v.isModule() || v.isMade() {
 			return p.member(v, r.Name, 0), conf
@@ -806,64 +766,6 @@ func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 		return tsOpen, 0
 	}
 	return tsOpen, 0
-}
-
-// thisUse is "this.name" or "super.name". In a static member "this" is the class;
-// where the member is not known and the class chain has both a static and an
-// instance name, it is neither.
-func (p *tsProject) thisUse(m *tsModule, r jsts.Ref) (tsValue, float64) {
-	at := m.holder(r.Via, r.Line)
-	in := func(instance bool) (tsValue, float64) {
-		if i, ok := m.own(r.Via, at, r.Name, instance); ok && !r.Super {
-			return tsValue{mod: m, def: i}, tsConf
-		}
-		if base, ok := m.file.Extends[r.Via]; ok {
-			up := p.value(m, base, 0)
-			up.ofInstance = instance
-			return p.member(up, r.Name, 0), tsConf
-		}
-		return tsOpen, 0
-	}
-	if r.Side == jsts.InstanceSide {
-		return in(true)
-	}
-	class := tsValue{mod: m, def: at}
-	if r.Super {
-		class = tsNothing
-		if base, ok := m.file.Extends[r.Via]; ok {
-			class = p.value(m, base, 0)
-		}
-	}
-	static, found := p.static(class, r.Name, 0)
-	if r.Side == jsts.StaticSide {
-		if found {
-			return static, tsConf
-		}
-		return in(false)
-	}
-	v, conf := in(true)
-	switch {
-	case !found:
-		return v, conf
-	case v.isDef():
-		return tsOpen, 0
-	}
-	return static, tsConf
-}
-
-// static is the static method name of the class v, or of one that it extends.
-func (p *tsProject) static(v tsValue, name string, depth int) (tsValue, bool) {
-	if !v.isDef() || v.def < 0 || depth > tsMaxFollows {
-		return tsNothing, false
-	}
-	d := v.mod.file.Defs[v.def]
-	if i, ok := v.mod.members[tsMember{d.Name, v.def, name, true}]; ok {
-		return tsValue{mod: v.mod, def: i}, true
-	}
-	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
-		return p.static(p.value(v.mod, base, depth+1), name, depth+1)
-	}
-	return tsNothing, false
 }
 
 // classDef is the class of m named name.

@@ -461,9 +461,8 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // declaration under it is stored.
 // 42: a Go import is linked inside the module of the importing file; of two
 // modules of one path, stores linked it to the first one.
-// 43: a TypeScript export that is surely one of a class records that class, and
-// a member use of it resolves (jsts File.Instances), and an exported constant
-// that is an array or a literal is a symbol.
+// 43: an exported constant that is an array or a literal is a symbol, and a
+// "var" of a TypeScript or JavaScript block belongs to its function.
 // The build's tier is part of the version: the two builds extract differently.
 const extractorVersion = "43" + extractorTier
 

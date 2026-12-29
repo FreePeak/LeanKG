@@ -54,11 +54,8 @@ func (m *tsModule) surface() string {
 	}
 	for i, d := range m.file.Defs {
 		if (d.Owner != "" || d.Kind == "class" || d.Tag) && i < len(m.qns) {
-			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind, d.Returned, d.Tag, d.Replaced, d.Static)
+			fmt.Fprintln(&b, m.qns[i], d.Owner, d.Name, d.Kind, d.Returned, d.Tag, d.Replaced)
 		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(m.file.Instances)) {
-		bind("instance "+name, m.file.Instances[name])
 	}
 	m.shapes(&b)
 	// What another file takes an application from, or registers by calling.
