@@ -142,6 +142,16 @@ func (v View) judge(c telemetry.CallEvent, w *sessionlink.Window, later []teleme
 
 const titleRunes = 80
 
+// shown is the look-up as the sessions pages show it. What the overview does
+// not count as judged cannot be judged here either: count decides for both.
+func (l judged) shown() report.Lookup {
+	look := l.lookup
+	if !count(&report.Judgement{}, l) {
+		look.Verdict, look.VerdictBasis = report.VerdictUnknown, report.BasisNone
+	}
+	return look
+}
+
 func (js judgedSession) card() report.SessionCard {
 	first, last := js.lookups[0].call.TS, js.lookups[len(js.lookups)-1].call.TS
 	card := report.SessionCard{
@@ -149,7 +159,7 @@ func (js judgedSession) card() report.SessionCard {
 		DurationS: last.Sub(first).Seconds(), Lookups: make([]string, 0, len(js.lookups)),
 	}
 	for _, l := range js.lookups {
-		card.Lookups = append(card.Lookups, l.lookup.Verdict)
+		card.Lookups = append(card.Lookups, l.shown().Verdict)
 		if l.lookup.NextStep.Kind == report.NextSearchedAgain {
 			card.SearchedAgain++
 		}
@@ -205,7 +215,7 @@ func Page(ctx context.Context, st telemetry.Store, v View, id string) (report.Se
 		if v.NoCompare != nil {
 			l.lookup.NoCompare = v.NoCompare(l.call)
 		}
-		p.Lookups = append(p.Lookups, l.lookup)
+		p.Lookups = append(p.Lookups, l.shown())
 	}
 	seen := map[string]bool{}
 	for _, w := range js.windows {

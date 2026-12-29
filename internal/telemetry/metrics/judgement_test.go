@@ -64,3 +64,37 @@ func TestJudgementAndClientKind(t *testing.T) {
 		}
 	}
 }
+
+// The sessions pages say of a look-up what the overview says: an unjudged one
+// cannot be judged, never partial or failed.
+func TestSessionsShowAnUnjudgedLookupAsUnjudged(t *testing.T) {
+	ctx := context.Background()
+	st, err := telemetry.OpenSQLite(ctx, filepath.Join(t.TempDir(), "t.db"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now()
+	if err := st.InsertCalls(ctx, []telemetry.CallEvent{
+		{ID: "1", TS: now, Method: telemetry.MethodToolsCall, Tool: "query", Action: "search", Outcome: telemetry.OutcomeZeroHit},
+		{ID: "2", TS: now, Method: telemetry.MethodToolsCall, Tool: "query", Action: "callers", Outcome: telemetry.OutcomeDegraded, AnswerMark: telemetry.MarkUnrecorded},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := View{Since: now.Add(-time.Hour), Now: now.Add(time.Minute), Level: telemetry.Metadata}.sessions(ctx, st, "")
+	if err != nil || len(all) == 0 {
+		t.Fatal(len(all), err)
+	}
+	seen := 0
+	for _, js := range all {
+		for _, v := range js.card().Lookups {
+			seen++
+			if v != report.VerdictUnknown {
+				t.Errorf("a look-up nobody can judge is shown as %q", v)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("%d look-ups shown, want 2", seen)
+	}
+}
