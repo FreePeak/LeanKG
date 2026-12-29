@@ -1621,12 +1621,81 @@ func (p *parser) varScope(i int) span {
 	return s
 }
 
-// statementBlock reports that the "{" at open is no body of a function, a static
-// block, a namespace or a declared module: whatever stands before it.
+// statementBlock reports that the "{" at open is known to be a plain statement
+// block. Any other brace ends the hoisting, as a function body does: that of a
+// method named by a string or a computed key is one that no list of bodies holds.
 func (p *parser) statementBlock(open int) bool {
 	k := open - 1
-	return !p.funcBodies[open] && !p.namespaces[open] && !p.is(k, "static") && !p.is(k, "global") &&
-		!(k > 0 && p.t[k].kind == tString && p.is(k-1, "module"))
+	switch {
+	case k < 0 || p.funcBodies[open]:
+		return false
+	case p.is(k, "else") || p.is(k, "do") || p.is(k, "try") || p.is(k, "finally"):
+		return true
+	case p.is(k, "catch"):
+		return p.catches(k)
+	case p.is(k, ")") && p.match[k] > 0:
+		w := p.match[k] - 1
+		if p.is(w, "await") {
+			w--
+		}
+		switch {
+		case p.is(w-1, "."): // a member call
+		case p.is(w, "if") || p.is(w, "for") || p.is(w, "while") || p.is(w, "switch") || p.is(w, "with"):
+			return true
+		case p.is(w, "catch"):
+			return p.catches(w)
+		}
+	}
+	return p.holdsStatements(p.block(open)) && p.startsStatement(open)
+}
+
+// catches reports that the "catch" at i is that of a "try", and no method.
+func (p *parser) catches(i int) bool {
+	return p.is(i-1, "}") && p.match[i-1] > 0 && p.is(p.match[i-1]-1, "try")
+}
+
+// holdsStatements reports that s is known to hold statements: an object and a
+// class body hold members, and a "{" after one of their names is no block.
+func (p *parser) holdsStatements(s span) bool {
+	return s.from <= 0 || p.funcBodies[s.from] || p.namespaces[s.from] || p.statementBlock(s.from)
+}
+
+// startsStatement reports that the "{" at open, among statements, begins one:
+// after another statement, a case or a label.
+func (p *parser) startsStatement(open int) bool {
+	k := open - 1
+	switch {
+	case p.is(k, ";") || p.is(k, "{"):
+		return true
+	case p.is(k, "}"):
+		// Not the "}" of a return type written as an object.
+		o := p.match[k]
+		return o > 0 && (p.funcBodies[o] || !p.is(o-1, ":") && p.statementBlock(o))
+	case p.is(k, ")") && p.t[open].nl && p.match[k] > 0:
+		// "o.go()" and a block on the next line.
+		w := p.match[k] - 1
+		if !p.ident(w) {
+			return false
+		}
+		for p.is(w-1, ".") && p.ident(w-2) {
+			w -= 2
+		}
+		return !p.is(w-1, "extends") && (p.t[w].nl || p.is(w-1, ";") || p.is(w-1, "{") || p.is(w-1, "}"))
+	case p.is(k, ":"):
+		label := k - 1
+		if p.is(label, "default") || p.ident(label) && (p.is(label-1, ";") || p.is(label-1, "{") || p.is(label-1, "}") || p.is(label-1, ")") || p.t[label].nl && p.canEnd(label-1)) {
+			return true
+		}
+		for j := label; j >= 0 && !p.is(j, ";") && !p.is(j, "{") && !p.is(j, "}"); j-- {
+			switch {
+			case p.is(j, "case"):
+				return true
+			case (p.is(j, ")") || p.is(j, "]")) && p.match[j] >= 0:
+				j = p.match[j]
+			}
+		}
+	}
+	return false
 }
 
 // declaredIn is where a write can reach what the keyword at i declares in scope:
