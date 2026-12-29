@@ -166,7 +166,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   that import it; only Go imports are indexed, so for every other language near
   is the directory alone and the line says how many more are in other files.
   JSON `possible_callers` lists the first that fit, near ones first.
-  A site of the file above is `:line possible | source`.
+  A compact row is `path:line name possible | source`, where `name` is the
+  function or method the line is in (`outer > inner`); a line in none has no
+  name. A site of the file above starts with `:line`. JSON sites and the
+  per-file rows of `impact` carry no name.
 - A name that no symbol spells is answered for the one that differs in case:
   the first line says `no symbol is spelled X: answered for ...`, and the answer
   is `not verified`. When the project declares exactly that name and no symbol
@@ -210,6 +213,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - TypeScript and JavaScript: no Node or type checker. Uses resolve through
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
+  An exported `const x = new C()` (or `export default new C()`) is a `C`
+  wherever it is imported; one annotated `C` is too, and a subclass override of
+  the method stays possible. A `let`, a CommonJS property and a constant
+  annotated with another type are not.
   A function written in an object that a function returns, or that an `effect`
   service tag is given, is an element (`file.ts::makePush.register`,
   `file.ts::Service.get`). It resolves through a variable, field or
