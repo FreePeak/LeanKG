@@ -1583,7 +1583,8 @@ func (p *parser) statementBlock(open int) bool {
 		}
 		switch {
 		case p.is(w-1, "."): // a member call
-		case p.is(w, "if") || p.is(w, "for") || p.is(w, "while") || p.is(w, "switch") || p.is(w, "with"):
+		// "with" is no statement in a module or in strict code.
+		case p.is(w, "if") || p.is(w, "for") || p.is(w, "while") || p.is(w, "switch"):
 			return true
 		case p.is(w, "catch"):
 			return p.catches(w)
@@ -1624,7 +1625,7 @@ func (p *parser) startsStatement(open int) bool {
 			w -= 2
 		}
 		return !p.is(w-1, "extends") && (p.t[w].nl || p.is(w-1, ";") || p.is(w-1, "{") || p.is(w-1, "}"))
-	case p.is(k, ":"):
+	case p.is(k, ":") && !p.ofConditional(k):
 		label := k - 1
 		if p.is(label, "default") || p.ident(label) && (p.is(label-1, ";") || p.is(label-1, "{") || p.is(label-1, "}") || p.is(label-1, ")") || p.t[label].nl && p.canEnd(label-1)) {
 			return true
@@ -1636,6 +1637,27 @@ func (p *parser) startsStatement(open int) bool {
 			case (p.is(j, ")") || p.is(j, "]")) && p.match[j] >= 0:
 				j = p.match[j]
 			}
+		}
+	}
+	return false
+}
+
+// ofConditional reports that the ":" at k is that of a "? :", which neither a
+// label nor a "case" ends with.
+func (p *parser) ofConditional(k int) bool {
+	open := 0
+	for j := k - 1; j >= 0 && !p.is(j, ";") && !p.is(j, "{") && !p.is(j, "}"); j-- {
+		p.spend(1)
+		switch {
+		case p.is(j, ":"):
+			open++
+		case p.is(j, "?"):
+			if open == 0 {
+				return true
+			}
+			open--
+		case (p.is(j, ")") || p.is(j, "]")) && p.match[j] >= 0:
+			j = p.match[j]
 		}
 	}
 	return false
