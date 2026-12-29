@@ -228,13 +228,5 @@ func receiverName(recv *ast.FieldList) string {
 	if len(recv.List) == 0 {
 		return ""
 	}
-	return typeName(recv.List[0].Type)
-}
-
-// typeName is the name a type is written with, "" for one that has none.
-func typeName(t ast.Expr) string {
-	if id := embeddedIdent(t); id != nil {
-		return id.Name
-	}
-	return ""
+	return embeddedName(recv.List[0].Type)
 }

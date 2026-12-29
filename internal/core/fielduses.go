@@ -35,7 +35,7 @@ type fieldLookup struct {
 	e       *Engine
 	ctx     context.Context
 	name    string
-	resolve func(string) (string, bool)
+	resolve func(imp, from string) []string
 	seen    map[string]bool
 	has     []string // the fields the asked struct declares itself
 	open    bool     // a type that was not read may declare it
@@ -71,23 +71,22 @@ func (f *fieldLookup) find(asked store.Element) (found []declaredField, err erro
 				}
 				continue
 			}
+			ids := fieldIdents(st)
+			var names []string
+			for _, id := range ids {
+				names = append(names, id.Name)
+			}
+			if depth == 0 {
+				f.has = append(f.has, names...)
+			}
+			for i, id := range ids {
+				if id.Name == f.name {
+					at := fset.PositionFor(id.Pos(), false)
+					found = append(found, declaredField{FieldDecl{File: el.FilePath, Owner: el.Name, Line: at.Line, Offset: at.Offset, Fields: names, Index: i},
+						cutSource(strings.Split(string(src), "\n")[at.Line-1])})
+				}
+			}
 			for _, field := range st.Fields.List {
-				ids := field.Names
-				if len(ids) == 0 {
-					if id := embeddedIdent(field.Type); id != nil {
-						ids = []*ast.Ident{id}
-					}
-				}
-				for _, id := range ids {
-					if depth == 0 {
-						f.has = append(f.has, id.Name)
-					}
-					if id.Name == f.name {
-						line := fset.PositionFor(id.Pos(), false).Line
-						found = append(found, declaredField{FieldDecl{File: el.FilePath, Owner: el.Name, Line: line},
-							cutSource(strings.Split(string(src), "\n")[line-1])})
-					}
-				}
 				if len(field.Names) == 0 {
 					if next, err = f.elements(next, a, el, field.Type); err != nil {
 						return nil, err
@@ -123,19 +122,8 @@ func (f *fieldLookup) elements(list []store.Element, a *ast.File, el store.Eleme
 	if id == nil {
 		return list, nil
 	}
-	for {
-		if star, ok := t.(*ast.StarExpr); ok {
-			t = star.X
-		} else if index, ok := t.(*ast.IndexExpr); ok {
-			t = index.X
-		} else if index, ok := t.(*ast.IndexListExpr); ok {
-			t = index.X
-		} else {
-			break
-		}
-	}
 	qualifier := ""
-	if sel, ok := t.(*ast.SelectorExpr); ok {
+	if sel, ok := bareEmbed(t).(*ast.SelectorExpr); ok {
 		if x, ok := sel.X.(*ast.Ident); ok {
 			qualifier = x.Name
 		}
@@ -150,8 +138,8 @@ func (f *fieldLookup) elements(list []store.Element, a *ast.File, el store.Eleme
 		if spec.Name != nil {
 			name = spec.Name.Name
 		}
-		if dir, ok := f.resolve(p); ok && (name == qualifier || qualifier == "" && name == ".") {
-			dirs = append(dirs, dir)
+		if name == qualifier || qualifier == "" && name == "." {
+			dirs = append(dirs, f.resolve(p, path.Dir(el.FilePath))...)
 		}
 	}
 	named, err := f.e.st.FindNamed(f.ctx, id.Name)
@@ -207,7 +195,7 @@ func (e *Engine) goFieldWalk(ctx context.Context, out Relations, symbol string, 
 			records = append(records, store.FileRecord{Path: f})
 		}
 	}
-	resolve, err := index.ImportDirs(e.projectDir, goDirsOf(records))
+	resolve, err := index.ImportDirsFrom(e.projectDir, goDirsOf(records))
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +209,7 @@ func (e *Engine) goFieldWalk(ctx context.Context, out Relations, symbol string, 
 			return nil, err
 		}
 		for _, d := range found {
-			if !slices.ContainsFunc(fields, func(g declaredField) bool { return g.FieldDecl == d.FieldDecl }) {
+			if !slices.ContainsFunc(fields, func(g declaredField) bool { return g.File == d.File && g.Offset == d.Offset }) {
 				fields = append(fields, d)
 			}
 		}
@@ -273,12 +261,16 @@ func (e *Engine) goFieldWalk(ctx context.Context, out Relations, symbol string, 
 			failed = "the type checker answered for other fields"
 		}
 	}
+	links, err := index.LinkedGo(e.projectDir)
+	if err != nil {
+		return nil, err
+	}
 	programs := index.ProgramsOf(ctx, e.st)
 	var walks []*seedWalk
 	for i, f := range fields {
 		w := &seedWalk{out: out}
 		w.out.Seed, w.out.Depth = f.File+"::"+f.Owner+"."+field, 0
-		w.out.Declared = fmt.Sprintf("%s:%d field %s.%s (uses by reflection are not covered) | %s", f.File, f.Line, f.Owner, field, f.source)
+		w.out.Declared = fmt.Sprintf("%s:%d field %s.%s (uses by reflection, whole-value copy or comparison are not covered) | %s", f.File, f.Line, f.Owner, field, f.source)
 		if failed != "" {
 			w.missed = unresolvedSites{Unverified: true, Unsearched: "uses not typed, search for them: " + failed}
 			walks = append(walks, w)
@@ -308,6 +300,13 @@ func (e *Engine) goFieldWalk(ctx context.Context, out Relations, symbol string, 
 		}
 		w.missed.Unsearched = strings.TrimPrefix(w.missed.Unsearched+"\n"+places.Unread, "\n")
 		w.missed.Unsearched = strings.TrimSuffix(w.missed.Unsearched, "\n")
+		left := slices.DeleteFunc(slices.Clone(links), func(l string) bool {
+			return !keep(l) || slices.Contains(req.Files, l) || !token.IsExported(field) && path.Dir(l) != path.Dir(f.File)
+		})
+		if len(left) > 0 {
+			w.missed.Unverified = true
+			w.missed.Unsearched = joinLines([]string{w.missed.Unsearched, someFiles("not searched, links: ", left)})
+		}
 		walks = append(walks, w)
 	}
 	return walks, nil
@@ -316,7 +315,7 @@ func (e *Engine) goFieldWalk(ctx context.Context, out Relations, symbol string, 
 // fieldUnsearched names the files outside the index that may use the field: what
 // "complete" also needs, as for a type.
 func (e *Engine) fieldUnsearched(ctx context.Context, field, declFile string, places FieldPlaces,
-	resolve func(string) (string, bool), keep func(string) bool) (string, error) {
+	resolve func(imp, from string) []string, keep func(string) bool) (string, error) {
 	types := map[string]bool{}
 	for _, n := range places.Names {
 		types[n] = true
@@ -330,9 +329,8 @@ func (e *Engine) fieldUnsearched(ctx context.Context, field, declFile string, pl
 		var mu sync.Mutex
 		var hit []string
 		err = e.read(ctx, tree, []string{declFile}, names, func(file string, src []byte, specs []string, _ bool) {
-			if src != nil && spellsField(src, field, types, nil) && slices.ContainsFunc(specs, func(s string) bool {
-				dir, ok := resolve(s)
-				return ok && slices.Contains(places.Seen, dir)
+			if src != nil && spellsField(src, field, types, nil, nil) && slices.ContainsFunc(specs, func(s string) bool {
+				return slices.ContainsFunc(resolve(s, path.Dir(file)), func(dir string) bool { return slices.Contains(places.Seen, dir) })
 			}) {
 				mu.Lock()
 				defer mu.Unlock()

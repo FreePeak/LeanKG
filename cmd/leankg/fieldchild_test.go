@@ -25,7 +25,7 @@ func hostileRequest(t *testing.T, body string) core.FieldRequest {
 		}
 	}
 	return core.FieldRequest{Root: dir, Files: []string{"a.go"}, Name: "Field", Type: "Other",
-		Decls: []core.FieldDecl{{File: "a.go", Owner: "Other", Line: 3}}}
+		Decls: []core.FieldDecl{{File: "a.go", Owner: "Other", Line: 3, Offset: strings.Index(src, "Field"), Fields: []string{"Field"}}}}
 }
 
 // endless is a generic type that embeds itself: its field lookup never returns.

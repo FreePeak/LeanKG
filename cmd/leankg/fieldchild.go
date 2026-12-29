@@ -31,8 +31,45 @@ const (
 // fieldDeadline is how long one child may run; a variable for tests.
 var fieldDeadline = 10 * time.Second
 
-// fieldSlots lets at most two such children run at once in a serving process.
-var fieldSlots = make(chan struct{}, 2)
+// In a serving process two such children run at once and eight questions wait
+// for one; the next is told at once.
+var (
+	fieldSlots   = make(chan struct{}, 2)
+	fieldWaiting = make(chan struct{}, 8)
+)
+
+// takeFieldSlot holds a place for one child; the caller gives it back.
+func takeFieldSlot(ctx context.Context) error {
+	select {
+	case fieldSlots <- struct{}{}:
+		return nil
+	default:
+	}
+	select {
+	case fieldWaiting <- struct{}{}:
+		defer func() { <-fieldWaiting }()
+	default:
+		return fmt.Errorf("busy: %d field questions are waiting", cap(fieldWaiting))
+	}
+	select {
+	case fieldSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// fieldEnvironment is all a child is given: what the Go build rules and the
+// temporary folder need, and none of the server's secrets.
+func fieldEnvironment() []string {
+	env := []string{} // nil would hand down every variable
+	for _, name := range []string{"HOME", "PATH", "TMPDIR", "LEANKG_HOME"} {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
+}
 
 // childFields is the core.FieldRunner of every engine of this binary.
 func childFields(ctx context.Context, req core.FieldRequest) (reply core.FieldReply, err error) {
@@ -44,15 +81,14 @@ func childFields(ctx context.Context, req core.FieldRequest) (reply core.FieldRe
 	if err != nil {
 		return reply, err
 	}
-	select {
-	case fieldSlots <- struct{}{}:
-		defer func() { <-fieldSlots }()
-	case <-ctx.Done():
-		return reply, ctx.Err()
+	if err := takeFieldSlot(ctx); err != nil {
+		return reply, err
 	}
+	defer func() { <-fieldSlots }()
 	bound, cancel := context.WithTimeout(ctx, fieldDeadline)
 	defer cancel()
 	cmd := exec.CommandContext(bound, exe, fieldTypesVerb, "--worker="+Version())
+	cmd.Env = fieldEnvironment()
 	whole := &bytes.Buffer{}
 	cmd.Stdout = &limitedWriter{whole, fieldMaxReply}
 	_, err = runStoppable(cmd, input)

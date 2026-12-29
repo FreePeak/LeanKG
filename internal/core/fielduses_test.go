@@ -56,7 +56,7 @@ func TestGoFieldUses(t *testing.T) {
 	}
 	for q, want := range map[string]struct{ has, lacks []string }{
 		"Shape.Name": {
-			has: []string{"lib/t.go:7 field Shape.Name (uses by reflection are not covered) | Name string", "lib/t.go:11 Shape.Rename writes",
+			has: []string{"lib/t.go:7 field Shape.Name (uses by reflection, whole-value copy or comparison are not covered) | Name string", "lib/t.go:11 Shape.Rename writes",
 				"use/u.go:8 Read reads", "use/u.go:15 New writes", "far/f.go:5 Set writes", ": 4, complete;"},
 			lacks: []string{"use/u.go:9", "possible"},
 		},
