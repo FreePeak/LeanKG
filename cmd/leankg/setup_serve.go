@@ -46,12 +46,15 @@ func maybeAutoIndexOnStart(ctx context.Context, dir string, readOnly bool, run i
 		elements, eerr := st.ElementCount(ctx)
 		seq, at, werr := st.Watermark(ctx)
 		incomplete, ierr := store.IndexIncomplete(ctx, st)
+		// An index of another version is as good as unfinished: the run reads
+		// every file again, though git saw no change.
+		outdated, oerr := index.Outdated(ctx, st)
 		state := indexgate.StoreState{
 			Elements:    elements,
 			LastWrite:   at,
-			LastWriteOK: werr == nil && eerr == nil && ierr == nil && seq > 0,
+			LastWriteOK: werr == nil && eerr == nil && ierr == nil && oerr == nil && seq > 0,
 			HeadSync:    store.HeadSync(ctx, st),
-			Incomplete:  incomplete,
+			Incomplete:  incomplete || outdated,
 		}
 		return indexgate.Decide(cfg, setup.Workspace{Root: dir}, state, readOnly,
 			indexgate.SkipFreshnessFromEnv(os.Getenv)), true

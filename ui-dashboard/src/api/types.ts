@@ -6,7 +6,7 @@ export interface Project {
   /** Present only when the server says the path is on this machine. */
   local_root?: string;
   lookups: number;
-  index: { state: 'fresh' | 'stale' | 'incomplete' | 'not_indexed' | 'unknown'; indexed_at: string | null; files_changed: number | null };
+  index: { state: 'fresh' | 'stale' | 'incomplete' | 'not_indexed' | 'unknown'; reason?: string; indexed_at: string | null; files_changed: number | null };
 }
 export interface Capabilities {
   recording: 'off' | 'metadata' | 'bodies';

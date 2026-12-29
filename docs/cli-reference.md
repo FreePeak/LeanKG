@@ -142,6 +142,11 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   unchecked. A search says
   nothing when it is whole and fresh. Go, TypeScript and JavaScript are
   checked for unresolved call sites; other code says `not verified`.
+- An index built by another LeanKG version (another or no extractor version)
+  answers `not verified; index built by another LeanKG version, run: leankg
+  index .` until an index run has read every file again; `status` and the
+  dashboard show it as not fresh, with the reason in `index_outdated`. The start
+  of `serve` rebuilds it.
 - A search of several words leaves weak matches out and says
   `-- N weaker hits left out`. No option returns them (`--limit` does not); a
   one-word search keeps every match.

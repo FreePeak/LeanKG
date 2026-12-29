@@ -65,7 +65,7 @@ export function StatusLine({ view }: { view: View }) {
   const project = view.project;
   const index = project?.index;
   const made = index?.indexed_at ? `, ${fmtWhen(index.indexed_at)}` : '';
-  const state = !index ? '' : index.state === 'fresh' ? `index up to date${made}` : index.state === 'stale' ? `index behind by ${plural(index.files_changed ?? 0, 'file')}${made}` : index.state === 'incomplete' ? 'index incomplete' : index.state === 'not_indexed' ? 'not indexed' : 'index state unknown';
+  const state = !index ? '' : index.state === 'fresh' ? `index up to date${made}` : index.state === 'stale' && index.reason ? index.reason : index.state === 'stale' ? `index behind by ${plural(index.files_changed ?? 0, 'file')}${made}` : index.state === 'incomplete' ? 'index incomplete' : index.state === 'not_indexed' ? 'not indexed' : 'index state unknown';
   return (
     <footer className="line">
       {project ? <span className="m">{projectName(projects, project.name, !!view.url.hide)}</span> : null}
