@@ -598,7 +598,16 @@ afterSidecars:
 	if *readOnly {
 		mode = store.RO
 	}
-	st, err := openStoreWith(ctx, dir, eng, *dbFlag, mode)
+	dbPath := *dbFlag
+	if !*hosted {
+		away, remove, err := parentStorePath(ctx, dir, eng, dbPath)
+		if err != nil {
+			return err
+		}
+		defer remove() // runs after the store below closes
+		dbPath = away
+	}
+	st, err := openStoreWith(ctx, dir, eng, dbPath, mode)
 	if err != nil {
 		return fmt.Errorf("open store: %s", storeErrText(eng, err))
 	}
