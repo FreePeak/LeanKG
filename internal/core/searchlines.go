@@ -1,9 +1,12 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"math/bits"
+	"slices"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -14,7 +17,7 @@ const extraRows = 3
 
 // rowExtras is what follows each of the first rows of a search, so that the
 // reader need not open the file for it: the body line holding query words the
-// row lacks. rows are the rows of els.
+// row lacks, and after the first what it calls. rows are the rows of els.
 func (e *Engine) rowExtras(ctx context.Context, req QueryRequest, resp map[string]any, hits []map[string]any, els []store.Element, rows []string) ([]string, error) {
 	out := make([]string, min(len(els), extraRows))
 	// The lines of an index behind the tree may have moved.
@@ -34,7 +37,51 @@ func (e *Engine) rowExtras(ctx context.Context, req QueryRequest, resp map[strin
 			out[i] = bodyLine(el, held(rows[i]), held)
 		}
 	}
-	return out, nil
+	calls, err := e.callsLine(ctx, whole[0])
+	out[0] += calls
+	return out, err
+}
+
+// callsNamed is how many callees a calls line names.
+const callsNamed = 8
+
+// callsPrefix starts a calls line: names, not paths.
+const callsPrefix = "  calls: "
+
+// callsLine names what a function or method calls in the repository, in source
+// order, from the rows of the callees answer that are certain. It is no promise
+// of every call.
+func (e *Engine) callsLine(ctx context.Context, el store.Element) (string, error) {
+	if el.ElementType != "function" && el.ElementType != "method" {
+		return "", nil
+	}
+	rows, _, _, err := e.siteRows(ctx, e.graphReads(), el, el.QualifiedName, false, "")
+	if err != nil {
+		return "", err
+	}
+	// A row with no line names nothing indexed; a doubtful one is not said.
+	rows = slices.DeleteFunc(rows, func(r Relation) bool { return r.Doubt != "" || r.Rel != "calls" || len(r.Lines) == 0 })
+	at := func(r Relation) int {
+		if len(r.At) == 0 {
+			return math.MaxInt
+		}
+		return r.At[0]
+	}
+	slices.SortStableFunc(rows, func(a, b Relation) int { return cmp.Compare(at(a), at(b)) })
+	var names []string
+	for _, r := range rows {
+		if _, name, _ := strings.Cut(r.Symbol, "::"); name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return "", nil
+	}
+	line := callsPrefix + strings.Join(names[:min(len(names), callsNamed)], ", ")
+	if more := len(names) - callsNamed; more > 0 {
+		line += fmt.Sprintf(" +%d more", more)
+	}
+	return OneLine(line) + "\n", nil
 }
 
 // bodyLine is the line below el's first one that holds the most query words

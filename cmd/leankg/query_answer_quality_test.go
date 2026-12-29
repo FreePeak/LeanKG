@@ -52,7 +52,7 @@ func queryOK(t *testing.T, dir string, args ...string) string {
 
 func TestCompactSearchPrintsOneLinePerHit(t *testing.T) {
 	dir := answerFixture(t)
-	const want = "cart/cart.go:4 Total | func Total(prices []int) int {\n"
+	const want = "cart/cart.go:4 Total | func Total(prices []int) int {\n  calls: round\n"
 	for _, args := range [][]string{
 		{"basket prices", "--action", "search", "--compress"},
 		{"Total", "--action", "exact", "--compress"},

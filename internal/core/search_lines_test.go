@@ -23,6 +23,23 @@ func guard(p string) error { return nil }
 `,
 }
 
+// The first row, a function, names what it calls here, in source order.
+func TestSearchNamesWhatTheFirstHitCalls(t *testing.T) {
+	src := "package a\n\nimport \"fmt\"\n\nfunc Run() {\n\tfmt.Println()\n"
+	defs := ""
+	for _, name := range []string{"j", "i", "h", "g", "f", "e", "d", "c", "b", "a"} {
+		src, defs = src+"\t"+name+"1()\n", defs+"\nfunc "+name+"1() {}\n"
+	}
+	e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.24\n", "a/a.go": src + "}\n" + defs})
+	const want = "\n  calls: j1, i1, h1, g1, f1, e1, d1, c1 +2 more\n"
+	if got := compactText(t, e, core.QueryRequest{Query: "Run"}); !strings.Contains(got, want) {
+		t.Errorf("got\n%s\nwant the line %q", got, want)
+	}
+	if got := compactText(t, e, core.QueryRequest{Query: "a1"}); strings.Contains(got, "calls:") {
+		t.Errorf("a1 calls nothing, yet:\n%s", got)
+	}
+}
+
 // A row that lacks a query word its body holds is followed by the body line that
 // holds most of the words, at its real line number.
 func TestSearchAddsTheBodyLineTheRowLacks(t *testing.T) {

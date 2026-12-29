@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -26,5 +28,18 @@ func TestNoBodyLineOfAStaleElement(t *testing.T) {
 		if err != nil || got[0] != c.want {
 			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
 		}
+	}
+}
+
+// A calls line holds names, so a parent folder's answer puts no repository in
+// front of one that a file is called too.
+func TestUnderRepoLeavesACallsLine(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "build"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const line = "  calls: build, run"
+	if got := underRepo(line, "svc", dir); got != line {
+		t.Errorf("got %q", got)
 	}
 }

@@ -459,6 +459,9 @@ func (b *Below) Status(ctx context.Context, style CompactStyle) map[string]any {
 func underRepo(text, rel, dir string) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
+		if strings.HasPrefix(line, callsPrefix) {
+			continue
+		}
 		head, source, hasSource := strings.Cut(line, " | ")
 		words := strings.Split(head, " ")
 		for j, word := range words {
