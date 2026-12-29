@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -190,7 +189,7 @@ func (e *Engine) declarations(ctx context.Context, name, file, only string, inde
 			if !index.IsScriptSource(f) || held["script"] || !in(f) || !filepath.IsLocal(filepath.FromSlash(f)) {
 				return
 			}
-			src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(f)))
+			src, err := e.readFile(f)
 			if err != nil || !bytes.Contains(src, []byte(name)) {
 				return
 			}

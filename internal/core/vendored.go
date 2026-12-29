@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -31,11 +32,12 @@ type vendorTree struct {
 	paths   func(dir string) ([]string, bool) // go.mod's import paths
 	project map[string]bool                   // of every package of the project
 	unknown bool                              // go.mod does not say all of them
+	lost    *notRead                          // what could not be searched
 }
 
 // vendorTree is empty, and costs a stat per directory, where nothing is vendored.
 func (e *Engine) vendorTree(ctx context.Context, keep func(string) bool) (vendorTree, error) {
-	var out vendorTree
+	out := vendorTree{lost: &notRead{}}
 	if e.projectDir == "" {
 		return out, nil
 	}
@@ -49,12 +51,23 @@ func (e *Engine) vendorTree(ctx context.Context, keep func(string) bool) (vendor
 	for _, dir := range slices.Collect(maps.Keys(goDirs)) {
 		for ; !seen[dir]; dir = path.Dir(dir) {
 			seen[dir] = true
-			// A directory that cannot be read holds nothing to build.
-			_ = filepath.WalkDir(at(path.Join(dir, "vendor")), func(p string, d fs.DirEntry, err error) error {
+			folder := path.Join(dir, "vendor")
+			if err := pathguard.CheckDir(e.projectDir, folder); err != nil {
+				out.lost.add(folder, err)
+				continue
+			}
+			_ = filepath.WalkDir(at(folder), func(p string, d fs.DirEntry, err error) error {
 				if err != nil {
+					out.lost.add(e.below(p), err)
 					return nil
 				}
 				name := d.Name()
+				if d.Type()&fs.ModeSymlink != 0 && !strings.HasSuffix(name, ".go") {
+					if st, err := os.Stat(p); err == nil && st.IsDir() {
+						out.lost.add(e.below(p), pathguard.ErrLink)
+					}
+					return nil
+				}
 				if d.IsDir() {
 					if name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 						return filepath.SkipDir
@@ -85,6 +98,23 @@ func (e *Engine) vendorTree(ctx context.Context, keep func(string) bool) (vendor
 	return out, ctx.Err()
 }
 
+// below is p, a path under the project folder, as the index names it.
+func (e *Engine) below(p string) string {
+	rel, err := filepath.Rel(e.projectDir, p)
+	if err != nil {
+		return filepath.Base(p)
+	}
+	return filepath.ToSlash(rel)
+}
+
+// note says what of the tree could not be searched.
+func (tree vendorTree) note() string {
+	if tree.lost == nil {
+		return ""
+	}
+	return tree.lost.note()
+}
+
 // read calls visit, side by side, with every file that holds one of names and
 // can be built with one of the declaring files, and with whether it imports a
 // package of the project.
@@ -93,7 +123,8 @@ func (e *Engine) read(ctx context.Context, tree vendorTree, declaring, names []s
 	programs.Seal(nil, declaring)
 	sideBySide(ctx, len(tree.files), func(i int) {
 		file := tree.files[i]
-		src, err := os.ReadFile(filepath.Join(e.projectDir, filepath.FromSlash(file)))
+		src, err := e.readFile(file)
+		tree.lost.add(file, err)
 		if err != nil || !slices.ContainsFunc(declaring, func(to string) bool { return programs.LinksSource(file, src, to) }) {
 			return
 		}
@@ -122,7 +153,9 @@ func (e *Engine) read(ctx context.Context, tree vendorTree, declaring, names []s
 // false where no other package can.
 func (e *Engine) declOf(tree vendorTree, el store.Element) (namedGoType, bool) {
 	t := namedGoType{name: el.Name, dir: path.Dir(el.FilePath), value: el.ElementType != "type"}
-	t.pkg = e.packageName(el.FilePath)
+	pkg, err := e.packageClause(el.FilePath)
+	tree.lost.add(el.FilePath, err)
+	t.pkg = pkg
 	t.paths, _ = tree.paths(t.dir)
 	return t, t.pkg != "" && t.pkg != "main" && !strings.HasSuffix(el.FilePath, "_test.go")
 }
@@ -145,7 +178,7 @@ func (tree vendorTree) namedIn(t namedGoType, file string, src []byte, specs []s
 func (e *Engine) vendoredUsers(ctx context.Context, targets []string, keep func(string) bool) (string, error) {
 	tree, err := e.vendorTree(ctx, keep)
 	if err != nil || len(tree.files) == 0 {
-		return "", err
+		return tree.note(), err
 	}
 	reads := e.graphReads()
 	var decls []namedGoType
@@ -171,7 +204,7 @@ func (e *Engine) vendoredUsers(ctx context.Context, targets []string, keep func(
 		names, declaring = append(names, el.Name), append(declaring, el.FilePath)
 	}
 	if len(names) == 0 {
-		return "", nil
+		return tree.note(), nil
 	}
 	var mu sync.Mutex
 	var hit []string
@@ -189,7 +222,7 @@ func (e *Engine) vendoredUsers(ctx context.Context, targets []string, keep func(
 		}
 	})
 	slices.Sort(hit)
-	return someFiles("not searched, vendored code that uses it: ", hit), err
+	return joinLines([]string{someFiles("not searched, vendored code that uses it: ", hit), tree.note()}), err
 }
 
 // vendoredImplementers names the vendored files that may hold an implementer of
@@ -198,7 +231,7 @@ func (e *Engine) vendoredUsers(ctx context.Context, targets []string, keep func(
 func (e *Engine) vendoredImplementers(ctx context.Context, iface store.Element, methods []string, listed []store.Element) (string, error) {
 	tree, err := e.vendorTree(ctx, func(string) bool { return true })
 	if err != nil || len(tree.files) == 0 {
-		return "", err
+		return tree.note(), err
 	}
 	t, importable := e.declOf(tree, iface)
 	embeddable := map[string]bool{iface.Name: true}
@@ -258,5 +291,5 @@ func (e *Engine) vendoredImplementers(ctx context.Context, iface store.Element, 
 		}
 	}
 	slices.Sort(hit)
-	return someFiles("vendored code is not indexed and may implement it: ", slices.Compact(hit)), err
+	return joinLines([]string{someFiles("vendored code is not indexed and may implement it: ", slices.Compact(hit)), tree.note()}), err
 }

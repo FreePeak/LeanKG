@@ -51,6 +51,7 @@ type goSet struct {
 	users map[string][]goType // the types whose declaration names a type
 	// unread says what of the embedding could not be followed.
 	unread string
+	lost   notRead // the files that could not be read
 	err    error
 }
 
@@ -205,7 +206,12 @@ func (g *goSet) parseSpec(el store.Element) *ast.TypeSpec {
 	if g.e.projectDir == "" {
 		return nil
 	}
-	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(g.e.projectDir, filepath.FromSlash(el.FilePath)), nil, parser.SkipObjectResolution)
+	whole, err := g.e.readFile(el.FilePath)
+	if err != nil {
+		g.lost.add(el.FilePath, err)
+		return nil
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), el.FilePath, whole, parser.SkipObjectResolution)
 	if err != nil {
 		return nil
 	}
@@ -240,7 +246,12 @@ func (g *goSet) importPath(file, pkg string) (string, bool) {
 	if !ok {
 		names = map[string]string{}
 		if g.e.projectDir != "" {
-			f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(g.e.projectDir, filepath.FromSlash(file)), nil, parser.ImportsOnly)
+			src, err := g.e.readFile(file)
+			g.lost.add(file, err)
+			var f *ast.File
+			if err == nil {
+				f, err = parser.ParseFile(token.NewFileSet(), file, src, parser.ImportsOnly)
+			}
 			if err == nil {
 				for _, spec := range f.Imports {
 					p, _ := strconv.Unquote(spec.Path.Value)

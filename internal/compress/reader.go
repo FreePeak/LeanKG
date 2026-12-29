@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
 
 // ReadResult is the outcome of a mode-based file read (Rust
@@ -47,7 +49,7 @@ func (r *FileReader) Cache() *SessionCache { return r.cache }
 // must be resolved first via SelectAdaptive. fresh bypasses the cache-hit
 // pre-emption.
 func (r *FileReader) Read(path string, mode ReadMode, linesSpec string, fresh bool) (ReadResult, error) {
-	data, err := os.ReadFile(path)
+	data, err := pathguard.ReadRegular(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			r.cache.Invalidate(path)

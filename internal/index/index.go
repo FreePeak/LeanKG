@@ -145,6 +145,9 @@ func maxFileBytes(rel string) int64 {
 	return maxIndexFileBytes
 }
 
+// MaxFileBytes is the size limit of the file rel in an index run.
+func MaxFileBytes(rel string) int64 { return maxFileBytes(rel) }
+
 // extOwner resolves a file extension to its language: through the registry
 // when given (lazy activation — only codebase-detected languages own their
 // extensions), else the static map (legacy all-on behavior).

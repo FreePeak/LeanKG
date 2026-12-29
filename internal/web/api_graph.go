@@ -8,6 +8,8 @@ package web
 import (
 	"fmt"
 	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -715,6 +717,10 @@ func extractServiceTopology(projectPath string, showOrphans bool) (serviceTopolo
 			}
 			return nil
 		}
+		// No link and no FIFO, as an index run takes none.
+		if !d.Type().IsRegular() {
+			return nil
+		}
 		ext := strings.TrimPrefix(filepath.Ext(path), ".")
 		switch ext {
 		case "go", "yaml", "yml", "json", "tmpl":
@@ -731,7 +737,11 @@ func extractServiceTopology(projectPath string, showOrphans bool) (serviceTopolo
 		if caller == "" {
 			return nil
 		}
-		content, err := os.ReadFile(path)
+		rel, err := filepath.Rel(projectPath, path)
+		if err != nil {
+			return nil
+		}
+		content, err := pathguard.ReadFile(projectPath, rel, index.MaxFileBytes(rel))
 		if err != nil {
 			return nil
 		}

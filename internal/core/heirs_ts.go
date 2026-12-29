@@ -35,6 +35,7 @@ type heir struct {
 }
 
 type heirSearch struct {
+	lost  notRead // the files that could not be read
 	e     *Engine
 	ctx   context.Context
 	reads qnReads
@@ -136,6 +137,7 @@ func (e *Engine) scriptHeirs(ctx context.Context, reads qnReads, seed store.Elem
 	left = strings.Replace(left, "too large to index", "not indexed", 1)
 	out.Unsearched = strings.Trim(out.Unsearched+"\n"+left, "\n")
 	out.Unverified = out.Unsearched != ""
+	out.notChecked(s.lost.note())
 	return s.rows(keep), out, err
 }
 
@@ -206,6 +208,7 @@ func (s *heirSearch) heritage(file string) *jsts.Heritage {
 		return h
 	}
 	src, _, err := s.sets.Read(file, nil)
+	s.lost.add(file, err)
 	if err == nil {
 		var whole bool
 		h, whole = jsts.ReadHeritage(string(src), path.Ext(file) != ".ts")
@@ -294,7 +297,9 @@ func (s *heirSearch) defaultOf(module string, class bool) {
 		if slices.Contains(h.Passes, by.spec) {
 			s.defaultOf(by.from, class)
 		}
-		if src, _, err := s.sets.Read(by.from, nil); err == nil {
+		src, _, err := s.sets.Read(by.from, nil)
+		s.lost.add(by.from, err)
+		if err == nil {
 			if code, ok := jsts.ReadCode(string(src), path.Ext(by.from) != ".ts"); class && (!ok || code.HandsOnLazy(by.spec)) {
 				s.lazy = true
 			}
@@ -468,7 +473,8 @@ func (s *heirSearch) computed() (held string, err error) {
 		}
 		src, _, err := s.sets.Read(file, nil)
 		if err != nil {
-			continue // counted as not searched when it spells a name
+			s.lost.add(file, err)
+			continue
 		}
 		if text := string(src); strings.Contains(text, "extends") {
 			if h := s.heritage(file); h != nil {
