@@ -1,10 +1,11 @@
 // The only place that turns verdicts and totals into sentences.
+import type { Judgement } from '@/api/types';
 import { fmtInt, plural } from './format';
 
 export type Verdict = 'full' | 'partial' | 'none' | 'unknown';
 
 export const VERDICTS: Verdict[] = ['full', 'partial', 'none', 'unknown'];
-const LABELS: Record<Verdict, string> = { full: 'Answered in full', partial: 'Answered in part', none: 'Failed', unknown: 'Not checked' };
+const LABELS: Record<Verdict, string> = { full: 'Answered in full', partial: 'Answered in part', none: 'Failed', unknown: 'Cannot be judged' };
 
 /** Anything the server did not call full, partial or none is unknown, never success. */
 export function verdictKind(v: string): Verdict {
@@ -23,20 +24,11 @@ function tally(verdicts: string[]) {
   return { total: kinds.length, full: kinds.filter((k) => k === 'full').length, unknown: kinds.filter((k) => k === 'unknown').length };
 }
 
-const notChecked = (n: number) => (n ? `, ${fmtInt(n)} not checked` : '');
+const notJudged = (n: number) => (n ? `, ${fmtInt(n)} cannot be judged` : '');
 
 export function sessionSummary(verdicts: string[]): string {
   const t = tally(verdicts);
-  return `${t.full} of ${t.total} in full${notChecked(t.unknown)}`;
-}
-
-export interface Totals {
-  lookups: number;
-  first_time: number;
-  second_search: number;
-  failed: number;
-  /** Look-ups with nothing to judge them by. Absent: not known. */
-  unknown?: number;
+  return `${t.full} of ${t.total} in full${notJudged(t.unknown)}`;
 }
 
 /** A page heading: the finding first, the rest of it in second ink. */
@@ -44,14 +36,29 @@ export interface Headline { lead: string; rest: string }
 
 const only = (lead: string): Headline => ({ lead, rest: '' });
 
+type Cannot = Judgement['cannot_judge'];
+
+const some = (n: number, one: string, many: string) => (n ? `${fmtInt(n)} ${n === 1 ? one : many}` : '');
+
+/** The two reasons why look-ups cannot be judged, in short. */
+export const cannotReasons = (c: Cannot) => [some(c.before_mark, 'older record', 'older records'), c.no_claim ? `${fmtInt(c.no_claim)} such as a text search` : ''].filter(Boolean).join(', ');
+
 /** How good the answers were, counted over the look-ups that could be judged. */
-export function overviewHeadline(t: Totals): Headline {
-  if (!t.lookups) return only('No look-ups in this period.');
-  const after = `${fmtInt(t.second_search)} in part, ${fmtInt(t.failed)} failed.`;
-  if (t.unknown === undefined) return { lead: `${plural(t.lookups, 'look-up')}.`, rest: `${fmtInt(t.first_time)} answered or not checked, ${after}` };
-  const judged = t.lookups - t.unknown;
-  if (!judged) return only(t.lookups === 1 ? 'The one look-up could not be judged.' : `None of the ${fmtInt(t.lookups)} look-ups could be judged.`);
-  return { lead: `${fmtInt(t.first_time)} of ${plural(judged, 'judged look-up')} ${t.first_time === 1 ? 'was' : 'were'} answered in full,`, rest: after };
+export function overviewHeadline(j: Judgement): Headline {
+  if (!j.judged) {
+    const why = [
+      some(j.cannot_judge.before_mark, 'was recorded before LeanKG stored whether an answer was complete', 'were recorded before LeanKG stored whether an answer was complete'),
+      some(j.cannot_judge.no_claim, 'does not say whether it is complete, such as a text search', 'do not say whether they are complete, such as a text search'),
+    ].filter(Boolean);
+    return only(why.length ? `No look-up can be judged yet: ${why.join(', and ')}.` : 'No look-ups in this period.');
+  }
+  return { lead: `${fmtInt(j.full)} of ${plural(j.judged, 'judged look-up')} ${j.full === 1 ? 'was' : 'were'} answered in full,`, rest: `${fmtInt(j.partial)} in part, ${fmtInt(j.failed)} failed.` };
+}
+
+/** The look-ups of one day by verdict, in the order of VERDICTS, agreeing with the headline. */
+export function dayCounts(lookups: { verdict: string; judged?: boolean }[]): number[] {
+  const kinds = lookups.map((l) => (l.judged ? verdictKind(l.verdict) : 'unknown'));
+  return VERDICTS.map((v) => kinds.filter((k) => k === v).length);
 }
 
 const inSentence = (t: string) => (/^(LeanKG|[A-Z]{2})/.test(t) ? t : t.charAt(0).toLowerCase() + t.slice(1));

@@ -45,6 +45,17 @@ func TestJudgementAndClientKind(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		judged := 0
+		for _, d := range got.Daily {
+			for _, l := range d.Lookups {
+				if l.Judged {
+					judged++
+				}
+			}
+		}
+		if judged != want.Judged {
+			t.Errorf("kind %q: the days hold %d judged look-ups, want %d", kind, judged, want.Judged)
+		}
 		if got.Judgement != want {
 			t.Errorf("kind %q: %+v, want %+v", kind, got.Judgement, want)
 		}

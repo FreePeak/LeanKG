@@ -92,7 +92,7 @@ test('"r" and the reload button renew the figures in place; a failed reload keep
   const stands = async () => Math.round((await table.boundingBox())!.y);
   const stood = await stands();
   const overview = contract('overview');
-  await serve(page, { overview: { ...overview, totals: { ...overview.totals, first_time: 40, lookups: 44 } } });
+  await serve(page, { overview: { ...overview, judgement: { ...overview.judgement, full: 40, judged: 42 } } });
   await page.keyboard.press('r');
   await expect(h1(page)).not.toHaveText(before);
   await expect(page.getByText(/^Loading/)).toHaveCount(0);

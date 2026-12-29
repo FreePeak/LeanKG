@@ -138,7 +138,7 @@ A look-up's verdict comes from what it recorded when it ran and from a repeated 
 - **Failed**: it was refused, timed out, errored, ran on no index or found nothing.
 - **Partial**: the mark is `partial` or `not_verified`, or the answer was cut, listed unresolved call sites or files it did not search, was stale or degraded, or the same thing was searched again.
 - **Answered in full**: the mark is `complete` and nothing above holds, for any language: the engine says `complete` only of what it checked. A row without a mark but with a recorded body is full when it is a callers, callees or impact answer over Go files.
-- **Cannot be judged**: the row could never have been full, so it is outside the judged total (`judgement` in `GET /overview`). `before_mark`: recorded before the answer mark, without a body to read. `no_claim`: the action claims no completeness, such as a search. Their failures stay on the failures page.
+- **Cannot be judged**: the row could never have been full, so it is outside the judged total (`judgement` in `GET /overview`). `before_mark`: recorded before the answer mark, without a body to read. `no_claim`: the action claims no completeness, such as a search. Each day look-up carries `judged`, so the overview tiles, chart and table add up to the headline; their failures stay on the failures page.
 
 `GET /overview` and `GET /sessions` take `kind=agents`, `scripts` or `all` (the default).
 

@@ -40,10 +40,13 @@ export interface Benchmark {
   note: string;
   metrics: { metric: string; unit: string; with: Quartiles; without: Quartiles }[];
 }
-export interface DayLookup { repos?: string[]; id: string; session_id: string; question: string; verdict: string; action?: string; latency_ms?: number }
+export interface DayLookup { repos?: string[]; id: string; session_id: string; question: string; verdict: string; action?: string; latency_ms?: number; judged?: boolean }
+/** The look-ups that could have been answered in full, and why the others could not. */
+export interface Judgement { judged: number; full: number; partial: number; failed: number; cannot_judge: { before_mark: number; no_claim: number } }
 export interface Daily { date: string; first_time: number; second_search: number; failed: number; unknown: number; by_client: Record<string, number>; lookups?: DayLookup[] }
 export interface Overview {
   totals: { lookups: number; first_time: number; second_search: number; failed: number; unknown?: number };
+  judgement: Judgement;
   daily: Daily[];
   clients: { client: string; lookups: number }[];
   causes: { key: string; count: number }[];

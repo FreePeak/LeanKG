@@ -265,18 +265,18 @@ func (a answer) complete(action string) bool {
 	return a.relation && len(a.files) > 0 && !slices.ContainsFunc(a.files, func(f string) bool { return path.Ext(f) != ".go" })
 }
 
-// count adds one look-up to j. Without the mark or a body no row can be full,
+// count adds one look-up to j and reports whether it is judged. Without the mark or a body no row can be full,
 // so none of its outcomes counts among the judged.
-func count(j *report.Judgement, l judged) {
+func count(j *report.Judgement, l judged) bool {
 	c, v := l.call, l.lookup.Verdict
 	unmarked := c.AnswerMark == telemetry.MarkUnrecorded
 	switch {
 	case !core.ClaimsCompleteness(l.lookup.Action):
 		j.CannotJudge.NoClaim++
-		return
+		return false
 	case unmarked && (c.BodyRedacted == "" || v == report.VerdictUnknown):
 		j.CannotJudge.BeforeMark++
-		return
+		return false
 	case v == report.VerdictFull:
 		j.Full++
 	case v == report.VerdictPartial:
@@ -285,9 +285,10 @@ func count(j *report.Judgement, l judged) {
 		j.Failed++
 	default:
 		j.CannotJudge.NoClaim++
-		return
+		return false
 	}
 	j.Judged++
+	return true
 }
 
 // verdict rests on what the look-up recorded when it ran and on a repeated

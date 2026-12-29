@@ -57,6 +57,7 @@ type DayLookup struct {
 	Verdict   string `json:"verdict"`
 	Action    string `json:"action"`
 	LatencyMS int64  `json:"latency_ms"`
+	Judged    bool   `json:"judged"` // counted in Judgement; else it cannot be judged
 }
 
 // ClientLookups is one client's share of the window.

@@ -312,7 +312,7 @@ func Totals(ctx context.Context, st telemetry.Store, v View) (report.Usage, erro
 	sort.SliceStable(asked, func(i, j int) bool { return asked[i].call.TS.Before(asked[j].call.TS) })
 	for _, l := range asked {
 		out.Totals.Lookups++
-		count(&out.Judgement, l)
+		isJudged := count(&out.Judgement, l)
 		clients = append(clients, l.call.ClientName)
 		var day report.UsageDay
 		i, ok := index[dayKey(l.call.TS)]
@@ -320,7 +320,7 @@ func Totals(ctx context.Context, st telemetry.Store, v View) (report.Usage, erro
 			day = out.Daily[i]
 			day.ByClient[l.call.ClientName]++
 			day.Lookups = append(day.Lookups, report.DayLookup{ID: l.call.ID, SessionID: l.call.SessionID, Question: l.lookup.Question, Verdict: l.lookup.Verdict,
-				Action: l.lookup.Action, LatencyMS: l.lookup.LatencyMS})
+				Action: l.lookup.Action, LatencyMS: l.lookup.LatencyMS, Judged: isJudged})
 		}
 		switch l.lookup.Verdict {
 		case report.VerdictNone:

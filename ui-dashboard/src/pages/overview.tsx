@@ -9,12 +9,13 @@ import { Bars, Box, Command, DataTable, Head, Loading, Period } from '@/componen
 import { groupFailures } from '@/lib/errors';
 import { clientName, fmtDay, fmtInt, fmtValue } from '@/lib/format';
 import { dayTotal } from '@/lib/metrics';
-import { overviewHeadline, VERDICTS, verdictLabel, type Verdict } from '@/lib/verdict';
+import { cannotReasons, dayCounts, overviewHeadline, VERDICTS, verdictLabel, type Verdict } from '@/lib/verdict';
 import { scopeOf, windowKey, windowParams, type View } from '@/view';
 import { ProjectsPanel } from '@/components/projects';
 import { folderName } from '@/lib/projects';
 
-const COUNTS = ['first_time', 'second_search', 'failed', 'unknown'] as const;
+/** Under this many days with look-ups a tall chart is mostly empty. */
+const FEW_DAYS = 5;
 
 function RecordingNotice({ view, data }: { view: View; data: Overview }) {
   const [error, setError] = useState('');
@@ -37,37 +38,51 @@ function RecordingNotice({ view, data }: { view: View; data: Overview }) {
 
 function Days({ view, data }: { view: View; data: Overview }) {
   const [only, setOnly] = useState<Verdict>();
-  const days = data.daily.map((d) => ({ date: d.date, values: COUNTS.map((k) => d[k]) }));
-  const totals = COUNTS.map((k) => data.totals[k] ?? 0);
+  const days = data.daily.map((d) => ({ date: d.date, values: dayCounts(d.lookups ?? []) }));
+  const { judged, full, partial, failed } = data.judgement;
+  const cannot = data.totals.lookups - judged;
+  const totals = [full, partial, failed, cannot];
+  // With nothing judged, three zeros would read as bad answers.
+  const shown = VERDICTS.flatMap((v, i) => (judged || (v === 'unknown' && cannot) ? [i] : []));
+  const busy = days.filter((d) => d.values.some(Boolean));
+  const few = busy.length < FEW_DAYS;
   return (
     <Box title="Look-ups per day" act={<Period view={view} />}>
       <div className="kpi">
-        {VERDICTS.map((v, i) => (
-          <button key={v} type="button" aria-pressed={only === v} onClick={() => setOnly(only === v ? undefined : v)}>
-            <span className="v">{fmtInt(totals[i])}</span>
-            <span className="k"><i className={`sq ${v}`} />{verdictLabel(v)}</span>
-          </button>
-        ))}
+        {shown.map((i) => {
+          const v = VERDICTS[i];
+          return (
+            <button key={v} type="button" aria-pressed={only === v} onClick={() => setOnly(only === v ? undefined : v)}>
+              <span className="v">{fmtInt(totals[i])}</span>
+              <span className="k"><i className={`sq ${v}`} />{verdictLabel(v)}</span>
+              {v === 'unknown' && cannot ? <span className="why s dim">{cannotReasons(data.judgement.cannot_judge)}</span> : null}
+            </button>
+          );
+        })}
       </div>
-      <Columns days={days} height={236} only={only} />
+      <Columns days={days} height={few ? 112 : 236} only={only} />
+      {few && busy.length ? <p className="s dim">Look-ups on {fmtInt(busy.length)} of {fmtInt(days.length)} days.</p> : null}
       {data.totals.lookups ? (
-        <DataTable caption="Look-ups per day" head={['Day', ...VERDICTS.map(verdictLabel)]}
-          rows={days.filter((d) => d.values.some(Boolean)).map((d) => [<a key={d.date} href={view.href({ page: 'sessions', day: d.date })}>{fmtDay(d.date)}</a>, ...d.values])} />
+        <DataTable caption="Look-ups per day" head={['Day', ...shown.map((i) => verdictLabel(VERDICTS[i]))]}
+          rows={busy.map((d) => [<a key={d.date} href={view.href({ page: 'sessions', day: d.date })}>{fmtDay(d.date)}</a>, ...shown.map((i) => d.values[i])])} />
       ) : <p className="dim">No look-ups in this period. Ask your agent about this code, or choose a longer period.</p>}
     </Box>
   );
 }
 
-function Why({ view }: { view: View }) {
+function Why({ view, unjudged }: { view: View; unjudged: number }) {
   const state = useLoad(`failures ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal));
   return (
     <Box title="Why look-ups failed" act={state.data?.total ? <a href={view.href({ page: 'failures' })}>all {fmtInt(state.data.total)}</a> : undefined}>
       <Loading state={state} what="the failures">
         {(data) => data.total ? (
+          <>
+          {unjudged > 0 ? <p className="s dim">{fmtInt(Math.min(unjudged, data.total))} of these cannot be judged, so the heading does not count {Math.min(unjudged, data.total) === 1 ? 'it' : 'them'}.</p> : null}
           <Bars rows={groupFailures(data, !!view.url.hide).slice(0, 5).map((g) => ({
             key: g.key, label: g.title, value: g.count, shown: fmtInt(g.count), href: view.href({ page: 'failures', cause: g.key }),
             extra: g.command ? <Command text={g.command} /> : <p className="dim s help">{g.help}</p>,
           }))} />
+          </>
         ) : <p className="dim">No look-up failed in this period.</p>}
       </Loading>
     </Box>
@@ -106,7 +121,7 @@ export function OverviewPage({ view }: { view: View }) {
     <Loading state={state} what="the overview" frame={<Box title="Look-ups per day"><p className="dim wait" role="status">Loading the overview</p></Box>}>
       {(data) => (
         <>
-          <Head {...overviewHeadline(data.totals)} />
+          <Head {...overviewHeadline(data.judgement)} />
           {view.folder ? (
             <p className="s dim">Figures of the {view.folder.repos.length} repositories in {folderName(view.caps?.folders ?? [], view.folder, !!view.url.hide)}. <a href={view.href({ project: undefined })}>Show all look-ups</a></p>
           ) : view.url.project ? (
@@ -118,7 +133,7 @@ export function OverviewPage({ view }: { view: View }) {
           {view.folder ? <ProjectsPanel view={view} /> : null}
           <Days view={view} data={data} />
           <div className="two">
-            <Why view={view} />
+            <Why view={view} unjudged={data.totals.failed - data.judgement.failed} />
             <Box title="How long an answer took"><Latency least={3} lookups={data.daily.flatMap((d) => d.lookups ?? [])} /></Box>
           </div>
           <div className="two">
