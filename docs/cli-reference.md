@@ -227,8 +227,22 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   `new C()` are not: their calls stay `possible`. A static method is never one
   of an instance call.
   Inside a file too, `x: C = new D()` leaves the calls on `x` `possible`, as
-  does a `var` or `let` that is declared or set again with `new` of another
-  class. A `var` belongs to its function, not to the block around it.
+  does a `var` declared again with a value of another class, or a `var` or
+  `let` assigned one as `x = new D()` or `x ??= new D()`. Other assignments
+  (`x = (new D())`, `x = make()`, `({x} = o)`) are not followed: the calls stay
+  on `C`. A `var` leaves only braces that are known to be statement blocks, and
+  a block `var` that declares a parameter again leaves the later calls
+  `possible`.
+  A member of an instance that is written (`x.m =`, `x[k] =`, `delete x.m`,
+  `Object.assign(x, …)`, `Object.defineProperty`, `Reflect.set`) in the file
+  that declares it makes it no instance for other files; the calls of that
+  member in the writing file are `possible`. `call`, `apply` and `bind` write
+  nothing. Another file that writes `x.m` leaves the answer about `m` not
+  `complete`; one that writes through `x[k]`, `Object.assign`,
+  `defineProperty` or a function that `x` is handed to is not seen.
+  `this.m()` is the static `m` in a static member and the instance one in
+  another. Where the member is not named by an identifier, or the class has no
+  name, and the class chain has both, it is `possible`.
   A function written in an object that a function returns, or that an `effect`
   service tag is given, is an element (`file.ts::makePush.register`,
   `file.ts::Service.get`). It resolves through a variable, field or
