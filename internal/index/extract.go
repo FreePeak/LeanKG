@@ -1,6 +1,7 @@
 package index
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/parser"
@@ -808,19 +809,31 @@ func dartKeyword(name string) bool {
 }
 
 // assignParents sets parent to the innermost enclosing element by line
-// containment (strictly earlier start, range covering the child start).
+// containment (strictly earlier start, range covering the child start); of
+// equal starts, the first listed.
 func assignParents(els []indexedElem) {
-	for i := range els {
-		best := -1
-		for j := range els {
-			if j == i || els[j].start >= els[i].start || els[j].end < els[i].start {
-				continue
+	order := make([]int, len(els))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(els[a].start, els[b].start) })
+	// open holds the elements that start before the current line, the best
+	// parent on top. Starts only grow, so one that ended is never needed again.
+	var open []int
+	for from, to := 0, 0; from < len(order); from = to {
+		start := els[order[from]].start
+		for to = from; to < len(order) && els[order[to]].start == start; to++ {
+			for len(open) > 0 && els[open[len(open)-1]].end < start {
+				open = open[:len(open)-1]
 			}
-			if best == -1 || els[j].start > els[best].start {
-				best = j
+			els[order[to]].parent = -1
+			if len(open) > 0 {
+				els[order[to]].parent = open[len(open)-1]
 			}
 		}
-		els[i].parent = best
+		for i := to - 1; i >= from; i-- {
+			open = append(open, order[i])
+		}
 	}
 }
 
