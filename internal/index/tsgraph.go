@@ -467,6 +467,8 @@ type tsValue struct {
 	// of: the class that the variable v is, is surely one of: its members are
 	// those of v, while v itself stays what it is.
 	of *tsValue
+	// declared: of comes from an annotation, so the value may be of a subclass.
+	declared bool
 	// made: what a variable of mod was set from, 1-based into its Exprs.
 	made int32
 	// sym: the symbol that declares the name, "" without one. A use of the name
@@ -626,7 +628,7 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 		v := read(m, b, depth)
 		if c, ok := m.file.Instances[bare]; ok && !typed {
 			if class := p.value(m, c, depth+1); class.isClass() {
-				v.of = &class
+				v.of, v.declared = &class, c.Type != ""
 			}
 		}
 		return v
@@ -813,6 +815,10 @@ func (p *tsProject) receiver(m *tsModule, r jsts.Ref) string {
 			v = p.value(m, r.Bind, 0)
 			if r.Via != "" && (v.isDef() || v.isModule()) {
 				v = p.member(v, r.Via, 0)
+			}
+			// An annotated instance may be of a subclass, as a typed parameter.
+			if v.declared {
+				v = v.asReceiver()
 			}
 		}
 	}

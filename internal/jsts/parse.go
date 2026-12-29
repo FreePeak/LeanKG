@@ -49,8 +49,10 @@ type parser struct {
 	unheld   []unheld // the variables of the module that no definition holds
 	// instances is, by constant of the module, and newDefaults by export, the
 	// class it is surely one of.
-	instances, newDefaults map[string]string
-	sites                  siteState
+	instances, newDefaults map[string]surelyOf
+	// cjsNames holds the names that a CommonJS assignment exports.
+	cjsNames map[string]bool
+	sites    siteState
 	// inScope is the storage of nest, around that of obj.around.
 	inScope, around []int
 	// argBuf is the storage of argSpans.
@@ -899,44 +901,60 @@ func (p *parser) params(open, close int, s span, class string) {
 	}
 }
 
+// surelyOf is the class a constant is one of; declared: its annotation says so,
+// so at run time it may be a subclass.
+type surelyOf struct {
+	class    string
+	declared bool
+}
+
 // surely is the class that a constant annotated at annotated (-1: not) and set
 // to the tokens from start to end is one of, else "". Only what the compiler
 // types as that class counts: the annotation is its name alone, and without one
 // the value is "new C(…)" and nothing more.
-func (p *parser) surely(annotated, start, end int) string {
+func (p *parser) surely(annotated, start, end int) surelyOf {
 	if annotated >= 0 {
 		c := p.typeName(annotated)
 		k := annotated + 1
 		if a := p.typeArgs(k); p.is(k, "<") && a >= 0 {
 			k = a + 1
 		}
-		if c == "" || k < len(p.t) && !p.is(k, "=") && !p.is(k, ";") && !p.is(k, ",") && !p.t[k].nl {
-			return ""
+		if k < len(p.t) && !p.is(k, "=") && !p.is(k, ";") && !p.is(k, ",") &&
+			(!p.t[k].nl || p.is(k, "|") || p.is(k, "&")) {
+			return surelyOf{}
 		}
-		return c
+		return surelyOf{c, true}
 	}
 	if !p.is(start, "new") {
-		return ""
+		return surelyOf{}
 	}
 	c, k := p.typeName(start+1), start+2
 	if a := p.typeArgs(k); p.is(k, "<") && a >= 0 {
 		k = a + 1
 	}
 	if k <= end && (!p.is(k, "(") || p.end(k) != end) {
-		return ""
+		return surelyOf{}
 	}
-	return c
+	return surelyOf{class: c}
 }
 
 // note puts class under name, when there is one.
-func note(m *map[string]string, name, class string) {
-	if class == "" {
+func note(m *map[string]surelyOf, name string, c surelyOf) {
+	if c.class == "" {
 		return
 	}
 	if *m == nil {
-		*m = map[string]string{}
+		*m = map[string]surelyOf{}
 	}
-	(*m)[name] = class
+	(*m)[name] = c
+}
+
+// cjsExport notes a name that a CommonJS assignment exports.
+func (p *parser) cjsExport(name string) {
+	if p.cjsNames == nil {
+		p.cjsNames = map[string]bool{}
+	}
+	p.cjsNames[name] = true
 }
 
 // typeName is the plain class name of the type at i, or "".
@@ -2180,12 +2198,14 @@ func (p *parser) use(i int) {
 		if p.is(i+3, "=") {
 			p.exportValue(i+4, "=")
 		} else if p.is(i+3, ".") && p.is(i+5, "=") && p.ident(i+4) {
+			p.cjsExport(p.t[i+4].text)
 			p.f.Stored = append(p.f.Stored, Stored{Name: p.t[i+4].text, Ref: -1})
 			p.exportValue(i+6, p.t[i+4].text)
 		}
 		return
 	}
 	if t.text == "exports" && p.is(i+1, ".") && p.ident(i+2) && p.is(i+3, "=") {
+		p.cjsExport(p.t[i+2].text)
 		p.f.Stored = append(p.f.Stored, Stored{Name: p.t[i+2].text, Ref: -1})
 		p.exportValue(i+4, p.t[i+2].text)
 		return
@@ -2382,7 +2402,7 @@ func (p *parser) bind() {
 			}
 			if !typed || b != (Binding{}) {
 				p.f.Exports[q.export] = b
-				if c := p.instances[q.name]; c != "" && b.Kind == Local {
+				if c := p.instances[q.name]; c.class != "" && b.Kind == Local {
 					p.instance(q.export, c)
 				}
 				p.exportedValue(q.export, q.name)
@@ -2412,8 +2432,12 @@ func (p *parser) bind() {
 			}
 		}
 	}
-	for as, class := range p.newDefaults {
-		p.instance(as, class)
+	for as, c := range p.newDefaults {
+		p.instance(as, c)
+	}
+	// An assigned property may be set again, to anything.
+	for as := range p.cjsNames {
+		delete(p.f.Instances, as)
 	}
 	p.bindBases()
 	p.settle()
@@ -2422,10 +2446,13 @@ func (p *parser) bind() {
 
 // instance records that the export as is one of the class that the module names
 // class; a name it declares nothing for is a global, and no class of a project.
-func (p *parser) instance(as, class string) {
-	b := p.scopes[p.module()][class]
+func (p *parser) instance(as string, c surelyOf) {
+	b := p.scopes[p.module()][c.class]
 	if b.Kind != Defined && b.Kind != Imported {
 		return
+	}
+	if c.declared {
+		b.Type = c.class
 	}
 	if p.f.Instances == nil {
 		p.f.Instances = map[string]Binding{}

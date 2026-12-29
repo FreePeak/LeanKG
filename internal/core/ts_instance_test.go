@@ -54,11 +54,14 @@ func TestScriptCallersOnUnsureInstance(t *testing.T) {
 		"chained":          "import { Engine } from './engine'\nexport const engine = new Engine().wrap()\n",
 		"fallback":         "import { Engine } from './engine'\nimport { Other } from './other'\nexport const engine = new Engine() && new Other()\n",
 		"unknown class":    "export const engine = new Missing()\n",
+		"union over lines": "import { Engine } from './engine'\nimport { Other } from './other'\nexport const engine: Engine\n  | Other = new Other()\n",
+		"alias annotated":  "import { Engine } from './engine'\nimport { Runner } from './other'\nconst made = new Engine()\nexport const engine: Runner = made\n",
+		"subclass":         "import { Engine } from './engine'\nclass Sub extends Engine { run() {} }\nexport const engine = new Sub()\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := indexed(t, map[string]string{
 				"engine.ts": tsInstanceEngine,
-				"other.ts":  "export class Other { run() {} }\n",
+				"other.ts":  "export class Other { run() {} }\nexport interface Runner { run(): void }\n",
 				"app.ts":    app,
 				"use.ts":    "import { engine } from './app'\nexport function a() { engine.run() }\n",
 			})
@@ -67,5 +70,46 @@ func TestScriptCallersOnUnsureInstance(t *testing.T) {
 				t.Errorf("certain caller:\n%s", text)
 			}
 		})
+	}
+}
+
+// A CommonJS property may be set again, so it is no sure instance.
+func TestScriptCallersOnAssignedExport(t *testing.T) {
+	const head = "const { Engine } = require('./engine')\n"
+	for name, app := range map[string]string{
+		"set again":  head + "exports.engine = new Engine()\nexports.engine = make()\n",
+		"held again": head + "const held = new Engine()\nmodule.exports.engine = held\nmodule.exports.engine = make()\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{
+				"engine.ts": tsInstanceEngine,
+				"app.js":    app,
+				"use.ts":    "import { engine } from './app'\nexport function a() { engine.run() }\n",
+			})
+			text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "engine.ts::Engine.run"})
+			if strings.Contains(text, " a calls") {
+				t.Errorf("certain caller:\n%s", text)
+			}
+		})
+	}
+}
+
+// A constant annotated with a class may hold a subclass: the subclass's override
+// keeps the call as possible. One that "new C()" sets holds a C and no other.
+func TestScriptCallersOfOverrideThroughInstance(t *testing.T) {
+	for app, want := range map[string]string{
+		"export const engine: Engine = new Sub()\n": "possible=1",
+		"export const engine = new Engine()\n":      "0, complete",
+	} {
+		e := indexed(t, map[string]string{
+			"engine.ts": tsInstanceEngine,
+			"sub.ts":    "import { Engine } from './engine'\nexport class Sub extends Engine { run() {} }\n",
+			"app.ts":    "import { Engine } from './engine'\nimport { Sub } from './sub'\n" + app,
+			"use.ts":    "import { engine } from './app'\nexport function a() { engine.run() }\n",
+		})
+		text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "sub.ts::Sub.run"})
+		if !strings.Contains(text, want) {
+			t.Errorf("%q: no %q in\n%s", app, want, text)
+		}
 	}
 }
