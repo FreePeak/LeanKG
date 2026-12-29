@@ -72,12 +72,17 @@ func readCapped(f io.Reader, size int64, rel string, max int64) ([]byte, error) 
 // package.json), which a walk of the folder reads through a link: a link that
 // stays inside root is followed.
 func ReadInside(root, rel string, max int64) ([]byte, error) {
-	dir, err := os.OpenRoot(root)
-	if err != nil {
-		return nil, err
+	name := filepath.FromSlash(rel)
+	if !filepath.IsLocal(name) {
+		return nil, &fs.PathError{Op: "open", Path: rel, Err: fs.ErrInvalid}
 	}
-	defer func() { _ = dir.Close() }()
-	f, err := dir.OpenFile(filepath.FromSlash(rel), os.O_RDONLY|nonblock, 0)
+	// Most are reached through no link, and most that are asked for are not
+	// there: one call settles both. os.Root walks the path part by part, so it
+	// is kept for the link that has to be followed.
+	f, err := openNoLinks(root, name)
+	if errors.Is(err, ErrLink) {
+		f, err = openInside(root, name)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -90,6 +95,16 @@ func ReadInside(root, rel string, max int64) ([]byte, error) {
 		return nil, &fs.PathError{Op: "open", Path: rel, Err: ErrNotRegular}
 	}
 	return readCapped(f, info.Size(), rel, max)
+}
+
+// openInside opens rel below root, following the links that stay inside.
+func openInside(root, rel string) (*os.File, error) {
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.OpenFile(rel, os.O_RDONLY|nonblock, 0)
 }
 
 // CheckDir reports whether rel below root is a folder reached without a link.

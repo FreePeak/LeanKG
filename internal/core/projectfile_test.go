@@ -2,11 +2,14 @@ package core
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
 
 // A repository is not trusted, and what was indexed may since have been
@@ -184,5 +187,32 @@ func TestALeftOutFileThatCannotBeRead(t *testing.T) {
 	}
 	if after := compactAnswer(t, e, "implementers", "base.ts::Base"); completeState(after) || !strings.Contains(after, "not read: big.ts, no permission") {
 		t.Errorf("after:\n%s", after)
+	}
+}
+
+// The lines of one answer are read one file after the other: a folder that is
+// replaced by a link between two of them is refused.
+func TestAFolderReplacedInTheMiddleOfAnAnswer(t *testing.T) {
+	dir, out := t.TempDir(), t.TempDir()
+	for _, path := range []string{filepath.Join(dir, "a", "one.go"), filepath.Join(dir, "a", "two.go"), filepath.Join(out, "two.go")} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("package a\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := (&Engine{projectDir: dir}).sourceLines()
+	if line, err := text("a/one.go", 1); err != nil || line != "package a" {
+		t.Fatalf("before: %q, %v", line, err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(out, filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := text("a/two.go", 1); line != "" || !errors.Is(err, pathguard.ErrLink) {
+		t.Errorf("after: %q, %v", line, err)
 	}
 }
