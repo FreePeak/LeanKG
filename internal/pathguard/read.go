@@ -122,3 +122,21 @@ func Why(err error) string {
 	}
 	return "cannot be read"
 }
+
+// ReadRegular reads the file at path, which the caller has already confined: a
+// FIFO does not block it and is refused, as is a device.
+func ReadRegular(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|nonblock, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, &fs.PathError{Op: "read", Path: path, Err: ErrNotRegular}
+	}
+	return io.ReadAll(f)
+}

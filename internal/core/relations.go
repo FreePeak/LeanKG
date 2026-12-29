@@ -549,10 +549,12 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 			var walk []string
 			if walk, _, _, err = e.walkSites(ctx, append([]string{out.Seed}, expanded...), true, ""); err == nil {
 				// A doubtful implementer is not a verified answer.
+				lost := &notRead{}
 				w.sought = &sought{targets: walk, deep: depth > 1, then: func(u *unresolvedSites) {
 					u.Unverified = u.Unverified || impls.unverified()
+					u.notChecked(lost.note())
 				}}
-				out.SelfCalls, err = e.selfCallSites(ctx, reads, []string{out.Seed})
+				out.SelfCalls, err = e.selfCallSites(ctx, reads, []string{out.Seed}, lost)
 			}
 		}
 	default:
@@ -583,9 +585,6 @@ func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w 
 		if out.Note, out.ByFramework, err = e.seedNote(ctx, reads, out.Seed); err != nil {
 			return err
 		}
-	}
-	if missed.Unsearched != "" {
-		out.Note = strings.TrimPrefix(out.Note+"\n"+missed.Unsearched, "\n")
 	}
 
 	changed := dirty()
@@ -655,7 +654,11 @@ func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w 
 	out.listAll = ask.limit >= everyLimit(out.LineTotal, out.PossibleTotal)
 	// The possible sites take the lines of the limit that the rows leave.
 	out.Possible = e.listed(&missed, limit, min(limit, out.LineTotal), true)
-	out.Unverified = missed.Unverified
+	// After listed, which adds the files it could not read.
+	if note := joinLines([]string{missed.Unsearched, p.notRead()}); note != "" {
+		out.Note = strings.TrimPrefix(out.Note+"\n"+note, "\n")
+	}
+	out.Unverified = missed.Unverified || p.notRead() != ""
 	if verb == "callers" || verb == verbImplementers {
 		for i, r := range out.Rows {
 			if r.Source != nil {

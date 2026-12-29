@@ -5,14 +5,13 @@ import (
 	"io/fs"
 	"log"
 	"maps"
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
 
 // Go module boundaries. An import path belongs to a module when it equals the
@@ -39,6 +38,7 @@ const goModFile = "go.mod"
 type goModule struct {
 	path, dir string
 	replaced  bool
+	unread    bool // the go.mod or go.work of dir is there and was not read
 }
 
 // goModules is the module table of a run. nil means no go.mod covers a Go
@@ -49,7 +49,13 @@ type goModules []goModule
 // returns their modules, or nil when there are none. blobs and rd are set in
 // git-snapshot mode; otherwise files are read from root on disk.
 func loadGoModules(root string, pkgDirs map[string]bool, blobs []gitobj.Blob, rd *gitobj.Reader) (goModules, error) {
-	return moduleFiles(root, pkgDirs, blobs, rd, goModFile)
+	mods, err := moduleFiles(root, pkgDirs, blobs, rd, goModFile)
+	// Only LoadGoImportPaths says what a go.mod that was not read leaves open.
+	mods = slices.DeleteFunc(mods, func(m goModule) bool { return m.unread })
+	if len(mods) == 0 {
+		return nil, err
+	}
+	return mods, err
 }
 
 // LoadGoImportPaths reads the go.mod and go.work files that cover the Go
@@ -65,8 +71,13 @@ func LoadGoImportPaths(root string, goDirs map[string]bool) (func(dir string) (p
 }
 
 func (ms goModules) importPaths(dir string) (paths []string, known bool) {
+	unread := false
 	for _, m := range ms {
 		if !holdsDir(m.dir, dir) {
+			continue
+		}
+		if m.unread {
+			unread = true
 			continue
 		}
 		rest := dir
@@ -81,7 +92,7 @@ func (ms goModules) importPaths(dir string) (paths []string, known bool) {
 		paths = append(paths, path.Join(base, rest))
 		known = known || !m.replaced
 	}
-	return paths, known
+	return paths, known && !unread
 }
 
 // moduleFiles reads the files called names in pkgDirs and above them.
@@ -101,6 +112,10 @@ func moduleFiles(root string, pkgDirs map[string]bool, blobs []gitobj.Blob, rd *
 				}
 				seen[rel] = true
 				src, found, err := readGoModFile(root, rel, oids, rd)
+				if errors.Is(err, errNotTaken) {
+					mods = append(mods, goModule{dir: d, unread: true})
+					continue
+				}
 				if err != nil {
 					return nil, err
 				}
@@ -131,16 +146,27 @@ func readGoModFile(root, rel string, oids map[string]string, rd *gitobj.Reader) 
 		}
 		return src, err == nil, err
 	}
-	src, err = os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-	if errors.Is(err, fs.ErrPermission) {
-		log.Printf("index: warning: %s skipped: %v", rel, err)
+	// This is read at query time too, when the folder may have changed since it
+	// was walked: a source file through no link, as the walk takes none, and a
+	// configuration file through one only while it stays inside.
+	read := pathguard.ReadInside
+	if IsScriptSource(rel) || strings.HasSuffix(rel, ".go") {
+		read = pathguard.ReadFile
+	}
+	src, err = read(root, rel, maxFileBytes(rel))
+	switch {
+	case err == nil:
+		return src, true, nil
+	case errors.Is(err, fs.ErrNotExist):
 		return nil, false, nil
 	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
-	}
-	return src, err == nil, err
+	log.Printf("index: warning: %s skipped: %v", rel, err)
+	return nil, false, errNotTaken
 }
+
+// errNotTaken marks a file that is there and is not read: what it says is not
+// known.
+var errNotTaken = errors.New("index: file not read")
 
 // parseGoMod returns the module of a go.mod file in modDir (its module line) and
 // the local replaces it declares. Other directives are ignored.

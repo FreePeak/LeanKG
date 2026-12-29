@@ -82,6 +82,7 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 		declaring = append(declaring, t.file)
 	}
 	programs.Seal(sources, declaring)
+	var lost notRead
 	found, err := e.unboundSites(ctx, targets, isGo, func(file string, src []byte) (all []int) {
 		for _, t := range types {
 			if !bytes.Contains(src, []byte(t.name)) || !programs.Links(file, t.file) {
@@ -95,7 +96,7 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 		}
 		slices.Sort(all)
 		return slices.Compact(all)
-	})
+	}, &lost)
 	if err != nil {
 		return out, err
 	}
@@ -111,6 +112,7 @@ func (e *Engine) goTypeSites(ctx context.Context, targets []string, types []name
 		}
 	}
 	out.Unverified = unsure.Load() || out.Unsearched != ""
+	out.notChecked(lost.note())
 	return out, nil
 }
 

@@ -2,14 +2,14 @@ package core
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -35,14 +35,17 @@ type namedLine struct {
 var commentStart = []string{"//", "/*", "* ", "#"}
 
 // namedLines is the lines of files (relative to root) that hold name as a whole
-// word, comment lines left out. A file that cannot be read holds none.
-func namedLines(root string, files []string, name string) []namedLine {
+// word, comment lines left out. unread is the files that could not be read.
+func namedLines(root string, files []string, name string) (out []namedLine, unread map[string]error) {
 	q := regexp.QuoteMeta(name)
 	word := regexp.MustCompile(`\b` + q + `\b`)
 	decl := regexp.MustCompile(`^(?:export\s+)?(?:async\s+)?(?:func|def|function|fn|class|type)\s+(?:\([^)]*\)\s*)?` + q + `\b`)
-	var out []namedLine
+	unread = map[string]error{}
 	for _, rel := range files {
-		src, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		src, err := pathguard.ReadFile(root, rel, index.MaxFileBytes(rel))
+		if refused(err) {
+			unread[rel] = err
+		}
 		if err != nil || !word.Match(src) {
 			continue
 		}
@@ -54,21 +57,34 @@ func namedLines(root string, files []string, name string) []namedLine {
 			out = append(out, namedLine{File: rel, Line: i + 1, Text: text, Decl: decl.MatchString(text)})
 		}
 	}
-	return out
+	return out, unread
 }
 
 // pending is what the changed files hold of one name.
 type pending struct {
 	changed []string
 	lines   []namedLine
+	unread  map[string]error
 }
+
+// lost is the changed files that could not be read.
+func (p pending) lost() *notRead {
+	n := &notRead{}
+	for file, err := range p.unread {
+		n.add(file, err)
+	}
+	return n
+}
+
+func (p pending) notRead() string { return p.lost().note() }
 
 func (e *Engine) pendingFor(ctx context.Context, changed []string, symbol string) pending {
 	_, root, ok := store.GitSource(ctx, e.st)
 	if !ok || len(changed) == 0 {
 		return pending{}
 	}
-	return pending{changed: changed, lines: namedLines(root, changed, bareName(symbol))}
+	lines, unread := namedLines(root, changed, bareName(symbol))
+	return pending{changed: changed, lines: lines, unread: unread}
 }
 
 // bareName is the word a call of symbol writes: "path::Type.Method" -> "Method".
@@ -90,7 +106,8 @@ func (p pending) edited(file string) bool {
 // line itself must still hold the name. Line 0 asks only whether the file
 // still holds it. ok is false when the use is gone.
 func (p pending) now(file string, line int, old string) (at int, text string, ok bool) {
-	if !p.edited(file) {
+	// Of a file that could not be read, no use is said to be gone.
+	if !p.edited(file) || p.unread[file] != nil {
 		return line, old, true
 	}
 	for _, l := range p.lines {
@@ -158,6 +175,7 @@ func (p pending) declares(symbol string) string {
 // uncommittedAnswer adds to a JSON callers or impact answer what the changed
 // files hold, and reports whether they hold anything.
 func uncommittedAnswer(resp map[string]any, p pending, have map[string]bool, keep func(string) bool, stale int) bool {
+	p.lost().into(resp)
 	lines, total := p.missing(have, keep)
 	if total > 0 {
 		resp["uncommitted"], resp["uncommitted_total"] = lines, total

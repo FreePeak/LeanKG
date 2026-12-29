@@ -13,6 +13,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
 
 // maxFileBytes bounds /api/file reads. The Rust engine read the whole file;
@@ -188,10 +189,13 @@ func (h *apiH) getFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := os.Open(resolved)
+	// resolved holds no link: one put there since the check is not followed, and
+	// a FIFO does not block the open.
+	sep := string(filepath.Separator)
+	f, _, err := pathguard.Open(sep, strings.TrimPrefix(resolved, sep))
 	if err != nil {
 		respondEnvelope(w, http.StatusInternalServerError,
-			failEnvelope("Failed to read file '"+clean+"': "+err.Error()))
+			failEnvelope("Failed to read file '"+clean+"': "+pathguard.Why(err)))
 		return
 	}
 	defer f.Close()

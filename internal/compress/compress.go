@@ -6,10 +6,11 @@ package compress
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
 
 // CharsPerToken is the rough characters-per-token estimate used across the
@@ -160,7 +161,7 @@ func (c *LeanKGCompressor) Reduce(req Request) (Result, error) {
 	case req.Path != "":
 		mode := req.Mode
 		if mode == ModeAdaptive {
-			data, err := os.ReadFile(req.Path)
+			data, err := pathguard.ReadRegular(req.Path)
 			if err != nil {
 				return Result{}, fmt.Errorf("Failed to read file %s: %w", req.Path, err)
 			}

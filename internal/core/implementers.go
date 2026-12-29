@@ -170,6 +170,10 @@ candidates:
 		out.open = true
 		why = append(why, g.unread)
 	}
+	if note := g.lost.note(); note != "" {
+		out.open = true
+		why = append(why, note)
+	}
 	if !out.unverified() && len(gaps) == 0 {
 		methods := make([]string, len(keys))
 		for i, key := range keys {
