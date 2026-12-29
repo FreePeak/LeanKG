@@ -37,7 +37,8 @@ func TestExtraLinesNeverCostARowOfAParentFolder(t *testing.T) {
 	t.Setenv("LEANKG_HOME", home)
 	t.Setenv("LEANKG_PORTFOLIO_DB", filepath.Join(home, "portfolio.db"))
 	ctx, parent := context.Background(), t.TempDir()
-	// a has few rows with long lines under them, b many rows with none.
+	// a, c and d have few rows with long lines under them, more together than
+	// the room kept for the footer; b has many rows with none.
 	many := func(n int, format string) string {
 		src := "package x\n"
 		for i := range n {
@@ -45,8 +46,9 @@ func TestExtraLinesNeverCostARowOfAParentFolder(t *testing.T) {
 		}
 		return src + "\nfunc post() {}\n"
 	}
+	long := many(3, "\nfunc Settle%d() {\n\tpost() // the walrus entry of the settle run, written once for each of the books\n}\n")
 	for repo, src := range map[string]string{
-		"a": many(3, "\nfunc Settle%d() {\n\tpost() // the walrus entry of the settle run, written once for each of the books\n}\n"),
+		"a": long, "c": long, "d": long,
 		"b": many(9, "\nfunc SettleWalrus%d() {}\n"),
 	} {
 		dir := filepath.Join(parent, repo)
