@@ -65,6 +65,8 @@ type parser struct {
 	symbolSpans []symbolSpan
 	namespaces  map[int]bool // by the "{" of their body
 	funcBodies  map[int]bool // the "{" of each function body (returned.go)
+	// classBodies is, by the "{" of a class body, its members that were read.
+	classBodies map[int]*classBody
 	infers      []string
 	// effects is set once a name of the "effect" library is bound.
 	effects bool
@@ -186,6 +188,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
 	p.namespaces, p.funcBodies = map[int]bool{}, map[int]bool{}
+	p.classBodies = map[int]*classBody{}
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
@@ -1195,8 +1198,55 @@ func (p *parser) classDecorators(i int) (out []int) {
 
 var modifiers = map[string]bool{"public": true, "private": true, "protected": true, "static": true, "readonly": true, "abstract": true, "override": true, "async": true, "get": true, "set": true, "declare": true, "accessor": true}
 
+// classBody is the members of one class, in the order written.
+type classBody struct {
+	class   string
+	members []classMember
+}
+
+// classMember is the tokens of one member whose start and end were read.
+type classMember struct {
+	span
+	side Side
+}
+
+// sideAt is the side of the member of class that holds token i.
+func (p *parser) sideAt(i int, class string) Side {
+	for s := p.block(i); s.from > 0; s = p.block(s.from) {
+		p.spend(1)
+		body := p.classBodies[s.from]
+		if body == nil {
+			continue
+		}
+		k, at := slices.BinarySearchFunc(body.members, i, func(m classMember, i int) int { return m.from - i })
+		if !at {
+			k--
+		}
+		if body.class == class && k >= 0 && i <= body.members[k].to {
+			return body.members[k].side
+		}
+		break
+	}
+	return AnySide
+}
+
+// initEnd is where the initializer from i to end is sure to still be it: a
+// string or a number on a line of its own after a value may name the next member.
+func (p *parser) initEnd(i, end int) int {
+	for j := i + 1; j <= end && j < len(p.t); j++ {
+		if p.is(j, "(") || p.is(j, "[") || p.is(j, "{") {
+			j = p.end(j)
+		} else if t := p.t[j]; t.nl && t.kind != tIdent && t.kind != tPunct && p.canEnd(j-1) {
+			return j - 1
+		}
+	}
+	return end
+}
+
 func (p *parser) members(open int, class string) {
 	close := p.end(open)
+	body := &classBody{class: class}
+	p.classBodies[open] = body
 	for i := open + 1; i < close; i++ {
 		at := i
 		i = p.decorators(i)
@@ -1222,6 +1272,13 @@ func (p *parser) members(open int, class string) {
 			}
 		}
 		from := i
+		read := func(to int) {
+			side := InstanceSide
+			if static {
+				side = StaticSide
+			}
+			body.members = append(body.members, classMember{span{from, to}, side})
+		}
 		for p.ident(i) && modifiers[p.t[i].text] && (p.ident(i+1) || p.is(i+1, "*") || p.is(i+1, "[") || p.is(i+1, "{")) {
 			static = static || p.t[i].text == "static"
 			p.skip[i] = true
@@ -1231,6 +1288,9 @@ func (p *parser) members(open int, class string) {
 			i++
 		}
 		if p.is(i, "{") { // static block
+			if static && p.is(i-1, "static") {
+				read(p.end(i))
+			}
 			i = p.end(i)
 			continue
 		}
@@ -1256,6 +1316,7 @@ func (p *parser) members(open int, class string) {
 			end, body := p.head(j, j, class)
 			if body {
 				method(name, from, end)
+				read(end)
 			}
 			i = max(end, i)
 			continue
@@ -1267,6 +1328,7 @@ func (p *parser) members(open int, class string) {
 		}
 		if p.is(j, "=") {
 			end := p.exprEnd(j + 1)
+			read(p.initEnd(j+1, end))
 			if p.fnValue(j+1, end) {
 				method(name, from, end)
 			} else if p.is(j+1, "new") && typ == "" {
@@ -2410,6 +2472,7 @@ func (p *parser) member(i int) {
 	switch {
 	case p.self(o) || p.is(o, "super"):
 		r.RecvKind, r.Via, r.Super = This, p.classAt(i), p.is(o, "super")
+		r.Side = p.sideAt(i, r.Via)
 	case p.ident(o) && !p.is(o-1, ".") && !p.is(o-1, "?."):
 		r.RecvKind, recv = Named, p.t[o].text
 	case p.ident(o) && p.ident(o-2) && !p.self(o-2) && !p.is(o-3, ".") && !p.is(o-3, "?."):

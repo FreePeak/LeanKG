@@ -185,7 +185,6 @@ type tsModule struct {
 	// members is the definitions that have an owner, named the definitions by
 	// name in order of their first line.
 	members map[tsMember]int
-	statics []int // the definitions that are static methods
 	named   map[string][]int
 	wraps   map[int]registrar // see wrappers
 	// dual is the elements that are a type and a value; true: of a namespace.
@@ -228,15 +227,6 @@ func (m *tsModule) own(owner string, at int, name string, instance bool) (int, b
 	}
 	i, ok := m.members[tsMember{owner, at, name, false}]
 	return i, ok
-}
-
-// inStatic reports that a static method of owner covers the line, where "this"
-// is the class and no instance.
-func (m *tsModule) inStatic(owner string, line int) bool {
-	return slices.ContainsFunc(m.statics, func(i int) bool {
-		d := m.file.Defs[i]
-		return d.Owner == owner && d.Start <= line && line <= d.End
-	})
 }
 
 type tsProject struct {
@@ -365,9 +355,6 @@ func (p *tsProject) add(rel string, fe fileElements) *tsModule {
 			continue
 		}
 		at := m.holder(d.Owner, d.Start)
-		if d.Static {
-			m.statics = append(m.statics, i)
-		}
 		if _, ok := m.members[tsMember{d.Owner, at, d.Name, d.Static}]; !ok {
 			m.members[tsMember{d.Owner, at, d.Name, d.Static}] = i
 		}
@@ -769,16 +756,7 @@ func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	case jsts.Bare:
 		return p.value(m, r.Bind, 0), tsConf
 	case jsts.This:
-		instance := !m.inStatic(r.Via, r.Line)
-		if i, ok := m.own(r.Via, m.holder(r.Via, r.Line), r.Name, instance); ok && !r.Super {
-			return tsValue{mod: m, def: i}, tsConf
-		}
-		if base, ok := m.file.Extends[r.Via]; ok {
-			up := p.value(m, base, 0)
-			up.ofInstance = instance
-			return p.member(up, r.Name, 0), tsConf
-		}
-		return tsOpen, 0
+		return p.thisUse(m, r)
 	case jsts.Named, jsts.Field, jsts.Typed:
 		conf := tsConf
 		if r.Bind.Type != "" {
@@ -821,6 +799,64 @@ func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 		return tsOpen, 0
 	}
 	return tsOpen, 0
+}
+
+// thisUse is "this.name" or "super.name". In a static member "this" is the class;
+// where the member is not known and the class chain has both a static and an
+// instance name, it is neither.
+func (p *tsProject) thisUse(m *tsModule, r jsts.Ref) (tsValue, float64) {
+	at := m.holder(r.Via, r.Line)
+	in := func(instance bool) (tsValue, float64) {
+		if i, ok := m.own(r.Via, at, r.Name, instance); ok && !r.Super {
+			return tsValue{mod: m, def: i}, tsConf
+		}
+		if base, ok := m.file.Extends[r.Via]; ok {
+			up := p.value(m, base, 0)
+			up.ofInstance = instance
+			return p.member(up, r.Name, 0), tsConf
+		}
+		return tsOpen, 0
+	}
+	if r.Side == jsts.InstanceSide {
+		return in(true)
+	}
+	class := tsValue{mod: m, def: at}
+	if r.Super {
+		class = tsNothing
+		if base, ok := m.file.Extends[r.Via]; ok {
+			class = p.value(m, base, 0)
+		}
+	}
+	static, found := p.static(class, r.Name, 0)
+	if r.Side == jsts.StaticSide {
+		if found {
+			return static, tsConf
+		}
+		return in(false)
+	}
+	v, conf := in(true)
+	switch {
+	case !found:
+		return v, conf
+	case v.isDef():
+		return tsOpen, 0
+	}
+	return static, tsConf
+}
+
+// static is the static method name of the class v, or of one that it extends.
+func (p *tsProject) static(v tsValue, name string, depth int) (tsValue, bool) {
+	if !v.isDef() || v.def < 0 || depth > tsMaxFollows {
+		return tsNothing, false
+	}
+	d := v.mod.file.Defs[v.def]
+	if i, ok := v.mod.members[tsMember{d.Name, v.def, name, true}]; ok {
+		return tsValue{mod: v.mod, def: i}, true
+	}
+	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
+		return p.static(p.value(v.mod, base, depth+1), name, depth+1)
+	}
+	return tsNothing, false
 }
 
 // classDef is the class of m named name.

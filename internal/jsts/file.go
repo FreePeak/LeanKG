@@ -99,6 +99,15 @@ const (
 	Unknown                 // any other expression
 )
 
+// Side says whether the class member around a "this" is static.
+type Side uint8
+
+const (
+	AnySide      Side = iota // no member that was read holds it
+	InstanceSide             // "this" is an instance
+	StaticSide               // "this" is the class
+)
+
 // Stored is a function, or what may be one, put under a property name: a key of
 // an object, or an export of an object. The name is another name of it.
 type Stored struct {
@@ -118,6 +127,7 @@ type Ref struct {
 	Type     bool // a name in a type: it is looked up among the types
 	Static   bool // written in a type, so it runs nothing; also "typeof x", a value
 	RecvKind RecvKind
+	Side     Side    // This: of the member around the use
 	Bind     Binding // Bare: what Name is; Named, Field, Typed: what the receiver is
 	Via      string  // Named: the middle name of x.Via.Name; This: the enclosing class or object
 }
