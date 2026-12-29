@@ -58,3 +58,26 @@ func TestStoppedReasonReadsOnlyTheStartOfARegularFile(t *testing.T) {
 		}
 	}
 }
+
+// A link at the reason file's path is replaced, never written through.
+func TestStopNoterDoesNotWriteThroughALink(t *testing.T) {
+	st, err := OpenBackend(context.Background(), OpenOptions{DBPath: filepath.Join(t.TempDir(), "s.db"), Mode: RW})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, st.(stopNoted).stopNotePath()); err != nil {
+		t.Skipf("no symlinks: %v", err)
+	}
+	StopNoter(st)("why")
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "keep\n" {
+		t.Errorf("the link's target was written: %q %v", got, err)
+	}
+	if got := StoppedReason(st); got != "why" {
+		t.Errorf("the reason: %q", got)
+	}
+}

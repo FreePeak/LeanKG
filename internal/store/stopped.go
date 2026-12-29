@@ -5,6 +5,8 @@ import (
 	"log"
 	"os"
 	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/envfile"
 )
 
 // Why the last index run of a project was ended from outside the run (the
@@ -27,7 +29,8 @@ func StopNoter(st any) func(reason string) {
 	}
 	path := p.stopNotePath()
 	return func(reason string) {
-		if err := os.WriteFile(path, []byte(reason+"\n"), 0o600); err != nil {
+		// The folder can be a repository's: a link there is replaced, not followed.
+		if err := envfile.WriteAtomic(path, reason+"\n", 0o600); err != nil {
 			log.Printf("index: the reason could not be recorded: %v", err)
 		}
 	}
