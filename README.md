@@ -5,7 +5,7 @@
 <h1 align="center">LeanKG</h1>
 
 <p align="center">
-  <strong>Every code-graph answer says which rung it came from, how fresh it is, and whether you are allowed to see it.</strong><br>
+  <strong>Ask who calls, uses or depends on a symbol, and get an answer that says whether it is complete and how fresh the index is.</strong><br>
   A self-hosted code knowledge graph for AI coding agents, for engineering organizations whose agents must answer from the real codebase under their own access rules.
 </p>
 
