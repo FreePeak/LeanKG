@@ -774,6 +774,8 @@ func compactBudget(action string, override int) int {
 const (
 	stateComplete   = "complete"
 	stateUnverified = "not verified"
+	stateKnownForms = stateComplete + " for known forms"
+	unresolvedWord  = "unresolved="
 	indexFresh      = "fresh"
 	indexBehind     = "behind"
 	indexDirty      = "dirty"
@@ -798,21 +800,31 @@ func state(words []string, detail, index string, style CompactStyle) string {
 	default:
 		words = []string{stateUnverified}
 	}
-	if style.open != nil && (len(words) != 1 || words[0] != stateComplete) {
-		*style.open = true
-	}
-	switch {
-	case slices.ContainsFunc(words, func(w string) bool { return strings.HasPrefix(w, stateUnverified) }):
-		style.note(telemetry.MarkNotVerified)
-	case len(words) == 1 && words[0] == stateComplete:
-		style.note(telemetry.MarkComplete)
-	default:
-		style.note(telemetry.MarkPartial)
-	}
+	style.say(words)
 	if index == indexBehind || index == indexOutdated {
 		index += ", " + style.reindex()
 	}
 	return strings.Join(words, ", ") + detail + "; index " + index
+}
+
+// say records what a state made of words promises: the one decision behind the
+// printed state line, the total of a parent folder and the answer mark.
+func (s CompactStyle) say(words []string) {
+	has := func(start string) bool {
+		return slices.ContainsFunc(words, func(w string) bool { return strings.HasPrefix(w, start) })
+	}
+	whole := len(words) == 1 && words[0] == stateComplete
+	if s.open != nil && !whole {
+		*s.open = true
+	}
+	switch {
+	case has(stateUnverified):
+		s.note(telemetry.MarkNotVerified)
+	case whole:
+		s.note(telemetry.MarkComplete)
+	default:
+		s.note(telemetry.MarkPartial)
+	}
 }
 
 // note keeps the worst of the marks of an answer's state lines.

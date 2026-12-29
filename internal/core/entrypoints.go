@@ -213,14 +213,14 @@ func entryState(resp map[string]any, style CompactStyle, cut []string) string {
 	case index != indexFresh:
 		words = append(words, stateUnverified)
 	case len(words) == 0:
-		words = append(words, stateComplete+" for known forms")
+		words = append(words, stateKnownForms)
 	}
 	// One interval that may end does not make the list unverified.
 	if s := count("timers_not_judged", "timer not judged", "timers not judged"); s != "" {
 		words = append(words, s)
 	}
 	if n, _ := resp["unresolved"].(int); n > 0 {
-		words = append(words, fmt.Sprintf("unresolved=%d", n))
+		words = append(words, fmt.Sprintf("%s%d", unresolvedWord, n))
 	}
 	if n, _ := resp["tests_left_out"].(int); n > 0 {
 		words = append(words, fmt.Sprintf("%d in tests left out", n))

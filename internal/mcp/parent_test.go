@@ -15,6 +15,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/portfolioreg"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -141,5 +142,25 @@ func TestAnAnswerCutAcrossRepositories(t *testing.T) {
 	whole := ask(suggested[1])
 	if n := strings.Count(whole, "CallerWithAQuiteLongName39"); n < 2 || strings.Contains(whole, "cut") {
 		t.Errorf("token_budget=%s does not hold the answer:\n%s", suggested[1], whole)
+	}
+}
+
+// The mark of a parent folder's answer is the state its total line prints.
+func TestParentFolderMarkIsTheTotalItPrints(t *testing.T) {
+	_, call := parentServer(t, "package x\n\nfunc Target() {}\n\nfunc C() { Target() }\n")
+	limited := auth.WithAuth(context.Background(), auth.AuthContext{Role: auth.Viewer, Via: auth.ViaToken, Scopes: []string{"project:parent", "project:a"}})
+	for _, tc := range []struct {
+		ctx                 context.Context
+		query, total, marks string
+	}{
+		{limited, `{"action":"callees","query":"C"}`, "1 repository below: not verified (only", telemetry.MarkNotVerified},
+		{context.Background(), `{"action":"callees","query":"C"}`, "2 repositories below: complete", telemetry.MarkComplete},
+		{context.Background(), `{"action":"callers","query":"Nowhere"}`, "2 repositories below: complete", telemetry.MarkComplete},
+	} {
+		ctx, mark := telemetry.WithMarkSlot(tc.ctx)
+		out, err := call(ctx, core.ToolQuery, tc.query)
+		if err != nil || !strings.Contains(out, tc.total) || mark() != tc.marks {
+			t.Errorf("%s: mark %q, want %q with %q: %v\n%s", tc.query, mark(), tc.marks, tc.total, err, out)
+		}
 	}
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/portfolioreg"
 	"github.com/FreePeak/LeanKG/internal/store"
-	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 type repoGateKey struct{}
@@ -402,10 +401,7 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 		}
 		out.line("-- %s below; %s", repositories(total), index)
 	} else {
-		if open {
-			req.Style.note(telemetry.MarkNotVerified)
-		}
-		out.line("-- %s below: %s", repositories(total), b.total(open))
+		out.line("-- %s below: %s", repositories(total), b.total(open, req.Style))
 	}
 	raw := map[string]any{"freshness": store.FreshnessFresh, "retrieval": map[string]any{"rung": "parent", "reason": repositories(total) + " below"}}
 	if open {
@@ -426,14 +422,16 @@ func repositories(n int) string {
 
 // total is the state of the whole answer. A caller limited to some projects is
 // never told complete: that would speak for repositories it may not know of.
-func (b *Below) total(open bool) string {
+func (b *Below) total(open bool, style CompactStyle) string {
+	word, why := stateComplete, ""
 	switch {
 	case b.limited:
-		return stateUnverified + " (only the projects this token reads)"
+		word, why = stateUnverified, " (only the projects this token reads)"
 	case open:
-		return stateUnverified
+		word = stateUnverified
 	}
-	return stateComplete
+	style.say([]string{word})
+	return word + why
 }
 
 // Status lists the repositories below with their state.
@@ -468,7 +466,7 @@ func (b *Below) Status(ctx context.Context, style CompactStyle) map[string]any {
 	}
 	out := map[string]any{"contract": ContractVersion, "healthy": len(failed) == 0,
 		"note":         "this folder is no indexed project; queries answer from the repositories below it",
-		"repositories": list, "state": b.total(open || len(b.limits) > 0)}
+		"repositories": list, "state": b.total(open || len(b.limits) > 0, style)}
 	if len(unindexed) > 0 {
 		out["index_command"] = b.indexCommand(unindexed, style)
 	}
