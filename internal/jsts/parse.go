@@ -1219,8 +1219,10 @@ func (p *parser) members(open int, class string) {
 				at = p.end(at)
 			}
 		}
+		static := false
 		method := func(name string, from, end int) {
 			d := p.define("method", name, class, from, end)
+			p.f.Defs[d].Static = static
 			for _, n := range names {
 				p.f.Decorated = append(p.f.Decorated, Decorated{d, n})
 			}
@@ -1230,6 +1232,7 @@ func (p *parser) members(open int, class string) {
 		}
 		from := i
 		for p.ident(i) && modifiers[p.t[i].text] && (p.ident(i+1) || p.is(i+1, "*") || p.is(i+1, "[") || p.is(i+1, "{")) {
+			static = static || p.t[i].text == "static"
 			p.skip[i] = true
 			i++
 		}

@@ -58,6 +58,7 @@ type Def struct {
 	// of Owner itself. Tag: a service tag of the "effect" library. Replaced: the
 	// object it is written in may hold another value under its name.
 	Returned, Tag, Replaced bool
+	Static                  bool // a static method, no member of an instance
 }
 
 // Symbol is a declaration that is no definition.

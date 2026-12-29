@@ -185,6 +185,7 @@ type tsModule struct {
 	// members is the definitions that have an owner, named the definitions by
 	// name in order of their first line.
 	members map[tsMember]int
+	statics []int // the definitions that are static methods
 	named   map[string][]int
 	wraps   map[int]registrar // see wrappers
 	// dual is the elements that are a type and a value; true: of a namespace.
@@ -201,6 +202,8 @@ type tsMember struct {
 	owner string
 	at    int
 	name  string
+	// static: a static method, told apart from the instance one of its name.
+	static bool
 }
 
 // holder is the innermost definition named owner around the line, or -1.
@@ -216,9 +219,24 @@ func (m *tsModule) holder(owner string, line int) int {
 }
 
 // own is the definition that declares owner.name of the definition at in m.
-func (m *tsModule) own(owner string, at int, name string) (int, bool) {
-	i, ok := m.members[tsMember{owner, at, name}]
+// An instance has no static member.
+func (m *tsModule) own(owner string, at int, name string, instance bool) (int, bool) {
+	if !instance {
+		if i, ok := m.members[tsMember{owner, at, name, true}]; ok {
+			return i, true
+		}
+	}
+	i, ok := m.members[tsMember{owner, at, name, false}]
 	return i, ok
+}
+
+// inStatic reports that a static method of owner covers the line, where "this"
+// is the class and no instance.
+func (m *tsModule) inStatic(owner string, line int) bool {
+	return slices.ContainsFunc(m.statics, func(i int) bool {
+		d := m.file.Defs[i]
+		return d.Owner == owner && d.Start <= line && line <= d.End
+	})
 }
 
 type tsProject struct {
@@ -347,8 +365,11 @@ func (p *tsProject) add(rel string, fe fileElements) *tsModule {
 			continue
 		}
 		at := m.holder(d.Owner, d.Start)
-		if _, ok := m.own(d.Owner, at, d.Name); !ok {
-			m.members[tsMember{d.Owner, at, d.Name}] = i
+		if d.Static {
+			m.statics = append(m.statics, i)
+		}
+		if _, ok := m.members[tsMember{d.Owner, at, d.Name, d.Static}]; !ok {
+			m.members[tsMember{d.Owner, at, d.Name, d.Static}] = i
 		}
 	}
 	p.mods[rel] = m
@@ -469,6 +490,8 @@ type tsValue struct {
 	of *tsValue
 	// declared: of comes from an annotation, so the value may be of a subclass.
 	declared bool
+	// ofInstance: the members asked of the class are an instance's.
+	ofInstance bool
 	// made: what a variable of mod was set from, 1-based into its Exprs.
 	made int32
 	// sym: the symbol that declares the name, "" without one. A use of the name
@@ -665,7 +688,9 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 // one of a class, else v itself.
 func (v tsValue) asReceiver() tsValue {
 	if v.of != nil {
-		return *v.of
+		class := *v.of
+		class.ofInstance = true
+		return class
 	}
 	return v
 }
@@ -683,12 +708,15 @@ func (p *tsProject) member(v tsValue, name string, depth int) tsValue {
 		return tsNothing
 	}
 	d := v.mod.file.Defs[v.def]
+	instance := v.ofInstance || v.instance
 	// A member of the object it returns is no member of the function.
-	if i, ok := v.mod.own(d.Name, v.def, name); ok && !v.mod.file.Defs[i].Returned {
+	if i, ok := v.mod.own(d.Name, v.def, name, instance); ok && !v.mod.file.Defs[i].Returned {
 		return tsValue{mod: v.mod, def: i}
 	}
 	if base, ok := v.mod.file.Extends[d.Name]; ok && d.Kind == "class" {
-		return p.member(p.value(v.mod, base, depth+1), name, depth+1)
+		up := p.value(v.mod, base, depth+1)
+		up.ofInstance = instance
+		return p.member(up, name, depth+1)
 	}
 	// Put there by a spread, a shorthand, a mixin or an assignment.
 	return tsOpen
@@ -743,11 +771,14 @@ func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 	case jsts.Bare:
 		return p.value(m, r.Bind, 0), tsConf
 	case jsts.This:
-		if i, ok := m.own(r.Via, m.holder(r.Via, r.Line), r.Name); ok && !r.Super {
+		instance := !m.inStatic(r.Via, r.Line)
+		if i, ok := m.own(r.Via, m.holder(r.Via, r.Line), r.Name, instance); ok && !r.Super {
 			return tsValue{mod: m, def: i}, tsConf
 		}
 		if base, ok := m.file.Extends[r.Via]; ok {
-			return p.member(p.value(m, base, 0), r.Name, 0), tsConf
+			up := p.value(m, base, 0)
+			up.ofInstance = instance
+			return p.member(up, r.Name, 0), tsConf
 		}
 		return tsOpen, 0
 	case jsts.Named, jsts.Field, jsts.Typed:
@@ -772,6 +803,8 @@ func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 			conf = tsTypedConf
 		}
 		v = v.asReceiver()
+		// A typed name and "new T()" hold an instance of the class, not the class.
+		v.ofInstance = v.ofInstance || r.Bind.Type != "" || r.RecvKind == jsts.Typed
 		if r.Via != "" && (v.isDef() || v.isModule() || v.isMade()) {
 			if v = p.member(v, r.Via, 0).asReceiver(); !v.isDef() && !v.isModule() {
 				return tsOpen, 0

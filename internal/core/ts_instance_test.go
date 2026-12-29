@@ -113,3 +113,33 @@ func TestScriptCallersOfOverrideThroughInstance(t *testing.T) {
 		}
 	}
 }
+
+// A static method is no member of an instance: the call runs the method that the
+// class chain declares for instances.
+func TestScriptInstanceCallSkipsStaticMethod(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"b.ts": "export class Bs {\n  mSt() {}\n}\n",
+		"c.ts": "import { Bs } from './b'\nexport class Cs extends Bs {\n  static mSt() {}\n" +
+			"  own() { this.mSt() }\n  static two() { this.mSt() }\n}\n",
+		"app.ts": "import { Cs } from './c'\nexport const x = new Cs()\n",
+		"use.ts": "import { x } from './app'\nimport { Cs } from './c'\nconst y = new Cs()\n" +
+			"export function a() { x.mSt() }\nexport function b() { y.mSt() }\n" +
+			"export function c(p: Cs) { p.mSt() }\nexport function d() { new Cs().mSt() }\n" +
+			"export function s() { Cs.mSt() }\n",
+	})
+	base := compactText(t, e, core.QueryRequest{Action: "callers", Query: "b.ts::Bs.mSt"})
+	static := compactText(t, e, core.QueryRequest{Action: "callers", Query: "c.ts::Cs.mSt"})
+	for _, caller := range []string{" a ", " b ", " c ", " d ", " Cs.own "} {
+		if !strings.Contains(base, caller) {
+			t.Errorf("instance method: no %q in\n%s", caller, base)
+		}
+		if strings.Contains(static, caller+"calls") {
+			t.Errorf("static method: instance call %q in\n%s", caller, static)
+		}
+	}
+	for _, caller := range []string{" s calls", " Cs.two calls"} {
+		if !strings.Contains(static, caller) {
+			t.Errorf("static method: no %q in\n%s", caller, static)
+		}
+	}
+}
