@@ -96,6 +96,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 
 - `<symbol>`: a bare name works, as do `Type.Method`, `pkg.Name` and a qualified
   name. Two or three matches are all answered; more are listed.
+  A qualified name that several declarations of one file share (`a.ts::g` and
+  `a.ts::g (2)`), whatever their kind, is as ambiguous as the short name.
+  `a.ts::g (2)` names one of them and `a.ts::g (1)` the first alone. `context`
+  and `path` answer for the first and name the others.
 - `--depth N` (up to 5): transitive callers, level `dN`. `impact` is transitive
   (default 2) and also takes a file. `--scope prod` leaves tests out.
 - `implementers` (alias `implements`) lists what implements a Go interface or
@@ -1063,5 +1067,3 @@ new run. Records without a level show as before.
 ```json
 {"group":"relation questions","level":"hard","token_change_pct":-12,"target_pct":-20,"met":false}
 ```
-
-A qualified name that several declarations of one file share (`a.ts::g` and `a.ts::g (2)`) is as ambiguous as the short name: `callers`, `callees` and `impact` answer each. `a.ts::g (2)` names one of them and `a.ts::g (1)` the first alone.
