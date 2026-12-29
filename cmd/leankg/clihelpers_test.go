@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -78,7 +79,7 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		bin := filepath.Join(buildDir, "leankg")
-		build := exec.Command("go", "build", "-o", bin, "./cmd/leankg")
+		build := exec.Command("go", "build", "-tags", testTags(), "-o", bin, "./cmd/leankg")
 		build.Dir = "../.."
 		if out, berr := build.CombinedOutput(); berr != nil {
 			fmt.Fprintf(os.Stderr, "cli test build: %v\n%s", berr, out)
@@ -216,4 +217,17 @@ func graphFixture() ([]store.Element, []store.Relationship) {
 		{Source: "pkg.Gamma", Target: "pkg.Delta", RelType: "calls", Confidence: 0.9},
 	}
 	return els, rels
+}
+
+// testTags are the build tags of this test binary. The program it starts needs
+// the same: an index of the other extractor tier counts as another version.
+func testTags() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "-tags" {
+				return s.Value
+			}
+		}
+	}
+	return ""
 }
