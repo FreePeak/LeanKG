@@ -244,7 +244,9 @@ func cause(c telemetry.CallEvent, a answer) string {
 	case c.Outcome == telemetry.OutcomeCold:
 		return "not_indexed"
 	// A compact list of candidates is classified as holding no hit.
-	case c.Outcome == telemetry.OutcomeZeroHit && !a.ambiguous || a.empty():
+	// A complete answer that lists nothing says there is nothing: that is found.
+	case c.Outcome == telemetry.OutcomeZeroHit && !a.ambiguous || a.unresolved ||
+		a.empty() && c.AnswerMark != telemetry.MarkComplete:
 		return "not_found"
 	}
 	return ""
