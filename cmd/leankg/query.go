@@ -297,6 +297,9 @@ func queryUsage(fs *flag.FlagSet) {
 		case "path":
 			command = "A --action path --to B"
 		}
+		if q.Depth > 0 {
+			command += " --depth " + strconv.Itoa(q.Depth)
+		}
 		fmt.Fprintf(out, "  %-35s leankg query %s --compress\n", q.Ask, command)
 	}
 	fmt.Fprintf(out, "X is a name, Type.Method or a qualified name. %s\n%s\n\nFlags:\n", core.ReadRule, core.BehaviourRule)

@@ -61,6 +61,7 @@ repositories are not followed.
 | --- | --- |
 | find by words | `leankg query "words" --compress` |
 | who calls X | `leankg query X --action callers --compress` |
+| their callers | `leankg query X --action callers --depth 2 --compress` |
 | who implements X | `leankg query X --action implementers --compress` |
 | what X calls | `leankg query X --action callees --compress` |
 | what breaks if X or a file changes | `leankg query X --action impact --compress` |
