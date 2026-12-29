@@ -169,7 +169,7 @@ func (tree vendorTree) namedIn(t namedGoType, file string, src []byte, specs []s
 	if !imported || !bytes.Contains(src, []byte(t.name)) {
 		return false
 	}
-	lines, ok := t.lines(file, src)
+	lines, ok := t.lines(file, src, nil)
 	return !ok || len(lines) > 0
 }
 

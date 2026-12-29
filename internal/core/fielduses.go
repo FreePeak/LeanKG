@@ -195,7 +195,7 @@ func (e *Engine) goFieldWalk(ctx context.Context, out Relations, symbol string, 
 			records = append(records, store.FileRecord{Path: f})
 		}
 	}
-	resolve, err := index.ImportDirsFrom(e.projectDir, goDirsOf(records))
+	resolve, err := index.ImportDirs(e.projectDir, goDirsOf(records))
 	if err != nil {
 		return nil, err
 	}

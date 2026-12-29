@@ -31,7 +31,7 @@ type goSet struct {
 	e        *Engine
 	ctx      context.Context
 	programs *index.Programs
-	dirOf    func(imp string) (string, bool)
+	dirOf    func(imp, from string) []string
 	named    map[string][]store.Element
 	texts    map[string][]store.Element
 	imports  map[string]map[string]string
@@ -231,13 +231,21 @@ func typeSpecNamed(f *ast.File, name string) *ast.TypeSpec {
 	return nil
 }
 
-// importDir is the directory of the repository that holds what file imports as
-// p.
-func (g *goSet) importDir(file, p string) (string, bool) {
+// importDirs is the directories of the repository that may hold what file
+// imports as p: more than one when two modules declare p.
+func (g *goSet) importDirs(file, p string) []string {
 	if strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../") {
-		return path.Join(path.Dir(file), p), true
+		return []string{path.Join(path.Dir(file), p)}
 	}
-	return g.dirOf(p)
+	return g.dirOf(p, path.Dir(file))
+}
+
+// importDir is the one directory of importDirs.
+func (g *goSet) importDir(file, p string) (string, bool) {
+	if dirs := g.importDirs(file, p); len(dirs) == 1 {
+		return dirs[0], true
+	}
+	return "", false
 }
 
 // importPath is the path file imports under the name pkg.
@@ -383,6 +391,7 @@ func (w *typeWriter) write(x ast.Expr) {
 				if dir, ok := w.g.importDir(w.file, p); ok {
 					w.declared(dir, t.Sel.Name)
 				} else {
+					w.opaque = w.opaque || len(w.g.importDirs(w.file, p)) > 1
 					w.b.WriteString("{" + p + "}." + t.Sel.Name)
 				}
 				return

@@ -79,7 +79,7 @@ func FieldUses(ctx context.Context, req FieldRequest) (FieldReply, error) {
 		dirs[path.Dir(f)] = append(dirs[path.Dir(f)], f)
 		goDirs[path.Dir(f)] = true
 	}
-	resolve, err := index.ImportDirsFrom(req.Root, goDirs)
+	resolve, err := index.ImportDirs(req.Root, goDirs)
 	if err != nil {
 		return out, err
 	}

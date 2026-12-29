@@ -40,7 +40,6 @@ func TestGoFieldTwoModulesOfOnePath(t *testing.T) {
 // The same fault in the indexed links, which the field code does not use: m2's
 // calls are bound to m1.
 func TestGoCallersTwoModulesOfOnePath(t *testing.T) {
-	t.Skip("known fault of the index: an import is resolved to the first module of its path (internal/index/gomod.go, resolve)")
 	e := indexed(t, twoModules())
 	fieldAsk(t, e, "m1/lib/k.go::Get", []string{"m1/use/u.go"}, []string{"m2/"})
 	fieldAsk(t, e, "m2/lib/k.go::Get", []string{"m2/use/u.go"}, []string{"m1/"})

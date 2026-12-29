@@ -20,7 +20,8 @@ import (
 // path is a directory under the module's directory, and it is linked only when
 // that directory is an indexed package the same module owns (a nested module's
 // tree is not the parent's). A local replace maps its module path to the
-// replaced directory.
+// replaced directory. Where two modules of the run have one path, the importing
+// file decides (resolveFrom).
 //
 // The table comes from the go.mod files that cover the run's Go package
 // directories: each directory's own go.mod and its ancestors' up to the root.
@@ -34,9 +35,11 @@ import (
 const goModFile = "go.mod"
 
 // goModule is one module of the run: its path and the module-relative directory
-// it covers; replaced marks the mapping of a local replace.
+// it covers; replaced marks the mapping of a local replace, and in is the
+// directory of the go.mod that declares it.
 type goModule struct {
 	path, dir string
+	in        string
 	replaced  bool
 	unread    bool // the go.mod or go.work of dir is there and was not read
 }
@@ -231,7 +234,7 @@ func localReplace(args []string, modDir string) (goModule, bool) {
 	if dir == ".." || strings.HasPrefix(dir, "../") {
 		return goModule{}, false
 	}
-	return goModule{path: args[0], dir: dir, replaced: true}, true
+	return goModule{path: args[0], dir: dir, in: modDir, replaced: true}, true
 }
 
 // resolve maps an import path to the directory of a package of the run that the
@@ -264,9 +267,10 @@ func (ms goModules) resolve(imp string, known map[string]bool) string {
 	return dir
 }
 
-// resolveFrom is resolve for an import written in a file of the directory from:
-// of two modules of one path the module of from has it, and from outside both
-// the path names the package of each.
+// resolveFrom is resolve for an import written in a file of the directory from,
+// as the go.mod above that file reads it: its replace of the path decides, else
+// of two modules of one path the module of from has it. From outside both, the
+// path names the package of each, and all of them are returned.
 func (ms goModules) resolveFrom(imp, from string, known map[string]bool) (dirs []string) {
 	best := ""
 	for _, m := range ms {
@@ -281,6 +285,10 @@ func (ms goModules) resolveFrom(imp, from string, known map[string]bool) (dirs [
 		return nil
 	}
 	own, rest := ms.owner(from), strings.TrimPrefix(strings.TrimPrefix(imp, best), "/")
+	mine := func(m goModule) bool { return m.path == best && m.replaced && m.in == own }
+	if !slices.ContainsFunc(ms, mine) {
+		mine = func(m goModule) bool { return m.dir == own }
+	}
 	for _, m := range ms {
 		if m.path != best {
 			continue
@@ -288,15 +296,31 @@ func (ms goModules) resolveFrom(imp, from string, known map[string]bool) (dirs [
 		dir := path.Join(m.dir, rest)
 		found := known[dir] && ms.owner(dir) == m.dir
 		switch {
-		case m.dir == own && found:
+		case mine(m) && found:
 			return []string{dir}
-		case m.dir == own:
+		case mine(m):
 			return nil
 		case found && !slices.Contains(dirs, dir):
 			dirs = append(dirs, dir)
 		}
 	}
 	return dirs
+}
+
+// other reports that imp, written in a file of the directory from, is the
+// package of another module of a path that the module of dir declares too.
+func (ms goModules) other(imp, from, dir string, known map[string]bool) bool {
+	named := ms.resolveFrom(imp, from, known)
+	if len(named) == 0 || slices.Contains(named, dir) {
+		return false
+	}
+	declares := func(d string) bool {
+		own := ms.owner(d)
+		return slices.ContainsFunc(ms, func(m goModule) bool {
+			return !m.replaced && m.dir == own && (imp == m.path || strings.HasPrefix(imp, m.path+"/"))
+		})
+	}
+	return declares(dir) && declares(named[0])
 }
 
 // owner is the directory of the module that owns dir: the longest module
