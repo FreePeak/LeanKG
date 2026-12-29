@@ -422,7 +422,8 @@ func lookalikes(file string, src []byte, f FieldDecl) (named, via []string) {
 	for _, d := range a.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
-			find(d, []string{d.Name.Name})
+			// A struct of the body is seen where its values are: the signature is what others reach.
+			find(d.Type, []string{d.Name.Name})
 		case *ast.GenDecl:
 			for _, spec := range d.Specs {
 				switch spec := spec.(type) {
