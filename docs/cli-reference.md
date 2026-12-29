@@ -99,7 +99,8 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   A qualified name that several declarations of one file share (`a.ts::g` and
   `a.ts::g (2)`), whatever their kind, is as ambiguous as the short name.
   `a.ts::g (2)` names one of them and `a.ts::g (1)` the first alone. `context`
-  and `path` answer for the first and name the others.
+  and `path` answer for the first and name the others; `path`'s `args.to` takes
+  the first and does not name them.
 - `--depth N` (up to 5): transitive callers, level `dN`. `impact` is transitive
   (default 2) and also takes a file. `--scope prod` leaves tests out.
 - `implementers` (alias `implements`) lists what implements a Go interface or
