@@ -56,3 +56,17 @@ func TestNoBodyLineOfAnImport(t *testing.T) {
 		t.Errorf("want an include row with no line under it:\n%s", got)
 	}
 }
+
+// Of a body over the content bound, only the calls in the stored part are said:
+// nothing checks the rest.
+func TestCallsOfAClippedElementStopAtItsStoredPart(t *testing.T) {
+	dir := t.TempDir()
+	gittest.WriteFile(t, dir, "a.go", "package main\n\nfunc AlphaBill() {\n\thelper()\n"+
+		strings.Repeat("\t// pad pad pad pad pad pad pad pad pad\n", 250)+
+		"\tcomputeInvoiceTax()\n}\n\nfunc helper() {}\n\nfunc computeInvoiceTax() {}\n")
+	e := indexedEngine(t, dir)
+	got, _, err := e.Compact(context.Background(), QueryRequest{Query: "AlphaBill", Style: CompactStyle{CLI: true}})
+	if err != nil || !strings.Contains(got, "\n  calls: helper\n") {
+		t.Errorf("%v\n%s", err, got)
+	}
+}
