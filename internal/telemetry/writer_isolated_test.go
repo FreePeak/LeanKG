@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/memory/reserved"
@@ -53,6 +54,12 @@ func TestRecorderBodiesStoresOnlyMarkerForReservedBank(t *testing.T) {
 		ArgsRedacted: Cap(Redact(rpcArgs), DefaultMaxBodyBytes),
 		BodyRedacted: Cap(Redact(rpcBody), DefaultMaxBodyBytes),
 	})
+	// A memory write carries the text in its arguments, and only its answer
+	// names the isolated bank.
+	rec.RecordCall(CallEvent{Tool: "write",
+		ArgsRedacted: `{"content":"` + isolatedWriterCanary + `"}`,
+		BodyRedacted: `{"bank":"` + isolatedWriterBank + `"}`,
+	})
 	if err := rec.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +80,7 @@ func TestRecorderBodiesStoresOnlyMarkerForReservedBank(t *testing.T) {
 	want := map[string][2]string{ // tool: {ArgsRedacted, BodyRedacted}
 		"response": {"", marker},
 		"args":     {marker, ""},
+		"write":    {marker, marker},
 		"error":    {"", marker},
 		"rpc":      {marker, marker},
 	}
@@ -107,5 +115,43 @@ func TestRecorderBodiesKeepsNormalEventUnchanged(t *testing.T) {
 	}
 	if calls[0].ArgsRedacted != `{"query":"plain"}` || calls[0].BodyRedacted != "plain note" {
 		t.Fatalf("normal bodies changed: args=%q body=%q", calls[0].ArgsRedacted, calls[0].BodyRedacted)
+	}
+}
+
+// The text of a memory write is never stored, whatever the call's outcome.
+func TestRecorderBodiesMasksMemoryWriteText(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "telemetry.db")
+	st, err := OpenSQLite(ctx, path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := NewRecorder(ctx, st, Bodies, 1024)
+	const canary = "persimmon-canary"
+	rec.RecordCall(CallEvent{Tool: "import", Action: "memory", Command: "remember", Outcome: "error",
+		ArgsRedacted: `{"action":"memory","args":{"command":"remember","name":"port","content":"` + canary + `","description":"` + canary + `"}}`,
+		BodyRedacted: "invalid type"})
+	// Arguments sent as a JSON string, and a body cut at the cap.
+	rec.RecordCall(CallEvent{Tool: "import", Action: "memory", Command: "supersede", ArgsRedacted: `{"args":"{\"content\":\"` + canary + `\"}"}`})
+	rec.RecordCall(CallEvent{Tool: "memory", Command: "remember", ArgsRedacted: `{"content":"` + canary})
+	rec.RecordCall(CallEvent{Tool: "query", Action: "memory", Command: "agent_recall", ArgsRedacted: `{"query":"plain"}`})
+	if err := rec.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(ledgerRaw(t, path), []byte(canary)) {
+		t.Error("the ledger stores the text of a memory write")
+	}
+	calls, err := reopenRO(t, st).Calls(ctx, CallFilter{})
+	if err != nil || len(calls) != 4 {
+		t.Fatalf("calls = %d, %v", len(calls), err)
+	}
+	var all string
+	for _, c := range calls {
+		all += c.ArgsRedacted + "\n"
+	}
+	for _, kept := range []string{`"name":"port"`, `{"query":"plain"}`} {
+		if !strings.Contains(all, kept) {
+			t.Errorf("stored args lost %s: %s", kept, all)
+		}
 	}
 }

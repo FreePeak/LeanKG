@@ -15,6 +15,8 @@ Consent is stored in `$LEANKG_HOME/telemetry.yaml`, and `$LEANKG_HOME` defaults 
 
 The environment variable `LEANKG_TELEMETRY=off|metadata` can lower the level for one process. It can never raise the level above what you granted.
 
+Every process that records reads this file again on each call, so a change from the dashboard, the CLI or an editor applies to the next call, with no restart and no signal. A file that is missing, unreadable or damaged records nothing. A withdrawn transcript grant ends the reading of that client's transcripts at once.
+
 ## Levels
 
 | Level | What each call records |
@@ -22,6 +24,10 @@ The environment variable `LEANKG_TELEMETRY=off|metadata` can lower the level for
 | `off` | nothing (default) |
 | `metadata` | call metadata, listed below; no argument values and no response bodies |
 | `bodies` | everything in `metadata`, plus the request arguments and response body, after redaction and capped at `max_body_bytes` (16 KiB) |
+
+The text of a memory write (`remember`, `supersede` and the other
+`import action=memory` commands) is masked at every level, whether the call
+succeeded or not: only the labels that say which memory it was are kept.
 
 `metadata` records these fields for each call:
 - tool, action and command
@@ -100,6 +106,7 @@ leankg telemetry enable [--bodies] [--sessions claude-code,pi|all] [--yes]
 leankg telemetry disable                         # capture off, transcript reading off
 leankg telemetry purge [--before 30d | --all]    # delete recorded data
 leankg telemetry link [--older-than 2m]          # link calls to transcripts once
+leankg telemetry accounts [--forget <path>]      # stores with accounts that close the dashboard
 leankg telemetry import-ab <dir>                 # load controlled A/B benchmark results
 
 leankg dashboard                                 # web UI on 127.0.0.1:9701, opens the browser
@@ -107,7 +114,13 @@ leankg dashboard --no-open --addr 127.0.0.1:9800
 leankg dashboard --format text|json              # the previous text/JSON usage tables
 ```
 
+**Index runs.** A dashboard on this computer can update, rebuild and add projects. A run it starts ignores the store settings in the repository's `leankg.yaml` and runs nothing the repository names. For a folder of several repositories, "Add project" lists them and indexes the ticked ones, each as its own project; one indexed before is updated, not added again.
+
+- A reverse proxy that rewrites `Host` to a loopback name and sets no `X-Forwarded-For` or `Forwarded` header passes for a local browser, so put a proxy only in front of `--allow-remote --token`; that dashboard starts no index runs.
+- A repository that an earlier version indexed into its own `.leankg` folder has to be indexed once more: the shared store does not read that file.
+
 Records older than `retention_days` (default 30) are swept daily.
+A purge keeps the list of stores with accounts on; see [the usage ledger is one per home](cli-reference.md).
 
 ## How to read the numbers
 
@@ -118,6 +131,12 @@ Records older than `retention_days` (default 30) are swept daily.
 **Estimate** means a counterfactual. The badge shows its method:
 - tokens saved: whole-file tokens of the files a hit named, minus what LeanKG returned (`file_read`), or a lines-of-code rule when a file is unreadable (`sloc`)
 - the observational with/without comparison of task segments, which is confounded and not causal
+
+A look-up's verdict comes from what it recorded when it ran and from a repeated search after it, nothing else. **Failed**: it was refused, timed out, errored, ran on no index or found nothing. **Partial**: the answer was cut, listed unresolved call sites or files it did not search, was stale or degraded, or the same thing was searched again. **Answered in full**: a callers, callees or impact answer over Go files that records none of that. **Not checked**: everything else, including text searches and calls recorded without response bodies.
+
+The same rules read a compact answer, the default of the MCP `query` tool: its rows and state line (`cut`, `possible=N`, `not verified`, `index behind` or `dirty`, `not found`) are read by one reader, `internal/telemetry/metrics/compactanswer.go`. A list of candidates for an ambiguous name counts as **Partial**. The plain-search comparison shows the tokens recorded for the answer the agent received; only a call with no recorded count is estimated from a new answer in the same form.
+
+The comparison with a plain text search is shown on the look-up's page only: it is not saved and changes no statistic. It is bounded: the first 12 words of a long question, the first 1 MiB of each file, at most 5 seconds, and one comparison at a time (others are told to try again).
 
 **Proxy** means inferred from the transcript:
 - used-hit precision

@@ -4,9 +4,12 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
+	"sync"
 
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/refresh"
 	"github.com/FreePeak/LeanKG/internal/registry"
@@ -48,10 +51,13 @@ func cmdSetup(ctx context.Context, args []string) error {
 		}
 	}
 
+	if *index || *embed {
+		defer guardIndexRun()()
+	}
 	res, err := setup.RunSetup(ctx, setup.Options{
 		Clone: *clone, Index: *index, Embed: *embed, Status: *status,
 		Env:    os.Getenv("LEANKG_ENV"),
-		Stages: cliStages{},
+		Stages: cliStages{out: os.Stdout, embedRequested: true}, // only --embed reaches EmbedOne
 		Logf:   log.Printf,
 	})
 	if err != nil {
@@ -77,12 +83,38 @@ func cmdSetup(ctx context.Context, args []string) error {
 // cliStages adapts the existing CLI flows to setup.Stages. IndexOne reuses
 // runIndex verbatim (identical to `leankg index <dir>`); EmbedOne mirrors
 // the refresh verb's embed stage.
-type cliStages struct{}
+type cliStages struct {
+	out            io.Writer // the index summary: stderr inside a serving process
+	embedRequested bool
+	// runner is set in a serving process: the extraction runs where it says.
+	runner func(dir string) index.Runner
+}
 
-func (cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool) (int, error) {
-	if err := runIndex(ctx, "", dir, "", "", ""); err != nil {
+func (c cliStages) run(dir string) index.Runner {
+	if c.runner == nil {
+		return nil
+	}
+	return c.runner(dir)
+}
+
+func (c cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool) (int, error) {
+	// One-time pipeline: wait for a running index instead of skipping, or the
+	// setup.done marker would be written over a repository setup never indexed.
+	unlock, err := index.Lock(ctx, dir)
+	if err != nil {
 		return 0, err
 	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+	run := c.run(dir)
+	if run != nil {
+		unlock() // the run takes the lock itself
+	}
+	if err := runIndex(ctx, c.out, "", dir, "", "", "", indexMode{run: run}); err != nil {
+		return 0, err
+	}
+	unlock()
+	summarizeAfterIndex(ctx, c.out, indexStoreDir("", dir))
 	st, err := openStore(ctx, dir, "", store.RO)
 	if err != nil {
 		return 0, nil // indexed, but the count is unavailable
@@ -95,8 +127,9 @@ func (cliStages) IndexOne(ctx context.Context, dir, _env string, _verbose bool) 
 	return n, nil
 }
 
-func (cliStages) EmbedOne(ctx context.Context, dir string) error {
-	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: embedStartFromEnv()})
+func (s cliStages) EmbedOne(ctx context.Context, dir string) error {
+	start, policy := embedFromEnv(s.embedRequested)
+	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy, Index: s.run(dir)})
 	if err != nil {
 		return err
 	}

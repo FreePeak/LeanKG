@@ -13,21 +13,27 @@ package core
 // handler runs.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/docindex"
 	"github.com/FreePeak/LeanKG/internal/errs"
+	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/harnessdocs"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/ontology"
@@ -59,12 +65,25 @@ const deprecatedSubCommandNote = "args.cmd is deprecated; send args.command"
 // here, and the handler receives them. An unknown key or a wrong type is
 // refused before the handler runs.
 func queryAction[A any](h func(*Engine, context.Context, QueryRequest, A) (map[string]any, error)) actionHandler[QueryRequest] {
+	noteArgNames[A]()
 	return func(e *Engine, ctx context.Context, req QueryRequest) (map[string]any, error) {
 		a, err := decodeArgs[A](req.Args)
 		if err != nil {
 			return nil, err
 		}
 		return h(e, ctx, req, a)
+	}
+}
+
+// queryArgNames holds every args key some query action reads, so that one sent
+// at the top level can be told where it belongs.
+var queryArgNames sync.Map
+
+func noteArgNames[A any]() {
+	fields := map[string]reflect.Value{}
+	collectArgFields(reflect.ValueOf(new(A)).Elem(), fields)
+	for name := range fields {
+		queryArgNames.Store(name, true)
 	}
 }
 
@@ -101,6 +120,7 @@ func importNoArgs(h func(*Engine, context.Context, ImportRequest) (map[string]an
 var queryActions map[string]actionHandler[QueryRequest]
 
 func init() {
+	noteArgNames[queryMemoryArgs]()
 	queryActions = map[string]actionHandler[QueryRequest]{
 		"":                queryAction((*Engine).queryLadder),
 		"search":          queryAction((*Engine).queryLadder),
@@ -112,6 +132,7 @@ func init() {
 		"path":            graphQuery((*Engine).graphPath),
 		"callers":         graphFanQuery((*Engine).graphCallers),
 		"callees":         graphFanQuery((*Engine).graphCallees),
+		"implementers":    graphFanQuery((*Engine).graphImplementers),
 		"context":         graphQuery((*Engine).graphContext),
 		"explain":         graphQuery((*Engine).graphExplain),
 		"memory":          queryMemoryAction,
@@ -129,6 +150,7 @@ func init() {
 		"cochange":        queryAction((*Engine).gitHistoryQuery),
 		"churn":           queryAction((*Engine).gitHistoryQuery),
 		"findings":        queryAction((*Engine).queryFindings),
+		"entrypoints":     queryAction((*Engine).queryEntrypoints),
 		"portfolio":       queryAction((*Engine).portfolioQuery),
 	}
 }
@@ -153,7 +175,12 @@ type memoryWriteHandler func(e *Engine, ctx context.Context, req ImportRequest, 
 // memoryWriteCommands is the import{action:"memory"} sub-command registry.
 var memoryWriteCommands = map[string]memoryWriteHandler{
 	"session_retain": (*Engine).memSessionRetain,
-	"create":         (*Engine).memCreate,
+	// The keys stay literals (the registry guards read them from source);
+	// ccmemory.IsWriteCommand names the same three.
+	"remember":  (*Engine).memCentralWrite,
+	"forget":    (*Engine).memCentralWrite,
+	"supersede": (*Engine).memCentralWrite,
+	"create":    (*Engine).memCreate,
 	"str_replace": memFileEdit(func(e *Engine, ctx context.Context, a memoryArgs) error {
 		return e.mem.StrReplace(ctx, a.Path, a.Old, a.New)
 	}),
@@ -187,7 +214,9 @@ var queryMemoryCommands = map[string]queryMemoryHandler{
 	// The key stays a literal: the registry guards read keys from source. It is
 	// pinned to ccmemory.RecallCommand by TestAgentRecallCommandIsRegistered.
 	"agent_recall": (*Engine).queryAgentRecall,
-	"":             (*Engine).queryMemorySearch,
+	// harnessdocs.SearchCommand, a literal for the same reason.
+	"harness_search": (*Engine).queryHarnessSearch,
+	"":               (*Engine).queryMemorySearch,
 }
 
 // memoryReadCommands serves the read-only memory commands MemoryRead answers.
@@ -212,14 +241,14 @@ type searchScope struct {
 // limit, the freshness of the element count and the population rule.
 func (e *Engine) searchPrelude(ctx context.Context, req QueryRequest, env envelopeArgs) (searchScope, error) {
 	if req.Query == "" {
-		return searchScope{}, fmt.Errorf("query requires query text")
+		return searchScope{}, missing("query requires query text", "send query: the search text or a symbol")
 	}
 	limit := req.Limit
 	if limit <= 0 {
 		limit = 10
 	}
 	resp := map[string]any{"query": req.Query, "limit": limit}
-	els, err := e.st.ElementCount(ctx)
+	els, err := e.st.ElementPresence(ctx)
 	if err != nil {
 		// A store that cannot count is an error, not an empty index: the
 		// ladder would otherwise answer "no elements indexed" (CX-45).
@@ -234,8 +263,11 @@ func (e *Engine) searchPrelude(ctx context.Context, req QueryRequest, env envelo
 	if err != nil {
 		return searchScope{}, err
 	}
-	sha, isCommit := commitRef(req.Query)
+	sha, isCommit := e.queryCommitRef(ctx, req.Query)
 	keep := searchKeep(env.IncludeGit || isCommit).Merge(scope)
+	if req.wholeRanking {
+		resp[wholeRanking] = true
+	}
 	s := searchScope{resp: resp, limit: limit, els: els, keep: keep, lookup: req.Query, exact: req.Query}
 	if isCommit {
 		s.sha = sha
@@ -271,7 +303,7 @@ func (e *Engine) querySemantic(ctx context.Context, req QueryRequest, env envelo
 }
 
 // queryLadder is the ladder router: L0 cold, then L1 exact, L2 fuzzy, L3
-// semantic, with the Noul confidence gate and the prose route.
+// semantic, with the prose route. No ontology score switches a rung off.
 func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelopeArgs) (map[string]any, error) {
 	s, err := e.searchPrelude(ctx, req, env)
 	if err != nil {
@@ -302,17 +334,10 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 	// fused) whenever a query embedder is wired. The keyword rung ORs every
 	// term, so it is never empty for prose and the ladder used to stop there:
 	// 16 of 16 natural-language questions were answered by keyword alone.
-	// Identifier-shaped queries keep L1 → L2 → L3. The Noul confidence gate
-	// still holds L3 back for queries the ontology rates as noise.
+	// Identifier-shaped queries keep L1 → L2 → L3.
 	if e.embedder != nil && isProse(req.Query) {
-		conf, err := ontology.OntologyConfidence(ctx, e.st, req.Query)
-		if err != nil {
-			return nil, err
-		}
-		if conf == 0 || conf >= ontology.MinConfidence {
-			delete(resp, "guidance")
-			return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
-		}
+		delete(resp, "guidance")
+		return e.withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
 	}
 	// pin=true: the rung knows which keyword arm served the hits, so it owns
 	// the reason (an L2 miss is overwritten by L3 below, which always sets one).
@@ -321,19 +346,10 @@ func (e *Engine) queryLadder(ctx context.Context, req QueryRequest, env envelope
 	} else if len(hitsOf(resp)) > 0 {
 		return resp, nil
 	}
-	// Noul L3 gate: ontology confidence below MinConfidence
-	// (0.3) justifies no embedding call — degrade to L2.
-	conf, err := ontology.OntologyConfidence(ctx, e.st, req.Query)
-	if err != nil {
-		return nil, err
-	}
-	if conf > 0 && conf < ontology.MinConfidence {
-		return withEmptyHint(e.rungFuzzy(ctx, lookup, limit, resp, true, keep, sha))
-	}
 	// The empty L2 pass above left "No keyword match…" guidance; L3 sets its
 	// own (an outage reads as an outage, not as a phrasing problem — RS-15).
 	delete(resp, "guidance")
-	return withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
+	return e.withEmptyHint(e.rungSemantic(ctx, lookup, limit, resp, true, keep, env, sha))
 }
 
 // graphArgs are the args of the connection verbs: depth (impact and path) and
@@ -345,6 +361,19 @@ type graphArgs struct {
 	Depth   *int   `json:"depth"`
 	To      string `json:"to"`
 	RelType string `json:"rel_type"`
+	// Mode "full" reads every script file that may hold the name.
+	Mode string `json:"mode"`
+}
+
+// scanned is ctx as args.mode asks the sources to be searched.
+func (a graphArgs) scanned(ctx context.Context) (context.Context, error) {
+	switch a.Mode {
+	case "":
+		return ctx, nil
+	case "full":
+		return withFullScan(ctx), nil
+	}
+	return ctx, invalidParam("args.mode", `"full"`)
 }
 
 // graphQuery adapts a connection verb to the registry: the shared envelope,
@@ -390,6 +419,18 @@ func withGuidance(resp map[string]any, notes []string) {
 // graphFanQuery is graphQuery for a verb that walks every resolved seed.
 func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 	return queryAction(func(e *Engine, ctx context.Context, req QueryRequest, a graphArgs) (map[string]any, error) {
+		if IsRelationVerb(req.Action) || req.Action == "context" {
+			if err := needSymbol(req.Action, req.Query); err != nil {
+				return nil, err
+			}
+		}
+		ctx, err := a.scanned(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkRelType(a.RelType); err != nil {
+			return nil, err
+		}
 		s, err := e.searchPrelude(ctx, req, a.envelopeArgs)
 		if err != nil {
 			return nil, err
@@ -397,6 +438,15 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 		seeds, aliased, truncated, err := e.resolveGraphSeeds(ctx, req.Query)
 		if err != nil {
 			return nil, err
+		}
+		if other, err := e.unindexedSpelling(ctx, req.Query, seeds); err != nil {
+			return nil, err
+		} else if other {
+			switch key := CanonicalAction(req.Action); key {
+			case "callers", "callees", verbImplementers:
+				return e.graphUnknownSeed(ctx, req, []string{req.Query}, key, s.resp)
+			}
+			return e.graphUnresolved(ctx, s.resp, req, "seed", req.Query)
 		}
 		if seeds[0] != req.Query {
 			s.resp["resolved_query"] = seeds[0]
@@ -409,8 +459,11 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 			return out, err
 		}
 		var notes []string
-		if aliased && len(seeds) >= 2 {
-			notes = append(notes, fmt.Sprintf("The seed %q matched %d elements (%s); retry with one qualified name to narrow it.", req.Query, len(seeds), strings.Join(seeds, ", ")))
+		if otherSpelling(req.Query, seeds) {
+			notes = append(notes, spellingNote(req.Query, strings.Join(seeds[:min(len(seeds), graphSeedLead)], ", "))+".")
+		}
+		if len(seeds) >= 2 {
+			notes = append(notes, fmt.Sprintf("%d different symbols are named %q and their answers are merged here (%s); pass one qualified name for one of them.", len(seeds), req.Query, strings.Join(seeds[:min(len(seeds), graphSeedLead)], ", ")))
 		}
 		if truncated {
 			out["seeds_truncated"] = true
@@ -419,6 +472,41 @@ func graphFanQuery(verb graphFanVerb) actionHandler[QueryRequest] {
 		withGuidance(out, notes)
 		return e.stampProvenance(ctx, out, "graph", fmt.Sprintf("%s from seed %s", req.Action, seeds[0]))
 	})
+}
+
+// addPossible reports the unresolved sites of an answer, when there are any.
+// lines is the lines its rows hold, listed or not.
+func (e *Engine) addPossible(resp map[string]any, key string, missed unresolvedSites, limit, lines int) {
+	if missed.Note != "" {
+		resp["external"] = missed.Note
+	}
+	var sites []string
+	if missed.Total > 0 {
+		sites = e.listed(&missed, limit, min(limit, lines), false)
+	}
+	left := []string{missed.Unsearched}
+	if u := missed.Unread; u != nil {
+		line := u.words() + " (args.mode=full reads them)"
+		if missed.Total == 0 && lines == 0 {
+			line += "; nearest first: " + strings.Join(u.best, ", ")
+		}
+		left = append(left, line)
+	}
+	if text := joinLines(left); text != "" {
+		resp["not_searched"] = text
+	}
+	if missed.Total == 0 {
+		return
+	}
+	resp[key], resp["possible_total"] = sites, missed.Total
+	note := missed.note()
+	if left := missed.Total - len(sites); left > 0 {
+		note += " " + sitesLeft(left, missed.far, sites, fmt.Sprintf("limit=%d", everyLimit(lines, missed.Total)))
+	}
+	if missed.AtLeast {
+		resp["truncated"] = true // possible_total is a lower bound
+	}
+	withGuidance(resp, []string{note})
 }
 
 // graphDone stamps the verb name on a finished graph answer.
@@ -436,12 +524,24 @@ func graphDone(resp map[string]any, req QueryRequest) (map[string]any, error) {
 // reached the agent as a failed tool call reading `graph: unknown node`,
 // naming neither the verb nor the seed nor a next step, and it made the same
 // typo look like a broken verb.
-func graphUnresolved(resp map[string]any, req QueryRequest, what, value string) (map[string]any, error) {
+func (e *Engine) graphUnresolved(ctx context.Context, resp map[string]any, req QueryRequest, what, value string) (map[string]any, error) {
+	names, err := e.didYouMean(ctx, value)
+	if err != nil {
+		return nil, err
+	}
+	resp["did_you_mean"] = names
 	resp["hits"] = []any{}
 	resp["reachable"] = false
 	resp["guidance"] = fmt.Sprintf(
 		"No indexed element matches the %s %q; resolve it with query (action empty) to a qualified_name, then retry %s with that exact QN.",
 		what, value, req.Action)
+	truth, err := e.whatExists(ctx, value)
+	if err != nil {
+		return nil, err
+	}
+	if truth != "" {
+		resp["guidance"] = truth + "."
+	}
 	return graphDone(resp, req)
 }
 
@@ -452,14 +552,29 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	if a.Depth != nil {
 		depth = *a.Depth
 	}
-	hits, bounds, err := graph.Impact(ctx, e.st, seed, depth)
-	if errors.Is(err, graph.ErrUnknownNode) {
-		candidates, derr := e.didYouMean(ctx, seed)
-		if derr != nil {
-			return nil, derr
+	file, seeds, err := e.fileSeeds(ctx, req.Query)
+	if err != nil {
+		return nil, err
+	}
+	if file == "" {
+		seeds = []string{seed}
+	}
+	hits, bounds, err := graph.ImpactFrom(ctx, impactReads(e.graphReads(), seeds, depth), seeds, depth, nil)
+	if errors.Is(err, graph.ErrUnknownNode) && e.looksLikeFile(req.Query) {
+		resp["hits"], resp["resolved"], resp["reachable"] = []any{}, false, false
+		resp["guidance"] = fmt.Sprintf("%s: %s. Index it (import action=repo) or check the path.", ErrFileNotIndexed, req.Query)
+		if truth, err := e.whatExists(ctx, req.Query); err != nil {
+			return nil, err
+		} else if truth != "" {
+			resp["guidance"] = truth + "."
 		}
-		resp["did_you_mean"] = candidates
-		return graphUnresolved(resp, req, "seed", req.Query)
+		return graphDone(resp, req)
+	}
+	if errors.Is(err, graph.ErrUnknownNode) && e.answeredFromChanges(ctx, resp, seed, "impact") {
+		return graphDone(resp, req)
+	}
+	if errors.Is(err, graph.ErrUnknownNode) {
+		return e.graphUnresolved(ctx, resp, req, "seed", req.Query)
 	}
 	if err != nil {
 		return nil, err
@@ -467,6 +582,39 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	keep, scope, err := graphScope(a.Scope)
 	if err != nil {
 		return nil, err
+	}
+	missed, err := e.impactPossible(ctx, hits, bounds, keep)
+	if err != nil {
+		return nil, err
+	}
+	if file == "" {
+		if missed.Note, _, err = e.seedNote(ctx, e.graphReads(), seed); err != nil {
+			return nil, err
+		}
+		p := e.pendingFor(ctx, e.changedFiles(ctx), seed)
+		stale := len(hits)
+		hits = slices.DeleteFunc(hits, func(h graph.Hit) bool { return h.Depth == 1 && p.stale(fileOfQN(h.QN)) })
+		stale -= len(hits)
+		have := map[string]bool{}
+		for _, site := range missed.Sites {
+			have[site] = true
+		}
+		if len(p.lines) > 0 {
+			if err := e.callLines(ctx, p, seed, have); err != nil {
+				return nil, err
+			}
+		}
+		uncommittedAnswer(resp, p, have, keep, stale)
+	}
+	rows := req.Limit
+	if rows <= 0 {
+		rows = graphCallerLimit
+	}
+	if file != "" {
+		// The count stands for the seeds: listing them would spend the budget
+		// on the file the caller already named.
+		resp["file"], resp["seeds_used"] = file, len(seeds)
+		hits = slices.DeleteFunc(hits, func(h graph.Hit) bool { return h.Depth == 0 })
 	}
 	kept := make([]graph.Hit, 0, len(hits))
 	for _, h := range hits {
@@ -478,6 +626,14 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	resp["scope_applied"] = true
 	resp["filtered_out"] = len(hits) - len(kept)
 	hits = kept
+	// The rows are the dependents: a seed is none.
+	lines := 0
+	for _, h := range hits {
+		if h.Depth > 0 {
+			lines++
+		}
+	}
+	e.addPossible(resp, "possible_callers", missed, rows, lines)
 	// The result carries the VERB's name, like every other graph verb:
 	// impact under `hits` was the same key the search ladder uses, and
 	// these are different shapes (qualified_name + depth, not elements),
@@ -486,22 +642,45 @@ func (e *Engine) graphImpact(ctx context.Context, req QueryRequest, a graphArgs,
 	// alias stays so an agent that learned `hits` is not broken.
 	resp["impact"] = hits
 	resp["hits"] = hits
+	dependents := make([]string, 0, len(hits))
+	for _, h := range hits {
+		if h.Depth > 0 {
+			dependents = append(dependents, h.QN)
+		}
+	}
+	outer, err := e.enclosingNames(ctx, dependents)
+	if err != nil {
+		return nil, err
+	}
+	if len(outer) > 0 {
+		resp["enclosing"] = outer
+	}
 	markBounds(resp, bounds)
 	return graphDone(resp, req)
 }
 
+var errPathNeedsTo = missing("query path requires args.to (target qualified name)", "send args.to: the symbol the path ends at")
+
 func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	toRaw := a.To
 	if toRaw == "" {
-		return nil, fmt.Errorf("query path requires args.to (target qualified name)")
+		return nil, errPathNeedsTo
 	}
 	tos, _, _, err := e.resolveGraphSeeds(ctx, toRaw)
 	if err != nil {
 		return nil, err
 	}
+	if other, err := e.unindexedSpelling(ctx, toRaw, tos); err != nil {
+		return nil, err
+	} else if other {
+		return e.graphUnresolved(ctx, resp, req, "to (args.to)", toRaw)
+	}
 	to := tos[0]
 	if to != toRaw {
 		resp["resolved_to"] = to
+	}
+	if otherSpelling(toRaw, tos[:1]) {
+		defer func() { withGuidance(resp, []string{spellingNote(toRaw, to) + "."}) }()
 	}
 	// maxDepth comes from args.depth (default 2) — Limit is a result
 	// count, not a traversal bound; paths are a single answer anyway.
@@ -521,7 +700,7 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 				return nil, ferr
 			}
 			if len(els) == 0 {
-				return graphUnresolved(resp, req, end.label, end.qn)
+				return e.graphUnresolved(ctx, resp, req, end.label, end.qn)
 			}
 		}
 	}
@@ -537,11 +716,19 @@ func (e *Engine) graphPath(ctx context.Context, req QueryRequest, a graphArgs, s
 		// The walk stopped at the node budget: the answer is unknown, so
 		// reachable is left out rather than reported as false.
 		resp["path"] = []string{}
-		resp["guidance"] = "Search stopped at the node budget before reaching the target; the answer is unknown, not unreachable. Narrow the question or lower args.depth."
+		resp["guidance"] = "Search stopped at the node budget before the two ends met; the answer is unknown, not unreachable. Name a symbol between them and ask both halves."
 	default:
 		resp["path"] = []string{}
 		resp["reachable"] = false
-		resp["guidance"] = "No path found. Confirm both ends with query (action empty) and retry path with exact qualified_names (args.to required)."
+		resp["guidance"] = fmt.Sprintf("No call path from %s to %s within depth %d; raise args.depth, or confirm both ends with query (action empty).", seed, to, bounds.Depth)
+		reverse, _, err := graph.ShortestPath(ctx, e.st, to, seed, maxDepth)
+		if err != nil {
+			return nil, err
+		}
+		if reverse != nil {
+			resp["reverse_path"] = reverse
+			resp["guidance"] = fmt.Sprintf("No call path from %s to %s; only the reverse exists: %s reaches %s (reverse_path).", seed, to, to, seed)
+		}
 	}
 	return graphDone(resp, req)
 }
@@ -552,6 +739,71 @@ func (e *Engine) graphCallers(ctx context.Context, req QueryRequest, a graphArgs
 
 func (e *Engine) graphCallees(ctx context.Context, req QueryRequest, a graphArgs, seeds []string, resp map[string]any) (map[string]any, error) {
 	return e.graphCallSites(ctx, req, a, seeds, false, "callees", resp)
+}
+
+// graphImplementers is the implements rows of the callers answer on their own.
+func (e *Engine) graphImplementers(ctx context.Context, req QueryRequest, a graphArgs, seeds []string, resp map[string]any) (map[string]any, error) {
+	resolved, err := e.seedsResolved(ctx, seeds)
+	if err != nil {
+		return nil, err
+	}
+	if !resolved {
+		return e.graphUnknownSeed(ctx, req, seeds, verbImplementers, resp)
+	}
+	keep, scope, err := graphScope(a.Scope)
+	if err != nil {
+		return nil, err
+	}
+	limit := graphSiteLimit
+	if req.Limit > 0 {
+		limit = req.Limit
+	}
+	reads := e.graphReads()
+	names, sites, notes := []string{}, []string{}, []string{}
+	total := 0
+	for _, qn := range seeds {
+		seed, _, err := elementByQN(ctx, reads, qn)
+		if err != nil {
+			return nil, err
+		}
+		rows, impls, truncated, err := e.implementerRows(ctx, reads, seed, qn)
+		if err != nil {
+			return nil, err
+		}
+		note, _, err := e.implementersNote(ctx, reads, seed, impls)
+		if err != nil {
+			return nil, err
+		}
+		if note != "" {
+			notes = append(notes, note+".")
+		}
+		if truncated {
+			resp["truncated"] = true
+		}
+		for _, r := range rows {
+			if !keep(r.File) || slices.Contains(names, r.Symbol) {
+				continue
+			}
+			if total++; total > limit {
+				resp["truncated"] = true
+				continue
+			}
+			site := r.Symbol
+			if len(r.Lines) > 0 {
+				src, err := reads.lineAt(ctx, r.File, r.Lines[0])
+				if err != nil {
+					return nil, err
+				}
+				site = fmt.Sprintf("%s:%d %s | %s", r.File, r.Lines[0], r.Symbol, src)
+			}
+			names, sites = append(names, r.Symbol), append(sites, site)
+		}
+	}
+	resp["seeds"], resp["resolved"] = seeds, true
+	resp["scope"], resp["scope_applied"] = scope, true
+	resp[verbImplementers], resp["sites"], resp["total"] = names, sites, total
+	withGuidance(resp, notes)
+	return graphDone(resp, req)
 }
 
 // graphSiteLimit is the default cap on the sites a caller or callee answer
@@ -579,9 +831,19 @@ const graphSeedLead = 3
 // that expanded set. args.scope drops the sites whose file the scope excludes
 // (graphScope); filtered_out counts them.
 func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphArgs, seeds []string, incoming bool, key string, resp map[string]any) (map[string]any, error) {
+	depth := 1
+	if a.Depth != nil {
+		depth = min(*a.Depth, graph.MaxDepth)
+	}
+	if !incoming && depth > 1 {
+		return nil, errCalleeDepth
+	}
 	resolved, err := e.seedsResolved(ctx, seeds)
 	if err != nil {
 		return nil, err
+	}
+	if !resolved && incoming && e.answeredFromChanges(ctx, resp, seeds[0], key) {
+		return graphDone(resp, req)
 	}
 	if !resolved {
 		return e.graphUnknownSeed(ctx, req, seeds, key, resp)
@@ -590,27 +852,56 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	if err != nil {
 		return nil, err
 	}
-	walk := seeds
-	var expandTruncated bool
+	walk, bySeed, expandTruncated, err := e.walkSites(ctx, seeds, incoming, a.RelType)
+	if err != nil {
+		return nil, err
+	}
+	if expandTruncated {
+		resp["seeds_truncated"] = true
+	}
+	var p pending
+	stale, moved := 0, map[string]string{} // moved: "file:line" now -> its source
 	if incoming {
-		walk, expandTruncated, err = graph.ExpandSpecSeeds(ctx, e.st, seeds)
+		p = e.pendingFor(ctx, e.changedFiles(ctx), seeds[0])
+		if stale, err = movedSites(ctx, e.graphReads(), p, bySeed, moved); err != nil {
+			return nil, err
+		}
+	}
+	// An interface seed lists its implementers; a call through it is certain.
+	var specSites []graph.Site
+	if len(seeds) == 1 {
+		el, ok, err := elementByQN(ctx, e.st, seeds[0])
 		if err != nil {
 			return nil, err
 		}
-		if expandTruncated {
-			resp["seeds_truncated"] = true
+		if ok && graph.IsInterfaceSpec(el) {
+			specSites = bySeed[seeds[0]]
 		}
-	}
-	bySeed, err := graph.SitesBySeed(ctx, e.st, walk, incoming, a.RelType)
-	if err != nil {
-		return nil, err
+		if ok && incoming {
+			impls, err := e.implementers(ctx, el)
+			if err != nil {
+				return nil, err
+			}
+			if len(impls.list) > 0 {
+				names := make([]string, len(impls.list))
+				for i, m := range impls.list {
+					names[i] = m.QualifiedName
+				}
+				resp["implementers"] = names
+			}
+			if len(impls.unsure) > 0 {
+				resp["implementers_uncertain"] = slices.Sorted(maps.Keys(impls.unsure))
+			}
+			if impls.note != "" {
+				resp["implementers_note"] = impls.note
+			}
+		}
 	}
 	all := graph.UnionSites(walk, bySeed)
 	bySeed = keepSiteFiles(bySeed, keep)
 	sites := graph.UnionSites(walk, bySeed)
-	callers := graph.SiteEnds(sites)
-	if len(callers) > graphCallerLimit {
-		callers = callers[:graphCallerLimit]
+	callers, cut := cappedNames(graph.SiteEnds(sites))
+	if cut {
 		resp[key+"_truncated"] = true
 	}
 	counts := seedCounts(walk, bySeed)
@@ -621,9 +912,69 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	if req.Limit > 0 {
 		limit = req.Limit
 	}
+	targets := walk
+	var further []string // the symbols of the callers past the first level
+	if depth > 1 {
+		reads, level1 := e.graphReads(), []Relation{}
+		for _, qn := range graph.SiteEnds(sites) {
+			level1 = append(level1, Relation{Symbol: qn})
+		}
+		more, expanded, cut, err := e.furtherCallers(ctx, reads, walk, level1, depth, keep)
+		if err != nil {
+			return nil, err
+		}
+		lines, err := transitiveLines(ctx, reads, more)
+		for _, r := range more {
+			further = append(further, r.Symbol)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(expanded) > 0 {
+			deeper, _, _, err := e.walkSites(ctx, expanded, true, a.RelType)
+			if err != nil {
+				return nil, err
+			}
+			targets = append(slices.Clone(walk), deeper...)
+		}
+		via, err := e.calledBelow(ctx, graph.SiteEnds(sites), more, depth)
+		if err != nil {
+			return nil, err
+		}
+		if len(via) > 0 {
+			resp["transitive_via"] = via
+		}
+		resp["depth"], resp["transitive_total"] = depth, len(lines)
+		resp["transitive_callers"] = lines[:min(len(lines), limit)]
+		if cut {
+			resp["truncated"] = true
+		}
+	}
+	var missed unresolvedSites
+	switch {
+	case incoming:
+		missed, err = e.possibleCallers(ctx, &sought{targets: targets, deep: depth > 1}, keep)
+	case len(seeds) == 1:
+		missed, err = e.possibleCallees(ctx, seeds[0])
+	}
+	if err != nil {
+		return nil, err
+	}
 	shown := productionFirst(lined)
 	if len(shown) > limit {
 		shown = shown[:limit]
+	}
+	if incoming {
+		var lost notRead
+		own, err := e.selfCallSites(ctx, e.graphReads(), seeds, &lost)
+		if err != nil {
+			return nil, err
+		}
+		if own != nil {
+			resp["self_calls"] = own
+		}
+		lost.into(resp)
+		p.lost().into(resp)
 	}
 	resp["seeds"] = walk
 	resp["resolved"] = true
@@ -632,23 +983,116 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	resp["scope_applied"] = true
 	resp["filtered_out"] = len(all) - len(sites)
 	resp[key] = callers
-	resp["sites"] = siteLines(shown, siteSeeds(walk, bySeed), len(walk) > 1)
+	if incoming {
+		outer, err := e.enclosingNames(ctx, append(slices.Clone(callers), further...))
+		if err != nil {
+			return nil, err
+		}
+		if len(outer) > 0 {
+			resp["enclosing"] = outer
+		}
+	}
+	rendered, reads := siteLines(shown, siteSeeds(walk, bySeed), len(walk) > 1), e.graphReads()
+	for i, s := range shown {
+		src, ok := moved[s.File+":"+strconv.Itoa(s.Line)]
+		if !ok {
+			if src, err = reads.lineAt(ctx, s.File, s.Line); err != nil {
+				return nil, err
+			}
+		}
+		if src != "" {
+			rendered[i] += " | " + src
+		}
+	}
+	resp["sites"] = rendered
 	resp["total_sites"] = len(lined)
+	inTests := 0
+	for _, s := range lined {
+		if isTestPath(s.File) {
+			inTests++
+		}
+	}
+	if inTests > 0 {
+		resp["test_sites"] = inTests
+	}
 	resp["site_limit"] = limit
 	resp["rel_types"] = graph.SiteRelTypes(sites)
+	if uncertain := uncertainSites(lined, incoming, specSites); uncertain > 0 {
+		resp["uncertain_sites"] = uncertain
+	}
 	if len(shown) < len(lined) {
 		resp["truncated"] = true
 	}
 	if len(sites) == 0 {
 		resp["guidance"] = graphEmptyGuidance(key, strings.Join(seeds, ", "))
-	} else if g := graphSitesGuidance(seeds, counts, len(shown), len(lined)); g != "" {
+	} else if g := graphSitesGuidance(seeds, counts, len(shown), len(lined), inTests); g != "" {
 		resp["guidance"] = g
 	}
 	if expandTruncated {
 		g, _ := resp["guidance"].(string)
 		resp["guidance"] = strings.TrimSpace("Some implementers of this interface spec were not expanded (seeds_truncated is true), so the answer covers the expanded seeds only. " + g)
 	}
+	if incoming && len(seeds) == 1 {
+		var byFramework bool
+		if missed.Note, byFramework, err = e.seedNote(ctx, e.graphReads(), seeds[0]); err != nil {
+			return nil, err
+		}
+		if byFramework && len(sites) == 0 {
+			resp["guidance"] = missed.Note
+		}
+	}
+	if incoming {
+		have := map[string]bool{}
+		for _, s := range lined {
+			have[s.File+":"+strconv.Itoa(s.Line)] = true
+		}
+		for _, site := range missed.Sites {
+			have[site] = true
+		}
+		uncommittedAnswer(resp, p, have, keep, stale)
+	}
+	e.addPossible(resp, "possible_"+key, missed, limit, len(lined))
 	return graphDone(resp, req)
+}
+
+// transitiveLines renders the callers past the first level, production first,
+// as "<file>:<line> <qn> d<level> | <source>".
+func transitiveLines(ctx context.Context, reads qnReads, rows []Relation) ([]string, error) {
+	slices.SortStableFunc(rows, func(a, b Relation) int {
+		return cmp.Or(boolCompare(isTestPath(a.File), isTestPath(b.File)), cmp.Compare(a.Depth, b.Depth), cmp.Compare(a.Symbol, b.Symbol))
+	})
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if len(r.Lines) == 0 {
+			continue
+		}
+		line := fmt.Sprintf("%s:%d %s d%d", r.File, r.Lines[0], r.Symbol, r.Depth)
+		src, err := reads.lineAt(ctx, r.File, r.Lines[0])
+		if err != nil {
+			return nil, err
+		}
+		if src != "" {
+			line += " | " + src
+		}
+		out = append(out, line)
+	}
+	return out, nil
+}
+
+// walkSites reads the call sites of seeds, per seed. A caller walk of an
+// interface spec also walks the implementers and the sharing specs it
+// dispatches through (graph.ExpandSpecSeeds); truncated reports that the
+// expansion was capped.
+func (e *Engine) walkSites(ctx context.Context, seeds []string, incoming bool, relType string) (walk []string, bySeed map[string][]graph.Site, truncated bool, err error) {
+	walk, reads := seeds, e.graphReads()
+	if incoming {
+		walk, truncated, err = graph.ExpandSpecSeeds(ctx, reads, seeds)
+		if err != nil {
+			return nil, nil, false, err
+		}
+	}
+	bySeed, err = graph.SitesBySeed(ctx, reads, walk, incoming, relType)
+	return walk, bySeed, truncated, err
 }
 
 // graphUnknownSeed answers a seed that names no indexed element and no edge.
@@ -673,6 +1117,13 @@ func (e *Engine) graphUnknownSeed(ctx context.Context, req QueryRequest, seeds [
 		guidance += fmt.Sprintf(" Did you mean %s? Retry %s with one of those qualified names.", strings.Join(candidates, ", "), req.Action)
 	} else {
 		guidance += fmt.Sprintf(" Resolve it with query (action empty) to a qualified_name, then retry %s with that exact QN.", req.Action)
+	}
+	truth, err := e.whatExists(ctx, seeds[0])
+	if err != nil {
+		return nil, err
+	}
+	if truth != "" {
+		guidance = truth + "."
 	}
 	resp["guidance"] = guidance
 	return graphDone(resp, req)
@@ -723,7 +1174,7 @@ func seedCounts(seeds []string, bySeed map[string][]graph.Site) map[string]int {
 // resolved to more than graphSeedLead seeds gets the top seeds by caller count
 // as the qualified names to retry with. A cut answer says how many sites it
 // shows of how many it found.
-func graphSitesGuidance(seeds []string, counts map[string]int, shown, total int) string {
+func graphSitesGuidance(seeds []string, counts map[string]int, shown, total, inTests int) string {
 	var parts []string
 	if len(seeds) > graphSeedLead {
 		ranked := slices.Clone(seeds)
@@ -740,12 +1191,13 @@ func graphSitesGuidance(seeds []string, counts map[string]int, shown, total int)
 		}
 	}
 	if shown < total {
-		parts = append(parts, fmt.Sprintf("Showing %d of %d sites (production callers first); raise limit or pass a qualified name to narrow.", shown, total))
+		parts = append(parts, fmt.Sprintf("Showing %d of %d sites%s (production callers first); raise limit or pass a qualified name to narrow.", shown, total, InTests(inTests)))
 	}
 	return strings.Join(parts, " ")
 }
 
-// siteLines renders each call site as "<file>:<line> <qn> <confidence>". A site
+// siteLines renders each call site as "<file>:<line> <qn> <confidence>"; the
+// caller appends " | <source line>". A site
 // also names the seed it reached and the relationship it was read through
 // (" seed=<qn> via=<rel_type>") when the answer spans several seeds or the
 // relationship is not calls (a value use), so a single-seed call answer stays
@@ -778,7 +1230,7 @@ func siteSeeds(walk []string, bySeed map[string][]graph.Site) map[graph.Site]str
 func (e *Engine) graphContext(ctx context.Context, req QueryRequest, _ graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	out, err := graph.Context(ctx, e.st, seed, req.Limit)
 	if errors.Is(err, graph.ErrUnknownNode) {
-		return graphUnresolved(resp, req, "seed", req.Query)
+		return e.graphUnresolved(ctx, resp, req, "seed", req.Query)
 	}
 	if err != nil {
 		return nil, err
@@ -792,7 +1244,7 @@ func (e *Engine) graphContext(ctx context.Context, req QueryRequest, _ graphArgs
 func (e *Engine) graphExplain(ctx context.Context, req QueryRequest, _ graphArgs, seed string, resp map[string]any) (map[string]any, error) {
 	out, err := graph.Explain(ctx, e.st, seed)
 	if errors.Is(err, graph.ErrUnknownNode) {
-		return graphUnresolved(resp, req, "seed", req.Query)
+		return e.graphUnresolved(ctx, resp, req, "seed", req.Query)
 	}
 	if err != nil {
 		return nil, err
@@ -826,8 +1278,13 @@ type memoryBaseArgs struct {
 // args.types; for every other sub-command the args decode against memoryBaseArgs,
 // so types is an unknown key and is refused with the same error any unknown key gets.
 func queryMemoryAction(e *Engine, ctx context.Context, req QueryRequest) (map[string]any, error) {
-	if cmd, _ := req.Args["command"].(string); cmd == ccmemory.RecallCommand {
+	switch cmd, _ := req.Args["command"].(string); cmd {
+	case ccmemory.RecallCommand:
 		return queryAction((*Engine).queryMemory)(e, ctx, req)
+	case harnessdocs.SearchCommand:
+		// The handler decodes its own args (kinds, harness).
+		cwd, _ := req.Args["cwd"].(string)
+		return e.queryMemory(ctx, req, queryMemoryArgs{memoryBaseArgs: memoryBaseArgs{Command: cmd, Cwd: cwd}})
 	}
 	base, err := decodeArgs[memoryBaseArgs](req.Args)
 	if err != nil {
@@ -839,7 +1296,7 @@ func queryMemoryAction(e *Engine, ctx context.Context, req QueryRequest) (map[st
 func (e *Engine) queryMemory(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
 	h, ok := queryMemoryCommands[a.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search, agent_recall)", a.Command)
+		return nil, badValue(fmt.Sprintf("unknown memory read command %q (valid: session_recall, memories, view, snapshot, search, agent_recall, harness_search)", a.Command), "send one of them as args.command")
 	}
 	out, err := h(e, ctx, req, a)
 	if err != nil {
@@ -854,6 +1311,25 @@ func (e *Engine) queryMemory(ctx context.Context, req QueryRequest, a queryMemor
 
 func (e *Engine) querySessionMemory(ctx context.Context, req QueryRequest, a queryMemoryArgs) (map[string]any, error) {
 	return e.SessionMemoryRead(ctx, a.Command, req.Query, req.Limit, a.Scope, a.Cwd, a.Bank)
+}
+
+// memoryOff is a memory request to a server started without the memory layer.
+func memoryOff() error {
+	return badValue("memory not initialized", "start the server with `leankg serve --memory`")
+}
+
+// noProjectDir is a session request to a server that has no project directory.
+func noProjectDir(what string) error {
+	return badValue(what+" requires a project directory", "start the server with --project <dir>")
+}
+
+// parseScope is memory.ParseScope as a caller's mistake.
+func parseScope(name string) (memory.Scope, error) {
+	scope, err := memory.ParseScope(name)
+	if err != nil {
+		return scope, badValue(err.Error(), "send args.scope as per-project, global or per-project-tagged, or drop it")
+	}
+	return scope, nil
 }
 
 // checkMemoryBank refuses a reserved (isolated) bank named in args.bank. The
@@ -881,7 +1357,8 @@ func (e *Engine) queryAgentRecall(ctx context.Context, req QueryRequest, a query
 		return nil, err
 	}
 	if e.agentMem == nil {
-		return nil, errors.New("agent_recall: central memory is not configured on this server")
+		return nil, badValue("agent_recall: central memory is not configured on this server",
+			"ask the operator to run `leankg serve` without --hosted, on a loopback address or with an auth token")
 	}
 	mem, err := e.agentMem.Get(ctx)
 	if err != nil {
@@ -926,7 +1403,7 @@ func CheckAgentIdentity(field, value string) error {
 		return nil
 	}
 	return errs.NewError(errs.InvalidParam,
-		field+" must be an absolute directory path for agent_recall",
+		field+" must be an absolute directory path for agent_recall, harness_search and memory writes",
 		"pass the repository's absolute path, or omit it to use this server's project")
 }
 
@@ -1027,7 +1504,7 @@ func (e *Engine) queryOntology(ctx context.Context, req QueryRequest, a ontology
 	}
 	h, ok := ontologyCommands[cmd]
 	if !ok {
-		return nil, fmt.Errorf("unknown ontology cmd (valid: matches, trace, status, concept_search, feature_flow, traceability)")
+		return nil, badValue("unknown ontology cmd (valid: matches, trace, status, concept_search, feature_flow, traceability)", "send one of them as args.command")
 	}
 	out, err := h(e, ctx, req)
 	if err == nil && alias && out != nil {
@@ -1157,7 +1634,7 @@ func (e *Engine) queryServiceContext(ctx context.Context, _ QueryRequest, a serv
 
 func (e *Engine) importDocs(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import docs requires path")
+		return nil, missing("import docs requires path", "send path: the docs directory inside the project")
 	}
 	dir, _, err := e.projectPath(req.Path)
 	if err != nil {
@@ -1182,7 +1659,7 @@ type prdArgs struct {
 
 func (e *Engine) importPRD(ctx context.Context, req ImportRequest, a prdArgs) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import prd requires path (a PRD markdown document)")
+		return nil, missing("import prd requires path", "send path: a PRD markdown document inside the project")
 	}
 	env := a.Environment
 	if env == "" {
@@ -1202,10 +1679,15 @@ func (e *Engine) importPRD(ctx context.Context, req ImportRequest, a prdArgs) (m
 	return map[string]any{"prd": res}, nil
 }
 
+// importLockWait bounds how long an import or a received push waits for another
+// index run. Tests
+// set it to zero.
+var importLockWait = index.LockWait
+
 // importIndex serves import{action:"repo"} and import{action:"dir"}.
 func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import %s requires path", req.Action)
+		return nil, missing(fmt.Sprintf("import %s requires path", req.Action), `send path: "." for the project root`)
 	}
 	target, terr := e.resolveIndexTarget(req.Path)
 	if terr != nil {
@@ -1218,7 +1700,11 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 			return nil, fmt.Errorf("language detection: %w", aerr)
 		}
 	}
-	res, err := index.IndexDirWith(ctx, e.st, target, e.langsReg)
+	res, unlock, err := e.extract(ctx, target, e.langsReg, importLockWait)
+	defer unlock()
+	if errors.Is(err, flock.ErrHeld) {
+		return nil, fmt.Errorf("import %s: another index of this project is still running, retry when it finishes: %w", req.Action, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("index %s: %w", target, err)
 	}
@@ -1237,10 +1723,18 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 	if res.DeletedFiles > 0 {
 		indexed["deleted_files"] = res.DeletedFiles
 	}
+	// Files left out because they could not be read or extracted.
+	if res.Failed > 0 {
+		indexed["failed"] = res.Failed
+	}
+	if note := res.NotPresentNote(); note != "" {
+		indexed["failed_reason"] = note
+	}
 	// Go files the parser rejected and the regex tier indexed instead.
 	if res.ParseFallbacks > 0 {
 		indexed["parse_fallbacks"] = res.ParseFallbacks
 	}
+	delete(status, "contract") // stated by status itself, not by each answer
 	out := map[string]any{"indexed": indexed, "status": status}
 	if serr != nil {
 		// Named, not dropped: the index is already written, only the status
@@ -1252,7 +1746,7 @@ func (e *Engine) importIndex(ctx context.Context, req ImportRequest) (map[string
 
 func (e *Engine) importOntology(ctx context.Context, req ImportRequest) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import ontology requires path (ontology dir or concept catalog JSON)")
+		return nil, missing("import ontology requires path", "send path: an ontology directory or a concept catalog JSON file")
 	}
 	opath, _, err := e.projectPath(req.Path)
 	if err != nil {
@@ -1263,6 +1757,9 @@ func (e *Engine) importOntology(ctx context.Context, req ImportRequest) (map[str
 		if err != nil {
 			return nil, err
 		}
+		if _, err := e.refreshInventory(ctx); err != nil {
+			return nil, err
+		}
 		return map[string]any{"ontology": "synced", "stats": stats}, nil
 	}
 	return e.OntologyMatch(ctx, opath)
@@ -1270,14 +1767,14 @@ func (e *Engine) importOntology(ctx context.Context, req ImportRequest) (map[str
 
 // importMissingAction is the refusal for an import with no action.
 func importMissingAction(_ *Engine, _ context.Context, _ ImportRequest) (map[string]any, error) {
-	return nil, fmt.Errorf("import requires action (repo, dir, docs, prd, git, memory, session, ontology, read)")
+	return nil, missing("import requires action", "send action: repo, dir, docs, prd, git, memory, session, ontology or read")
 }
 
 // importCompressRead serves import{action:"read"}: the path is required here,
 // and the reader's args are the typed compressReadArgs.
 func importCompressRead(e *Engine, _ context.Context, req ImportRequest, a compressReadArgs) (map[string]any, error) {
 	if req.Path == "" {
-		return nil, fmt.Errorf("import read requires path")
+		return nil, missing("import read requires path", "send path: the file to read")
 	}
 	return e.compressRead(req.Path, a)
 }
@@ -1306,16 +1803,22 @@ type memoryArgs struct {
 	Tags                    []string `json:"tags"`
 	Turns                   []string `json:"turns"`
 	RetainedThroughUserTurn int      `json:"retained_through_user_turn"`
+	Name                    string   `json:"name"`
+	Type                    string   `json:"type"`
+	Description             string   `json:"description"`
+	ID                      string   `json:"id"`
 }
 
 // memoryWrite dispatches import{action:"memory"} on its command.
 func (e *Engine) memoryWrite(ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
-	if e.mem == nil {
-		return nil, fmt.Errorf("memory not initialized")
+	// The central memory writes do not use the markdown memory layer.
+	if e.mem == nil && !ccmemory.IsWriteCommand(req.Command) {
+		return nil, memoryOff()
 	}
 	h, ok := memoryWriteCommands[req.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory command %q (valid: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain)", req.Command)
+		return nil, badValue(fmt.Sprintf("unknown memory command %q", req.Command),
+			"send command: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain, remember, forget or supersede")
 	}
 	return h(e, ctx, req, a)
 }
@@ -1323,6 +1826,9 @@ func (e *Engine) memoryWrite(ctx context.Context, req ImportRequest, a memoryArg
 // memFileEdit serves the memory commands that edit one file and report only ok.
 func memFileEdit(op func(e *Engine, ctx context.Context, a memoryArgs) error) memoryWriteHandler {
 	return func(e *Engine, ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
+		if err := CheckMemoryBanks(ctx, e.mem, e.projectDir); err != nil {
+			return nil, err
+		}
 		if err := op(e, ctx, a); err != nil {
 			return nil, err
 		}
@@ -1334,7 +1840,7 @@ func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memo
 	if err := checkMemoryBank(a.Bank); err != nil {
 		return nil, err
 	}
-	scope, serr := memory.ParseScope(a.Scope)
+	scope, serr := parseScope(a.Scope)
 	if serr != nil {
 		return nil, serr
 	}
@@ -1346,6 +1852,9 @@ func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memo
 	// can match what a conversation wrote. The typed list accepts a
 	// comma-separated string too ("a,b"), which is the shape an agent most
 	// often sends when the schema names one field.
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir, e.mem.WriteBank(scope, cwd, a.Bank)); err != nil {
+		return nil, err
+	}
 	res, serr := e.mem.SessionRetain(ctx, scope, cwd, a.Bank, a.SessionID, a.Turns, a.RetainedThroughUserTurn, a.Tags)
 	if serr != nil {
 		return nil, serr
@@ -1360,6 +1869,9 @@ func (e *Engine) memSessionRetain(ctx context.Context, req ImportRequest, a memo
 // memCreate keeps the memory-tool contract (create or overwrite), but an
 // overwrite is reported, never silent.
 func (e *Engine) memCreate(ctx context.Context, req ImportRequest, a memoryArgs) (map[string]any, error) {
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir); err != nil {
+		return nil, err
+	}
 	existed := e.mem.Exists(a.Path)
 	if err := e.mem.Create(ctx, a.Path, a.Content); err != nil {
 		return nil, err
@@ -1376,9 +1888,9 @@ func (e *Engine) memDeleteDocument(ctx context.Context, _ ImportRequest, a memor
 	}
 	docID := strings.TrimSpace(a.DocumentID)
 	if docID == "" {
-		return nil, fmt.Errorf("memory: delete_document requires a document_id")
+		return nil, missing("memory: delete_document requires a document_id", "send args.document_id: the id of the memory row to delete")
 	}
-	scope, serr := memory.ParseScope(a.Scope)
+	scope, serr := parseScope(a.Scope)
 	if serr != nil {
 		return nil, serr
 	}
@@ -1387,6 +1899,9 @@ func (e *Engine) memDeleteDocument(ctx context.Context, _ ImportRequest, a memor
 		cwd = e.projectDir
 	}
 	bankName := e.mem.WriteBank(scope, cwd, a.Bank)
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir, bankName); err != nil {
+		return nil, err
+	}
 	n, derr := e.mem.DeleteDocument(ctx, bankName, docID)
 	if derr != nil {
 		return nil, derr
@@ -1447,11 +1962,11 @@ var sessionWriteCommands = map[string]sessionWriteHandler{
 // bit-for-bit by session_recall (Rust session/mod.rs parity).
 func (e *Engine) sessionWrite(ctx context.Context, req ImportRequest, a sessionWriteArgs) (map[string]any, error) {
 	if e.projectDir == "" {
-		return nil, fmt.Errorf("session offload requires a project directory")
+		return nil, noProjectDir("session")
 	}
 	h, ok := sessionWriteCommands[req.Command]
 	if !ok {
-		return nil, fmt.Errorf("unknown session command %q (valid: offload, lesson)", req.Command)
+		return nil, badValue(fmt.Sprintf("unknown session command %q", req.Command), "send command: offload or lesson")
 	}
 	return h(e, ctx, session.New(e.projectDir), a)
 }
@@ -1474,7 +1989,7 @@ func (e *Engine) sessionLesson(ctx context.Context, s *session.Store, a sessionW
 		text = a.Summary
 	}
 	if strings.TrimSpace(text) == "" {
-		return nil, fmt.Errorf("session lesson requires text (or summary) — an empty lesson is unrecallable")
+		return nil, missing("session lesson requires text: an empty lesson is unrecallable", "send args.text (or args.summary): the lesson")
 	}
 	deduped, err := s.AddLessonCtx(ctx, a.SessionID, text)
 	if err != nil {

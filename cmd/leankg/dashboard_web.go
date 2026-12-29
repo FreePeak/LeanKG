@@ -6,12 +6,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/dashboard"
-	"github.com/FreePeak/LeanKG/internal/sessionlink/all"
+	"github.com/FreePeak/LeanKG/internal/projectcfg"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
+	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
@@ -106,19 +111,58 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	if err != nil {
 		return fmt.Errorf("--since: %w", err)
 	}
-	home := telemetry.Home()
-	srv, err := dashboard.New(dashboard.Options{
-		Home:        home,
-		Since:       start,
-		Project:     f.project,
-		Adapters:    all.Adapters(),
-		Token:       f.token,
-		AllowRemote: f.allowRemote,
-	})
+	// --project is the report filter; when it names a directory it is also the
+	// project whose code is served, else the working directory is.
+	dir, filter := ".", f.project
+	if fi, err := os.Stat(f.project); err == nil && fi.IsDir() {
+		if abs, err := filepath.Abs(f.project); err == nil {
+			dir, filter = abs, abs
+		}
+	}
+	code, err := openCodeReadOnly(ctx, dir)
 	if err != nil {
 		return err
 	}
-	ls, err := bindAll(endpoint{addr: f.addr, h: srv.Handler()})
+	defer code.close()
+	rememberGated(ctx, code.st, false)
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	// The start project is read as it was opened here. Without an index yet it
+	// is read, and indexed, like any other.
+	own := code.router.Default()
+	if code.st == nil {
+		setupcfg.MarkShared(own)
+		own = ""
+	}
+	var ownStore []string
+	if own != "" {
+		ownStore = workerEnv(store.OpenOptions{ProjectDir: own, PGURL: projectcfg.PGURL(own)}.Pinned(code.st), own)
+	}
+	opts := dashboard.Options{
+		Index:       childIndex(exe, own, ownStore...),
+		Since:       start,
+		Project:     filter,
+		Token:       f.token,
+		AllowRemote: f.allowRemote,
+		AccountGate: accountGate(ctx, code.st),
+	}
+	listRegistered(code.router, &opts)
+	srv, err := newUsageServer(code.router, opts)
+	if err != nil {
+		return err
+	}
+	// The check --allow-remote makes on every request is this listener's gate,
+	// so the open-server exposure rule does not apply to it.
+	gateAddr := f.addr
+	if f.allowRemote {
+		gateAddr = "127.0.0.1:0"
+	}
+	h := srv.Wrap(dashboardHandler(code.st, gateAddr, code.router, code.engine, nil, srv))
+	// With --allow-remote every request needs the token, so a proxy may name
+	// this server as it likes; without it the loopback Host rule guards it.
+	ls, err := bindAll(endpoint{addr: f.addr, h: h, open: func(context.Context) bool { return !f.allowRemote }})
 	if err != nil {
 		return err
 	}
@@ -135,9 +179,9 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- runServers(ctx, ls...) }()
 
-	fmt.Fprintf(out, "LeanKG dashboard: %s (ledger %s)\n", url, telemetry.DBPath(home))
+	fmt.Fprintf(out, "LeanKG dashboard: %s (ledger %s)\n", url, telemetry.DBPath(telemetry.Home()))
 	if f.allowRemote {
-		fmt.Fprintln(out, "remote mode: every request needs 'Authorization: Bearer <token>'")
+		fmt.Fprintln(out, "remote mode: every request needs 'Authorization: Bearer <token>'; with accounts on it must be a server admin token and --token is not accepted")
 	}
 	if !f.noOpen && opener != nil {
 		if err := opener(ctx, url); err != nil && !errors.Is(err, dashboard.ErrNoDisplay) {
@@ -149,6 +193,20 @@ func runDashboardWeb(ctx context.Context, f *dashboardFlags, out io.Writer, open
 	stop()
 	<-runDone
 	return serveErr
+}
+
+// accountGate is the remote-mode check while st has accounts on: every request
+// needs a server admin token. It returns nil while they are off.
+func accountGate(ctx context.Context, st auth.Store) func(context.Context) func(http.Handler) http.Handler {
+	on := servingGate(ctx, st)
+	return func(context.Context) func(http.Handler) http.Handler {
+		if !on() {
+			return nil
+		}
+		return func(next http.Handler) http.Handler {
+			return auth.MiddlewareWithStore(st, auth.RequireServerAdmin(next))
+		}
+	}
 }
 
 func errNotImplemented(what string) error { return fmt.Errorf("%s: not implemented yet", what) }

@@ -48,6 +48,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -93,18 +94,13 @@ type Options struct {
 }
 
 // DBPath returns the sqlite registry store location: $LEANKG_PORTFOLIO_DB, else
-// $HOME/.leankg/portfolio.db — the sibling of the CLI's registry.json, which is
-// the point: one file per owner of a repo list. HOME unset falls back to
-// ./.leankg/portfolio.db (the internal/registry.Path fallback shape).
+// portfolio.db in leankghome.Dir(), the sibling of the CLI's registry.json,
+// which is the point: one file per owner of a repo list.
 func DBPath() string {
 	if v := os.Getenv(DBPathEnv); v != "" {
 		return v
 	}
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = "."
-	}
-	return filepath.Join(home, ".leankg", "portfolio.db")
+	return filepath.Join(leankghome.Dir(), "portfolio.db")
 }
 
 // engine resolves the backend kind ("" = the sqlite default).
@@ -191,6 +187,24 @@ func Open(ctx context.Context, o Options, mode store.Mode) (Registry, error) {
 	default:
 		return nil, fmt.Errorf("portfolioreg: unknown engine %q (want sqlite|postgres)", o.engine())
 	}
+}
+
+// ProjectsToWrite is Projects for a run that will write the registry: one of an
+// older layout is rebuilt first, its rows kept, as registering after an index
+// does.
+func ProjectsToWrite(ctx context.Context, o Options) ([]store.ProjectRecord, error) {
+	rows, err := Projects(ctx, o)
+	if !errors.Is(err, store.ErrOlderLayout) {
+		return rows, err
+	}
+	reg, err := Open(ctx, o, store.RW)
+	if err != nil {
+		return nil, err
+	}
+	if err := reg.Close(); err != nil {
+		return nil, err
+	}
+	return Projects(ctx, o)
 }
 
 // ChildOpenOptions are the store.OpenOptions that open one registered

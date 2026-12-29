@@ -34,7 +34,8 @@ func ClipUTF8(s string, maxBytes int) string {
 	for !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}
-	return cut
+	// A slice would keep all of s in memory for as long as the cut lives.
+	return strings.Clone(cut)
 }
 
 // ValidText forces foreign text to valid UTF-8. SQLite stores bytes without

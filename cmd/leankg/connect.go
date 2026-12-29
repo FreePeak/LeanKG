@@ -22,8 +22,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/sessionlink/claudecode"
 )
 
@@ -494,35 +494,26 @@ var memoryHooks = []sessionHook{
 	{event: "SessionEnd", suffixes: []string{" memory hook"}, timeout: 10},
 }
 
+// searchHooks is the hook RegisterSearch owns: after the harness's own search,
+// `hook search` may add one line. It is synchronous, so the line arrives with the
+// result; the command ends by itself in under 100 ms.
+var searchHooks = []sessionHook{
+	{event: "PostToolUse", suffixes: []string{" hook search"}, matcher: "Grep|Bash", timeout: 5},
+}
+
 // command renders the hook command for exe. exe is the resolved current
 // executable (CurrentCommand()); bare "leankg" would depend on the hook's PATH
 // and silently no-op when it differs. An empty exe falls back to "leankg". The
 // shell runs the command, so an exe with a space or other special character is
-// quoted (shellQuote).
+// quoted (core.ShellQuote).
 func (h sessionHook) command(exe string) string {
 	if exe == "" {
 		exe = "leankg"
 	}
-	return shellQuote(exe) + h.suffixes[0]
+	return core.ShellQuote(exe) + h.suffixes[0]
 }
 
-// shellQuote returns s as one POSIX shell word. A word of plain path characters
-// is returned unchanged, so ordinary paths keep their command text; any other
-// word is single-quoted.
-func shellQuote(s string) string {
-	if !strings.ContainsFunc(s, needsShellQuote) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-// needsShellQuote reports whether r would not be read literally in an unquoted
-// shell word.
-func needsShellQuote(r rune) bool {
-	return !(unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("/._-+:,@%", r))
-}
-
-// shellUnquote returns the word that a shellQuote form stands for, and whether s
+// shellUnquote returns the word that a core.ShellQuote form stands for, and whether s
 // was single-quoted. Any other s is returned unchanged with false.
 func shellUnquote(s string) (string, bool) {
 	if len(s) < 2 || s[0] != '\'' || s[len(s)-1] != '\'' {
@@ -894,4 +885,15 @@ func RegisterMemory(homeDir, client, exe string) error {
 // those. See unregisterSessionHooks. Only claude-code supports it.
 func UnregisterMemory(homeDir, client, exe string) error {
 	return unregisterSessionHooks(homeDir, client, "unregister-memory", memoryHooks, exe)
+}
+
+// RegisterSearch merges-or-creates the PostToolUse search hook (see
+// searchHooks), by the rules of registerSessionHook.
+func RegisterSearch(homeDir, client, exe string) error {
+	return registerSessionHook(homeDir, client, "register-search", searchHooks, exe)
+}
+
+// UnregisterSearch removes the hook RegisterSearch writes, and only that one.
+func UnregisterSearch(homeDir, client, exe string) error {
+	return unregisterSessionHooks(homeDir, client, "unregister-search", searchHooks, exe)
 }

@@ -29,16 +29,55 @@ type IndexWriter interface {
 	// ReplaceFileRelationships replaces the edges of relTypes whose SOURCE element
 	// belongs to file path with rels, in one transaction. Elements, other edge
 	// types, the file record and vectors are untouched. When the stored set already
-	// equals rels (source, target, rel_type, confidence) it writes nothing and does
+	// equals rels (source, target, rel_type, confidence, metadata) it writes nothing and does
 	// not bump the watermark. Caller contract: every rel must be sourced in path and
 	// have a type in relTypes.
 	ReplaceFileRelationships(ctx context.Context, path string, relTypes []string, rels []Relationship) error
 	DeleteFileRecord(ctx context.Context, path string) error
 }
 
+// FileWrite is all one indexed file says.
+type FileWrite struct {
+	Record        FileRecord
+	Elements      []Element
+	Relationships []Relationship
+	Uses          *GoFileUses // the Go uses to keep, nil for none
+	// New says the store holds nothing of this file, so nothing is looked up
+	// to delete: a first index of an empty store.
+	New bool
+}
+
+// FileReplacer is a store that writes whole files in one transaction: what
+// DeleteByFile, the upserts and ReplaceGoUses do one by one. All of the files
+// are stored or none is. SQLite only: a backend without it is written step by
+// step.
+type FileReplacer interface {
+	ReplaceFiles(ctx context.Context, files []FileWrite) error
+}
+
+// RowDeleter removes single graph rows by identity in one transaction: the
+// elements named by qualified name (with their keyword index rows) and the
+// edges matching (source, target, rel_type). A row that is not there is not an
+// error. Vectors are left to the orphan sweep, as in DeleteByFile.
+type RowDeleter interface {
+	DeleteRows(ctx context.Context, qualifiedNames []string, edges []Relationship) error
+}
+
 // ElementReader reads indexed elements and their counts.
 type ElementReader interface {
+	// FindExact is the first FindExactCap elements whose name or qualified name
+	// is name, and does not say whether there are more: it is for a lookup by
+	// exact qualified name, which sorts first. Use FindNamed or FindCapped for
+	// a lookup by name.
 	FindExact(ctx context.Context, name string) ([]Element, error)
+	// FindNamed is all of them, without content.
+	FindNamed(ctx context.Context, name string) ([]Element, error)
+	// FindCapped is FindExact that says whether it was cut.
+	FindCapped(ctx context.Context, name string) (Matches, error)
+	// FindQualified is the elements named name that a partly written qualified
+	// name can mean: its qualified name ends in suffix, or dir, when set, is
+	// the last part of its directory. It has no row cap and reads no content.
+	FindQualified(ctx context.Context, name, suffix, dir string) ([]Element, error)
 	ElementCount(ctx context.Context) (int, error)
 	RelationshipCount(ctx context.Context) (int, error)
 	ElementsByType(ctx context.Context) (map[string]int, error)
@@ -46,6 +85,18 @@ type ElementReader interface {
 	// Elements enumerates every indexed element ordered by qualified_name
 	// (embed pipeline scan + parity fixtures).
 	Elements(ctx context.Context) ([]Element, error)
+	// ElementPresence is 1 when an element is indexed, else 0.
+	ElementPresence(ctx context.Context) (int, error)
+	// GoTypes is the Go type declarations, ordered by qualified_name, with only
+	// the identity, the file and the content set.
+	GoTypes(ctx context.Context) ([]Element, error)
+	// ElementNames is every element with only Name and QualifiedName set.
+	ElementNames(ctx context.Context) ([]Element, error)
+	// ElementsContaining is the elements whose name or file path contains text,
+	// ignoring case, without content: the shortest names first, then by
+	// qualified name, at most limit. elementType, and filePath as a part of the
+	// path, narrow them when set.
+	ElementsContaining(ctx context.Context, text, elementType, filePath string, limit int) ([]Element, error)
 	// ElementsInFile returns the elements whose file_path is path, ordered by
 	// line_start then qualified_name. A path with no elements is an empty slice.
 	ElementsInFile(ctx context.Context, path string) ([]Element, error)
@@ -207,6 +258,14 @@ type Maintainer interface {
 type KV interface {
 	KVSet(ctx context.Context, namespace, key, value string) error
 	KVGet(ctx context.Context, namespace, key string) (string, bool, error)
+}
+
+// KVLister is a KV that can name the keys it holds, for a list kept one row an
+// entry instead of one value rewritten for every change.
+type KVLister interface {
+	KV
+	// KVKeys is the keys of namespace that hold a value other than "", sorted.
+	KVKeys(ctx context.Context, namespace string) ([]string, error)
 }
 
 // Audit is the hash-chained audit ledger (FR parity with the Rust audit/mod.rs).

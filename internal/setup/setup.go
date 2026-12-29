@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/sources"
 )
 
@@ -275,6 +276,9 @@ func WriteProjectConfig(dir string) (string, error) {
 		return "", err
 	}
 	configPath := filepath.Join(leankgDir, projectcfg.ConfigFileName)
+	if err := setupcfg.ConfineRepoFile(dir, configPath); err != nil {
+		return "", err
+	}
 	template := TemplateYAML(dir)
 
 	existing, rerr := os.ReadFile(configPath)

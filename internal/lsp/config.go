@@ -9,9 +9,9 @@ package lsp
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"gopkg.in/yaml.v3"
 )
 
@@ -85,7 +85,7 @@ func LoadConfig(dir string) (Config, bool) {
 // feature flag (Rust default "off").
 func LoadProject(dir string) (cfg Config, typedResolve string, ok bool) {
 	typedResolve = defaultTypedResolve
-	raw, err := os.ReadFile(filepath.Join(dir, "leankg.yaml"))
+	raw, err := setupcfg.ReadRepoFile(dir, filepath.Join(dir, "leankg.yaml"))
 	if err != nil {
 		return Config{}, typedResolve, false
 	}

@@ -1,107 +1,67 @@
-import { useState } from 'react';
-import { AsyncBody, PageHeader } from '@/components/page-state';
-import { BarList } from '@/components/charts/bar-list';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { useAsync } from '@/api/hooks';
-import { FAILURE_GROUPS } from '@/lib/options';
-import { formatDateTime, formatNumber, formatRatio, humanize } from '@/lib/format';
-import type { Failures } from '@/api/types';
+import { apiGet } from '@/api/client';
+import type { Failures, Overview } from '@/api/types';
+import { useLoad } from '@/api/use-load';
+import { Columns } from '@/components/columns';
+import { Bars, Box, Command, Head, Loading, Period, useKept } from '@/components/ui';
+import { perDay } from '@/lib/chart';
+import { groupFailures, safePaths, type Group } from '@/lib/errors';
+import { clientName, fmtInt, fmtWhen, plural } from '@/lib/format';
+import { repoNames } from '@/lib/projects';
+import { failuresHeadline } from '@/lib/verdict';
+import { questionWords } from '@/lib/words';
+import { scopeOf, windowKey, windowParams, type View } from '@/view';
 
-export function FailuresPage() {
-  const [group, setGroup] = useState<string>('reason');
-  const state = useAsync((api, signal) => api.failures(group, signal), [group]);
-
+function Cause({ view, group, dates }: { view: View; group: Group; dates: string[] }) {
+  const safe = (t: string) => safePaths(t, !!view.url.hide);
   return (
-    <>
-      <PageHeader
-        title="Failures"
-        description="Failed or empty LeanKG calls, grouped. Each group shows the guidance that was returned and sample calls."
-      />
-      <Tabs value={group} onValueChange={setGroup} className="mb-5">
-        <TabsList aria-label="Group failures by">
-          {FAILURE_GROUPS.map((g) => (
-            <TabsTrigger key={g.value} value={g.value}>
-              By {g.label.toLowerCase()}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </Tabs>
-      <AsyncBody
-        data={state.data}
-        error={state.error}
-        loading={state.loading}
-        reload={state.reload}
-        isEmpty={(f: Failures) => f.groups.length === 0}
-        emptyTitle="No failures in this window."
-      >
-        {(f: Failures) => (
-          <div className="flex flex-col gap-5">
-            <p className="text-sm text-muted-foreground">{formatNumber(f.total)} failed or empty calls.</p>
-            <Card>
-              <CardHeader>
-                <CardTitle>Share by {f.group}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <BarList
-                  items={f.groups.map((g) => ({ key: g.key, count: g.count }))}
-                  label={humanize}
-                  color="var(--status-critical)"
-                />
-              </CardContent>
-            </Card>
-            {f.groups.map((g) => (
-              <Card key={g.key}>
-                <CardHeader>
-                  <CardTitle>
-                    {humanize(g.key)}{' '}
-                    <span className="text-sm font-normal text-muted-foreground">
-                      {formatNumber(g.count)} ({formatRatio(g.share)})
-                    </span>
-                  </CardTitle>
-                  {g.guidance ? (
-                    <CardDescription>
-                      <span className="font-medium text-foreground">Guidance returned: </span>
-                      {g.guidance}
-                    </CardDescription>
-                  ) : null}
-                </CardHeader>
-                <CardContent>
-                  {g.samples.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">No sample calls for this group.</p>
-                  ) : (
-                    <Table>
-                      <caption className="sr-only">Sample calls for {g.key}</caption>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Time</TableHead>
-                          <TableHead>Call</TableHead>
-                          <TableHead>Command</TableHead>
-                          <TableHead>Reason</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {g.samples.map((c) => (
-                          <TableRow key={c.id}>
-                            <TableCell className="whitespace-nowrap text-xs">{formatDateTime(c.ts)}</TableCell>
-                            <TableCell className="font-mono text-xs">
-                              {c.tool}
-                              {c.action ? `.${c.action}` : ''}
-                            </TableCell>
-                            <TableCell className="max-w-xs truncate font-mono text-xs" title={c.command}>{c.command || '-'}</TableCell>
-                            <TableCell className="text-xs">{c.outcome_reason ?? humanize(c.outcome)}</TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
-      </AsyncBody>
-    </>
+    <Box title={group.title}>
+      {dates.length ? <Columns mini height={66} days={perDay(dates, group.calls).map((n, i) => ({ date: dates[i], values: [0, 0, n, 0] }))} /> : null}
+      <p className="s dim">{plural(group.count, 'look-up')}{group.sampled ? ' among the latest listed' : ''}, last on {fmtWhen(group.last)}</p>
+      <p>{safe(group.explanation)}</p>
+      {group.command ? <><h3>To fix it, run</h3><Command text={group.command} /></> : <p className="dim">{group.help}</p>}
+      <h3>What LeanKG recorded</h3>
+      <div className="term">{safe(group.example.saw)}</div>
+      <details className="astable" key={group.key}>
+        <summary>Show the {plural(group.calls.length, 'look-up')}</summary>
+        <div className="scroll">
+          <table>
+            <thead><tr><th scope="col">What was asked</th>{view.folder ? <th scope="col">Repository</th> : null}<th scope="col">Agent</th><th scope="col">When</th><th scope="col">What LeanKG saw</th></tr></thead>
+            <tbody>{group.calls.map((c) => (
+              <tr key={c.id}><td><a href={view.href({ page: 'sessions', session: c.session_id, lookup: c.id })}>{safe(questionWords(c.question))}</a></td>{view.folder ? <td>{repoNames(view.caps?.projects ?? [], c.repos ?? [], !!view.url.hide)}</td> : null}<td>{clientName(c.client)}</td><td>{fmtWhen(c.at)}</td><td>{safe(c.saw)}</td></tr>
+            ))}</tbody>
+          </table>
+        </div>
+      </details>
+    </Box>
+  );
+}
+
+export function FailuresPage({ view }: { view: View }) {
+  const state = useLoad(`failures ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal));
+  const overview = useLoad(`days ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Overview>('overview', windowParams(view), signal));
+  const dates = overview.data?.daily.map((d) => d.date) ?? [];
+  const groups = state.data ? groupFailures(state.data, !!view.url.hide) : [];
+  const first = useKept(`${windowKey(view)} ${scopeOf(view)}`, groups[0]?.key, groups.map((g) => g.key));
+  return (
+    <Loading state={state} what="the failures">
+      {(data) => {
+        const wanted = view.url.cause;
+        const current = groups.find((g) => g.key === wanted) ?? groups.find((g) => g.causes.includes(wanted ?? '')) ?? groups.find((g) => g.key === first) ?? groups[0];
+        return (
+          <>
+            <Head {...failuresHeadline(data.total, groups)} />
+            <div><Period view={view} /></div>
+            {current ? (
+              <div className="split causes">
+                <Box title="Causes">
+                  <Bars rows={groups.map((g) => ({ key: g.key, label: g.title, value: g.count, shown: fmtInt(g.count), href: view.href({ cause: g.key }), current: g === current }))} />
+                </Box>
+                <Cause view={view} group={current} dates={dates} />
+              </div>
+            ) : <p>Nothing to fix. <a href={view.href({ page: 'sessions' })}>The sessions</a> show what was asked.</p>}
+          </>
+        );
+      }}
+    </Loading>
   );
 }

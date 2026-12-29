@@ -288,6 +288,7 @@ if [ -n "$FAKE_GIT_FAIL" ]; then
   echo "fatal: rejected $GIT_CONFIG_VALUE_0 $FAKE_GIT_SECRET" >&2
   exit 128
 fi
+while [ "$1" = "-c" ]; do shift 2; done
 case "$1" in
   config) echo "$FAKE_GIT_ORIGIN" ;;
   clone) mkdir -p "$last" ;;

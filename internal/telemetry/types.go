@@ -244,6 +244,10 @@ type SessionLink struct {
 	LinkedAt   time.Time `json:"linked_at"`
 }
 
+// Levels are the difficulty levels of a benchmark question, easiest first.
+// (Capture levels are the Level type.)
+func Levels() []string { return []string{"easy", "medium", "hard"} }
+
 // ABRun is one imported controlled A/B trial (DS-18).
 type ABRun struct {
 	ID         string    `json:"id"`
@@ -257,9 +261,23 @@ type ABRun struct {
 	ToolCalls  int       `json:"tool_calls"`
 	FileReads  int       `json:"file_reads"`
 	CostUSD    float64   `json:"cost_usd"`
-	JudgeScore float64   `json:"judge_score"`
+	JudgeScore *float64  `json:"judge_score"` // nil: not scored
+	Level      string    `json:"level"`       // easy | medium | hard | "" (none)
 	Valid      bool      `json:"valid"`
 	ImportedAt time.Time `json:"imported_at"`
+}
+
+// ABRule is the imported result of a benchmark's pass rule for one group of
+// questions.
+type ABRule struct {
+	Group          string    `json:"group"`
+	Level          string    `json:"level"` // as ABRun.Level
+	TokenChangePct float64   `json:"token_change_pct"`
+	TargetPct      float64   `json:"target_pct"`
+	Score          *float64  `json:"score"`
+	ScoreTarget    *float64  `json:"score_target"`
+	Met            bool      `json:"met"`
+	ImportedAt     time.Time `json:"imported_at"`
 }
 
 // CallFilter selects calls for queries. Zero values mean "any".
@@ -301,6 +319,8 @@ type Store interface {
 	UpsertSessions(ctx context.Context, ss []Session) error
 	UpsertLinks(ctx context.Context, ls []SessionLink) error
 	InsertABRuns(ctx context.Context, rs []ABRun) error
+	// InsertABRules stores imported pass rule results, one per group.
+	InsertABRules(ctx context.Context, rs []ABRule) error
 	AddDropped(ctx context.Context, n int64) error
 
 	Calls(ctx context.Context, f CallFilter) ([]CallEvent, error)
@@ -312,6 +332,7 @@ type Store interface {
 	// UnlinkedCalls returns unlinked MCP tool calls (handshake and REST rows
 	// have no transcript entry and are never returned).
 	UnlinkedCalls(ctx context.Context, olderThan time.Time, limit int) ([]CallEvent, error)
+	ABRules(ctx context.Context) ([]ABRule, error)
 	ABRuns(ctx context.Context) ([]ABRun, error)
 
 	Purge(ctx context.Context, before time.Time) (int64, error)
@@ -323,9 +344,9 @@ type Store interface {
 // block and never return an error to the caller.
 type Recorder interface {
 	Level() Level
-	// SetLevel applies a live consent change (the SIGHUP / consent-screen
-	// reload). A recorder that cannot change level returns an error rather
-	// than silently ignoring the operator's choice.
+	// SetLevel changes the level of this process. A recorder that cannot
+	// change level returns an error rather than silently ignoring the
+	// choice.
 	SetLevel(level Level) error
 	RecordCall(ev CallEvent)
 	RecordMemory(ev MemoryEvent)
@@ -358,6 +379,24 @@ func WithIdentity(ctx context.Context, id Identity, transport string) context.Co
 type callerCtx struct {
 	id        Identity
 	transport string
+}
+
+type projectKey struct{}
+
+// WithProjectSlot returns ctx with room for the project a request resolves to,
+// and the reader of it. The capture layers record only what is noted there: a
+// path a caller sent is not a project until a resolver found its index.
+func WithProjectSlot(ctx context.Context) (context.Context, func() string) {
+	dir := new(string)
+	return context.WithValue(ctx, projectKey{}, dir), func() string { return *dir }
+}
+
+// NoteProject records dir as the project of the request ctx belongs to. The
+// resolver of project selectors calls it.
+func NoteProject(ctx context.Context, dir string) {
+	if slot, ok := ctx.Value(projectKey{}).(*string); ok {
+		*slot = dir
+	}
 }
 
 // IdentityFrom returns the identity WithIdentity attached, if any.

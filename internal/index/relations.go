@@ -1,15 +1,32 @@
 package index
 
 import (
-	"regexp"
+	"iter"
 	"slices"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// wordRe tokenizes element content into whole identifiers.
-var wordRe = regexp.MustCompile(`\w+`)
+// words is the whole identifiers of s in order, what `\w+` matches. A regexp
+// that returns them as a list was a quarter of a run's discarded memory.
+func words(s string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		start := -1
+		for i := 0; i <= len(s); i++ {
+			if i < len(s) && (s[i] == '_' || s[i] >= '0' && s[i] <= '9' || s[i]|0x20 >= 'a' && s[i]|0x20 <= 'z') {
+				if start < 0 {
+					start = i
+				}
+			} else if start >= 0 {
+				if !yield(s[start:i]) {
+					return
+				}
+				start = -1
+			}
+		}
+	}
+}
 
 // callEdgeTypes are the edge types relationships() derives from element names.
 // An incremental run replaces exactly these on an unchanged sibling; contains
@@ -22,11 +39,24 @@ var callEdgeTypes = []string{"calls", "references"}
 // neither elements nor files, and those edges must outlive the run.
 var graphEdgeTypes = []string{"calls", "references", "contains", importsRelType}
 
-// callEdges keeps the edges of callEdgeTypes from a relationships() batch.
-func callEdges(rels []store.Relationship) []store.Relationship {
+// scriptEdgeTypes are those of a script file, which also states what a class or
+// an interface is one of (tsProject.heritageEdges).
+var scriptEdgeTypes = append(slices.Clip(callEdgeTypes), "implements", "inherits_from")
+
+// edgeTypesOf are the edge types an incremental run replaces on fe.
+func edgeTypesOf(fe fileElements) []string {
+	if fe.script != nil {
+		return scriptEdgeTypes
+	}
+	return callEdgeTypes
+}
+
+// callEdges keeps the edges of edgeTypesOf(fe) from its relationships() batch.
+func callEdges(fe fileElements, rels []store.Relationship) []store.Relationship {
+	types := edgeTypesOf(fe)
 	var out []store.Relationship
 	for _, r := range rels {
-		if slices.Contains(callEdgeTypes, r.RelType) {
+		if slices.Contains(types, r.RelType) {
 			out = append(out, r)
 		}
 	}
@@ -39,6 +69,8 @@ func callEdges(rels []store.Relationship) []store.Relationship {
 type nameTable struct {
 	all   map[string][]string // every element: the word heuristic and grammar seeds
 	funcs map[string][]string // non-method elements: a bare Go identifier's targets
+	runs  map[string]bool     // the elements a call runs
+	types map[string]bool     // qualified names that are Go types
 
 	cross   *crossIndex
 	imports map[string]string // import name -> directory of the imported package
@@ -61,24 +93,32 @@ type pkgNames struct {
 // plat_linux.go and plat_windows.go, share a namespace, so each sees the other's
 // same-named function (a documented ceiling).
 func nameTableOf(els []indexedElem) pkgNames {
-	pn := pkgNames{all: namesOf(els, ""), byPkg: map[string]nameTable{}}
+	pn := pkgNames{all: namesOf(els), byPkg: map[string]nameTable{}}
+	groups := map[string][]indexedElem{}
 	for _, e := range els {
-		if _, seen := pn.byPkg[e.pkg]; e.pkg != "" && !seen {
-			pn.byPkg[e.pkg] = namesOf(els, e.pkg)
+		groups[e.pkg] = append(groups[e.pkg], e)
+	}
+	// One pass per clause over its own elements: a directory of programs has a
+	// clause a file.
+	for pkg, group := range groups {
+		if pkg != "" {
+			pn.byPkg[pkg] = namesOf(append(group, groups[""]...))
 		}
 	}
 	return pn
 }
 
-// namesOf is the name table of namespace pkg: every element when pkg is "", else
-// the elements of pkg and those with no package clause.
-func namesOf(els []indexedElem, pkg string) nameTable {
-	nt := nameTable{all: map[string][]string{}, funcs: map[string][]string{}}
+// namesOf is the name table of els.
+func namesOf(els []indexedElem) nameTable {
+	nt := nameTable{all: map[string][]string{}, funcs: map[string][]string{}, runs: map[string]bool{}, types: map[string]bool{}}
 	for _, e := range els {
-		if pkg != "" && e.pkg != "" && e.pkg != pkg {
-			continue
-		}
 		nt.all[e.name] = append(nt.all[e.name], e.qn)
+		if e.etype == "function" || e.etype == "method" || e.etype == "constructor" {
+			nt.runs[e.qn] = true
+		}
+		if e.etype == "type" && e.lang == "go" {
+			nt.types[e.qn] = true
+		}
 		if e.etype != "method" {
 			nt.funcs[e.name] = append(nt.funcs[e.name], e.qn)
 		}
@@ -101,8 +141,17 @@ func (nt nameTable) forFile(cx *crossIndex, fe fileElements) nameTable {
 	out := nt
 	out.cross = cx
 	out.file = fe.rel
-	out.imports = cx.importDirs(fe.imports)
+	out.imports = cx.importDirs(fe.imports, dirOf(fe.rel))
 	return out
+}
+
+// links reports whether the file the seeds come from can mean the target.
+func (nt nameTable) links(qn string) bool {
+	if nt.cross == nil {
+		return true
+	}
+	to, _, _ := strings.Cut(qn, "::")
+	return nt.cross.linkable(nt.file, to)
 }
 
 // edgeSet is one file's relationship batch under construction. It holds one
@@ -113,6 +162,7 @@ type edgeSet struct {
 	out   []store.Relationship
 	at    map[[3]string]int // edge key -> index in out
 	sites [][]int           // use lines of out[i]
+	cut   bool              // an edge cap dropped a link
 }
 
 func newEdgeSet() *edgeSet { return &edgeSet{at: map[[3]string]int{}} }
@@ -122,8 +172,28 @@ func newEdgeSet() *edgeSet { return &edgeSet{at: map[[3]string]int{}} }
 // resolution are those of the strongest use; the use lines of every duplicate
 // are kept.
 func (s *edgeSet) add(r store.Relationship) bool {
-	if r.Source == r.Target {
+	n := len(s.out)
+	i := s.edge(r)
+	if i < 0 {
 		return false
+	}
+	if line, ok := r.Metadata["line"].(int); ok {
+		s.sites[i] = append(s.sites[i], line)
+	}
+	return len(s.out) > n
+}
+
+// addAt is add for a use at line, without the metadata that rels writes anyway.
+func (s *edgeSet) addAt(r store.Relationship, line int) {
+	if i := s.edge(r); i >= 0 {
+		s.sites[i] = append(s.sites[i], line)
+	}
+}
+
+// edge is the index of r's edge in out, added when new; -1 for one to itself.
+func (s *edgeSet) edge(r store.Relationship) int {
+	if r.Source == r.Target {
+		return -1
 	}
 	key := [3]string{r.Source, r.Target, r.RelType}
 	i, seen := s.at[key]
@@ -135,10 +205,13 @@ func (s *edgeSet) add(r store.Relationship) bool {
 	} else if r.Confidence > s.out[i].Confidence {
 		s.out[i] = r
 	}
-	if line, ok := r.Metadata["line"].(int); ok {
-		s.sites[i] = append(s.sites[i], line)
-	}
-	return !seen
+	return i
+}
+
+// has reports an edge already in the batch.
+func (s *edgeSet) has(src, dst, typ string) bool {
+	_, ok := s.at[[3]string{src, dst, typ}]
+	return ok
 }
 
 // rels returns the batch. An edge with use lines gets line = its smallest line
@@ -175,6 +248,13 @@ func addQualifiedEdges(set *edgeSet, quals []qualifiedSeed, names nameTable) {
 			rel = "calls"
 		}
 		for _, tqn := range names.cross.qualifiedTargets(dir, q.Name) {
+			if !names.links(tqn) {
+				continue
+			}
+			rel := rel
+			if names.cross.all[q.Name].types[tqn] {
+				rel = "references"
+			}
 			set.add(store.Relationship{
 				Source: q.Source, Target: tqn, RelType: rel, Confidence: qualifiedConf,
 				Metadata: map[string]any{"line": q.Line},
@@ -185,12 +265,16 @@ func addQualifiedEdges(set *edgeSet, quals []qualifiedSeed, names nameTable) {
 
 // fileRelationships is the whole relationship batch of one Go or other file:
 // the edges of its elements plus the cross-package edges of its qualified seeds.
-// names must come from forFile for a Go file.
-func fileRelationships(fe fileElements, names nameTable) []store.Relationship {
+// names must come from forFile for a Go file. cut says an edge cap dropped a
+// link of the file.
+func fileRelationships(fe fileElements, names nameTable) (rels []store.Relationship, cut bool) {
+	if fe.script != nil {
+		return fe.rels, false // made by tsProject.link, which has no edge cap
+	}
 	set := newEdgeSet()
 	addRelationships(set, fe.elements, names)
 	addQualifiedEdges(set, fe.qualified, names)
-	return set.rels()
+	return set.rels(), set.cut
 }
 
 // relationships computes the relationship batch for one file's elements:
@@ -219,10 +303,10 @@ func fileRelationships(fe fileElements, names nameTable) []store.Relationship {
 //     grammar-derived seeds and the AST seeds are exempt (they are exact, not guesses);
 //   - at most maxEdgesPerElement outgoing word-heuristic calls per element (AST
 //     seeds are exempt from it, see the seeded branch);
-//   - the call and reference edges of a file stop at maxEdgesPerFile. The cut is
-//     checked between elements, so it stops the next element, not the current
-//     one: a single element with more seeds than the ceiling keeps all of them
-//     (contains edges never count).
+//   - the word-heuristic call and reference edges of a file stop at
+//     maxEdgesPerFile. The cut is checked between elements, so it stops the
+//     next element, not the current one (contains edges never count; AST seeds
+//     are exact and exempt from this ceiling too).
 const (
 	minCallNameLen     = 4
 	maxEdgesPerElement = 40
@@ -241,22 +325,32 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 	// per-file ceiling reads it, so contains edges (one per child, e.g. an
 	// interface's method specs) never cut the calls behind them.
 	fileCalls := 0
+	exact := false // the element's seeds are AST use sites
 	add := func(src, dst, typ string, conf float64, meta map[string]any) bool {
 		added := set.add(store.Relationship{
 			Source: src, Target: dst, RelType: typ, Confidence: conf, Metadata: meta,
 		})
-		if added && slices.Contains(callEdgeTypes, typ) {
+		if added && !exact && slices.Contains(callEdgeTypes, typ) {
 			fileCalls++
 		}
 		return added
 	}
 
+	inBody := map[string]bool{} // the words of one element's body
 	for i := range els {
 		e := els[i]
 		if e.parent >= 0 {
 			add(els[e.parent].qn, e.qn, "contains", 1.0, nil)
 		}
+		// The per-file ceiling guards the word heuristic only.
+		exact = e.seeded
 		if e.etype == "doc" {
+			continue
+		}
+		// A file the grammar read has its calls from the parse tree, which the
+		// ceiling does not count.
+		if !e.seeded && !e.parsed && fileCalls >= maxEdgesPerFile {
+			set.cut = true
 			continue
 		}
 		// A type or class names what it holds (an interface's method specs,
@@ -269,12 +363,21 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 		// resolves to the methods that spell it, not to a word token), so they
 		// do not consume the heuristic per-element edge budget below.
 		linked := map[string]bool{}
-		for _, sel := range e.calls {
-			for _, tqn := range names.all[sel] {
-				add(e.qn, tqn, callRel, 0.7, nil)
+		exact = e.seeded || e.parsed
+		for _, c := range e.calls {
+			// An objc selector is exact where another name only matches.
+			conf := 0.5
+			if e.lang == "objc" {
+				conf = 0.7
+			}
+			for _, tqn := range names.all[c.name] {
+				for _, line := range c.lines {
+					add(e.qn, tqn, callRel, conf, map[string]any{"line": int(line)})
+				}
 				linked[tqn] = true
 			}
 		}
+		exact = e.seeded
 		if e.seeded {
 			// AST seeds are exact use sites, so they are not counted against the
 			// per-element ceiling, which guards the word heuristic. Under that
@@ -297,8 +400,12 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 					}
 				}
 				for _, t := range targets {
-					if linked[t.qn] {
+					if linked[t.qn] || !names.links(t.qn) {
 						continue
+					}
+					rel := rel
+					if rel == "calls" && names.types[t.qn] {
+						rel = "references" // a conversion calls nothing
 					}
 					meta := map[string]any{"line": s.Line}
 					if t.resolution != "" {
@@ -308,6 +415,10 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 				}
 			}
 		} else {
+			if e.parsed && fileCalls >= maxEdgesPerFile {
+				set.cut = true
+				continue
+			}
 			outgoing := 0
 			// Scan the code only: the leading doc block (docLen bytes) is prose,
 			// not a call site, and comments in the body are not code.
@@ -323,36 +434,35 @@ func addRelationships(set *edgeSet, els []indexedElem, names nameTable) {
 			// does not call `Engine`. Names in the body (Python `Greeter()`, Go
 			// `Widget{}`) stay calls. impact follows both edge types.
 			sig, body := splitSignature(code)
-			inBody := map[string]bool{}
-			for _, w := range wordRe.FindAllString(body, -1) {
+			clear(inBody)
+			for w := range words(body) {
 				inBody[w] = true
 			}
-			for _, w := range wordRe.FindAllString(sig+"\n"+body, -1) {
-				if len(w) < minCallNameLen {
-					continue // short identifiers are noise, not call sites
-				}
-				rel := callRel
-				if !inBody[w] {
-					rel = "references"
-				}
-				for _, target := range names.all[w] {
-					if outgoing >= maxEdgesPerElement {
-						break
+		words:
+			for _, part := range [2]string{sig, body} {
+				for w := range words(part) {
+					if len(w) < minCallNameLen {
+						continue // short identifiers are noise, not call sites
 					}
-					if linked[target] {
-						continue // the grammar already linked this pair exactly
+					rel := callRel
+					// The parse tree has said what a parsed element calls.
+					if !inBody[w] || e.parsed {
+						rel = "references"
 					}
-					if add(e.qn, target, rel, 0.5, nil) {
-						outgoing++
+					for _, target := range names.all[w] {
+						if linked[target] || target == e.qn || set.has(e.qn, target, rel) || e.parsed && names.runs[target] {
+							continue // linked already, exactly or by an earlier word
+						}
+						if outgoing >= maxEdgesPerElement {
+							set.cut = true
+							break words
+						}
+						if add(e.qn, target, rel, 0.5, nil) {
+							outgoing++
+						}
 					}
-				}
-				if outgoing >= maxEdgesPerElement {
-					break
 				}
 			}
-		}
-		if fileCalls >= maxEdgesPerFile {
-			break // per-file ceiling, checked after each element: later elements are skipped
 		}
 	}
 }

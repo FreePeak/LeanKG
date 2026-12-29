@@ -62,13 +62,13 @@ func TestParseABDirMapsCrossToolAndHarnessRuns(t *testing.T) {
 	if cw.Tokens != 1200 || cw.Turns != 4 || cw.ToolCalls != 6 || cw.FileReads != 1 || cw.CostUSD != 0.4 {
 		t.Fatalf("cross_tool with run = %+v", cw)
 	}
-	if cw.JudgeScore != 5 || cw.Task != "gin" || cw.Repo != "gin" || !cw.Valid || cw.ImportedAt != t0 {
+	if !scoreIs(cw, 5) || cw.Task != "gin" || cw.Repo != "gin" || !cw.Valid || cw.ImportedAt != t0 {
 		t.Fatalf("cross_tool with run judge/task/valid/imported = %+v", cw)
 	}
 	if cwo.Valid {
 		t.Fatal("leak-flagged without run must be invalid")
 	}
-	if cwo.JudgeScore != 3 {
+	if !scoreIs(cwo, 3) {
 		t.Fatalf("judge score for without run=%v want 3", cwo.JudgeScore)
 	}
 	unpinnedRow := 0
@@ -86,7 +86,7 @@ func TestParseABDirMapsCrossToolAndHarnessRuns(t *testing.T) {
 			h = r
 		}
 	}
-	if h.Tokens != 700 || h.JudgeScore != 4 || h.ToolCalls != 3 || h.Task != "find-auth" {
+	if h.Tokens != 700 || !scoreIs(h, 4) || h.ToolCalls != 3 || h.Task != "find-auth" {
 		t.Fatalf("harness trial = %+v", h)
 	}
 	var leakRun, unpinnedRun telemetry.ABRun
@@ -143,4 +143,8 @@ func TestParseABDirMissingDir(t *testing.T) {
 	if _, err := ParseABDir(filepath.Join(t.TempDir(), "absent"), t0); err == nil {
 		t.Fatal("missing dir must be an error")
 	}
+}
+
+func scoreIs(r telemetry.ABRun, want float64) bool {
+	return r.JudgeScore != nil && *r.JudgeScore == want
 }

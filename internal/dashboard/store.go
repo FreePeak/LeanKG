@@ -17,8 +17,9 @@ type ledger struct {
 	home string
 	open func(ctx context.Context, home string, readOnly bool) (telemetry.Store, error)
 
-	mu sync.Mutex
-	st telemetry.Store
+	mu   sync.Mutex
+	st   telemetry.Store
+	file os.FileInfo // the ledger st reads
 
 	lmu  sync.Mutex
 	link *linker
@@ -33,7 +34,13 @@ func (l *ledger) store(ctx context.Context) (telemetry.Store, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.st != nil {
-		return l.st, nil
+		if !telemetry.Replaced(l.home, l.file) {
+			return l.st, nil
+		}
+		// Another process purged the ledger.
+		l.stopLinker()
+		_ = l.st.Close()
+		l.st = nil
 	}
 	path := telemetry.DBPath(l.home)
 	if _, err := os.Stat(path); err != nil {
@@ -47,6 +54,7 @@ func (l *ledger) store(ctx context.Context) (telemetry.Store, error) {
 		return nil, err
 	}
 	l.st = st
+	l.file, _ = os.Stat(path) // nil: reopened on the next read
 	return st, nil
 }
 
@@ -95,8 +103,8 @@ func (l *ledger) close() {
 	}
 }
 
-// purge stops linking, closes the store and deletes the ledger files.
-func (l *ledger) purge() error {
+// purge stops linking, closes the store and deletes the ledger.
+func (l *ledger) purge(ctx context.Context) error {
 	l.stopLinker()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -104,14 +112,7 @@ func (l *ledger) purge() error {
 		_ = l.st.Close()
 		l.st = nil
 	}
-	db := telemetry.DBPath(l.home)
-	var firstErr error
-	for _, p := range []string{db, db + "-wal", db + "-shm", db + "-journal"} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return telemetry.Delete(ctx, l.home)
 }
 
 var errReadOnly = errors.New("dashboard: the ledger is read-only here")
@@ -149,6 +150,8 @@ func (emptyStore) Links(context.Context, string) ([]telemetry.SessionLink, error
 func (emptyStore) UnlinkedCalls(context.Context, time.Time, int) ([]telemetry.CallEvent, error) {
 	return []telemetry.CallEvent{}, nil
 }
+func (emptyStore) InsertABRules(context.Context, []telemetry.ABRule) error { return nil }
+func (emptyStore) ABRules(context.Context) ([]telemetry.ABRule, error)     { return nil, nil }
 func (emptyStore) ABRuns(context.Context) ([]telemetry.ABRun, error) {
 	return []telemetry.ABRun{}, nil
 }

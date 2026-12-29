@@ -72,10 +72,7 @@ func TestImportRelativePathAnchorsAtProject(t *testing.T) {
 	}
 
 	// Now the same content addressed as "." from a completely unrelated cwd.
-	t.Cleanup(func() { os.Chdir(dir) })
-	if err := os.Chdir(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(t.TempDir())
 	out, err := e.Import(ctx, ImportRequest{Action: "repo", Path: "."})
 	if err != nil {
 		t.Fatalf(`import "." : %v`, err)
@@ -237,10 +234,7 @@ func TestImportDocsRelativeAnchorsAtProject(t *testing.T) {
 	if _, err := e.Import(ctx, ImportRequest{Action: "repo", Path: "."}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chdir(dir) })
-	if err := os.Chdir(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(t.TempDir())
 	if _, err := e.Import(ctx, ImportRequest{Action: "docs", Path: "docs"}); err != nil {
 		t.Fatalf("import docs relative: %v", err)
 	}
@@ -292,14 +286,7 @@ func TestPathNamesTheUnknownEndpoint(t *testing.T) {
 func TestRelativeProjectDirAcceptsAbsolutePaths(t *testing.T) {
 	dir := writeProject(t)
 	e := engineAt(t, dir)
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chdir(wd) })
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(dir)
 	e.projectDir, _ = filepath.Abs(".")
 	ctx := context.Background()
 	if _, err := e.Import(ctx, ImportRequest{Action: "repo", Path: dir}); err != nil {

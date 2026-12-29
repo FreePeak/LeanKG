@@ -2,18 +2,21 @@ package auto
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/errs"
+	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/refresh"
@@ -63,9 +66,10 @@ type Router interface {
 type Option func(*config)
 
 type config struct {
-	router     Router
-	jobs       *Jobs
-	embedStart func(context.Context) (embed.Provider, func(), error)
+	router      Router
+	jobs        *Jobs
+	embedStart  func(context.Context) (embed.Provider, func(), error)
+	embedPolicy refresh.EmbedPolicy
 }
 
 // run starts fn on the jobs' server-lifetime context. Without a wired Jobs it
@@ -129,8 +133,8 @@ func WithJobs(j *Jobs) Option { return func(c *config) { c.jobs = j } }
 // WithEmbedStart names how the auto-embed job resolves its provider (the serve
 // command passes embed.Start over the configuration it read). Without it an
 // auto-embed request is skipped with a reason.
-func WithEmbedStart(start func(context.Context) (embed.Provider, func(), error)) Option {
-	return func(c *config) { c.embedStart = start }
+func WithEmbedStart(start func(context.Context) (embed.Provider, func(), error), policy refresh.EmbedPolicy) Option {
+	return func(c *config) { c.embedStart, c.embedPolicy = start, policy }
 }
 
 // RegisterAutoConfig mounts POST /api/v1/mcp/auto-config on the mux.
@@ -173,7 +177,7 @@ func RegisterAutoConfig(h http.Handler, engine *core.Engine, opts ...Option) htt
 }
 
 // handleAutoConfig answers one auto-config request. release drops the
-// project lease; it reports whether an index job took that lease over.
+// project lease; it reports whether a job took that lease over.
 func handleAutoConfig(w http.ResponseWriter, r *http.Request, engine *core.Engine, cfg config, release func()) (jobHoldsLease bool) {
 	var req AutoConfigRequest
 	if !decodeJSON(w, r, &req) {
@@ -202,15 +206,30 @@ func handleAutoConfig(w http.ResponseWriter, r *http.Request, engine *core.Engin
 		return false
 	}
 	// Jobs start only after the refusal above, so a refused request starts none.
+	// Both use the engine's store, so the last to end drops the project lease.
+	left := new(atomic.Int32)
+	done := func() {
+		if left.Add(-1) == 0 {
+			release()
+		}
+	}
+	for _, on := range []bool{req.IndexEnabled, req.EmbedEnabled} {
+		if on {
+			left.Add(1)
+			jobHoldsLease = true
+		}
+	}
 	if req.IndexEnabled {
 		cfg.run(r, func(ctx context.Context) {
-			defer release()
+			defer done()
 			startAutoIndex(ctx, engine, projectDir)
 		})
-		jobHoldsLease = true
 	}
 	if req.EmbedEnabled {
-		cfg.run(r, func(ctx context.Context) { startAutoEmbed(ctx, projectDir, req.EmbedDebounceSecs, cfg.embedStart) })
+		cfg.run(r, func(ctx context.Context) {
+			defer done()
+			startAutoEmbed(ctx, projectDir, req.EmbedDebounceSecs, cfg.embedStart, cfg.embedPolicy, engine.ForRefresh)
+		})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
 		"index_enabled":          req.IndexEnabled,
@@ -248,6 +267,10 @@ func startAutoIndex(ctx context.Context, engine *core.Engine, dir string) {
 		return
 	}
 	res, err := engine.IndexDir(ctx, dir, langReg)
+	if errors.Is(err, flock.ErrHeld) {
+		log.Printf("auto-config: index skipped: another index of this store is running")
+		return
+	}
 	if err != nil {
 		log.Printf("auto-config: index failed: %v", err)
 		return
@@ -273,7 +296,7 @@ var embedDebounce = func(ctx context.Context, d time.Duration) bool {
 // startAutoEmbed waits the debounce window for index to settle, then runs
 // the embedding pipeline in a background goroutine (single-flight per process).
 func startAutoEmbed(ctx context.Context, dir string, debounceSecs int,
-	start func(context.Context) (embed.Provider, func(), error)) {
+	start func(context.Context) (embed.Provider, func(), error), policy refresh.EmbedPolicy, onto func(refresh.Options) refresh.Options) {
 	autoEmbedMu.Lock()
 	if autoEmbedRunning {
 		autoEmbedMu.Unlock()
@@ -296,16 +319,12 @@ func startAutoEmbed(ctx context.Context, dir string, debounceSecs int,
 		log.Printf("auto-config: embed skipped: no embedding provider configured")
 		return
 	}
-	provider, release, err := start(ctx)
-	if err != nil {
-		log.Printf("auto-config: embed skipped: %v", err)
-		return
+	// refresh starts the provider, so its policy can decide not to.
+	opts := refresh.Options{Project: dir, Path: dir, Start: start, Policy: policy}
+	if onto != nil {
+		opts = onto(opts)
 	}
-	defer release()
-	// The provider is already started: refresh gets it back, not a second start.
-	reuse := func(context.Context) (embed.Provider, func(), error) { return provider, func() {}, nil }
-
-	res, err := refresh.Run(ctx, refresh.Options{Project: dir, Path: dir, Start: reuse})
+	res, err := refresh.Run(ctx, opts)
 	if err != nil {
 		log.Printf("auto-config: embed failed: %v", err)
 		return

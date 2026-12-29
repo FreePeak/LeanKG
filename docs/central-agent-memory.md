@@ -6,11 +6,19 @@ memory files into one central store and show the cross-repository ones at the
 start of every Claude Code session, and it can answer a ranked recall query for
 any repository.
 
-Claude Code still writes its native files under `~/.claude/projects/<slug>/memory/`,
-and those stay the working copy. LeanKG is the authority for history: hooks copy
-each change into the `cc-` banks, and a row whose file disappears is archived
-before it is removed, so deleting a file does not lose it. Nothing is written
-back into `~/.claude`.
+There are two sources, and in both the file is the truth and the bank row is
+derived from it:
+
+| Source | Files | Who writes them |
+| --- | --- | --- |
+| LeanKG notes | `~/.leankg/memory/notes/<global or project slug>/<name>.md` | An agent or the user, through `remember`, `forget` and `supersede` ([Saving memories](#saving-memories)). |
+| Claude Code memory | `~/.claude/projects/<slug>/memory/*.md` | Claude Code. LeanKG only reads them. |
+
+An agent should save a durable fact with `remember`. Claude Code's own files
+keep working and are still copied in, so nothing has to move. Hooks copy each
+change into the `cc-` banks, and a row whose file disappears is archived before
+it is removed, so deleting a file does not lose it. Nothing is written back into
+`~/.claude`.
 
 Placeholders used below: `<leankg-binary>` is the installed binary,
 `<project-dir>` is a repository directory. Command reference:
@@ -20,7 +28,8 @@ Placeholders used below: `<leankg-binary>` is the installed binary,
 
 | Part | What happens |
 | --- | --- |
-| Sync | Reads every `*.md` memory file (except `MEMORY.md`) under `~/.claude/projects/<slug>/memory/` (or `$CLAUDE_CONFIG_DIR/projects/` when that is set) and makes the central `cc-` banks equal to them. Idempotent. |
+| Sync | Reads every `*.md` memory file (except `MEMORY.md`) under `~/.claude/projects/<slug>/memory/` (or `$CLAUDE_CONFIG_DIR/projects/` when that is set) and every LeanKG note, and makes the central `cc-` banks equal to them. Neither source removes the other's rows. Idempotent. |
+| Write | `remember`, `forget` and `supersede` change a note file and its row at once, through the MCP `import` tool or `leankg memory`. |
 | Hook | Three events, all through `leankg memory hook`. SessionStart syncs, then prints one line per `user` and `feedback` memory saved by other repositories. PostToolUse on a Write or Edit of a memory file syncs that project only. SessionEnd syncs the session's project. Only SessionStart prints anything. |
 | Archive | A row whose file disappeared is copied to bank `ccarchive` (with `deleted_at`) before it is removed. |
 | Restore | Rebuilds memory files from the banks into a directory you name (`memory restore --into DIR`). |
@@ -30,12 +39,84 @@ Placeholders used below: `<leankg-binary>` is the installed binary,
 Central files live under `~/.leankg/memory`. Claude Code's memory files are
 only read.
 
+## Saving memories
+
+```json
+{
+  "action": "memory",
+  "command": "remember",
+  "name": "review-order",
+  "type": "user",
+  "description": "Order review findings by severity",
+  "content": "Review findings are listed by severity, highest first.",
+  "cwd": "<project-dir>"
+}
+```
+
+This is a call of the `import` tool. On the CLI:
+
+```bash
+leankg memory remember <name> <content...> --type user|feedback|project|reference [--description TEXT] [--scope project|global] [--dir DIR] [--json]
+leankg memory supersede <old> <name> <content...> [--type KIND] [--description TEXT] [--scope project|global] [--dir DIR] [--json]
+leankg memory forget <name|id> [--scope project|global] [--dir DIR] [--json]
+```
+
+| Command | Arguments | What happens |
+| --- | --- | --- |
+| `remember` | `name`, `content`, `type`; `description`, `scope`, `cwd` optional | Creates the note, or updates the one of the same name and scope. Returns its `id` and up to 3 `similar` memories, so a duplicate can be superseded. |
+| `supersede` | `old` (name or id), `name`, `content`; `type`, `scope` default to the old one's | Saves the new note, then retires the old one with a `superseded_by` link. The old one leaves recall and the SessionStart block; its row goes to the archive and its file stays. |
+| `forget` | `name` or `id`; `scope`, `cwd` optional | Removes the note's file and archives its row. |
+
+- **File format.** The frontmatter Claude Code memories use (`name`,
+  `description`, `metadata.type`), then the body. Each scope directory has a
+  generated `MEMORY.md` with one line per live note. A note edited by hand is
+  picked up by the next `leankg memory sync` or SessionStart.
+- **Scope.** `user` and `feedback` default to `global` (bank `cc-global`),
+  `project` and `reference` to `project` (the repository's bank). The project
+  scope needs `cwd`; over MCP it defaults to the server's project, and `project`
+  works as `cwd`. A project-scoped note is found by recall; the SessionStart
+  block shows global memories only.
+- **Name and size.** A name is a slug (`a-z`, `0-9`, `-`, `_`, at most 80
+  characters) other than `memory`. A file is at most 64 KiB and a description
+  500 characters. Control characters are removed, and `scrub.txt` and the
+  built-in redaction apply before the file is written.
+- **Exclude and isolate.** An excluded project cannot save. An isolated project
+  saves every note in its own project scope and its `cci-` bank, and cannot
+  supersede a memory other repositories see.
+- **Claude Code files.** `forget` and `supersede` also name a Claude Code
+  memory. LeanKG cannot delete that file, so it records a mark in
+  `notes/hidden.jsonl` that hides the memory from recall and the SessionStart
+  block, and returns the file in `edit_files`. The mark stops applying when the
+  stored text of the memory changes (the file is edited, or a new `scrub.txt`
+  pattern rewrites it).
+- **Permission.** As `agent_recall`: a token limited to some projects is
+  refused, and hosted serving refuses. Writes also need the Contributor role.
+- **Durability.** Files are written to a temporary file, synced and renamed. A
+  write takes the sync lock and waits up to 5 seconds; after that it fails with
+  an error that says to retry, and nothing is written. `supersede` writes the new
+  note before it touches the old one, so an interrupted run leaves the old, the
+  new or both; repeating it finishes the job.
+- **Backup.** Notes are the only copy of what was saved through `remember`. Back
+  up `~/.leankg/memory/notes`. The banks and `index.db` are rebuilt from the
+  files by `leankg memory sync`.
+
 Two stores are easy to confuse. The central root `~/.leankg/memory` holds the
 `cc-` banks that sync writes and `agent_recall` reads. Without
 `serve --memory-global`, `serve --memory` keeps per-repository memory in
 `<project>/.leankg/memory`, and `agent_recall` does not read it. `serve` logs
 `leankg memory root` for that layer and `leankg central memory root` for the one
 `agent_recall` uses.
+
+In a per-repository tree, links that lead out of `.leankg/memory` are not
+followed (for where the folder itself may link, see
+[deployment](deployment.md#updating-a-hub-from-git-webhook)). That holds while
+a server runs: a tree swapped for a link is refused on the next read or write,
+and a link inside a tree must be relative. A repository tree whose `index.db` is
+replaced under a server is refused until the server restarts. With `--memory-global` one tree holds every
+repository's banks, so a caller limited to some projects (a `project:` scope, an
+organization, or the anonymous caller) reaches only the bank named for the
+project it is served. Such a caller must name that bank or pass that project's
+directory as `cwd`.
 
 ### Why LeanKG is the authority
 
@@ -45,8 +126,9 @@ and the archive keeps what a deletion removes. Alternatives rejected:
 
 - Relocating the directory with `autoMemoryDirectory`: one path per settings
   scope, a `MEMORY.md` shared by every project, and symlinks are refused.
-- An MCP save tool: the memory is lost when the server is down, and built-in
-  saving would have to be turned off.
+- An MCP save tool that stores only a database row: the memory is lost with the
+  store. `remember` writes a file first, so built-in saving stays on and both
+  are read.
 - A launchd watcher: a long-lived daemon for a change that a hook already sees.
 
 The PostToolUse trigger fires on the Write and Edit tools. Claude Code does not
@@ -171,6 +253,9 @@ read-only and needs the Viewer role, the same as any `query` call.
 }
 ```
 
+Matching ignores Vietnamese tone marks, reads `đ` as `d`, and treats composed
+and decomposed Unicode alike; results keep the stored text.
+
 | Argument | Meaning |
 | --- | --- |
 | `query` | Required search text. |
@@ -187,6 +272,10 @@ Each memory has `id`, `name`, `kind`, `project`, `description`, `content`,
 `project` argument, which only names the caller (see
 `internal/mcp/server.go:192-202`). A token limited to some projects gets a
 permission error, because the central banks span every repository.
+
+`command: "harness_search"` is its sibling for rules, skills, agents and
+commands of every harness, and returns `agent_recall` rows beside them; see the
+[harness index](harness-index.md).
 
 ## How memory types map to scope
 
@@ -250,7 +339,8 @@ on stdout is printed unless there is a block to inject.
    This removes the three entries leankg wrote and leaves other hooks. The
    settings file is backed up first. Claude Code's own memory defaults resume at
    once, because its native files were never moved.
-2. Optional, for a full reset only: delete the central bank files
+2. Keep `~/.leankg/memory/notes`: it holds the only copy of the notes. Then,
+   optionally, for a full reset only: delete the central bank files
    `~/.leankg/memory/banks/cc-*.jsonl`, `banks/ccarchive.jsonl`,
    `banks/cci-*.jsonl` (isolated banks and `cci-archive`), the registry
    `~/.leankg/memory/isolated-projects` and `~/.leankg/memory/cc-sync.lock`. This
@@ -462,6 +552,13 @@ scope, because each session's server opens its own store.
 
 ## Known limits
 
+- **Older binaries and notes.** A binary without the note commands does not know
+  the notes tree. Its `memory sync` or hook removes the note rows (archived to
+  `ccarchive`, files untouched), it ignores `hidden.jsonl`, and its `memory
+  restore` refuses a bank that holds a global note. Use one binary version for
+  the hook, the server and the CLI. A current `memory sync` restores the rows.
+- **Notes edited by hand.** The PostToolUse hook watches Claude Code memory
+  files only.
 - **No watcher.** Sync runs at session start, after each Write or Edit of a memory
   file (async, so the copy can land after the tool returns), at session end, and
   on `leankg memory sync`. A file changed by a shell command is copied at the

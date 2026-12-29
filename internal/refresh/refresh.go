@@ -12,18 +12,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/docindex"
 	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/sources"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
+
+// Store is what the stages of one refresh use: the indexer's writes, the
+// embed pipeline's roles and the migration that comes before them.
+type Store interface {
+	index.Store
+	embed.Store
+	Migrate(ctx context.Context) error
+}
 
 // Options configures one refresh run.
 type Options struct {
@@ -55,6 +67,23 @@ type Options struct {
 	// skipped with a reason. The caller (cmd/, the server) builds it from the
 	// configuration it read, so this package never reads the environment.
 	Start func(context.Context) (embed.Provider, func(), error)
+	// Policy decides whether the embed stage calls Start at all.
+	Policy EmbedPolicy
+	// Index does the extraction of the code stage; nil extracts in this process.
+	Index index.Runner
+	// Store is the open store of a serving process, which every stage writes; nil
+	// opens the one Project and the environment name. The caller closes it.
+	Store Store
+}
+
+// EmbedPolicy is what EmbedStage weighs before it starts a provider.
+type EmbedPolicy struct {
+	// Requested: the user asked for embedding by name (`setup --embed`), so
+	// `"embed": false` in config.json does not apply.
+	Requested bool
+	// Config is the configuration Start was built from. With it, an empty
+	// backlog spawns no sidecar (embed.SpawnIdle); nil always calls Start.
+	Config *embed.Config
 }
 
 // Result summarizes one refresh run.
@@ -95,23 +124,47 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	res.Path = indexPath
 
-	st, err := store.OpenBackend(ctx, store.OpenOptions{ProjectDir: project, Engine: os.Getenv("LEANKG_DB_ENGINE"), PGURL: os.Getenv("LEANKG_PG_URL"), DBPath: "", Mode: store.RW})
-	if err != nil {
-		return res, fmt.Errorf("refresh: open store: %w", err)
+	st := opts.Store
+	if st == nil {
+		opened, err := store.OpenBackend(ctx, store.OpenOptions{ProjectDir: project, Engine: os.Getenv("LEANKG_DB_ENGINE"), PGURL: os.Getenv("LEANKG_PG_URL"), DBPath: "", Mode: store.RW})
+		if err != nil {
+			return res, fmt.Errorf("refresh: open store: %w", err)
+		}
+		defer opened.Close()
+		st = opened
 	}
-	defer st.Close()
+	var err error
 	if err := st.Migrate(ctx); err != nil {
 		return res, fmt.Errorf("refresh: migrate: %w", err)
 	}
 
 	// 1. Index code — lazy language activation governs what gets indexed.
-	reg := langs.DefaultRegistry()
-	if _, err := reg.Activate(ctx, indexPath); err != nil {
-		return res, fmt.Errorf("refresh: language detection: %w", err)
+	code := func(ctx context.Context, dir string) (index.Result, error) {
+		reg := langs.DefaultRegistry()
+		if _, err := reg.Activate(ctx, dir); err != nil {
+			return index.Result{}, fmt.Errorf("language detection: %w", err)
+		}
+		return index.IndexDirWith(ctx, st, dir, reg)
 	}
-	res.Code, err = index.IndexDirWith(ctx, st, indexPath, reg)
+	if opts.Index != nil { // it takes the lock itself, so before this one
+		if res.Code, err = opts.Index(ctx, indexPath); err != nil {
+			return res, fmt.Errorf("refresh: index %s: %w", indexPath, err)
+		}
+	}
+
+	// The index stages wait for another writer of this store and release it
+	// before the embed stage, which has its own lock.
+	unlock, err := index.Lock(ctx, project)
 	if err != nil {
-		return res, fmt.Errorf("refresh: index %s: %w", indexPath, err)
+		return res, fmt.Errorf("refresh: %w", err)
+	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+
+	if opts.Index == nil {
+		if res.Code, err = code(ctx, indexPath); err != nil {
+			return res, fmt.Errorf("refresh: index %s: %w", indexPath, err)
+		}
 	}
 
 	// 2. Index docs — explicit --docs, else <project>/docs when it exists.
@@ -131,6 +184,8 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		res.DocsIndexed = true
 	}
 
+	unlock()
+
 	// 3. Embed — always incremental (see Options.Full on the Rust vestige).
 	mode := "incremental"
 	if opts.Full {
@@ -140,7 +195,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if start == nil {
 		start = noProvider
 	}
-	res.Embed, res.EmbedSkipped, err = EmbedStage(ctx, st, project, start, mode)
+	res.Embed, res.EmbedSkipped, err = EmbedStage(ctx, st, project, start, mode, opts.Policy)
 	if err != nil {
 		return res, fmt.Errorf("refresh: embed: %w", err)
 	}
@@ -151,6 +206,30 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 // embedding provider: the embed stage reports that as its skip reason.
 func noProvider(context.Context) (embed.Provider, func(), error) {
 	return nil, func() {}, errors.New("no embedding provider configured")
+}
+
+var ignoredEmbedWarning sync.Once
+
+// WarnIgnoredEmbed logs, once per process, that the `"embed": false` in the
+// setup config at path is ignored.
+func WarnIgnoredEmbed(path string) {
+	ignoredEmbedWarning.Do(func() {
+		log.Printf(`setup: ignoring "embed": false in %s: an earlier release wrote it unasked; add "config_version": 2 to that file to turn embedding off`, path)
+	})
+}
+
+// warnUnversionedEmbed reports the config whose ignored `"embed": false` is why
+// this project is embedded: the project's file, else the home file.
+func warnUnversionedEmbed(storeDir string) {
+	project, _ := setupcfg.Load(storeDir)
+	switch {
+	case project.InventedEmbed:
+		WarnIgnoredEmbed(setupcfg.PathFor(storeDir))
+	case project.Embed == nil:
+		if home, _ := setupcfg.LoadHome(); home.InventedEmbed {
+			WarnIgnoredEmbed(setupcfg.HomePath())
+		}
+	}
 }
 
 // EmbedStage is the embed stage shared by refresh and `leankg index`: one embed
@@ -164,16 +243,22 @@ func noProvider(context.Context) (embed.Provider, func(), error) {
 // what made the embed stage die with "open .../.leankg/embed.lock: no such
 // file or directory" the moment the store moved out of the project.
 //
-// A run that cannot happen is a skip, not an error: an unavailable provider or a
-// lock another embed run holds comes back as a non-empty skip reason with a zero
+// A run that cannot happen is a skip, not an error: `"embed": false` in
+// config.json, an unavailable provider or a lock another embed run holds comes back as a non-empty skip reason with a zero
 // report. The error is set only when embed.Run itself fails.
-func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func(context.Context) (embed.Provider, func(), error), mode string) (embed.Report, string, error) {
+func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func(context.Context) (embed.Provider, func(), error), mode string, policy EmbedPolicy) (embed.Report, string, error) {
+	if !policy.Requested {
+		if path := setupcfg.EmbedOffBy(storeDir); path != "" {
+			return embed.Report{}, "turned off by " + path, nil
+		}
+		warnUnversionedEmbed(storeDir)
+	}
 	lockDir := filepath.Dir(store.SQLitePath(storeDir))
 	if lockDir == "" || lockDir == "." {
 		lockDir = filepath.Join(storeDir, ".leankg")
 	}
 	lockPath := filepath.Join(lockDir, "embed.lock")
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(lockPath), leankghome.DirMode); err != nil {
 		return embed.Report{}, "", fmt.Errorf("embed lock dir: %w", err)
 	}
 	unlock, err := flock.TryLock(lockPath)
@@ -184,6 +269,9 @@ func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func
 		return embed.Report{}, "", err
 	}
 	defer unlock()
+	if mode == "incremental" && policy.Config != nil && embed.SpawnIdle(ctx, st, *policy.Config) {
+		return embed.Report{Mode: mode, Backend: st.Engine()}, "", nil
+	}
 	provider, release, err := start(ctx)
 	if err != nil {
 		// Rust parity (main.rs maybe_run_embed): an unavailable embedder is a
@@ -193,6 +281,9 @@ func EmbedStage(ctx context.Context, st embed.Store, storeDir string, start func
 	}
 	defer release()
 	rep, err := embed.Run(ctx, st, provider, mode)
+	if err == nil && policy.Config != nil {
+		err = embed.RecordSpawn(ctx, st, *policy.Config)
+	}
 	return rep, "", err
 }
 

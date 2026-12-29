@@ -30,6 +30,7 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 |---|---|---|---|
 | M1 — Zero-config attach | 3 | — | **DONE** (all clauses verified live 2026-10-11: clause 1 stdio `serve --stdio` resolves the project from the process cwd with no argument — `leankg serve (stdio) project=/tmp/m1probe engine=sqlite`; clause 2 roots/list DROPPED 2026-11-18 (was DONE 87e18287, Rust line; see FR-ZCP-01); clause 3 registration — `install --target claude-code --register-cwd` writes a `SessionStart` hook running `leankg index "$CLAUDE_PROJECT_DIR"`, so the project registers itself when the session starts; FR-ZCP-02 DONE 0aba41ad+d9ccd8b5; FR-ZCP-13 DONE b251046c; the cwd clause DONE #490/#491/#501 — `auto-config` takes `cwd` and fails CLOSED (409 + the fix) when it is outside the served project, `?project=` now routes on the MCP listener too, and a bare call still fails closed) |
 | FR-P2 | Project directory becomes optional — the store lives at a configurable path (config file/env); `leankg import ./` indexes cwd; MCP import tool guides agents on cwd import | — | **DONE** (#482 path half + verified 2026-10-11): `LEANKG_DB_PATH` / `--db` / `db.standalone_db_path` all open the same store; live: `LEANKG_DB_PATH=<tmp>/s.db leankg index .` wrote a 72 MB standalone db, `serve --db <tmp>/s.db` answered query SearchVectors with 2 L1 hits from that store, and MCP `import {action:dir, path:"."}` against the same listener indexed 1021 files / 10972 elements into it. The import tool description names `action=dir path="."` as the cwd-import form (FR-P2). |
+| Dirty-tree signal | `status` and `query` answers say when indexable files differ from HEAD (`worktree`), and mark hits in changed files (`file_changed`) | — | **DONE** (branch `feat/dirty-tree-signal`): `internal/core/worktree.go`, `internal/core/worktree_test.go` |
 | Shared SQLite default | One store at `$LEANKG_HOME/leankg.db` for every project, isolated by `project_id`; migration 21 rebuilds keyed tables and scopes reads/writes; `LEANKG_STORE_LAYOUT=project` preserves the per-repository layout | — | **DONE** (branch `feat/global-store`): migration 21 (`internal/store/schema_tenant.go`), tenant-scoped statements, `internal/store/shared_store_test.go` proves two projects coexist without cross-reads |
 | M2 — One-tool surface | 2 | — | **DONE** (FR-ZCP-03 router+ladder DONE 4231d256; **v4.3.1 hard cutover DONE** — registry 1 tool + verb envelope; FR-ZCP-04 install --target DONE 1873c132 #363: opencode+omp writers, install --target, --register-cwd) |
 | M3 — Honest search | 2 | FR-HEA-02, FR-HEA-04 | **DONE** (FR-ZCP-06 freshness contract #347 — plus the writer-path snapshot refresh #297/#376/#279 needed to make it truthful; FR-ZCP-05 bridge tier + the PG `tsvector`/GIN/RRF remainder #273, verified live on this repo's PG store) |
@@ -54,6 +55,16 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 
 ---
 
+## hub-incremental-sync - a hub stays in step with its repositories (2026-12-27, branch feat/hub-incremental-sync)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| HUB-01 | A rejected push or pull exits 1 with the reason on stderr | **DONE** | `cmd/leankg/federation.go`. Test `cmd/leankg/federation_test.go`. |
+| HUB-02 | Push is batched under the 1 MiB cap, sends changed files only and removes what was deleted locally from the same source | **DONE** | `internal/federation/sync.go`, `internal/store/elements.go` (`DeleteRows`). Tests `internal/federation/sync_test.go`, `cmd/leankg/push_project_test.go`. `TestPGDeleteRows` needs `LEANKG_TEST_PG_URL`. |
+| HUB-03 | A signed git webhook fast-forwards a registered project's checkout and reindexes it | **DONE** | `internal/webhook`, `internal/sources/fastforward.go`, `cmd/leankg/webhook.go`. Tests `internal/webhook/webhook_test.go`, `internal/sources/fastforward_test.go`, `cmd/leankg/webhook_test.go`. |
+| HUB-SEC | Security review fixes for the webhook, federation, memory forget and telemetry | **DONE** | `internal/index`, `internal/federation`, `internal/sources`, `internal/telemetry`, `cmd/leankg/{webhook,federation}.go`. PostgreSQL paths not verified. |
+| HUB-SEC-02 | A pushed repository chooses no store and reaches nothing outside its checkout | **DONE** | `internal/setupcfg`, `internal/pathguard`, `internal/projectcfg`, `internal/index/lock.go`. Tests `cmd/leankg/{webhook_repoconfig,sharedserve,repolink}_test.go`. PostgreSQL not verified. |
+
 ## In Progress
 
 | ID | Title | Started | Notes |
@@ -67,6 +78,12 @@ Two defects this block used to carry, both corrected above: it counted **FR-GO-D
 | FIX-WAVE-2026-10-21 | Nine defects found by re-measuring the shipped binary and the live self-host — the dashboard verb's two flag sets, the read that migrated, the pre-017 stamp read, the constant `healthy`, the maintenance verbs that created the store they reported on, the self-host's scan root, CI's `paths-ignore` and empty ruleset, the suite that inherited the ambient embed env, and the wildcard-bound listeners | 2026-10-21 | **DONE 2026-10-21 — 9 fixes, one PR each, all merged.** #552 (scan root), #553 (CI release gate), #554 (dashboard flags), #555 (status health), #556 (writer verbs), #557 (pre-017 stamp), #558 (loopback binds), #559 (test hermeticity), #560 (a read does not migrate) — each with a regression test that fails on `main` and passes on its branch. The per-defect rows live in the sections each fix inserted; this row is the wave's index |
 | FIX-WAVE-2026-10-22 | Seven defects found by measuring the live self-host's own stores, ledgers and registry — the scheduled maintenance pass that ran hourly and reclaimed nothing, the vector row that owned a whole page, the memory row with no stable identity, the telemetry ledger that was never purged, the registry that pruned itself only by hand, the heading that stored its descendants' bodies, and the store that never reconciled with the tree it indexed | 2026-10-22 | **DONE — 7 fixes, one PR each, all merged.** #564 (memory lifecycle), #565 (markdown sections), #566 (the scheduled pass does its job), #567 (the store's page size), #568 (the registry's automatic prune), #570 (the telemetry ledger), #571 (reconcile with HEAD) — each with a regression test that fails on `main` and passes on its branch. The per-defect rows live in the sections each fix inserted; this row is the wave's index |
 
+
+## agent-memory-write - an agent saves, corrects and drops central memories (2026-12-27, branch feat/agent-memory-write)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| CAM-21 | `remember` / `forget` / `supersede` as file-backed notes, synced as a second source; Vietnamese `đ` and NFD folding; cross-process bank lock (a writer waits at most 2 s, so a stuck holder cannot hang a session start) | **DONE** (not merged) | `internal/ccmemory/notes_test.go`, `internal/core/memory_write_test.go`, `internal/memory/fold_test.go`, `internal/memory/banklock_test.go` |
 
 ## central-agent-memory - Claude Code memories shared across repositories (2026-11-27, branch docs/central-agent-memory)
 
@@ -567,6 +584,98 @@ and keeps it, and removes nothing: a healthy registry is untouched.
 | FR-GRAPH-03 | Interface method specs are `method` elements flagged `interface_spec`; a caller walk on a spec also walks its implementers | **DONE** | `internal/index/crosspkg.go`, `internal/graph/specseeds.go` (`ExpandSpecSeeds`). Tests `internal/graph/specseeds_test.go`, `internal/core/graphspec_test.go`. |
 | FR-GRAPH-04 | Go files are extracted by the `go/parser` AST tier: constants, variables, types, exact ranges, call-site lines, cross-package edges (0.8 / 0.4 / 0.3), `package` elements with `imports` edges | **DONE** | `internal/index/goast.go`, `internal/index/crosspkg.go`, `internal/index/packages.go`. Tests `internal/index/goast_test.go`, `goast_cross_test.go`, `goast_calls_test.go`, `packages_test.go`. |
 | FR-GRAPH-05 | The index keeps stored counts equal to `status`: same-named elements get `name (n)`, orphan edges are swept | **DONE** | `internal/index/index.go` (orphan sweep next to `DeleteOrphanVectors`), `internal/index/extract.go` (`uniqueQNs`). Test `internal/index/count_parity_test.go`. |
+
+## work-2026-12-27 — hub security, memory recall, search, dashboard and index robustness (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| HUB-SEC-03 | A listening server refuses to start when repository files name a store or a root outside the repository, unless `LEANKG_TRUST_REPO=1`; secret files with a language code in the name are refused | **DONE** | Commits `0b98aff`, `f8adfc8`, `f003b7b`; merge `fda1224`. |
+| MEM-RECALL-01 | Memory recall answers within half a second on a 12 MB bank and does not wait for an embedding provider; `embed: false` stops the provider | **DONE** | Commits `621bbb2`, `f22a622`, `c0ca8d6`; merge `52b4420`. |
+| SEARCH-WORDS-01 | Queries of several words rank by how many of the words an element holds; guessed names fall back to real ones; no embeddings | **DONE** | Commits `1209769`, `a5c1920`, `e0fd846`; merge `c062aa7`. |
+| SEARCH-HOOK-01 | Opt-in hook for Claude Code, `leankg hook search`, adds one line after a search; live session checked, benefit not shown yet | **DONE** (live session checked; benefit not shown yet) | Commits `0ffc189`, `26250b6`, `fa277cb`; merge `6713f5f`. |
+| UI-ONE-WEB | One dashboard app for usage, sessions, code map, failures and knowledge, served by `leankg dashboard` and `leankg serve --ui`; ui-v2 removed | **IN PROGRESS** (third review fixed: the ledger remembers stores with accounts, merge `1fcec5e`; browser check open) | Commits `8d74393`, `2e14678`, `3d808af`; merges `9a4a89a`, `a395198`. |
+| INDEX-ROBUST-01 | Line directives no longer crash the index; a file that cannot be extracted is skipped and counted | **DONE** | Commit `5ee5f51`; merge `63d1b9a`. |
+| FRESHNESS-02 | An answer that names a file with uncommitted changes is `possibly_stale`; short commit ids of letters only are found | **DONE** | Commits `05d9347`, `0d5cca1`; merge `fca3846`. |
+| ANSWER-QUALITY-01 | Relation answers: standard library imports resolve, long files keep all calls, compact search output, source line per call site, depth and scope, up to three symbols of one name answered at once, `complete` only when nothing is open | **DONE** | Commits `5ee5f51`, `4e16781`, `66c3ab3`, `ef0810e`, `3a3ebb3`, `ca8c499`, `5ceb95e`, `38a7c5a`, `f6c6106`, `f84f955`, `dd41f63`; merge `74a7dd9`. go/types, 2 samples of 60 functions: precision 1.000, wrong `complete` 0. Open: static recall 180 of 184 on the second sample, interface dispatch 14 of 32. |
+| DASH-REVIEW-01 | Dashboard: switching recording off stops every process at the next call, a comparison is bounded and alone, one login gate for the usage ledger of a home | **DONE** | Commits `16c5a16`, `783cbcc`, `287c891`, `1a82a40`, `61822ad`, `c9f4473`, `78af677`, `1cb44d4`, `67d0dea`, `8e302f1`, `a675ffd`, `040dcdc`; merge `a8ec81f`. |
+| INDEX-SPEED-01 | A first index of golang/go (10,327 files) takes about one minute; a killed run continues to the same content | **DONE** | Commits `a7cebf7`, `d903621`, `3e480b7`, `9ac051b`; merge `d212b9a`. 840 s to 55-68 s with 1,063,426 edges. Open: an incremental run in `src/net` loses about 1,000 edges; memory 376 MB. |
+| ANSWER-QUALITY-02 | Calls that leave the repository are named, files left out of the index break `complete`, receivers from range loops resolve, Go files up to 8 MiB are indexed | **DONE** | merge `6544b7b`. golang/go, 60 functions: precision 705 of 705, direct callers 682 to 699 of 784, wrong `complete` 1 to 0. Open: calls through an interface 6 of 147. |
+| QUERY-SPEED-01 | Look-ups on golang/go answer without reading whole files | **DONE** | Merges `2ff8bda`, `dfdb220`, `605260c`. Callers of io.ReadAll 2.1 to 0.32 s of CPU, impact of `src/io/io.go` 8.7 to 0.63 s; 687 queries without a difference. |
+| BENCH-CLEAN-01 | One benchmark folder with the current sets and a leak check in CI; older suites removed | **DONE** | Commits `631c296`, `0253417`, `20f0fe0`. |
+| INDEX-SPEED-02 | An incremental index equals a fresh one | **DONE** | Merge `ce86b7d`. |
+| ANSWER-EXTERNAL-01 | Callers in uncommitted files are found or named | **DONE** | Merges `d4bcb13`, `dcea404`. 113 answers: wrong without a hint 8 to 0. |
+| GO-PARSE-01 | Go files that a parser rejects keep their readable part and are listed | **DONE** | Merge `98aa9f1`. |
+| STORE-COMPACT-01 | Names, edges and texts are stored once, as numbers and one packed text a file | **DONE** | Merges `8a0ea40`, `ed48f71`. golang/go 751 to 169 MB, opencode 602 to 117 MB, 687 queries without a difference. Open: first index 416 MB of memory (target 256). |
+| STORE-FILE-01 | Relations are packed per file, an edit rewrites one row | **IN PROGRESS** (branch `perf/file-store`) | golang/go 113 MB; relations written for one edited file 744 to 24 KB at the median. Open: deleting a file 4.1 s of CPU (target 2). |
+| TS-RELATIONS-01 | TypeScript and JavaScript callers and callees from a scope and import resolver; 88 small framework projects guard them | **DONE** | Merges `4cede8d`, `46930c2`. opencode, 60 functions: callers precision 94.9, recall 94.1. Framework table: false `complete` 27 to 0 of 263. Open: index memory 267 to 283 MB, template files are named but not read. |
+| GO-PROGRAMS-01 | Go relations stay inside one program and one build; tracked source in `build` and `dist` is indexed | **DONE** | Merge `de1ae44`. 527,000 relations fewer on golang/go; answers for 60 functions 0.756 to 0.918 against the type checker with no real caller lost. Open: 78 of 500 static callers are missed. |
+| MOBILE-TIER-01 | Tree-sitter tier (build tag `tstree`) for Java, Kotlin, Swift, Objective-C and Dart; cut and unread files are listed | **DONE** (not in the default build) | Merge `afe6adb`. Open: calls find the right method only by name, so many callers are missed. |
+| EMBED-OPTIN-01 | Embeddings and model servers start only when asked for | **DONE** | Merge `7953083`. Test `cmd/leankg/embedoptin_test.go`. |
+
+## embed-config-gate — `"embed": false` turns automatic embedding off (2026-12-27, branch fix/embed-config-gate)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-EMBED-GATE | `config.json` `embed` gates index, hook, refresh, setup pipeline and auto-config; an empty backlog spawns no sidecar | **DONE** (branch `fix/embed-config-gate`, unmerged) | `internal/setupcfg/setupcfg.go` (`EmbedOffBy`), `internal/refresh/refresh.go` (`EmbedStage`), `internal/embed/idle.go`. Tests `cmd/leankg/index_embedoff_test.go`. |
+
+## harness-index — which rule, skill, agent or command covers X, across harnesses (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-HARNESS-01 | `leankg harness sync\|list\|search` and `query action=memory command=harness_search` index the allow-listed harness files of Claude Code, opencode, Antigravity and `~/.agents`, one row per file or per identical copy | **DONE** (branch `feat/lightweight-agent-hub`, unmerged; plugin files not indexed) | `internal/harnessdocs/` (`sources.go` is the allow-list), `internal/core/harness_search.go`, `cmd/leankg/harnessverbs.go`. Tests `internal/harnessdocs/*_test.go`, `internal/core/harness_search_test.go`, `internal/mcp/harness_search_test.go`, `cmd/leankg/harnessverbs_test.go`. Guide `docs/harness-index.md` |
+
+## auto-index-lock - one index run per store (2026-12-27, branch fix/auto-index-lock)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-LOCK-01 | Every writer of a project's graph takes one lock; start-up auto-index skips without waiting and re-checks freshness under it | **DONE** (branch `fix/auto-index-lock`, unmerged) | `internal/index/lock.go`, `cmd/leankg/setup_serve.go`. Tests `TestAutoIndexSkipsWhileIndexLockHeld`, `TestConcurrentAutoIndexMatchesSingleRun`, `TestAutoIndexSkipsAStoreThatMirrorsHead`, `TestDecideHeadSync`, and one `indexlock_test.go` each in core, maintain, watch and refresh. `gc` and `vacuum` wait for it before sweeping (`TestSweepVerbsRefuseWhileTheIndexLockIsHeld`). |
+| FR-LOCK-02 | Nothing but MCP frames on stdout under `--stdio` | **DONE** | `runIndex` takes its summary writer (`cmd/leankg/helpers.go`). Test `TestStdioStartOnStaleStoreWritesOnlyJSONRPCToStdout`. |
+| FR-LOCK-04 | An unfinished index run, a first one included, is not fresh and is resumed | **DONE** | Mark set and cleared in `internal/index/index.go`, read by `store.Freshness` and the auto-index gate. Tests `TestAutoIndexResumesAnInterruptedFirstIndex`, `TestCompletedNonGitIndexIsFresh`, `TestDecideIncomplete`. |
+| FR-LOCK-03 | Two projects write the shared store at once without `SQLITE_BUSY` | **DONE** | `_txlock=immediate` in `internal/store/store.go`. Test `TestTwoProjectsWriteTheSharedStoreConcurrently`. |
+
+## hub-merge - the interactions of the hub slices (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-HUB-MERGE-01 | The embed stage runs outside the index lock; a received push and its commit run inside it | **DONE** (unmerged) | `cmd/leankg/main.go`, `internal/federation/server.go`. Tests `TestIndexReleasesIndexLockBeforeEmbed`, `TestFederationWritesTakeTheIndexLock`, `TestWebhookUpdateWaitsForTheIndexLock` |
+| FR-HUB-MERGE-02 | A held bank lock cannot hang a session start; harness rows are masked by the central deny-list under `LEANKG_HOME`; memory commands leave harness banks alone | **DONE** (unmerged) | `internal/memory/banklock.go`, `internal/harnessdocs/sync.go`. Tests `TestBankWritersGiveUpOnAHeldLock`, `TestHarnessSyncMasksWithTheCentralDenyListUnderLeanKGHome`, `TestHarnessBanksSurviveMemoryMaintenanceAndWrites` |
+
+## release-regressions - found against v0.43.0 before release (2026-12-27, branch loop/locks)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-REG-01 | A project that cannot be written is still locked and indexed; a server does not exit while the memory index is busy; rows of an older writer stay searchable; the summarize pass runs outside the index lock; `--model=path` changes are seen; an ignored `"embed": false` is reported where it embeds | **DONE** (unmerged) | `internal/index/lock.go`, `internal/memory/prepare.go`, `internal/memory/search.go`, `cmd/leankg/helpers.go`, `internal/embed/idle.go`, `internal/refresh/refresh.go`. Tests `TestLockReadOnlyProject`, `TestOpenServingDoesNotWaitForTheIndex`, `TestSearchReadsRowsOfAnOlderWriter`, `TestIndexSummarizesWithoutTheIndexLock` |
+
+## search-quality - compact, trustworthy relation answers (2026-12-27, branch loop/search-quality)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-SEARCH-QUALITY-01 | A sentence with a path or call reaches semantic search; a weak ontology match disables no stage; callers resolve by receiver and list every implementer; `query --compress` for callers, callees, impact; smaller MCP surface and answers; imports leave the index fresh; lock errors reported as they are | **DONE** (unmerged) | `internal/core/relations.go`, `cmd/leankg/query_compact.go`, `internal/mcp/trim.go`. Tests `TestIsProse`, `TestWeakOntologyMatchKeepsSemantic`, `TestCallersResolveByReceiver`, `TestCallersListEveryImplementer`, `TestQueryCompactRelations`, `TestToolListStaysSmall`, `TestImportLeavesTheIndexFresh` |
+
+## concurrent-first-start - servers that start together on a new store (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-START-01 | Concurrent first starts all open and migrate one store; a start with nothing pending takes no write lock | **DONE** (unmerged) | `internal/store/store.go`. Tests `internal/store/migrate_race_test.go`, `internal/store/migrate_concurrent_test.go`. PostgreSQL migration unchanged. |
+| FR-START-02 | A first start on an empty home auto-indexes once; `mcp.auto_index_on_start: false` still switches it off | **DONE** (unmerged) | `cmd/leankg/main.go`. Test `cmd/leankg/firststart_test.go`. |
+
+## store-file-modes - the store is its owner's alone (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-STORE-MODE-01 | New databases are `0600` in `0700` directories; existing ones are tightened only in LeanKG's own home, never by a reader; a new telemetry ledger survives concurrent first opens | **DONE** (unmerged) | `internal/leankghome/database.go`. Tests `filemode_test.go` per package, `internal/index/lockmode_test.go`, `internal/leankghome/database_test.go`. |
+
+## hub-files - a shared server serves no secrets and runs no repository tool (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-HUBFILE-01 | A shared server serves no secret file, keeps callers inside their project grants and memory banks, keeps a memory tree's links inside it, and runs no repository tool | **DONE** | `internal/index/secretfile.go`, `internal/memory/confine.go`, `internal/core/memorybanks.go`, `internal/setupcfg/setupcfg.go`. Tests `internal/core/{secretread,patternsecret,repoexec,repoexec_serve}_test.go`, `internal/memory/confine_test.go`, `internal/rest/shared_memory_test.go`, `internal/web/api_file_{secret,grant}_test.go`, `internal/docindex/secretfile_test.go`. PostgreSQL not verified. |
+
+## hub-auth - a hub token, account or web page gains nothing beyond what it was given (2026-12-27, branch feat/lightweight-agent-hub)
+
+| ID | Title | Status | Evidence |
+|----|-------|--------|----------|
+| FR-HUB-AUTH-01 | A token, account or web page cannot widen what it was given on a shared server, and a stalled body cannot hold a connection | **DONE** | `internal/auth`, `internal/httpx/browser.go`, `internal/httpx/deadline.go`, `cmd/leankg/auth.go`. Tests `internal/auth/hub_security_test.go`, `cmd/leankg/auth_hub_test.go`, `auth_browser_test.go`, `auth_body_test.go`, `auth_admin_test.go` |
 
 ## Repo hygiene (non-PRD)
 

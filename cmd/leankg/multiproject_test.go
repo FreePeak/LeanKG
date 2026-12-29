@@ -181,7 +181,7 @@ func TestRESTProjectRouting(t *testing.T) {
 // LEANKG_PROJECT_DIRS: one `serve` process fronts two registered
 // projects and each `?project=` request answers from its own store.
 func TestServeMultiProjectEndToEnd(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	defaultDir := t.TempDir()
 	dirA := t.TempDir()
 	dirB := t.TempDir()

@@ -2,36 +2,19 @@
 
 ## Measured results
 
-The figures below come from the project's own A/B benchmark and are labelled
-with their source. They were measured on the retired Rust-era vector-engine
-gate and have not been re-run against the current Go engine for this
-document. Treat them as directional evidence, not a current guarantee.
+The result of the last A/B round is in the
+[README](../README.md#measured-against-plain-search). The benchmark, its
+repositories and its arms are described in [`benchmark/README.md`](../benchmark/README.md).
+Store size, index and update cost beside other code graphs are in
+[`benchmark/code-graphs.md`](../benchmark/code-graphs.md).
 
 | Metric | Result | Source |
 | --- | --- | --- |
-| Input tokens | −65.0% | PRD v3.8.x benchmark (100 tasks, A/B) |
-| Tool calls | −84.6% | PRD v3.8.x benchmark (100 tasks, A/B) |
-| Speedup for agents | 2.50× | PRD v3.8.x benchmark (100 tasks, A/B) |
 | Cold time-to-first-value (Go) | 17.8 s with a cold build cache on the project's macOS ARM64 runner; CI budget 300 s | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), [`docs/prd.md`](prd.md) (warm 4.9 s, fully cold 21.6 s) |
 
-The mechanism behind the first three rows is the same: an agent asks for a
-targeted subgraph — callers, dependents, impact, tests, docs — instead of
-running grep-and-read loops over whole files. Fewer bytes and fewer round
-trips mean lower cost and lower latency. How the ladder produces that
-subgraph is described in [Architecture](architecture.md).
-
-## Reproducing the benchmark
-
-The A/B harness lives in [`benchmark/ab`](../benchmark/ab) and is run with:
-
-```bash
-make go-bench
-```
-
-It contains seeded `testing.B` suites for cold indexing, the L1/L2 ladder and
-graph traversal. Benchmarks are local or nightly tools and do not run in CI;
-the `go-engine` CI job runs only the in-process test suite, with a 300 s
-budget.
+An agent asks for a targeted subgraph — callers, dependents, impact, tests,
+docs — instead of running grep-and-read loops over whole files. How the ladder
+produces that subgraph is described in [Architecture](architecture.md).
 
 The cold time-to-first-value figure comes from the `ttfv` CI job, which
 measures index plus first query on a clean cache.

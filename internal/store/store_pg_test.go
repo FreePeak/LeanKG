@@ -281,6 +281,10 @@ func TestPGWatermarkBumps(t *testing.T) {
 	}
 }
 
+func TestPGDeleteRows(t *testing.T) {
+	checkDeleteRows(t, openPGTest(t))
+}
+
 func TestPGReplaceFileRelationships(t *testing.T) {
 	checkReplaceFileRelationships(t, openPGTest(t))
 }

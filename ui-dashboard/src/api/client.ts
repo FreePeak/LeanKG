@@ -1,157 +1,87 @@
-// Typed fetch wrapper for /api/dashboard/v1 (plan v4.15 DS-21).
-//
-// Two sources, one interface: the live server (default; the Vite dev server
-// proxies /api to 127.0.0.1:9701) and synthetic fixtures (VITE_FIXTURES=1 or
-// a ?fixtures query flag), so `npm run dev` works with no server at all.
-
-import type {
-  ConsentRequest,
-  Evidence,
-  Failures,
-  Memory,
-  Overview,
-  SessionDetail,
-  SessionList,
-  SessionsQuery,
-  Settings,
-  Tools,
-  Transcript,
-} from './types';
-
-export const API_BASE = '/api/dashboard/v1';
-
-/** Error raised for every failed API call. Pages render `message` verbatim. */
+// One fetch path for both APIs: the usage API (/api/dashboard/v1) and the code API (/api).
 export class ApiError extends Error {
   readonly status: number;
-  readonly code: string;
-
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, message: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
-    this.code = code;
   }
 }
 
-export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+const TOKEN_KEY = 'leankg-token';
+let token = '';
+try {
+  token = window.sessionStorage.getItem(TOKEN_KEY) ?? '';
+} catch {
+  /* storage blocked or no window: the token stays in memory */
+}
 
-export function fixturesEnabled(): boolean {
-  if (import.meta.env.VITE_FIXTURES === '1') return true;
+export function setToken(value: string) {
+  token = value;
   try {
-    return new URLSearchParams(window.location.search).has('fixtures');
+    window.sessionStorage.setItem(TOKEN_KEY, value);
   } catch {
-    return false;
+    /* storage blocked */
   }
 }
 
-type Params = Record<string, string | undefined>;
+export type Params = Record<string, string | number | undefined>;
 
-function withQuery(path: string, params?: Params): string {
-  if (!params) return path;
+function url(path: string, params: Params = {}) {
   const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== '') q.set(k, v);
-  }
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') q.set(k, String(v));
   const s = q.toString();
   return s ? `${path}?${s}` : path;
 }
 
-/**
- * Perform a request and decode the JSON body. Every failure path throws an
- * ApiError with a human message: network loss, non-2xx (uses the server's
- * `error` field when present), empty success bodies are null, and malformed
- * JSON on success.
- */
-export async function requestJSON<T>(
-  fetchImpl: FetchLike,
-  url: string,
-  init?: RequestInit,
-): Promise<T> {
+const LIMIT_MS = 30_000;
+
+async function request<T>(to: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json', ...(init.headers as Record<string, string>) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  // One signal for the caller's abort and for the time limit.
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  init.signal?.addEventListener('abort', stop);
+  if (init.signal?.aborted) stop();
+  let late = false;
+  const timer = setTimeout(() => { late = true; stop(); }, LIMIT_MS);
+  const tooLate = () => new ApiError(0, `The LeanKG server did not answer within ${LIMIT_MS / 1000} seconds`);
   let res: Response;
+  let text: string;
   try {
-    res = await fetchImpl(url, init);
+    res = await fetch(to, { ...init, headers, signal: ctl.signal });
+    text = await res.text().catch(() => '');
+    if (late) throw tooLate();
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') throw err;
-    throw new ApiError(0, 'network', 'Cannot reach the dashboard server. Is `leankg dashboard` running?');
+    if (late) throw tooLate();
+    if ((err as Error).name === 'AbortError') throw err;
+    throw new ApiError(0, 'The LeanKG server cannot be reached. Check that it is still running');
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', stop);
   }
-
-  const text = await res.text().catch(() => '');
-
-  if (!res.ok) {
-    let message = res.statusText || `HTTP ${res.status}`;
-    let code = `http_${res.status}`;
-    try {
-      const body = JSON.parse(text) as { error?: unknown; code?: unknown };
-      if (typeof body.error === 'string' && body.error) message = body.error;
-      if (typeof body.code === 'string' && body.code) code = body.code;
-    } catch {
-      if (text.trim()) message = text.trim().slice(0, 300);
-    }
-    throw new ApiError(res.status, code, message);
-  }
-
-  if (text.trim() === '') return null as T;
+  let body: unknown;
   try {
-    return JSON.parse(text) as T;
+    body = text.trim() ? JSON.parse(text) : null;
   } catch {
-    throw new ApiError(res.status, 'invalid_json', 'The server returned a response that is not valid JSON.');
+    if (res.ok) throw new ApiError(res.status, 'The server sent an answer that is not JSON');
   }
-}
-
-export interface DashboardApi {
-  overview(since?: string, signal?: AbortSignal): Promise<Overview>;
-  sessions(q?: SessionsQuery, signal?: AbortSignal): Promise<SessionList>;
-  session(id: string, signal?: AbortSignal): Promise<SessionDetail>;
-  transcript(id: string, signal?: AbortSignal): Promise<Transcript>;
-  failures(group: string, signal?: AbortSignal): Promise<Failures>;
-  tools(signal?: AbortSignal): Promise<Tools>;
-  memory(q?: { bank?: string; since?: string }, signal?: AbortSignal): Promise<Memory>;
-  evidence(signal?: AbortSignal): Promise<Evidence>;
-  consent(signal?: AbortSignal): Promise<Settings>;
-  postConsent(req: ConsentRequest, csrfToken: string, signal?: AbortSignal): Promise<void>;
-}
-
-/** Build the live HTTP client over an injected fetch (tests pass a stub). */
-export function createHttpApi(fetchImpl: FetchLike = (u, i) => fetch(u, i)): DashboardApi {
-  const get = <T,>(path: string, params?: Params, signal?: AbortSignal) =>
-    requestJSON<T>(fetchImpl, withQuery(`${API_BASE}${path}`, params), { signal, headers: { Accept: 'application/json' } });
-
-  return {
-    overview: (since, signal) => get<Overview>('/overview', { since }, signal),
-    sessions: (q, signal) => get<SessionList>('/sessions', { ...q }, signal),
-    session: (id, signal) => get<SessionDetail>(`/sessions/${encodeURIComponent(id)}`, undefined, signal),
-    transcript: (id, signal) => get<Transcript>(`/sessions/${encodeURIComponent(id)}/transcript`, undefined, signal),
-    failures: (group, signal) => get<Failures>('/failures', { group }, signal),
-    tools: (signal) => get<Tools>('/tools', undefined, signal),
-    memory: (q, signal) => get<Memory>('/memory', { ...q }, signal),
-    evidence: (signal) => get<Evidence>('/evidence', undefined, signal),
-    consent: (signal) => get<Settings>('/consent', undefined, signal),
-    postConsent: async (req, csrfToken, signal) => {
-      await requestJSON<unknown>(fetchImpl, `${API_BASE}/consent`, {
-        method: 'POST',
-        signal,
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, Accept: 'application/json' },
-        body: JSON.stringify(req),
-      });
-    },
-  };
-}
-
-let active: DashboardApi | null = null;
-
-/** The API the app uses: fixtures when enabled, otherwise the live server. */
-export async function getApi(): Promise<DashboardApi> {
-  if (active) return active;
-  if (fixturesEnabled()) {
-    const { createFixtureApi } = await import('@/fixtures');
-    active = createFixtureApi();
-  } else {
-    active = createHttpApi();
+  if (!res.ok) {
+    const message = (body as { error?: unknown } | null)?.error;
+    throw new ApiError(res.status, typeof message === 'string' && message ? message : `The server answered ${res.status}`);
   }
-  return active;
+  return body as T;
 }
 
-/** Test hook: replace the active API. */
-export function setApiForTests(api: DashboardApi | null): void {
-  active = api;
+interface Envelope<T> { success: boolean; data: T; error: string | null }
+async function envelope<T>(to: string, init?: RequestInit): Promise<T> {
+  const env = await request<Envelope<T>>(to, init);
+  if (!env?.success) throw new ApiError(200, env?.error || 'The code API gave no answer');
+  return env.data;
 }
+
+export const apiGet = <T>(path: string, params?: Params, signal?: AbortSignal) => request<T>(url(`/api/dashboard/v1/${path}`, params), { signal });
+export const apiPost = <T>(path: string, body: unknown, csrf: string) =>
+  request<T>(`/api/dashboard/v1/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body) });
+export const codeGet = <T>(path: string, params?: Params, signal?: AbortSignal) => envelope<T>(url(`/api/${path}`, params), { signal });

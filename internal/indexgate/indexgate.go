@@ -18,6 +18,7 @@ package indexgate
 
 import (
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // Decision is the gate outcome. The reason vocabulary mirrors the Rust
@@ -84,6 +85,11 @@ type StoreState struct {
 	// LastWriteOK is false when the watermark could not be read (a brand-new
 	// or unreadable store). Unknown write time forces a reindex.
 	LastWriteOK bool
+	// HeadSync is store.HeadSync: whether the store was built from the current
+	// HEAD ("" or unknown when that cannot be told).
+	HeadSync string
+	// Incomplete is store.IndexIncomplete: the last index run did not finish.
+	Incomplete bool
 }
 
 // Decide is the gate. Order (Rust):
@@ -93,8 +99,12 @@ type StoreState struct {
 //  3. LEANKG_SKIP_FRESHNESS_CHECK=1|true -> Disabled
 //  4. RequireGitForAutoIndex && !git     -> NoGit
 //  5. elements == 0                      -> Index (nothing indexed yet)
-//  6. lastCommit <= lastWrite+threshold  -> Fresh
-//  7. otherwise                          -> Index
+//  6. the last index run did not finish  -> Index
+//  7. store mirrors HEAD                 -> Fresh
+//  8. lastCommit <= lastWrite+threshold  -> Fresh, unless the store does not
+//     mirror HEAD although it was written after that commit (an unfinished run
+//     of a version that left no mark, or another writer)
+//  9. otherwise                          -> Index
 //
 // With RequireGitForAutoIndex false and no git context, the commit time is
 // Rust's i64::MAX ("forcing reindex") — so the freshness comparison always
@@ -123,6 +133,12 @@ func Decide(cfg projectcfg.MCPConfig, git GitProbe, st StoreState, readOnly, ski
 	if st.Elements == 0 {
 		return Index
 	}
+	if st.Incomplete {
+		return Index
+	}
+	if st.HeadSync == store.HeadSyncMatch {
+		return Fresh
+	}
 	var lastCommit int64
 	if hasGit {
 		lastCommit = git.LastCommitTime()
@@ -130,7 +146,8 @@ func Decide(cfg projectcfg.MCPConfig, git GitProbe, st StoreState, readOnly, ski
 		// Rust: "No git context ... forcing reindex" — i64::MAX.
 		lastCommit = 1<<63 - 1
 	}
-	if lastCommit <= st.LastWrite+thresholdSeconds {
+	unfinished := st.HeadSync == store.HeadSyncStale && lastCommit <= st.LastWrite
+	if !unfinished && lastCommit <= st.LastWrite+thresholdSeconds {
 		return Fresh
 	}
 	return Index

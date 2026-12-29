@@ -21,7 +21,7 @@ import (
 // package claimed otherwise — the auto-index/auto-embed handshake a fresh
 // install relies on was dead.
 func TestRESTListenerServesAutoConfig(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)

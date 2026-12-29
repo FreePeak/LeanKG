@@ -61,6 +61,8 @@ var ToolBudgets = []ToolBudget{
 	// Git findings: up to 50 review points, each a few sentences. The 1000-token
 	// default would cut the list well short of its 50-finding limit.
 	{MaxTokens: 4000, Actions: []string{"findings"}},
+	// One line an entry point, 50 by default: the cap of the relation lines.
+	{MaxTokens: 4000, Actions: []string{"entrypoints"}},
 	// A PRD answer lists requirement sections; it has no Rust row to copy.
 	{MaxTokens: 4000, Actions: []string{"prd"}},
 	// Go actions beyond the Rust table.
@@ -315,6 +317,7 @@ func objectBytes(obj map[string]any) int {
 // shorten them but never removes them.
 var envelopeKeys = map[string]bool{
 	"query": true, "retrieval": true, "freshness": true, "indexed_at": true, "head_sync": true, "guidance": true,
+	"index_unchecked": true, "not_searched": true,
 	"access": true, "action": true, "resolved_query": true, "resolved_to": true, "reachable": true,
 	"command": true, "path": true, "mode": true, "limit": true, "count": true,
 	"tool": true, "cmd": true, "service": true, "env": true, "id": true,

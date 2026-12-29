@@ -2,12 +2,14 @@ package index
 
 import (
 	"context"
+	"fmt"
 	"go/parser"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/jsts"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -34,8 +36,9 @@ type indexedElem struct {
 	docLen  int // bytes of content that are the prepended leading doc block (RS-10)
 	parent  int // index into the same slice, -1 = none
 	qn      string
-	recv    string   // Go method receiver type
-	calls   []string // grammar-derived call targets (objc message sends)
+	recv    string     // Go method receiver type
+	calls   []elemCall // the names the grammar tier read as called inside it
+	parsed  bool       // the grammar tier read the file, calls and all
 	// seeds are the Go AST's name uses (goast.go). seeded marks an element the
 	// AST tier produced: relationships() then resolves seeds and never scans
 	// the element's text with the word heuristic.
@@ -43,6 +46,19 @@ type indexedElem struct {
 	seeded bool
 	spec   bool   // a Go interface method spec (indexDef.Spec)
 	pkg    string // Go package clause of the element's file ("" outside Go)
+}
+
+// elemCall is one name an element calls, as spelled, and the lines it does.
+type elemCall struct {
+	name  string
+	lines []int32
+}
+
+// parsedCall is a call the grammar tier found in a file. caller is the name of
+// the definition around it where the grammar gives one, "" otherwise.
+type parsedCall struct {
+	caller, callee string
+	line           int
 }
 
 // Package-level compiled regexes (documented ceiling: regex extraction,
@@ -58,11 +74,6 @@ var (
 	// Python
 	pyFuncRe  = regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+([A-Za-z_]\w*)`)
 	pyClassRe = regexp.MustCompile(`^(\s*)(?:async\s+)?class\s+([A-Za-z_]\w*)`)
-	// TS/JS/JSX/TSX
-	tsFuncRe   = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b\s*\*?\s*([A-Za-z_]\w*)`)
-	tsClassRe  = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_]\w*)`)
-	tsArrowRe  = regexp.MustCompile(`^\s*(?:export\s+)?const\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>`)
-	tsFnExprRe = regexp.MustCompile(`^\s*(?:export\s+)?const\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:async\s+)?function\b`)
 	// Markdown ATX headings (levels 1-4)
 	mdHeadingRe = regexp.MustCompile(`^(#{1,4})\s+(.*\S)\s*$`)
 	// Java
@@ -95,33 +106,93 @@ var (
 // language tag (empty or unknown tags yield no elements). The only error is
 // ctx's: a cancelled ctx stops the tree-sitter tier and is returned, while a
 // grammar that fails to parse falls back to regex.
-func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fileElements, error) {
+func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fe fileElements, err error) {
+	if perr := recoverExtract(func() { fe, err = extractElements(ctx, rel, src, lang) }); perr != nil {
+		return fileElements{rel: rel, failErr: perr}, nil
+	}
+	return fe, err
+}
+
+// extractElements is the extractor behind extractFileAs; a test replaces it.
+var extractElements = extractUnguarded
+
+// recoverExtract runs one extractor and returns its panic as an error: a bad
+// file is skipped, it never ends an index run.
+func recoverExtract(fn func()) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("extractor panic: %v", r)
+		}
+	}()
+	fn()
+	return nil
+}
+
+// goNames is extractFileAs for a pass that reads names and declarations alone:
+// rel, pkg, build, decls and each element's qualified name, name and type. A
+// file the parser rejects is extracted whole, since its names are partly the
+// regex tier's.
+func goNames(ctx context.Context, rel string, src []byte) (fileElements, error) {
+	var fe fileElements
+	whole := true
+	if recoverExtract(func() {
+		defs, _, _, _, decls, pkg, err := goWalk(src, true)
+		if err != nil {
+			return
+		}
+		fe = indexDefsToElements(rel, "go", defs)
+		fe.decls = decls
+		fe.setPackage(pkg)
+		fe.build = buildLine(src)
+		whole = false
+	}) != nil || whole {
+		return extractFileAs(ctx, rel, src, "go")
+	}
+	return fe, nil
+}
+
+func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) (fileElements, error) {
 	lines := strings.Split(strings.TrimSuffix(string(src), "\n"), "\n")
 
 	// Go: the standard-library parser is the definitions tier in every build
-	// (CGO-free). A file it rejects falls through to the regex tier below, and
-	// the parser's error rides on the result (fallbackErr) so the run can count it.
+	// (CGO-free). A file it rejects keeps what the partial tree holds, completed
+	// by the regex tier below (goPartial), and the parser's error rides on the result (fallbackErr) so the run can count it.
 	var fallbackErr error
+	if isScriptLang(lang) {
+		return scriptElements(rel, lang, src, lines), nil
+	}
+	var partial *goPartial // what the parser read of a file it rejects
 	if lang == "go" {
 		defs, seeds, imports, bare, decls, pkg, err := goDefinitions(src)
 		if err == nil {
+			uses := goUses(seeds, imports, bare)
 			fe, err := finishDefinitions(ctx, rel, src, lines, lang, defs, imports, seeds)
+			fe.uses = uses
 			fe.bareImports = bare
+			fe.addDotNames(bare.dot)
 			fe.decls = decls
 			fe.setPackage(pkg)
+			fe.build = buildLine(src)
 			return fe, err
 		}
-		fallbackErr = err
+		fallbackErr = fmt.Errorf("Go parser rejected the file, read in part: %w", err)
+		partial = &goPartial{defs, seeds, imports, bare, decls, pkg}
 	} else {
 		// Tree-sitter tier (tstree build only): richer symbol extraction for
 		// the bundled grammars, with real end lines. No grammar for the
 		// language ⇒ nil ⇒ regex fallback below.
-		defs, err := tsExtract(ctx, src, lang)
+		defs, calls, err := tsExtract(ctx, src, lang)
 		if cerr := ctx.Err(); cerr != nil {
 			return fileElements{}, cerr
 		}
-		if err == nil && len(defs) > 0 {
-			return finishDefinitions(ctx, rel, src, lines, lang, defs, nil, nil)
+		if err != nil {
+			fallbackErr = fmt.Errorf("not parsed, regex tier used: %w", err)
+		} else if len(defs) > 0 {
+			fe, err := finishDefinitions(ctx, rel, src, lines, lang, defs, nil, nil)
+			if NameFamily(rel) != "" {
+				attributeCalls(fe.elements, calls)
+			}
+			return fe, err
 		}
 	}
 
@@ -133,8 +204,6 @@ func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fi
 		ms = matchRust(lines)
 	case "py":
 		ms = matchPython(lines)
-	case "ts", "tsx", "js", "jsx":
-		ms = matchTS(lines)
 	case "md":
 		ms = matchMarkdown(lines)
 	case "java":
@@ -152,7 +221,7 @@ func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fi
 		// and reports ok=false otherwise, so built-ins above are untouched.
 		ms, _ = matchLangExp(lang, lines)
 	}
-	if len(ms) == 0 {
+	if len(ms) == 0 && (partial == nil || len(partial.defs) == 0) {
 		return fileElements{rel: rel, fallbackErr: fallbackErr}, nil
 	}
 
@@ -196,6 +265,11 @@ func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fi
 	for i, m := range ms {
 		defs[i] = indexDef{Kind: m.kind, Name: m.name, StartLine: m.line, EndLine: ends[i], Owner: m.recv}
 	}
+	if partial != nil && len(partial.defs) > 0 {
+		fe, err := partial.merge(ctx, rel, src, lines, defs)
+		fe.fallbackErr = fallbackErr
+		return fe, err
+	}
 	fe := indexDefsToElements(rel, lang, defs)
 	fe.fallbackErr = fallbackErr
 	if lang == "md" {
@@ -208,8 +282,13 @@ func extractFileAs(ctx context.Context, rel string, src []byte, lang string) (fi
 
 // fileElements holds the extraction output for one file.
 type fileElements struct {
-	rel      string
+	rel string
+	// failErr is why the file could not be extracted; it then has no elements.
+	failErr  error
 	elements []indexedElem
+	// marks[i] is where the text of elements[i] lies in the git blob
+	// (markElements); nil for a file not read from git.
+	marks []store.BlobMark
 	// imports maps each Go import name (the alias, or the default package name)
 	// to its import path; nil for other languages.
 	imports map[string]string
@@ -218,14 +297,31 @@ type fileElements struct {
 	// qualified holds the Go selector calls and references `alias.Name`, which
 	// qualifiedEdges resolves across packages.
 	qualified []qualifiedSeed
+	// uses are the names a parsed Go file uses, stored for the queries.
+	uses []GoUse
 	// decls are the Go type declarations receiver typing reads (goast.go).
 	decls goDecls
-	// fallbackErr is the Go parser's error when a Go file fell back to the regex
-	// tier; nil otherwise.
+	// fallbackErr is the parser's error when a file fell back to the regex tier;
+	// nil otherwise.
 	fallbackErr error
+	// rels is a script file's edges (tsProject.link).
+	rels []store.Relationship
 	// pkg is the Go package clause ("" for other languages and for a Go file the
 	// parser rejects). Same-directory name lookups are keyed by it (nameTableOf).
 	pkg string
+	// build is the file's //go:build expression.
+	build string
+	// script is the parsed TypeScript or JavaScript file (tsgraph.go). Its
+	// last nsyms elements are of script.Symbols, and syms names those by index.
+	script *jsts.File
+	syms   []string
+	nsyms  int
+	// unread is the frameworks a script file imports that are not read.
+	unread []string
+	// cli: a script file imports a command line library; onProcess: it listens
+	// to the process.
+	cli, onProcess bool
+	gives          bool // see gives in tsservice.go
 }
 
 // setPackage records the Go package clause of fe and of each of its elements.
@@ -296,10 +392,6 @@ func finishDefinitions(ctx context.Context, rel string, src []byte, lines []stri
 		fe.qualified = qualifiedOf(fe.elements)
 	}
 	boundContent(fe.elements, lines)
-	// Grammar-derived call sites seed "calls" edges in relationships().
-	if err := tsAttributeCalls(ctx, src, lang, fe.elements); err != nil {
-		return fileElements{}, err
-	}
 	return fe, nil
 }
 
@@ -311,6 +403,9 @@ func (fe fileElements) toStore() []store.Element {
 			QualifiedName: e.qn, ElementType: e.etype, Name: e.name,
 			FilePath: fe.rel, LineStart: e.start, LineEnd: e.end,
 			Language: e.lang, Content: e.content,
+		}
+		if i < len(fe.marks) {
+			out[i].Blob = &fe.marks[i]
 		}
 		if e.spec {
 			out[i].Metadata = map[string]any{"interface_spec": true}
@@ -405,23 +500,6 @@ func pyBodyEnd(lines []string, m match) int {
 	return end
 }
 
-func matchTS(lines []string) []match {
-	var ms []match
-	for i, l := range lines {
-		switch {
-		case tsFuncRe.MatchString(l):
-			ms = append(ms, match{kind: "function", name: tsFuncRe.FindStringSubmatch(l)[1], line: i + 1})
-		case tsClassRe.MatchString(l):
-			ms = append(ms, match{kind: "class", name: tsClassRe.FindStringSubmatch(l)[1], line: i + 1})
-		case tsArrowRe.MatchString(l):
-			ms = append(ms, match{kind: "function", name: tsArrowRe.FindStringSubmatch(l)[1], line: i + 1})
-		case tsFnExprRe.MatchString(l):
-			ms = append(ms, match{kind: "function", name: tsFnExprRe.FindStringSubmatch(l)[1], line: i + 1})
-		}
-	}
-	return ms
-}
-
 func matchMarkdown(lines []string) []match {
 	var ms []match
 	for i, l := range lines {
@@ -476,7 +554,7 @@ func markdownContent(els []indexedElem, ms []match, ends []int, lines []string) 
 			// The document owner holds the whole document, preamble included.
 			els[i].start = 1
 			els[i].end = len(lines)
-			els[i].content = store.ClipUTF8(strings.Join(lines, "\n"), maxContent)
+			els[i].content = clipLines(lines)
 			continue
 		}
 		keep := mdKeepLines(i, ms, ends)
@@ -484,7 +562,7 @@ func markdownContent(els []indexedElem, ms []match, ends []int, lines []string) 
 		for _, ln := range keep {
 			parts = append(parts, lines[ln-1])
 		}
-		els[i].content = store.ClipUTF8(strings.Join(parts, "\n"), maxContent)
+		els[i].content = clipLines(parts)
 	}
 }
 
@@ -552,10 +630,11 @@ func mdIsDescendantTitle(i int, ms []match, ends []int, line int) bool {
 // unchanged file names every element the same way.
 func uniqueQNs(used map[string]bool, qns []string) []string {
 	out := make([]string, len(qns))
+	next := map[string]int{} // the lowest n of a name not tried yet: used only grows
 	for i, q := range qns {
 		cand := q
-		for n := 2; used[cand]; n++ {
-			cand = q + " (" + strconv.Itoa(n) + ")"
+		for n := max(2, next[q]); used[cand]; n++ {
+			cand, next[q] = q+" ("+strconv.Itoa(n)+")", n+1
 		}
 		used[cand] = true
 		out[i] = cand
@@ -926,17 +1005,66 @@ func boundContent(els []indexedElem, lines []string) {
 		if e > len(lines) {
 			e = len(lines)
 		}
+		body := lines[s-1 : e]
 		if doc := docCommentStart(lines, s, els[i].lang); doc < s {
+			block := thinDoc(lines[doc-1 : s-1])
+			body = append(slices.Clip(block), body...)
 			// The doc block is the content's leading bytes; relationships()
 			// scans past them, so prose in it never becomes an edge.
 			if els[i].etype != "doc" {
-				els[i].docLen = len(strings.Join(lines[doc-1:s-1], "\n")) + 1
+				for _, l := range block {
+					els[i].docLen += len(l) + 1
+				}
 			}
-			s = doc
 		}
-		els[i].content = strings.Join(lines[s-1:e], "\n")
-		els[i].content = store.ClipUTF8(els[i].content, maxContent)
+		els[i].content = clipLines(body)
 	}
+}
+
+// thinDoc is block, or, when it would push the declaration under it past the
+// bound, block with the lines after its first half bound emptied: the line
+// numbers stay, and the declaration is stored.
+func thinDoc(block []string) []string {
+	size := 0
+	for _, l := range block {
+		size += len(l) + 1
+	}
+	if size <= maxContent-docRoom {
+		return block
+	}
+	out, size := slices.Clone(block), 0
+	for i, l := range out {
+		// The lines that open and close a comment stay, as does the last one.
+		if size += len(l) + 1; size > maxContent/2 && i < len(out)-1 && !strings.Contains(l, "/*") && !strings.Contains(l, "*/") {
+			out[i] = "//"
+		}
+	}
+	return out
+}
+
+// docRoom is what a doc block leaves of the bound to its declaration.
+const docRoom = 1000
+
+// clipLines is the lines joined and cut to maxContent. It builds one byte more
+// than that at most, and the result holds none of the file: a minified line can
+// be the text of thousands of elements.
+func clipLines(lines []string) string {
+	size := 0
+	for i := 0; i < len(lines) && size <= maxContent; i++ {
+		size += len(lines[i]) + 1
+	}
+	var b strings.Builder
+	b.Grow(min(size, maxContent+2))
+	for i, l := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(l[:min(len(l), maxContent+1-b.Len())])
+		if b.Len() > maxContent {
+			break
+		}
+	}
+	return store.ClipUTF8(b.String(), maxContent)
 }
 
 // docCommentStart walks back from line `start` over a CONTIGUOUS comment block

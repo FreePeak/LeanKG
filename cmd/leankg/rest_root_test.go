@@ -24,7 +24,7 @@ func restRootServer(t *testing.T, hosted bool) *httptest.Server {
 	t.Helper()
 	t.Setenv("LEANKG_TOKEN_ADMIN", "configured-admin-token-for-test")
 	projectAdmin := projectAdminRoute(nil, nil, portfolioreg.Options{})
-	srv := httptest.NewServer(restRoot(nil, hosted, projectAdmin, stubBody("api")))
+	srv := httptest.NewServer(restRoot(nil, hosted, projectAdmin, http.NotFoundHandler(), stubBody("api")))
 	t.Cleanup(srv.Close)
 	return srv
 }

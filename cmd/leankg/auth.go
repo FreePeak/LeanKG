@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/envfile"
+	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -63,7 +67,6 @@ type adminInitOutcome int
 
 const (
 	adminCreatedGenerated adminInitOutcome = iota + 1
-	adminCreatedFromEnv
 	adminAlreadyInitialised
 	adminAlreadyInitialisedTightened
 )
@@ -103,8 +106,6 @@ func authAdminInit(ctx context.Context, args []string) error {
 	switch outcome {
 	case adminCreatedGenerated:
 		fmt.Printf("Site admin %q created. Generated credentials written to %s (mode 0600); the password is not printed.\n", key, envPath)
-	case adminCreatedFromEnv:
-		fmt.Printf("Site admin %q created from the credentials in %s.\n", key, envPath)
 	case adminAlreadyInitialised:
 		fmt.Printf("Site admin %q is already initialised; the credentials in %s verify.\n", key, envPath)
 	case adminAlreadyInitialisedTightened:
@@ -114,14 +115,22 @@ func authAdminInit(ctx context.Context, args []string) error {
 }
 
 // bootstrapAdmin makes sure the site-admin account for username exists and that
-// envPath holds its credentials. A missing account is created from the env
-// file's LEANKG_ADMIN_PASSWORD, or from a generated password appended to the
-// file. An existing account is left unchanged, and is reported as initialised
-// only when the env credentials verify against it. Every refusal happens before
-// any write, and the env file is written before the account so that a failed
-// account insert leaves credentials a rerun can use.
+// envPath holds its credentials. A missing account is created from a generated
+// password appended to the file; a password already in the file is refused,
+// because this command cannot tell who chose it (a pushed .env would). A file
+// git tracks is refused too. An existing account is left unchanged, and is
+// reported as initialised only when the env credentials verify against it. Every
+// refusal happens before any write.
 func bootstrapAdmin(ctx context.Context, st store.Backend, username, envPath string) (adminInitOutcome, error) {
 	key := auth.NormalizeEmail(username)
+	tracked, err := gitTracks(ctx, envPath)
+	if err != nil {
+		return 0, err
+	}
+	if tracked {
+		return 0, fmt.Errorf("git tracks %s, so its content can come from anyone who pushes and a password written there would be committed; "+
+			"untrack it (git rm --cached) or pass --env-file with a file outside the repository", envPath)
+	}
 	env, err := envfile.Load(envPath)
 	if err != nil {
 		return 0, err
@@ -159,16 +168,12 @@ func bootstrapAdmin(ctx context.Context, st store.Backend, username, envPath str
 		return 0, fmt.Errorf("a site admin already exists; auth admin init creates only one (refusing %q)", key)
 	}
 
-	outcome := adminCreatedFromEnv
-	password := envPassword
-	if !hasPassword {
-		outcome = adminCreatedGenerated
-		if password, err = generateAdminPassword(); err != nil {
-			return 0, err
-		}
+	if hasPassword {
+		return 0, fmt.Errorf("%s already sets %s, which this command did not create; remove the LEANKG_ADMIN_* lines or pass another --env-file, then run again", envPath, adminPasswordKey)
 	}
-	if err := auth.ValidatePassword(password); err != nil {
-		return 0, fmt.Errorf("%s: %w", adminPasswordKey, err)
+	password, err := generateAdminPassword()
+	if err != nil {
+		return 0, err
 	}
 	if err := envfile.AppendMissing(envPath, []envfile.Pair{
 		{Key: adminUsernameKey, Value: key},
@@ -177,9 +182,29 @@ func bootstrapAdmin(ctx context.Context, st store.Backend, username, envPath str
 		return 0, err
 	}
 	if _, err := auth.CreateSiteAdmin(ctx, st, key, password); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w (remove the LEANKG_ADMIN_* lines from %s before running again)", err, envPath)
 	}
-	return outcome, nil
+	return adminCreatedGenerated, nil
+}
+
+// gitTracks reports whether the repository around path tracks it. The match
+// ignores case, as the default macOS filesystem does. No git, or no repository,
+// is not tracked; any other git failure is an error.
+func gitTracks(ctx context.Context, path string) (bool, error) {
+	cmd := gitobj.Command(ctx, filepath.Dir(path),
+		"--icase-pathspecs", "ls-files", "--error-unmatch", "--", filepath.Base(path))
+	cmd.Env = append(cmd.Env, "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1,
+		errors.Is(err, exec.ErrNotFound),
+		bytes.Contains(out, []byte("not a git repository")):
+		return false, nil
+	}
+	return false, fmt.Errorf("cannot tell whether git tracks %s: %w: %s", path, err, bytes.TrimSpace(out))
 }
 
 // tightenEnvMode sets the env file to 0600 and reports whether the mode changed.

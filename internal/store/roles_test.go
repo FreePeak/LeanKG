@@ -12,6 +12,7 @@ import (
 // exactly the union of these plus its lifecycle methods.
 var roleTypes = []reflect.Type{
 	reflect.TypeOf((*IndexWriter)(nil)).Elem(),
+	reflect.TypeOf((*RowDeleter)(nil)).Elem(),
 	reflect.TypeOf((*ElementReader)(nil)).Elem(),
 	reflect.TypeOf((*GraphReader)(nil)).Elem(),
 	reflect.TypeOf((*Searcher)(nil)).Elem(),
@@ -20,6 +21,7 @@ var roleTypes = []reflect.Type{
 	reflect.TypeOf((*Inventories)(nil)).Elem(),
 	reflect.TypeOf((*Maintainer)(nil)).Elem(),
 	reflect.TypeOf((*KV)(nil)).Elem(),
+	reflect.TypeOf((*KVLister)(nil)).Elem(),
 	reflect.TypeOf((*Audit)(nil)).Elem(),
 	reflect.TypeOf((*Tokens)(nil)).Elem(),
 	reflect.TypeOf((*Identity)(nil)).Elem(),

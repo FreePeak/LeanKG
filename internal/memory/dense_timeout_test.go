@@ -101,3 +101,56 @@ func TestDenseRecallIsBoundedByOneDeadline(t *testing.T) {
 		t.Fatalf("dense recall deadline is %s after the recall started, want 20s", got)
 	}
 }
+
+// stuckProvider accepts a call and never answers it: a sidecar that is loading
+// its model, or hung. Only the context ends a call.
+type stuckProvider struct {
+	calls atomic.Int32
+	ended atomic.Int32
+}
+
+func (p *stuckProvider) Identity() embed.Identity {
+	return embed.Identity{Provider: "test", Model: "stuck-v1", Dims: 2}
+}
+func (p *stuckProvider) Probe(context.Context) error { return nil }
+func (p *stuckProvider) Embed(ctx context.Context, _ embed.TextKind, _ []string) ([][]float32, error) {
+	p.calls.Add(1)
+	<-ctx.Done()
+	p.ended.Add(1)
+	return nil, ctx.Err()
+}
+
+// TestRecallDoesNotWaitForAStuckProvider pins that a provider that is not ready
+// costs one short wait, never its own time: recall answers from the text index,
+// later recalls do not queue behind the call still running, and Close ends it.
+func TestRecallDoesNotWaitForAStuckProvider(t *testing.T) {
+	m := openTest(t)
+	if err := m.RetainRaw(context.Background(), "b", []Entry{
+		{ID: "pg", Content: "We store embeddings in pgvector on Postgres."},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p := &stuckProvider{}
+	m.SetProvider(p, func(context.Context) (float64, bool) { return 0, true })
+
+	// Clients gave up at about 3 s.
+	for call := 1; call <= 3; call++ {
+		start := time.Now()
+		got, err := m.Recall(context.Background(), "b", "which database holds the embeddings", 3)
+		if err != nil || len(got) != 1 || got[0].ID != "pg" {
+			t.Fatalf("call %d: got %v, %v; want the text index answer", call, got, err)
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("call %d waited %s for a provider that never answers", call, elapsed)
+		}
+	}
+	if n := p.calls.Load(); n != 1 {
+		t.Fatalf("provider called %d times, want 1: a recall must not start behind a stuck one", n)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if p.ended.Load() != 1 {
+		t.Fatal("Close returned while the dense call was still running")
+	}
+}

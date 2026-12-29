@@ -14,6 +14,7 @@ package tstree
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/tstree/dart"
@@ -22,13 +23,10 @@ import (
 	sitter "github.com/smacker/go-tree-sitter"
 	"github.com/smacker/go-tree-sitter/golang"
 	"github.com/smacker/go-tree-sitter/java"
-	"github.com/smacker/go-tree-sitter/javascript"
 	"github.com/smacker/go-tree-sitter/kotlin"
 	"github.com/smacker/go-tree-sitter/python"
 	"github.com/smacker/go-tree-sitter/rust"
 	tsswift "github.com/smacker/go-tree-sitter/swift"
-	tsx "github.com/smacker/go-tree-sitter/typescript/tsx"
-	typescript "github.com/smacker/go-tree-sitter/typescript/typescript"
 )
 
 // Grammar returns the tree-sitter language for a registry language id, or nil
@@ -39,12 +37,6 @@ func Grammar(lang string) *sitter.Language {
 		return golang.GetLanguage()
 	case "rust":
 		return rust.GetLanguage()
-	case "ts":
-		return typescript.GetLanguage()
-	case "tsx":
-		return tsx.GetLanguage()
-	case "js", "jsx":
-		return javascript.GetLanguage()
 	case "py":
 		return python.GetLanguage()
 	case "java":
@@ -60,7 +52,7 @@ func Grammar(lang string) *sitter.Language {
 	case "perl":
 		return tsperl.GetLanguage()
 	}
-	return nil // md
+	return nil // md; TypeScript and JavaScript use internal/jsts in every build
 }
 
 // Def is one top-level definition found by the tree-sitter pass.
@@ -131,6 +123,63 @@ var kindSpec = map[string]string{
 	"struct_declaration":               "type",
 	"protocol_declaration":             "type", // swift, objc
 	"actor_declaration":                "type",
+	"protocol_function_declaration":    "function",    // swift
+	"init_declaration":                 "constructor", // swift
+}
+
+// maxNesting bounds the open brackets, and the open angle brackets of one
+// statement, of a file handed to the C parser. On deeper unbalanced input its
+// error recovery takes quadratic time or worse and does not stop for a
+// cancelled context. Brackets quoted on one line are not counted; real code
+// stays far below the bound. The walker bounds the file size.
+const maxNesting = 1000
+
+// refuse says why src must not reach the C parser, nil when it may.
+func refuse(src []byte) error {
+	brackets, angles := 0, 0
+	for i := 0; i < len(src); i++ {
+		switch src[i] {
+		case '\\':
+			i++
+		case '"', '\'':
+			i = closingQuote(src, i)
+		case 0:
+			return errors.New("tstree: binary content")
+		case '(', '[':
+			brackets++
+		case ')', ']':
+			brackets = max(0, brackets-1)
+		case '{':
+			brackets, angles = brackets+1, 0
+		case '}':
+			brackets, angles = max(0, brackets-1), 0
+		case ';':
+			angles = 0
+		case '<':
+			angles++
+		case '>':
+			angles = max(0, angles-1)
+		}
+		if brackets > maxNesting || angles > maxNesting {
+			return errors.New("tstree: nesting too deep")
+		}
+	}
+	return nil
+}
+
+// closingQuote is where the quote opened at i closes on its line, i when it
+// does not. It is linear over a file: a quote left open has no later one of its
+// kind on the line.
+func closingQuote(src []byte, i int) int {
+	for j := i + 1; j < len(src) && src[j] != '\n'; j++ {
+		switch src[j] {
+		case '\\':
+			j++
+		case src[i]:
+			return j
+		}
+	}
+	return i
 }
 
 // parse parses src as lang with a parser of its own and returns the tree. A
@@ -149,6 +198,9 @@ func parse(ctx context.Context, src []byte, lang string) (*sitter.Tree, error) {
 	if g == nil {
 		return nil, nil
 	}
+	if err := refuse(src); err != nil {
+		return nil, err
+	}
 	p := sitter.NewParser()
 	defer p.Close()
 	p.SetLanguage(g)
@@ -163,7 +215,24 @@ func Extract(ctx context.Context, src []byte, lang string) ([]Def, error) {
 	if err != nil || tree == nil {
 		return nil, err
 	}
+	// The C tree is freed now, not when the collector gets to its finalizer.
+	defer tree.Close()
+	return definitions(tree.RootNode(), src, lang), nil
+}
+
+// ExtractAll is Extract and ExtractCalls from one parse.
+func ExtractAll(ctx context.Context, src []byte, lang string) ([]Def, []Call, error) {
+	tree, err := parse(ctx, src, lang)
+	if err != nil || tree == nil {
+		return nil, nil, err
+	}
+	defer tree.Close()
 	root := tree.RootNode()
+	return definitions(root, src, lang), calls(root, src, lang), nil
+}
+
+// definitions is the definitions under root.
+func definitions(root *sitter.Node, src []byte, lang string) []Def {
 	var out []Def
 	var walk func(n *sitter.Node, parentType, parentName string, depth int)
 	const limit = 64
@@ -204,6 +273,11 @@ func Extract(ctx context.Context, src []byte, lang string) ([]Def, error) {
 		}
 	}
 	walk(root, "", "", 0)
+	switch lang {
+	case "java", "kotlin", "swift":
+		// Same-named members are overloads, each a definition of its own.
+		return out
+	}
 	// Dedupe by kind+OWNER+name, keeping the widest span: objc and dart declare
 	// a member in one place (@interface, abstract member) and define it in
 	// another (@implementation, override), and only the definition carries the
@@ -224,7 +298,7 @@ func Extract(ctx context.Context, src []byte, lang string) ([]Def, error) {
 			uniq[i] = d
 		}
 	}
-	return uniq, nil
+	return uniq
 }
 
 // suppressed hides node kinds a grammar reuses for a non-definition: in the
@@ -241,6 +315,8 @@ func suppressed(parentType, nodeType string) bool {
 // identifier-like child.
 func nameOf(n *sitter.Node, src []byte) string {
 	switch n.Type() {
+	case "init_declaration":
+		return "init"
 	case "constructor_signature", "constant_constructor_signature",
 		"factory_constructor_signature", "redirecting_factory_constructor_signature":
 		return dartConstructorName(n, src)

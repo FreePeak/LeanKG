@@ -41,6 +41,13 @@ func Load(lookup func(string) string) (embed.Config, error) {
 	return cfg, nil
 }
 
+// Asked reports whether embedding was asked for: by the caller's flag, or by a
+// provider or endpoint that cfg names. Without that nothing embeds and no model
+// server starts.
+func Asked(cfg embed.Config, flag bool) bool {
+	return flag || cfg.Provider != "" || cfg.BaseURL != ""
+}
+
 // positiveInt reads an optional positive integer; 0 when unset.
 func positiveInt(lookup func(string) string, key string) (int, error) {
 	raw := lookup(key)

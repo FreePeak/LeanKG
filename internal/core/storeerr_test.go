@@ -17,7 +17,8 @@ type elementCountFails struct {
 	cause error
 }
 
-func (f elementCountFails) ElementCount(context.Context) (int, error) { return 0, f.cause }
+func (f elementCountFails) ElementCount(context.Context) (int, error)    { return 0, f.cause }
+func (f elementCountFails) ElementPresence(context.Context) (int, error) { return 0, f.cause }
 
 type findExactFails struct {
 	store.Backend
@@ -26,6 +27,14 @@ type findExactFails struct {
 
 func (f findExactFails) FindExact(context.Context, string) ([]store.Element, error) {
 	return nil, f.cause
+}
+
+func (f findExactFails) FindNamed(context.Context, string) ([]store.Element, error) {
+	return nil, f.cause
+}
+
+func (f findExactFails) FindCapped(context.Context, string) (store.Matches, error) {
+	return store.Matches{}, f.cause
 }
 
 type lastEmbedRunFails struct {

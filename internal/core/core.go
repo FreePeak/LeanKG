@@ -15,10 +15,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -29,7 +31,9 @@ import (
 	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/federation"
+	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/harnessdocs"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/lsp"
@@ -37,8 +41,11 @@ import (
 	"github.com/FreePeak/LeanKG/internal/ontology"
 	"github.com/FreePeak/LeanKG/internal/orgknowledge"
 	"github.com/FreePeak/LeanKG/internal/pathguard"
+	"github.com/FreePeak/LeanKG/internal/refresh"
 	"github.com/FreePeak/LeanKG/internal/session"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/wordset"
 )
 
 // The registry is exactly four tools (product contract; pinned here by the
@@ -62,6 +69,10 @@ var supersededTools = map[string]string{
 
 // Engine is the core service over one project's store.
 type Engine struct {
+	// currentAt is 1 plus the watermark at which the store was last found to be
+	// of this build's extractor version (outdated).
+	currentAt atomic.Int64
+
 	st         store.Backend
 	mem        *memory.Memory
 	agentMem   *ccmemory.Handle // central memory for agent_recall; nil when not configured
@@ -71,6 +82,18 @@ type Engine struct {
 	embedProbe embedHealth                // cached reachability of the embedder (status)
 	compressor *compress.LeanKGCompressor // context compression (reader/cmd/response paths, Rust parity)
 	hosted     bool                       // hosted mode: no portfolio fan-out
+	runner     index.Runner               // Options.Index
+	fields     FieldRunner                // Options.Fields
+	worktree   worktreeCache              // uncommitted changes of a git-backed project
+	words      func() *wordset.Cache      // which files may spell a name; read on first use
+
+	// onGit and onScan, set by tests, see a relation query ask git and read the
+	// script files.
+	onGit  func()
+	onScan func(parses int)
+	// nearFiles is how many script files of a name a question reads, 0 for the
+	// default.
+	nearFiles int
 
 	// lspMu guards the LSP pool and the closed flag. The pool is created on
 	// the first lsp query and shut down by Close (CX-45).
@@ -98,6 +121,12 @@ type Options struct {
 	// AgentMemory is the central memory root query{action:"memory",
 	// command:"agent_recall"} reads; nil makes that command error.
 	AgentMemory *ccmemory.Handle
+	// Index does the extraction for an engine that serves; nil extracts in
+	// this process.
+	Index index.Runner
+	// Fields types the places of a Go struct field, apart from this process;
+	// nil answers with the declaration only.
+	Fields FieldRunner
 }
 
 // wireMemoryVectors gives the engine's memory layer the dense recall arm (RS-19).
@@ -136,7 +165,9 @@ func New(st store.Backend, opts Options) *Engine {
 	e := &Engine{
 		st: st, mem: opts.Memory, agentMem: opts.AgentMemory, embedder: opts.Embedder, langsReg: opts.Langs,
 		projectDir: projectDir, compressor: compress.New(), hosted: opts.Hosted,
+		worktree: newWorktreeCache(), runner: opts.Index, fields: opts.Fields,
 	}
+	e.words = sync.OnceValue(func() *wordset.Cache { return wordset.Open(e.projectDir) })
 	if e.embedder != nil {
 		e.wireMemoryVectors()
 	}
@@ -188,12 +219,62 @@ func (e *Engine) OrgKnowledge() *orgknowledge.Knowledge { return orgknowledge.Ne
 
 // FederationReceiver serves this project's graph over the federation protocol.
 func (e *Engine) FederationReceiver() http.Handler {
-	return federation.Receiver(e.st, e.projectDir)
+	if e.projectDir == "" {
+		return federation.Receiver(e.st, e.projectDir)
+	}
+	return federation.Receiver(e.st, e.projectDir, federation.LockWrites(func(ctx context.Context) (func(), error) {
+		ctx, cancel := context.WithTimeout(ctx, importLockWait)
+		defer cancel()
+		return index.Lock(ctx, e.projectDir)
+	}))
+}
+
+// lockDir is the project whose index lock guards a write to this engine's
+// store: the engine's own, else the directory being indexed.
+func (e *Engine) lockDir(target string) string {
+	if e.projectDir != "" {
+		return e.projectDir
+	}
+	return target
 }
 
 // IndexDir indexes dir into this engine's store with the given language registry.
+// It does not wait: flock.ErrHeld means another writer is indexing the store.
 func (e *Engine) IndexDir(ctx context.Context, dir string, reg *langs.Registry) (index.Result, error) {
-	return index.IndexDirWith(ctx, e.st, dir, reg)
+	res, unlock, err := e.extract(ctx, dir, reg, 0)
+	unlock()
+	return res, err
+}
+
+// ForRefresh points a refresh at the store this engine serves and at its
+// runner, so that nothing is looked up again in the project's files.
+func (e *Engine) ForRefresh(o refresh.Options) refresh.Options {
+	o.Store, o.Index = e.st, e.runner
+	return o
+}
+
+// extract indexes dir, waiting at most wait for another writer of the store:
+// flock.ErrHeld after it. The returned func frees the lock still held here.
+func (e *Engine) extract(ctx context.Context, dir string, reg *langs.Registry, wait time.Duration) (index.Result, func(), error) {
+	none := func() {}
+	if e.runner != nil { // it takes the lock itself
+		res, err := e.runner(index.WithLockWait(ctx, wait), dir)
+		return res, none, err
+	}
+	var unlock func()
+	var err error
+	if wait <= 0 {
+		unlock, err = index.TryLock(e.lockDir(dir))
+	} else {
+		lctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		unlock, err = index.Lock(lctx, e.lockDir(dir))
+	}
+	if err != nil {
+		return index.Result{}, none, err
+	}
+	res, err := index.IndexDirWith(ctx, e.st, dir, reg)
+	return res, unlock, err
 }
 
 // RefreshInventory recomputes the store inventory after an index run.
@@ -221,7 +302,11 @@ func ResolveEnvelope(tool string) (string, error) {
 // freshness derives the status/query freshness label; the derivation itself is
 // the store's, shared with `doctor --deep`'s fleet probe.
 func (e *Engine) freshness(ctx context.Context, totalElements int) string {
-	return store.Freshness(ctx, e.st, totalElements)
+	fresh := store.Freshness(ctx, e.st, totalElements)
+	if fresh == store.FreshnessFresh && e.outdated(ctx) {
+		return store.FreshnessPossiblyStale
+	}
+	return fresh
 }
 
 // stampFreshness sets the freshness of a query answer over an index of els
@@ -231,6 +316,9 @@ func (e *Engine) freshness(ctx context.Context, totalElements int) string {
 // gets its freshness here, once per request.
 func (e *Engine) stampFreshness(ctx context.Context, resp map[string]any, els int) {
 	resp["freshness"] = e.freshness(ctx, els)
+	if e.outdated(ctx) {
+		resp[outdatedField] = OutdatedReason
+	}
 	if _, at, err := e.st.Watermark(ctx); err == nil && at > 0 {
 		resp["indexed_at"] = at
 	}
@@ -249,7 +337,7 @@ func (e *Engine) stampProvenance(ctx context.Context, resp map[string]any, rung,
 		resp["retrieval"] = map[string]any{"rung": rung, "reason": reason}
 	}
 	if _, ok := resp["freshness"]; !ok {
-		els, err := e.st.ElementCount(ctx)
+		els, err := e.st.ElementPresence(ctx)
 		if err != nil {
 			resp["freshness"] = store.FreshnessPossiblyStale
 			return resp, nil
@@ -319,6 +407,12 @@ type ImportRequest struct {
 	// (K2). normalizeTags folds it into args.tags, so one lookup path serves
 	// both call shapes.
 	Tags []string `json:"tags,omitempty"`
+	// Name, Type, Description and ID are the fields of the central memory
+	// writes (action=memory command=remember|forget|supersede).
+	Name        string `json:"name,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Description string `json:"description,omitempty"`
+	ID          string `json:"id,omitempty"`
 }
 
 // splitCommaList turns "a, b" into ["a","b"]; an empty or blank string
@@ -395,6 +489,14 @@ func (r ImportRequest) withFlatArgs() ImportRequest {
 			flat[k] = v
 		}
 	}
+	// Only the memory action takes these: a session args struct refuses them.
+	if r.Action == "memory" {
+		for k, v := range map[string]string{"name": r.Name, "type": r.Type, "description": r.Description, "id": r.ID} {
+			if v != "" {
+				flat[k] = v
+			}
+		}
+	}
 	// Path fills whichever name the command family reads, without overwriting a
 	// field the caller actually set: `file` is the schema's name for the
 	// add/replace/remove target, `path` for the create/str_replace family.
@@ -453,7 +555,8 @@ func (e *Engine) importAction(ctx context.Context, req ImportRequest) (map[strin
 	}
 	h, ok := importActions[req.Action]
 	if !ok {
-		return nil, fmt.Errorf("unknown import action %q (valid: repo, dir, docs, git, memory, session, ontology, prd)", req.Action)
+		return nil, errs.NewError(errs.UnknownAction, fmt.Sprintf("unknown import action %q", req.Action),
+			"send action: repo, dir, docs, prd, git, memory, session, ontology or read")
 	}
 	return h(e, ctx, req)
 }
@@ -525,6 +628,9 @@ func (e *Engine) refreshInventory(ctx context.Context) (store.Inventory, error) 
 //   - Reads whose failure is NAMED in their own error field (space,
 //     last_embed_run): they publish no substitute value, so they falsify nothing.
 func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
+	if b, ok := e.parentOf(ctx); ok {
+		return b.Status(ctx, CompactStyle{}), nil
+	}
 	els, err := e.st.ElementCount(ctx)
 	if err != nil {
 		return nil, err
@@ -552,6 +658,7 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 	// coverage is taken over the embeddable elements.
 	emb, embErr := e.embeddingsState(ctx, els-byType["package"])
 	out := map[string]any{
+		"contract":         ContractVersion,
 		"backend":          e.st.Engine(),
 		"healthy":          embErr == nil,
 		"store":            e.st.Path(),
@@ -571,6 +678,23 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 		"head_sync":  store.HeadSync(ctx, e.st),
 		"tools":      []string{ToolImport, ToolQuery, ToolStatus, ToolAuthenticate},
 		"embeddings": emb,
+	}
+	if e.outdated(ctx) {
+		out[outdatedField] = OutdatedReason
+	}
+	if why := e.unlisted(ctx); why != nil {
+		out["registry_unreadable"] = why.Error()
+	}
+	if partial, err := index.PartialFiles(ctx, e.st); err != nil {
+		return nil, err
+	} else if len(partial) > 0 {
+		out["partial_files"] = map[string]any{"count": len(partial), "files": partial[:min(len(partial), 3)]}
+	}
+	// status speaks for the whole index, so any uncommitted change counts.
+	tree := e.worktreeState(ctx)
+	stampUnchecked(out, tree.unchecked)
+	if stampWorktree(out, tree.files) {
+		demoteFreshness(out)
 	}
 	if embErr != nil {
 		// The embeddings state could not be read. Say so in the payload
@@ -720,6 +844,11 @@ type QueryRequest struct {
 	Query  string         `json:"query"`
 	Limit  int            `json:"limit,omitempty"`
 	Args   map[string]any `json:"args,omitempty"` // action params (to, depth, command, lang, pattern…)
+	// Format is compact or json; empty is the surface's default.
+	Format string       `json:"format,omitempty"`
+	Style  CompactStyle `json:"-"` // how the asking surface spells a compact answer
+	// wholeRanking keeps the weak tail of the keyword ranking (strongHits).
+	wholeRanking bool
 }
 
 // Query handles the query tool. action "" routes down the ladder
@@ -731,6 +860,7 @@ type QueryRequest struct {
 // Every answer, whatever its shape, carries access (see stampAccess): who the
 // caller is allowed as and which project the answer came from.
 func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, error) {
+	req.Action = CanonicalAction(req.Action)
 	// Resolve the scope ONCE, before the ladder, so an unknown value is refused
 	// even when the ladder answers at L1/L2 — otherwise a caller asking for
 	// `code` over a corpus with no vectors would silently get the full corpus
@@ -762,15 +892,37 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	}
 	demoteTest := demotesTests(req.Action) && !mentionsTests(req.Query)
 	demoteDoc := demotesTests(req.Action) && !mentionsDocs(req.Query)
-	demote := demoteTest || demoteDoc
+	ranked := demotesTests(req.Action)
 	limit := req.Limit
 	if limit <= 0 {
 		limit = 10
 	}
-	if demote {
-		req.Limit = limit * 2 // a wider window so implementations below the cut can move up
+	// A search asks for one hit more than it lists, to say whether it was cut.
+	search := isSearchAction(req.Action)
+	if ranked {
+		req.Limit = limit * 3 // a wider window so implementations below the cut can move up
+	} else if search {
+		req.Limit = limit + 1
+	}
+	ctx, misses := store.CollectMisses(ctx)
+	// git status takes as long as the rest of a search: run it beside.
+	tree := func() treeState { return e.worktreeState(ctx) }
+	if readsIndex(req.Action) {
+		checked := make(chan treeState, 1)
+		go func() { checked <- e.worktreeState(ctx) }()
+		tree = sync.OnceValue(func() treeState { return <-checked })
+		defer tree() // no git process outlives the query
+	}
+	if readsIndex(req.Action) {
+		if err := e.rebuilding(ctx); err != nil {
+			return nil, err
+		}
 	}
 	out, err := e.query(ctx, req)
+	if req.Format != FormatCompact {
+		delete(out, weakLeftOut)
+	}
+	delete(out, wholeRanking)
 	if err == nil && out != nil {
 		e.stampAccess(ctx, out, spansRepositories(req))
 		if r, ok := out["retrieval"].(map[string]any); ok && r != nil && scopeName != "" {
@@ -786,16 +938,58 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 			}
 		}
 	}
-	if demote && out != nil {
-		if hits := hitsOf(out); len(hits) > 0 {
-			out["hits"] = demoteTestHits(hits, limit, demoteTest, demoteDoc)
+	if search && out != nil && err == nil {
+		hits := hitsOf(out)
+		if r, _ := out["retrieval"].(map[string]any); len(hits) == 0 && r["rung"] != "L0" {
+			names, derr := e.didYouMean(ctx, req.Query)
+			if derr != nil {
+				return nil, derr
+			}
+			if len(names) > 0 {
+				out["did_you_mean"] = names
+			}
+		}
+		if len(hits) > 0 {
+			if len(hits) > limit {
+				out["truncated"] = true
+			}
+			if ranked {
+				hits = demoteTestHits(hits, limit, demoteTest, demoteDoc, req.Query)
+			}
+			out["hits"] = hits[:min(len(hits), limit)]
 		}
 		out["limit"] = limit
 	}
 	if out != nil {
 		out, _ = emptyLists(out).(map[string]any)
+		if why := sourceMissed(misses); why != "" {
+			out["source_unavailable"] = why
+		}
+	}
+	// Only an index-backed answer carries freshness, and so the tree signal.
+	if _, ok := out["freshness"]; ok && err == nil {
+		stampUnchecked(out, tree().unchecked)
+		// A callers or impact answer says itself what the changed files hold of
+		// the asked name, and nothing when they hold nothing.
+		if req.Action == "callers" || req.Action == "impact" && out["file"] == nil {
+			if out["uncommitted"] != nil || out["stale_dropped"] != nil {
+				demoteFreshness(out)
+			}
+		} else if files := tree().files; stampWorktree(out, files) && namesAny(out, files) {
+			demoteFreshness(out)
+		}
 	}
 	return out, e.scrubPaths(err)
+}
+
+// readsIndex reports whether action answers from the index, so its answer
+// carries the worktree signal.
+func readsIndex(action string) bool {
+	switch action {
+	case "", "search", "exact", "fuzzy", "semantic", "callers", "callees", "impact", verbImplementers, "path", "context", "explain":
+		return true
+	}
+	return false
 }
 
 // scrubPaths rewrites the project's absolute path out of a client-facing
@@ -849,7 +1043,7 @@ func hitsOf(resp map[string]any) []map[string]any {
 
 // withEmptyHint attaches a next-step guidance string when a pinned or final
 // rung returned zero hits (FR-HEA-02). Existing guidance is left alone.
-func withEmptyHint(resp map[string]any, err error) (map[string]any, error) {
+func (e *Engine) withEmptyHint(resp map[string]any, err error) (map[string]any, error) {
 	if err != nil || resp == nil {
 		return resp, err
 	}
@@ -864,22 +1058,27 @@ func withEmptyHint(resp map[string]any, err error) (map[string]any, error) {
 		rung, _ = retr["rung"].(string)
 		reason, _ = retr["reason"].(string)
 	}
-	switch rung {
-	case "L1":
+	// Embedding advice only helps where an embedder is configured.
+	degraded := strings.Contains(reason, "degraded from L3") || strings.Contains(reason, "no embedding") || strings.Contains(reason, "no vector") || strings.Contains(reason, "stamp mismatch")
+	switch {
+	case rung == "L1":
 		resp["guidance"] = "No exact identifier match. Retry with action empty (ladder) or action=fuzzy; prefer a short symbol name over a sentence."
-	case "L2":
-		if strings.Contains(reason, "degraded from L3") || strings.Contains(reason, "no embedding") || strings.Contains(reason, "no vector") || strings.Contains(reason, "stamp mismatch") {
-			resp["guidance"] = "Keyword rung empty after L3 degrade (" + reason + "). Run `leankg-embed run` (or `leankg-embed full` on stamp drift), then retry; or rephrase as a short identifier."
-		} else {
-			resp["guidance"] = "No keyword match. Rephrase as a short identifier, try action=semantic after `leankg-embed run`, or status to confirm the store is fresh and non-empty."
-		}
-	case "L3":
+	case rung == "L2" && e.embedder != nil && degraded:
+		resp["guidance"] = "Keyword rung empty after L3 degrade (" + reason + "). Run `leankg-embed run` (or `leankg-embed full` on stamp drift), then retry; or rephrase as a short identifier."
+	case rung == "L2" && e.embedder != nil:
+		resp["guidance"] = "No keyword match. Rephrase as a short identifier, try action=semantic after `leankg-embed run`, or status to confirm the store is fresh and non-empty."
+	case rung == "L2":
+		resp["guidance"] = "No keyword match. Rephrase as a short identifier, or status to confirm the store is fresh and non-empty."
+	case rung == "L3" && e.embedder != nil:
 		resp["guidance"] = "Semantic rung returned no hits. Try a shorter identifier (action empty or exact/fuzzy), or run `leankg-embed run` if embeddings are stale/missing (see status.embeddings)."
 	default:
-		resp["guidance"] = "No hits. Try a shorter identifier, leave action empty for the ladder, or call status to check freshness and embedding coverage."
+		resp["guidance"] = "No hits. Try a shorter identifier, leave action empty for the ladder, or call status to check freshness."
 	}
 	return resp, nil
 }
+
+// EmbedderConfigured reports whether a query embedder is wired.
+func (e *Engine) EmbedderConfigured() bool { return e != nil && e.embedder != nil }
 
 // graphEmptyGuidance steers agents when a graph verb returns an empty list —
 // usually an unresolved seed QN rather than a true leaf.
@@ -895,14 +1094,17 @@ func (e *Engine) rungExact(ctx context.Context, q string, limit int, resp map[st
 	if pin {
 		resp["retrieval"] = map[string]any{"rung": "L1", "reason": "exact identifier match"}
 	}
-	els, err := e.st.FindExact(ctx, q)
+	found, err := e.st.FindCapped(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	els = admit(els, identityElement, keep, limit)
+	if found.Cut {
+		resp["truncated"] = true
+	}
+	els := admit(found.Elements, identityElement, keep, limit)
 	resp["hits"] = shapeElements(els, limit)
 	if pin {
-		return withEmptyHint(resp, nil)
+		return e.withEmptyHint(resp, nil)
 	}
 	return resp, nil
 }
@@ -931,6 +1133,12 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 		}
 	}
 	matches = admit(matches, matchElement, keep, limit)
+	if arm == store.ArmFTS5 && len(strings.Fields(q)) > 1 && resp[wholeRanking] != true {
+		all := len(matches)
+		if matches = strongHits(matches); len(matches) < all {
+			resp[weakLeftOut] = all - len(matches)
+		}
+	}
 	if note != "" {
 		resp["guidance"] = note
 	}
@@ -948,7 +1156,7 @@ func (e *Engine) rungFuzzy(ctx context.Context, q string, limit int, resp map[st
 	}
 	resp["hits"] = hits
 	if pin {
-		return withEmptyHint(resp, nil)
+		return e.withEmptyHint(resp, nil)
 	}
 	return resp, nil
 }
@@ -972,7 +1180,7 @@ func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map
 		}
 		// pin=false so rungFuzzy does not overwrite the L3-degrade reason;
 		// withEmptyHint still attaches next-step guidance on a zero-hit result.
-		return withEmptyHint(e.rungFuzzy(ctx, q, limit, resp, false, keep, commit))
+		return e.withEmptyHint(e.rungFuzzy(ctx, q, limit, resp, false, keep, commit))
 	}
 	if e.embedder == nil {
 		return degrade("no embedding provider wired; degraded from L3")
@@ -1051,7 +1259,7 @@ func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map
 			}
 		}
 		e.annotateConfidence(ctx, resp, *stamp, best, seen)
-		return withEmptyHint(resp, nil)
+		return e.withEmptyHint(resp, nil)
 	}
 	hits, err := e.st.SearchVectors(ctx, store.VectorQuery{ModelID: modelID, Vec: qvec, K: limit, Filter: keep})
 	if err != nil {
@@ -1068,7 +1276,7 @@ func (e *Engine) rungSemantic(ctx context.Context, q string, limit int, resp map
 	if len(hits) > 0 {
 		e.annotateConfidence(ctx, resp, *stamp, hits[0].Similarity, true)
 	}
-	return withEmptyHint(resp, nil)
+	return e.withEmptyHint(resp, nil)
 }
 
 // fusionArms names the arms that contributed to the fused hits, in fusion order,
@@ -1115,11 +1323,14 @@ func (e *Engine) annotateConfidence(ctx context.Context, resp map[string]any, st
 // MemoryRead handles read-only memory commands: view, snapshot, search.
 func (e *Engine) MemoryRead(ctx context.Context, command, path, query string, limit int) (map[string]any, error) {
 	if e.mem == nil {
-		return nil, fmt.Errorf("memory not initialized")
+		return nil, memoryOff()
 	}
 	h, ok := memoryReadCommands[command]
 	if !ok {
-		return nil, fmt.Errorf("unknown memory read command %q (valid: view, snapshot, search)", command)
+		return nil, badValue(fmt.Sprintf("unknown memory read command %q", command), "send args.command as view, snapshot or search")
+	}
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir); err != nil {
+		return nil, err
 	}
 	return h(e, ctx, path, query, limit)
 }
@@ -1189,19 +1400,18 @@ func NLRoute(q string) string {
 }
 
 // isProse reports whether q reads as a natural-language question rather than
-// a symbol lookup: at least two words, none of them code-shaped (camelCase,
-// snake_case, dotted/qualified paths, call syntax).
+// a symbol lookup: at least two words that are not code-shaped (camelCase,
+// snake_case, dotted/qualified paths, call syntax). A sentence that names a
+// path or a call is still a sentence; a path or identifier with one word
+// beside it is a lookup.
 func isProse(q string) bool {
-	fields := strings.Fields(q)
-	if len(fields) < 2 {
-		return false
-	}
-	for _, f := range fields {
-		if codeShaped(strings.Trim(f, ".,;:?!\"'`")) {
-			return false
+	plain := 0
+	for _, f := range strings.Fields(q) {
+		if !codeShaped(strings.Trim(f, ".,;:?!\"'`")) {
+			plain++
 		}
 	}
-	return true
+	return plain >= 2
 }
 
 func codeShaped(w string) bool {
@@ -1255,26 +1465,39 @@ func looksLikeIdentifier(s string) bool {
 // resolved the seed. The result is never empty; index 0 is the seed the
 // single-seed verbs use.
 //
-// truncated reports that a name lookup hit the store's row cap
-// (graph.StoreFindExactLimit), so the seed set may be a partial one.
+// truncated reports that more elements match than graph.StoreFindExactLimit,
+// so the seed set is a partial one.
 func (e *Engine) resolveGraphSeeds(ctx context.Context, seed string) (seeds []string, aliased, truncated bool, err error) {
+	seeds, aliased, err = e.allGraphSeeds(ctx, seed)
+	if len(seeds) > graph.StoreFindExactLimit {
+		seeds, truncated = seeds[:graph.StoreFindExactLimit], true
+	}
+	return seeds, aliased, truncated, err
+}
+
+// allGraphSeeds is resolveGraphSeeds with no cap, for an answer that says it
+// searched every one.
+func (e *Engine) allGraphSeeds(ctx context.Context, seed string) (seeds []string, aliased bool, err error) {
 	seed = strings.TrimSpace(seed)
 	if seed == "" {
-		return []string{seed}, false, false, nil
+		return []string{seed}, false, nil
 	}
-	els, err := e.st.FindExact(ctx, seed)
+	els, err := e.st.FindNamed(ctx, seed)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, err
 	}
-	truncated = len(els) >= graph.StoreFindExactLimit
 	// Go identifiers are case-sensitive: callables whose name is exactly the seed
 	// answer alone; the case-folded ones (parse for Parse) are the fallback.
 	if _, ok := graph.ExactQN(els, seed); ok {
-		return []string{seed}, false, truncated, nil
+		return []string{seed}, false, nil
 	}
 	var exact, folded []string
+	spelled := "" // an element of another kind that is named exactly the seed
 	for _, el := range els {
 		if el.ElementType != "function" && el.ElementType != "method" {
+			if spelled == "" && el.Name == seed && !notSymbols[el.ElementType] {
+				spelled = el.QualifiedName
+			}
 			continue
 		}
 		switch {
@@ -1283,6 +1506,9 @@ func (e *Engine) resolveGraphSeeds(ctx context.Context, seed string) (seeds []st
 		case strings.EqualFold(el.Name, seed):
 			folded = append(folded, el.QualifiedName)
 		}
+	}
+	if len(exact) == 0 && spelled != "" {
+		return []string{spelled}, false, nil
 	}
 	callables := exact
 	if len(callables) == 0 {
@@ -1296,18 +1522,18 @@ func (e *Engine) resolveGraphSeeds(ctx context.Context, seed string) (seeds []st
 			}
 			return callables[i] < callables[j]
 		})
-		return callables, false, truncated, nil
+		return callables, false, nil
 	case len(els) > 0:
-		return []string{els[0].QualifiedName}, false, truncated, nil
+		return []string{els[0].QualifiedName}, false, nil
 	}
-	alias, aliasTruncated, err := e.seedAliases(ctx, seed)
+	alias, err := e.seedAliases(ctx, seed)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, err
 	}
 	if len(alias) > 0 {
-		return alias, true, truncated || aliasTruncated, nil
+		return alias, true, nil
 	}
-	return []string{seed}, false, truncated, nil
+	return []string{seed}, false, nil
 }
 
 // aliasElementTypes are the element kinds a package or path seed may name: the
@@ -1318,28 +1544,37 @@ var aliasElementTypes = map[string]bool{
 }
 
 // seedAliases resolves a seed written without its exact qualified name to the
-// elements it names, sorted by qualified name. Two forms are accepted:
+// elements it names, sorted by qualified name. Three forms are accepted:
+//   - Type.Method: the element's qualified name ends in ::Type.Method;
 //   - pkg.Name or pkg.Type.Method: the element's file directory is named pkg
 //     (its last path element), and it is named Name, or its qualified name ends
 //     in Type.Method;
 //   - a path suffix such as dir/file.go::Name or file.go::Name: the element's
 //     qualified name ends in the seed at a path-segment boundary.
 //
-// Both look the element up by its last name segment (FindExact), so no new
-// store lookup is needed. It returns nil when no element matches, and truncated
-// when that lookup hit the store's row cap.
-func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, truncated bool, err error) {
+// The store narrows the elements of the last name segment by the qualified
+// part, so no number of namesakes hides one. It returns nil when no element
+// matches.
+func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, err error) {
 	name := seedName(seed)
 	if name == "" {
-		return nil, false, nil
+		return nil, nil
 	}
-	els, err := e.st.FindExact(ctx, name)
-	if err != nil {
-		return nil, false, err
-	}
-	truncated = len(els) >= graph.StoreFindExactLimit
 	pkg, tail, dotted := strings.Cut(seed, ".")
 	pathSuffix := strings.Contains(seed, "::")
+	suffix, dir := "", ""
+	switch {
+	case pathSuffix:
+		suffix = seed[strings.Index(seed, "::"):]
+	case dotted:
+		suffix, dir = "::"+seed, pkg
+	default:
+		return nil, nil
+	}
+	els, err := e.st.FindQualified(ctx, name, suffix, dir)
+	if err != nil {
+		return nil, err
+	}
 	for _, el := range els {
 		if !aliasElementTypes[el.ElementType] {
 			continue
@@ -1349,19 +1584,21 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, tr
 		case pathSuffix:
 			ok = el.QualifiedName == seed || strings.HasSuffix(el.QualifiedName, "/"+seed)
 		case dotted:
-			ok = filepath.Base(filepath.Dir(el.FilePath)) == pkg &&
-				(el.Name == tail || strings.HasSuffix(el.QualifiedName, "::"+tail))
+			// Type.Method names the receiver, pkg.Name the directory.
+			ok = strings.HasSuffix(el.QualifiedName, "::"+seed) ||
+				filepath.Base(filepath.Dir(el.FilePath)) == pkg &&
+					(el.Name == tail || strings.HasSuffix(el.QualifiedName, "::"+tail))
 		}
 		if ok {
 			out = append(out, el.QualifiedName)
 		}
 	}
 	sort.Strings(out)
-	return out, truncated, nil
+	return out, nil
 }
 
 // didYouMeanLimit caps the candidate names an unknown seed is offered.
-const didYouMeanLimit = 5
+const didYouMeanLimit = 3
 
 // didYouMean offers qualified names for a seed that did not resolve. Exact
 // name matches come first (shortest qualified name first, as FindExact ranks
@@ -1373,7 +1610,7 @@ func (e *Engine) didYouMean(ctx context.Context, seed string) ([]string, error) 
 	if name == "" {
 		return out, nil
 	}
-	els, err := e.st.Elements(ctx)
+	els, err := e.st.ElementNames(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1483,11 +1720,11 @@ var sessionReadCommands = map[string]sessionReadHandler{
 // SessionRead restores offloaded payloads / lists a session canvas.
 func (e *Engine) SessionRead(command, sessionID, nodeID string) (map[string]any, error) {
 	if e.projectDir == "" {
-		return nil, fmt.Errorf("session access requires a project directory")
+		return nil, noProjectDir("session access")
 	}
 	h, ok := sessionReadCommands[command]
 	if !ok {
-		return nil, fmt.Errorf("unknown session read command %q (valid: recall, canvas, lessons)", command)
+		return nil, badValue(fmt.Sprintf("unknown session read command %q", command), "send args.command as recall, canvas or lessons")
 	}
 	return h(e, session.New(e.projectDir), sessionID, nodeID)
 }
@@ -1618,7 +1855,7 @@ func (e *Engine) LanguagesStatus() map[string]any {
 func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternArgs, resp map[string]any) (map[string]any, error) {
 	pattern := a.Pattern
 	if pattern == "" {
-		return nil, fmt.Errorf("query pattern requires args.pattern (AST pattern, e.g. \"func $F($A)\")")
+		return nil, missing("query pattern requires args.pattern (AST pattern, e.g. \"func $F($A)\")", "send args.pattern: the AST pattern")
 	}
 	lang := a.Lang
 	if lang == "" {
@@ -1626,12 +1863,20 @@ func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternAr
 		if active := e.activeLanguages(); len(active) == 1 {
 			lang = string(active[0])
 		} else {
-			return nil, fmt.Errorf("query pattern requires args.lang when multiple languages are active")
+			return nil, missing("query pattern requires args.lang when multiple languages are active", "send args.lang: one language id")
 		}
 	}
-	runner, err := astgrep.New()
-	if err != nil {
-		resp["retrieval"] = map[string]any{"rung": "L2", "reason": "ast-grep CLI not installed; degraded to keyword search"}
+	// The guard of the index run: ast-grep is a tool run over repository content.
+	var runner *astgrep.Runner
+	var err error
+	why := setupcfg.Distrust(e.projectRoot())
+	if why != "" {
+		why = "no tool runs on this repository's content: " + why
+	} else if runner, err = astgrep.New(); err != nil {
+		why = "ast-grep CLI not installed"
+	}
+	if why != "" {
+		resp["retrieval"] = map[string]any{"rung": "L2", "reason": why + "; degraded to keyword search"}
 		return e.rungFuzzy(ctx, pattern, req.Limit, resp, false, searchKeep(a.IncludeGit), "")
 	}
 	root := e.projectDir
@@ -1642,7 +1887,13 @@ func (e *Engine) patternQuery(ctx context.Context, req QueryRequest, a patternAr
 	if err != nil {
 		return nil, err
 	}
-	resp["hits"] = matches
+	resp["hits"] = slices.DeleteFunc(matches, func(m astgrep.Match) bool {
+		abs := m.File
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(root, abs)
+		}
+		return index.SecretFile(root, m.File, abs)
+	})
 	resp["retrieval"] = map[string]any{"rung": "ast-grep", "reason": fmt.Sprintf("structural pattern match (%s)", lang)}
 	return resp, nil
 }
@@ -1670,19 +1921,27 @@ var lspCommands = map[string]lspCommandHandler{
 // or agent queries"). The server is spawned lazily for (lang, dir), pooled, and
 // idle-evicted by the pool; Close shuts the pool down.
 func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp map[string]any) (map[string]any, error) {
+	// The guard of the index run: a language server runs project code.
+	if why := setupcfg.Distrust(e.projectRoot()); why != "" {
+		return nil, errs.NewError(errs.PermissionDenied,
+			"language servers are not started on this repository's content: "+why,
+			"query without the lsp action, or run it on the machine that holds the checkout")
+	}
 	if e.langsReg == nil {
 		return nil, fmt.Errorf("no language registry attached")
 	}
 	prof, ok := e.langsReg.Lookup(a.Lang)
 	if !ok {
-		return nil, fmt.Errorf("unknown language %q", a.Lang)
+		return nil, badValue(fmt.Sprintf("unknown language %q", a.Lang), "send args.lang as a language id that action=languages lists")
 	}
 	if !e.langsReg.IsActive(prof.Language) {
-		return nil, fmt.Errorf("language %q is not active for this codebase (lazy: nothing spawned)", a.Lang)
+		return nil, badValue(fmt.Sprintf("language %q is not active for this codebase (lazy: nothing spawned)", a.Lang),
+			"send args.lang as a language that action=languages reports as active")
 	}
 	spec := e.langsReg.LSPSpec(prof.Language)
 	if spec == nil {
-		return nil, fmt.Errorf("language %q has no LSP tier", a.Lang)
+		return nil, badValue(fmt.Sprintf("language %q has no LSP tier", a.Lang),
+			"drop the lsp action for this language; search, callers and context need no language server")
 	}
 	pool, err := e.lspPool()
 	if err != nil {
@@ -1702,7 +1961,7 @@ func (e *Engine) lspQuery(ctx context.Context, req QueryRequest, a lspArgs, resp
 	}
 	h, ok := lspCommands[command]
 	if !ok {
-		return nil, fmt.Errorf("unknown lsp command %q (valid: workspace, document)", command)
+		return nil, badValue(fmt.Sprintf("unknown lsp command %q (valid: workspace, document)", command), "send args.command as workspace or document")
 	}
 	syms, err := h(e, ctx, client, req, a)
 	if err != nil {
@@ -1724,7 +1983,7 @@ func capSymbols(syms []lsp.Symbol, limit int) []lsp.Symbol {
 
 func (e *Engine) lspDocumentSymbols(ctx context.Context, client *lsp.Client, _ QueryRequest, a lspArgs) ([]lsp.Symbol, error) {
 	if a.Path == "" {
-		return nil, fmt.Errorf("lsp document requires args.path (file to inspect)")
+		return nil, missing("lsp document requires args.path (file to inspect)", "send args.path: the file to inspect")
 	}
 	path, _, err := e.projectPath(a.Path)
 	if err != nil {
@@ -1791,7 +2050,8 @@ func (e *Engine) compressRead(path string, a compressReadArgs) (map[string]any, 
 	}
 	mode, ok := compress.ParseMode(a.Mode)
 	if a.Mode != "" && !ok {
-		return nil, fmt.Errorf("invalid mode %q (valid: adaptive, full, map, signatures, diff, aggressive, entropy, lines)", a.Mode)
+		return nil, badValue(fmt.Sprintf("invalid mode %q", a.Mode),
+			"send args.mode as adaptive, full, map, signatures, diff, aggressive, entropy or lines, or drop it")
 	}
 	res, err := e.compressor.Reduce(compress.Request{
 		Path:      abs,
@@ -1824,7 +2084,7 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 	if a.Tool != "" {
 		resp, _ := a.Response.(map[string]any)
 		if resp == nil {
-			return nil, fmt.Errorf("query compress with args.tool requires args.response (object)")
+			return nil, missing("query compress with args.tool requires args.response (object)", "send args.response: the tool answer as an object")
 		}
 		res, err := e.compressor.Reduce(compress.Request{Tool: a.Tool, Response: resp})
 		if err != nil {
@@ -1848,7 +2108,7 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 			output, _ = a.Response.(string)
 		}
 		if output == "" {
-			return nil, fmt.Errorf("query compress with args.cmd requires the captured output in query (or args.response as a string)")
+			return nil, missing("query compress with args.cmd requires the captured output in query (or args.response as a string)", "send the output as query")
 		}
 		res, err := e.compressor.Reduce(compress.Request{Cmd: a.Cmd, Output: output})
 		if err != nil {
@@ -1868,7 +2128,7 @@ func (e *Engine) compressRun(req QueryRequest, a compressArgs) (map[string]any, 
 		// Treat the query text as the file path for reader-mode compression.
 		return e.compressRead(req.Query, a.compressReadArgs)
 	}
-	return nil, fmt.Errorf("query compress requires one of: args.tool+args.response, args.cmd (+ output in query), or a file path in query")
+	return nil, missing("query compress requires one of: args.tool+args.response, args.cmd (+ output in query), or a file path in query", "send one of these forms")
 }
 
 // SessionMemoryRead serves the FR-ZCP-07 harness reads on the query tool:
@@ -1881,14 +2141,17 @@ func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, l
 		return nil, err
 	}
 	if e.mem == nil {
-		return nil, fmt.Errorf("memory not initialized")
+		return nil, memoryOff()
 	}
-	scope, err := memory.ParseScope(scopeName)
+	scope, err := parseScope(scopeName)
 	if err != nil {
 		return nil, err
 	}
 	if cwd == "" {
 		cwd = e.projectDir
+	}
+	if err := CheckMemoryBanks(ctx, e.mem, e.projectDir, e.mem.SessionReadBanks(scope, cwd, bank)...); err != nil {
+		return nil, err
 	}
 	switch command {
 	case "session_recall":
@@ -1904,7 +2167,7 @@ func (e *Engine) SessionMemoryRead(ctx context.Context, command, query string, l
 		}
 		return map[string]any{"command": "memories", "count": len(entries), "text": text}, nil
 	default:
-		return nil, fmt.Errorf("unknown memory session command %q (valid: session_recall, memories)", command)
+		return nil, badValue(fmt.Sprintf("unknown memory session command %q", command), "send args.command as session_recall or memories")
 	}
 }
 
@@ -1945,6 +2208,10 @@ type fusionWeight struct {
 // two non-negative numbers, because a weight the caller cannot read is worse
 // than no weight at all: `0,0` ranks nothing, and a typo must fail the same way
 // an unknown scope does rather than quietly ranking the default.
+func badWeight(cause string) error {
+	return badValue(cause, "send args.weight as \"<vector>,<keyword>\", for example \"3,1\", or drop it")
+}
+
 func parseFusionWeight(raw string) (fusionWeight, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -1952,18 +2219,18 @@ func parseFusionWeight(raw string) (fusionWeight, error) {
 	}
 	parts := strings.Split(raw, ",")
 	if len(parts) != 2 {
-		return fusionWeight{}, fmt.Errorf("query weight %q must be \"<vector>,<keyword>\" (e.g. \"3,1\", or \"1,0\" to drop the keyword arm)", raw)
+		return fusionWeight{}, badWeight(fmt.Sprintf("query weight %q must be \"<vector>,<keyword>\" (e.g. \"3,1\", or \"1,0\" to drop the keyword arm)", raw))
 	}
 	nums := make([]float64, 2)
 	for i, p := range parts {
 		v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
 		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-			return fusionWeight{}, fmt.Errorf("query weight %q: %q is not a non-negative number", raw, strings.TrimSpace(p))
+			return fusionWeight{}, badWeight(fmt.Sprintf("query weight %q: %q is not a non-negative number", raw, strings.TrimSpace(p)))
 		}
 		nums[i] = v
 	}
 	if nums[0] == 0 && nums[1] == 0 {
-		return fusionWeight{}, fmt.Errorf("query weight %q cannot be \"0,0\": both arms off ranks nothing", raw)
+		return fusionWeight{}, badWeight(fmt.Sprintf("query weight %q cannot be \"0,0\": both arms off ranks nothing", raw))
 	}
 	return fusionWeight{vector: nums[0], keyword: nums[1], raw: raw}, nil
 }
@@ -1996,7 +2263,8 @@ func sessionMemoryOwnsScope(req QueryRequest) bool {
 // spansRepositories reports whether an answer is built from more than this
 // engine's project: a portfolio fan-out, or agent_recall over the central memory.
 func spansRepositories(req QueryRequest) bool {
-	return req.Action == PortfolioAction || memoryOwnsScope(req)
+	return req.Action == PortfolioAction || memoryOwnsScope(req) ||
+		req.Action == "memory" && req.Args["command"] == harnessdocs.SearchCommand
 }
 
 func scopePredicate(scope string) (store.ElementFilter, string, error) {
@@ -2008,7 +2276,7 @@ func scopePredicate(scope string) (store.ElementFilter, string, error) {
 	case ScopeProd:
 		return prodFilter, ScopeProd, nil
 	}
-	return store.ElementFilter{}, "", fmt.Errorf("unknown scope %q (valid: all, code, prod)", scope)
+	return store.ElementFilter{}, "", badValue(fmt.Sprintf("unknown scope %q (valid: all, code, prod)", scope), "send args.scope as all, code or prod, or drop it")
 }
 
 // graphScope is the file rule a graph verb's args.scope applies to the files its
@@ -2080,6 +2348,24 @@ func commitRef(q string) (string, bool) {
 		return "", false
 	}
 	return strings.ToLower(q), true
+}
+
+// queryCommitRef is commitRef plus what only the repository can tell: a short
+// word of hex letters is a commit exactly when a commit starts with it.
+func (e *Engine) queryCommitRef(ctx context.Context, q string) (string, bool) {
+	if sha, ok := commitRef(q); ok {
+		return sha, true
+	}
+	if e.projectDir == "" || !commitRefRe.MatchString(q) {
+		return "", false
+	}
+	sha := strings.ToLower(q)
+	// A branch or tag of that name resolves too, hence the prefix check.
+	full, ok, err := gitobj.ResolveCommit(ctx, e.projectRoot(), sha)
+	if err != nil || !ok || !strings.HasPrefix(full, sha) {
+		return "", false
+	}
+	return sha, true
 }
 
 // addCommitRows is the commit-reference arm of the keyword rung. The keyword
@@ -2201,9 +2487,14 @@ func stampDriftForLog(stored, want store.ModelStamp) string {
 // (RS-01). Relative paths are taken from the root; absolute paths, `..`
 // climbs and symlinks leaving the root are refused with
 // LEANKG_ERROR_PATH_OUTSIDE_PROJECT. rel is root-relative, for responses
-// that must not leak the server's filesystem layout.
+// that must not leak the server's filesystem layout. A secret-bearing file
+// (index.SecretFile) is refused too: what is read or imported here is served.
 func (e *Engine) projectPath(p string) (abs, rel string, err error) {
-	return pathguard.Resolve(e.projectDir, p)
+	abs, rel, err = pathguard.Resolve(e.projectDir, p)
+	if err == nil && index.SecretFile(e.projectRoot(), rel, abs) {
+		return "", "", index.SecretRefusal(rel)
+	}
+	return abs, rel, err
 }
 
 // projectRoot is the symlink-resolved project directory (cwd when the engine

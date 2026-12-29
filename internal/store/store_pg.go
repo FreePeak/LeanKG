@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -327,6 +328,32 @@ func (s *PGStore) DeleteByFile(ctx context.Context, path string) error {
 	return s.BumpWatermark(context.WithoutCancel(ctx))
 }
 
+// DeleteRows removes the named elements and edges (see RowDeleter). The
+// keyword index is a generated column, so it goes with its row.
+func (s *PGStore) DeleteRows(ctx context.Context, qualifiedNames []string, edges []Relationship) error {
+	if len(qualifiedNames) == 0 && len(edges) == 0 {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM code_elements WHERE qualified_name = ANY($1)`, qualifiedNames); err != nil {
+		return err
+	}
+	for _, r := range edges {
+		if _, err := tx.Exec(ctx, `DELETE FROM relationships WHERE source_qualified = $1 AND target_qualified = $2 AND rel_type = $3`,
+			r.Source, r.Target, r.RelType); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return s.BumpWatermark(context.WithoutCancel(ctx))
+}
+
 // DeleteFileRecord removes a file's row from code_files (file deleted from disk).
 func (s *PGStore) DeleteFileRecord(ctx context.Context, path string) error {
 	if _, err := s.pool.Exec(ctx, `DELETE FROM code_files WHERE path = $1`, path); err != nil {
@@ -362,14 +389,42 @@ func (s *PGStore) DeleteOrphanRelationships(ctx context.Context, relTypes ...str
 
 const pgElementCols = `ce.qualified_name, ce.element_type, ce.name, ce.file_path, ce.line_start, ce.line_end, ce.language, COALESCE(ce.parent_qualified,''), ce.content, COALESCE(ce.metadata::text,'{}')`
 
-// FindExact implements the L1 rung: exact (case-insensitive) match on element
-// name or qualified name. sqlite relies on COLLATE NOCASE; PostgreSQL uses
-// lower() comparisons (backed by expression indexes when available).
-func (s *PGStore) FindExact(ctx context.Context, name string) ([]Element, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+` FROM code_elements ce
+const pgFindNamed = ` FROM code_elements ce
 		WHERE lower(ce.name) = lower($1) OR lower(ce.qualified_name) = lower($1)
 		ORDER BY (ce.name = $1 OR ce.qualified_name = $1) DESC, length(ce.qualified_name) ASC,
-			ce.file_path COLLATE "C" ASC, ce.qualified_name COLLATE "C" ASC LIMIT 200`, name)
+			ce.file_path COLLATE "C" ASC, ce.qualified_name COLLATE "C" ASC`
+
+// FindExact implements ElementReader.
+func (s *PGStore) FindExact(ctx context.Context, name string) ([]Element, error) {
+	return s.findNamed(ctx, name, " LIMIT "+strconv.Itoa(FindExactCap))
+}
+
+// FindNamed implements ElementReader.
+func (s *PGStore) FindNamed(ctx context.Context, name string) ([]Element, error) {
+	return s.findNamed(ctx, name, "")
+}
+
+// FindCapped implements ElementReader.
+func (s *PGStore) FindCapped(ctx context.Context, name string) (Matches, error) {
+	els, err := s.findNamed(ctx, name, " LIMIT "+strconv.Itoa(FindExactCap+1))
+	return capped(els), err
+}
+
+func (s *PGStore) findNamed(ctx context.Context, name, limit string) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+pgFindNamed+limit, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanElements(rows)
+}
+
+// FindQualified implements ElementReader.
+func (s *PGStore) FindQualified(ctx context.Context, name, suffix, dir string) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+` FROM code_elements ce
+		WHERE lower(ce.name) = lower($1) AND (right(ce.qualified_name, length($2)) = $2 OR
+			right('/' || regexp_replace(ce.file_path, '[^/]*$', ''), length($3) + 2) = '/' || $3 || '/')
+		ORDER BY ce.qualified_name COLLATE "C"`, name, suffix, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -534,9 +589,67 @@ func (s *PGStore) FileCount(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// ElementPresence is 1 when an element is indexed, else 0.
+func (s *PGStore) ElementPresence(ctx context.Context) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM code_elements)::int`).Scan(&n)
+	return n, err
+}
+
+// GoTypes is the Go type declarations, ordered by qualified_name, with only
+// the identity, the file and the content set.
+func (s *PGStore) GoTypes(ctx context.Context) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT qualified_name, name, file_path, content FROM code_elements
+		WHERE element_type = 'type' AND language = 'go' ORDER BY qualified_name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Element
+	for rows.Next() {
+		e := Element{ElementType: "type", Language: "go"}
+		if err := rows.Scan(&e.QualifiedName, &e.Name, &e.FilePath, &e.Content); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ElementNames is every element with only Name and QualifiedName set.
+func (s *PGStore) ElementNames(ctx context.Context) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT name, qualified_name FROM code_elements`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Element
+	for rows.Next() {
+		var e Element
+		if err := rows.Scan(&e.Name, &e.QualifiedName); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // Elements enumerates every indexed element (ordered by qualified_name).
 func (s *PGStore) Elements(ctx context.Context) ([]Element, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+pgElementCols+` FROM code_elements ce ORDER BY ce.qualified_name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanElements(rows)
+}
+
+// ElementsContaining implements ElementReader.
+func (s *PGStore) ElementsContaining(ctx context.Context, text, elementType, filePath string, limit int) ([]Element, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+strings.Replace(pgElementCols, "ce.content", "''", 1)+` FROM code_elements ce
+		WHERE (strpos(lower(ce.name), $1) > 0 OR strpos(lower(ce.file_path), $1) > 0)
+			AND ($2::text = '' OR ce.element_type = $2) AND ($3::text = '' OR strpos(ce.file_path, $3) > 0)
+		ORDER BY octet_length(ce.name), ce.qualified_name COLLATE "C" LIMIT $4`, strings.ToLower(text), elementType, filePath, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -89,7 +89,7 @@ func newPackageResolver(pkgs map[string]bool, mods goModules) packageResolver {
 func (r packageResolver) edges(dir string, imps pkgImports) []store.Relationship {
 	testOnly := map[string]bool{}
 	for imp, t := range imps {
-		target := r.cx.dirForImport(imp)
+		target := r.cx.dirForImport(imp, dir)
 		if target == "" || target == dir || !r.pkgs[target] {
 			continue
 		}
@@ -138,6 +138,34 @@ func decodePkgRecord(v string) (imps pkgImports, ok bool) {
 		}
 	}
 	return imps, true
+}
+
+const goneGoKVKey = "gone_go_dirs"
+
+// goneGoDirs is the directory of every deleted Go file: those of missing, and
+// after an interrupted run (resumed) those it had recorded and not finished.
+func goneGoDirs(ctx context.Context, st store.KV, missing []string, resumed bool) ([]string, error) {
+	var dirs []string
+	if resumed {
+		v, _, err := st.KVGet(ctx, rootKVNamespace, goneGoKVKey)
+		if err != nil {
+			return nil, err
+		}
+		if v != "" {
+			dirs = strings.Split(v, "\n")
+		}
+	}
+	for _, m := range missing {
+		if strings.HasSuffix(m, ".go") {
+			dirs = append(dirs, dirOf(m))
+		}
+	}
+	if len(dirs) == 0 {
+		return nil, nil
+	}
+	slices.Sort(dirs)
+	dirs = slices.Compact(dirs)
+	return dirs, st.KVSet(ctx, rootKVNamespace, goneGoKVKey, strings.Join(dirs, "\n"))
 }
 
 // refreshPackages is the package pass of a run, before the directory writes. It
@@ -206,7 +234,7 @@ func refreshPackages(ctx context.Context, st Store, cands []candidate, goGone []
 		}
 	}
 	for _, d := range slices.Sorted(maps.Keys(refresh)) {
-		fes, err := extractSiblings(ctx, goCands[d], nil, rd)
+		fes, err := extractSiblings(ctx, goCands[d], nil, rd, nil)
 		if err != nil {
 			return r, err
 		}
@@ -221,7 +249,7 @@ func refreshPackages(ctx context.Context, st Store, cands []candidate, goGone []
 			if changed[d] || refresh[d] {
 				continue
 			}
-			if !importsAny(r, recs[d], isNew) {
+			if !importsAny(r, d, recs[d], isNew) {
 				continue
 			}
 			if err := st.ReplaceFileRelationships(context.WithoutCancel(ctx), d, []string{importsRelType}, r.edges(d, recs[d])); err != nil {
@@ -232,10 +260,11 @@ func refreshPackages(ctx context.Context, st Store, cands []candidate, goGone []
 	return r, nil
 }
 
-// importsAny reports whether one of imps resolves to a directory in set.
-func importsAny(r packageResolver, imps pkgImports, set map[string]bool) bool {
+// importsAny reports whether one of imps, those of package dir, may name a
+// directory in set: a new package of a path already taken unsettles it too.
+func importsAny(r packageResolver, dir string, imps pkgImports, set map[string]bool) bool {
 	for imp := range imps {
-		if set[r.cx.dirForImport(imp)] {
+		if slices.ContainsFunc(r.cx.lookupDirs(imp, dir), func(d string) bool { return set[d] }) {
 			return true
 		}
 	}
@@ -264,4 +293,44 @@ func writeGoPackage(ctx context.Context, st Store, r packageResolver, dir string
 	res.Elements++
 	res.Relationships += len(rels)
 	return nil
+}
+
+// ImportDirs resolves an import path, written in a file of the directory from,
+// to the directories of the repository at root that may hold it, as
+// cross-package linking does: more than one when the path does not say which.
+// dirs are the directories of its Go files.
+func ImportDirs(root string, dirs map[string]bool) (func(imp, from string) []string, error) {
+	cx, err := importTable(root, dirs)
+	if err != nil {
+		return nil, err
+	}
+	return cx.lookupDirs, nil
+}
+
+// OtherImports reports, for the repository at root holding Go files in dirs,
+// that imp, written in a file of the directory from, is not the package of dir:
+// it is that of another module of the same path.
+func OtherImports(root string, dirs map[string]bool) (func(imp, from, dir string) bool, error) {
+	mods, err := loadGoModules(root, dirs, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return func(imp, from, dir string) bool { return mods.other(imp, from, dir, dirs) }, nil
+}
+
+func importTable(root string, dirs map[string]bool) (*crossIndex, error) {
+	mods, err := loadGoModules(root, dirs, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &crossIndex{mods: mods, dirSet: dirs, base: indexByLastElement(slices.Collect(maps.Keys(dirs)))}, nil
+}
+
+// Unit is what holds the package of file: its directory, or the file itself
+// when it is a program of its own, so that two of them share no type.
+func (p *Programs) Unit(file string) string {
+	if p.decls(dirOf(file)).solo[file] {
+		return file
+	}
+	return dirOf(file)
 }

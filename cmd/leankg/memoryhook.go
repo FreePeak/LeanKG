@@ -56,9 +56,15 @@ func cmdMemoryHook(ctx context.Context, _ []string) (err error) {
 		return nil
 	}
 	wd, _ := os.Getwd()
+	dir := ccmemory.ResolveHookDir(in, os.Getenv("CLAUDE_PROJECT_DIR"), wd)
+	// Session start (and an unnamed event, which runs as one) also refreshes
+	// the harness index, after the memory block is out.
+	if in.Event != ccmemory.EventPostToolUse && in.Event != ccmemory.EventSessionEnd {
+		defer hookHarnessSync(ctx, home, dir, os.Stderr)
+	}
 	memoryHookRun(ctx, ccmemory.HookOptions{
 		Home:      home,
-		CallerDir: ccmemory.ResolveHookDir(in, os.Getenv("CLAUDE_PROJECT_DIR"), wd),
+		CallerDir: dir,
 		Event:     in.Event,
 		FilePath:  in.FilePath,
 		Stdout:    os.Stdout,

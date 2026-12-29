@@ -3,6 +3,7 @@ package index
 import (
 	"bytes"
 	"context"
+	"log"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -102,11 +103,17 @@ func KotlinExtras(rel string, src []byte) ([]store.Element, []store.Relationship
 // back to generic extraction). Wiring: called from indexDir's changed-file loop
 // BEFORE extractFileAs.
 func indexSpecialistFile(ctx context.Context, st store.IndexWriter, rel string, src []byte, size, mtimeNS int64, hash string, res *Result) (bool, error) {
-	els, rels, claimed := ExtractSpecialist(rel, src)
+	var els []store.Element
+	var rels []store.Relationship
+	var claimed bool
+	if err := recoverExtract(func() { els, rels, claimed = ExtractSpecialist(rel, src) }); err != nil {
+		return true, skipFile(ctx, st, rel, err, res)
+	}
 	if !claimed {
 		return false, nil
 	}
 	els = uniqueStoreElems(map[string]bool{}, els)
+	markBlob(els, hash, src)
 	rels = dedupeRelationships(rels)
 	if err := st.DeleteByFile(ctx, rel); err != nil {
 		return true, err
@@ -139,7 +146,14 @@ func indexKotlinExtras(ctx context.Context, st store.IndexWriter, fe fileElement
 	for _, g := range fe.elements {
 		used[g.qn] = true
 	}
-	els, rels := KotlinExtras(fe.rel, src)
+	var els []store.Element
+	var rels []store.Relationship
+	if err := recoverExtract(func() { els, rels = KotlinExtras(fe.rel, src) }); err != nil {
+		// The file's generic elements are stored; only the extras are lost.
+		log.Printf("index: warning: %s: Android extras skipped: %v", fe.rel, err)
+		res.Failed++
+		return nil
+	}
 	els = uniqueStoreElems(used, els)
 	rels = dedupeRelationships(rels)
 	if err := st.UpsertElements(ctx, els); err != nil {

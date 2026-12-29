@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,7 +37,13 @@ func clearTokenEnv(t *testing.T) {
 // gate on: with no token anywhere the store is open (auth's local default).
 func mint(t *testing.T, st store.Backend, role string) string {
 	t.Helper()
-	secret, _, err := auth.Mint(context.Background(), st, auth.MintRequest{Name: "federation-" + role, Role: role})
+	return mintNamed(t, st, "federation-"+role, role)
+}
+
+// mintNamed is mint for a second token of one role.
+func mintNamed(t *testing.T, st store.Backend, name, role string) string {
+	t.Helper()
+	secret, _, err := auth.Mint(context.Background(), st, auth.MintRequest{Name: name, Role: role})
 	if err != nil {
 		t.Fatalf("mint %s token: %v", role, err)
 	}
@@ -128,12 +135,40 @@ func pushDoc(t *testing.T, env, service string, elements []wireElement, relation
 	return string(body)
 }
 
+// stampSource marks the rows of qn and the edges it sources as last written by
+// source.
+func stampSource(t *testing.T, st store.Backend, source, qn string) {
+	t.Helper()
+	rels, err := st.RelationshipsAll(context.Background(), maxRelationships)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := func(meta map[string]any) map[string]any {
+		out := map[string]any{MetaSource: source}
+		maps.Copy(out, meta)
+		return out
+	}
+	el := elementsByQN(t, st)[qn]
+	el.Metadata = stamp(el.Metadata)
+	var own []store.Relationship
+	for _, r := range rels {
+		if r.Source == qn {
+			r.Metadata = stamp(r.Metadata)
+			own = append(own, r)
+		}
+	}
+	put(t, st, []store.Element{el}, own)
+}
+
 // TestReceiverAppliesPushPolicy is the heart of #372: what a received graph may
 // and may not do to the receiving store.
 func TestReceiverAppliesPushPolicy(t *testing.T) {
 	clearTokenEnv(t)
 	st := openStore(t)
 	seedGraph(t, st)
+	// The conflicting rows stand for an earlier push of the same source; rows from
+	// anywhere else are never rewritten (TestPushSkipsRowsThatBelongToOthers).
+	stampSource(t, st, "pusher-service", "pkg.Svc.Handle")
 	token := mint(t, st, "contributor")
 	h := Receiver(st, "/srv/shared-project")
 
@@ -289,6 +324,11 @@ func TestReceiverAuthLadder(t *testing.T) {
 		"wrong method":               {http.MethodPut, PushPath, body, map[string]string{"Authorization": "Bearer " + admin}, http.StatusMethodNotAllowed},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.body != "" {
+				// Each case its own source: the cases run in map order, and a
+				// source belongs to the first principal that writes it.
+				tc.body = pushDoc(t, "local", name, nil, nil)
+			}
 			rec := serve(t, h, tc.method, tc.path, tc.body, tc.header)
 			if rec.Code != tc.want {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
@@ -377,6 +417,9 @@ func TestReceiverRefusesAPushOverOneMiBWith413(t *testing.T) {
 	rec := serve(t, h, http.MethodPost, PushPath, body, map[string]string{"Authorization": "Bearer " + token})
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d, want 413", rec.Code)
+	}
+	if msg := decodeError(t, rec); !strings.Contains(msg, "upgrade the leankg client") {
+		t.Errorf("error = %q, want it to tell an old client what to do", msg)
 	}
 	if after := elementCount(t, st); after != before {
 		t.Errorf("element count changed from %d to %d on a refused push", before, after)
@@ -644,5 +687,61 @@ func TestFederationPushPullRoundTrip(t *testing.T) {
 	want := fmt.Sprintf("Pulled 2 elements and 2 relationships from %s (env: production)", srv.URL)
 	if got := pulled.Message(); got != want {
 		t.Errorf("Message() = %q, want %q", got, want)
+	}
+}
+
+// push_id decides what a commit removes, so it is the server's own format and
+// never from the future.
+func TestPushAndCommitRefuseABadPushID(t *testing.T) {
+	clearTokenEnv(t)
+	st := openStore(t)
+	put(t, st, []store.Element{{QualifiedName: "a.go::A", Name: "A", ElementType: "function", FilePath: "a.go", Metadata: map[string]any{MetaSource: "app", MetaPush: "20260101T000000.000000000Z"}}}, nil)
+	h := Receiver(st, "/srv/hub")
+	for _, id := range []string{"z", "2026-01-01", time.Now().UTC().Add(time.Hour).Format(pushIDLayout)} {
+		commit := fmt.Sprintf(`{"service":"app","push_id":%q,"files":["a.go"]}`, id)
+		if rec := serve(t, h, http.MethodPost, CommitPath, commit, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("commit with push_id %q = %d, want 400", id, rec.Code)
+		}
+		push := fmt.Sprintf(`{"service":"app","push_id":%q,"elements":[],"relationships":[]}`, id)
+		if rec := serve(t, h, http.MethodPost, PushPath, push, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("push with push_id %q = %d, want 400", id, rec.Code)
+		}
+	}
+	if n := elementCount(t, st); n != 1 {
+		t.Fatalf("elements = %d, want 1", n)
+	}
+}
+
+// A source belongs to whoever created it; an admin may still write it.
+func TestOnlyTheOwnerOrAnAdminWritesASource(t *testing.T) {
+	clearTokenEnv(t)
+	st := openStore(t)
+	owner, other, admin := mint(t, st, "contributor"), mintNamed(t, st, "second", "contributor"), mint(t, st, "admin")
+	mux := http.NewServeMux()
+	Register(mux, Receiver(st, "/srv/hub"))
+	h := auth.MiddlewareWithStore(st, mux)
+	now := time.Now().UTC().Format(pushIDLayout)
+	push := fmt.Sprintf(`{"service":"app","push_id":%q,"elements":[{"qualified_name":"a.go::A","name":"A","element_type":"function","file_path":"a.go"}],"relationships":[]}`, now)
+	commit := fmt.Sprintf(`{"service":"app","push_id":%q,"files":["a.go"]}`, time.Now().UTC().Add(time.Second).Format(pushIDLayout))
+	call := func(token, path, body string) int {
+		return serve(t, h, http.MethodPost, path, body, map[string]string{"Authorization": "Bearer " + token}).Code
+	}
+	if code := call(owner, PushPath, push); code != http.StatusOK {
+		t.Fatalf("owner push = %d", code)
+	}
+	if code := call(other, CommitPath, commit); code != http.StatusForbidden {
+		t.Errorf("another contributor's commit = %d, want 403", code)
+	}
+	if code := call(other, PushPath, push); code != http.StatusForbidden {
+		t.Errorf("another contributor's push = %d, want 403", code)
+	}
+	if n := elementCount(t, st); n != 1 {
+		t.Fatalf("elements = %d, want 1", n)
+	}
+	if code := call(owner, PushPath, push); code != http.StatusOK {
+		t.Errorf("owner's next push = %d", code)
+	}
+	if code := call(admin, CommitPath, commit); code != http.StatusOK {
+		t.Errorf("admin commit = %d, want 200", code)
 	}
 }

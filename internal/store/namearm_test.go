@@ -8,7 +8,7 @@ import (
 // TestFindByNameTokenFiresOnProse pins the gate that replaced a shape test.
 //
 // Measured on main 2026-10-13 over all 84 labelled questions in
-// docs/retrieval-label-set.md: the name arm fired on ZERO of them, because it
+// an earlier label set: the name arm fired on ZERO of them, because it
 // required a query with no whitespace (a bare symbol name). Agents ask in
 // prose — "take the single-flight lock for embedding" — and the informative
 // token is a plain lowercase word, so a shape test rejects exactly the tokens

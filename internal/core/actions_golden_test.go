@@ -210,6 +210,16 @@ func seedAgentRecall(f *actionFixture) {
 	})
 }
 
+// seedUnindexedHarness serves a central memory that was never synced, so the
+// harness_search golden holds no file time or score.
+func seedUnindexedHarness(f *actionFixture) {
+	home := filepath.Join(f.root, "home")
+	f.t.Setenv("HOME", home)
+	f.t.Setenv("LEANKG_HOME", "")
+	f.t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(f.root, "config"))
+	f.e = New(f.st, Options{Memory: f.mem, ProjectDir: f.project, AgentMemory: ccmemory.NewHandle(home, nil)})
+}
+
 // writeMemoryFile places a file at the memory root, where the MEMORY.md
 // reads and the file-edit commands resolve it.
 func (f *actionFixture) writeMemoryFile(rel, content string) {
@@ -357,6 +367,7 @@ var actionCases = []actionCase{
 	{name: "query_path_missing_to", action: "query/path", setup: seedActionCorpus, run: qry(QueryRequest{Action: "path", Query: "src/alpha.go::Alpha"})},
 	{name: "query_callers", action: "query/callers", setup: seedActionCorpus, run: qry(QueryRequest{Action: "callers", Query: "src/beta.go::Beta"})},
 	{name: "query_callees", action: "query/callees", setup: seedActionCorpus, run: qry(QueryRequest{Action: "callees", Query: "src/alpha.go::Alpha"})},
+	{name: "query_implementers", action: "query/implementers", setup: seedActionCorpus, run: qry(QueryRequest{Action: "implementers", Query: "src/alpha.go::Alpha"})},
 	{name: "query_context", action: "query/context", setup: seedActionCorpus, run: qry(QueryRequest{Action: "context", Query: "src/alpha.go::Alpha"})},
 	{name: "query_explain", action: "query/explain", setup: seedActionCorpus, run: qry(QueryRequest{Action: "explain", Query: "src/alpha.go::Alpha"})},
 
@@ -377,6 +388,10 @@ var actionCases = []actionCase{
 		run: qry(QueryRequest{Action: "memory", Args: map[string]any{"command": "bogus"}})},
 	{name: "query_memory_agent_recall", action: "query/memory", sub: "agent_recall", setup: seedAgentRecall,
 		run: qry(QueryRequest{Action: "memory", Query: "tabs", Args: map[string]any{"command": "agent_recall", "cwd": "/work/repo-beta"}})},
+	// Nothing is indexed here, so the file group is the note; the memory group
+	// is covered by query_memory_agent_recall and harness_search_test.go.
+	{name: "query_memory_harness_search", action: "query/memory", sub: "harness_search", setup: seedUnindexedHarness,
+		run: qry(QueryRequest{Action: "memory", Query: "tabs", Args: map[string]any{"command": "harness_search", "kinds": []any{"skill", "memory"}, "cwd": "/work/repo-beta"}})},
 
 	// --- query: ontology (args.cmd) -----------------------------------------
 	{name: "query_ontology_matches", action: "query/ontology", sub: "matches", setup: chain(seedActionCorpus, seedCatalog),
@@ -460,6 +475,10 @@ var actionCases = []actionCase{
 		run: qry(QueryRequest{Action: "findings", Args: map[string]any{"base": "HEAD~1"}})},
 	{name: "query_findings_missing_base", action: "query/findings", setup: seedGitRepo,
 		run: qry(QueryRequest{Action: "findings"})},
+	{name: "query_entrypoints", action: "query/entrypoints", setup: seedActionCorpus,
+		run: qry(QueryRequest{Action: "entrypoints"})},
+	{name: "query_entrypoints_bad_kind", action: "query/entrypoints", setup: seedActionCorpus,
+		run: qry(QueryRequest{Action: "entrypoints", Args: map[string]any{"kind": "rest"}})},
 	{name: "query_portfolio_summary", action: "query/portfolio", setup: chain(seedActionCorpus, seedPortfolioRegistry),
 		run: qry(QueryRequest{Action: "portfolio", Args: map[string]any{"cmd": "summary"}})},
 	{name: "query_portfolio_fanout", action: "query/portfolio", setup: chain(seedActionCorpus, seedPortfolioRegistry),
@@ -534,6 +553,13 @@ var actionCases = []actionCase{
 			"session_id": "s1", "scope": "per-project",
 			"turns": []any{"first turn", "second turn"}, "retained_through_user_turn": float64(2),
 		}})},
+	// The fixture engine wires no central memory, as hosted serving does not.
+	{name: "import_memory_remember", action: "import/memory", sub: "remember",
+		run: imp(ImportRequest{Action: "memory", Command: "remember", Name: "note", Old: "old-note", Type: "user", Content: "body"})},
+	{name: "import_memory_forget", action: "import/memory", sub: "forget",
+		run: imp(ImportRequest{Action: "memory", Command: "forget", Name: "note", Old: "old-note", Type: "user", Content: "body"})},
+	{name: "import_memory_supersede", action: "import/memory", sub: "supersede",
+		run: imp(ImportRequest{Action: "memory", Command: "supersede", Name: "note", Old: "old-note", Type: "user", Content: "body"})},
 	{name: "import_memory_unknown_command", action: "import/memory", run: imp(ImportRequest{Action: "memory", Command: "bogus"})},
 
 	// --- import: session writes (command=offload|lesson) -------------------

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -112,7 +113,7 @@ func ExportNDJSON(ctx context.Context, st Store, cfg Config, modelID string, w i
 	if err != nil {
 		return err
 	}
-	elems, err := readElements(ctx, st)
+	elems, missed, err := readElements(ctx, st)
 	if err != nil {
 		return err
 	}
@@ -128,6 +129,9 @@ func ExportNDJSON(ctx context.Context, st Store, cfg Config, modelID string, w i
 	}
 	if err := bw.Flush(); err != nil {
 		return fmt.Errorf("embed: export flush: %w", err)
+	}
+	if len(missed.files) > 0 {
+		log.Print(missed.note())
 	}
 	return nil
 }
@@ -195,10 +199,11 @@ func ImportNDJSON(ctx context.Context, st Store, cfg Config, modelID, revision, 
 		}
 	}
 
-	elems, err := readElements(ctx, st)
+	elems, missed, err := readElements(ctx, st)
 	if err != nil {
 		return stop(err)
 	}
+	missed.report(&rep)
 	elementByQN := make(map[string]string, len(elems)) // qn -> current content hash
 	for _, e := range elems {
 		elementByQN[e.QN] = contentHashHex(e.Content)
@@ -260,6 +265,10 @@ func ImportNDJSON(ctx context.Context, st Store, cfg Config, modelID, revision, 
 			}
 		}
 		curHash, live := elementByQN[in.QualifiedName]
+		if missed.elements[in.QualifiedName] {
+			rep.Skipped++ // its current text is not known
+			continue
+		}
 		if !live {
 			// No live element for this QN: the vector cannot be written.
 			rep.Orphans++
@@ -299,10 +308,15 @@ func ImportNDJSON(ctx context.Context, st Store, cfg Config, modelID, revision, 
 		return fail(err)
 	}
 	rep.Orphans += dbOrphans
-	rep.Coverage = coverage(covered, len(elems))
+	rep.Coverage = coverage(covered, len(elems)+len(missed.elements))
 	rep.Duration = time.Since(start)
 	if err := st.FinishEmbedRun(ledger, runID, "ok", rep.Embedded, rep.Skipped, rep.Failed, rep.Truncations, rep.Orphans); err != nil {
 		return rep, err
+	}
+	// The writes above moved the watermark past the inventory snapshot, which
+	// would read as possibly_stale until the next index (see Run).
+	if _, err := store.RefreshInventory(ctx, st); err != nil {
+		return rep, fmt.Errorf("embed: inventory snapshot: %w", err)
 	}
 	return rep, nil
 }

@@ -525,3 +525,29 @@ func TestLinkParsesEachTranscriptOncePerPass(t *testing.T) {
 		}
 	}
 }
+
+// A grant withdrawn while a pass runs stops the reading with the next call, and
+// what was read before is not stored.
+func TestLinkStopsReadingWhenTheGrantIsWithdrawn(t *testing.T) {
+	st := newFakeStore([]telemetry.CallEvent{
+		mkCall("c1", "claude-code", "s1", baseTS),
+		mkCall("c2", "claude-code", "s1", baseTS.Add(time.Second)),
+	})
+	spy := newSpy("claude-code")
+	spy.locate = func(CallRef) (TranscriptRef, float64, error) {
+		return TranscriptRef{Path: "/t.jsonl"}, 1, nil
+	}
+	spy.window = func(TranscriptRef, CallRef, int) (Window, error) { return baseWindow(1), nil }
+	current := func() telemetry.Config {
+		if spy.calls["Locate"] > 0 {
+			return telemetry.Config{}
+		}
+		return telemetry.Config{Sessions: telemetry.SessionsConfig{Enabled: true, Clients: []string{"all"}}}
+	}
+	if _, err := LinkLive(context.Background(), st, current, t.TempDir(), []Adapter{spy}, baseTS.Add(10*time.Minute), 2*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if spy.calls["Locate"] != 1 || len(st.links) != 0 {
+		t.Fatalf("locate = %d, links = %d; want 1 read before the withdrawal and nothing stored", spy.calls["Locate"], len(st.links))
+	}
+}

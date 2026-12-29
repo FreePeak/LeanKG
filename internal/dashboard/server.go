@@ -15,8 +15,10 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/harnesssource"
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/sessionlink"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
@@ -38,10 +40,31 @@ type Options struct {
 	Since       time.Time // default window start for every report; zero = all time
 	Project     string    // default project filter
 	Adapters    []sessionlink.Adapter
-	UserHome    string           // real home where agent stores live; default os.UserHomeDir
-	Token       string           // bearer token, required with AllowRemote
-	AllowRemote bool             // require the bearer token on every request
+	UserHome    string // real home where agent stores live; default os.UserHomeDir
+	Token       string // bearer token, required with AllowRemote
+	AllowRemote bool   // require the bearer token on every request
+	// AccountGate, in remote mode, returns the check that replaces Token
+	// while accounts are on, and nil while they are off.
+	AccountGate func(context.Context) func(http.Handler) http.Handler
 	Now         func() time.Time // nil = time.Now
+
+	// Dirs lists the project directories this server serves code for, and
+	// Open leases the index of one; both nil without code.
+	Dirs func() []string
+	Open func(ctx context.Context, dir string) (Code, func(), error)
+	// States reads what the project list says of many folders without opening
+	// them, in the shape of Status; nil: each is opened.
+	States  func(ctx context.Context, dirs []string) map[string]map[string]any
+	Harness *harnesssource.Options // nil = no knowledge page; Sources is filled per request
+
+	// Only projects with an index are listed; Probe says which have one, opening
+	// none, and done ends one round of questions. A server that lists more than
+	// it serves sets Add, which lets Open serve dir and reports whether it may:
+	// it then lists the Known and the recorded directories too.
+	Known func(context.Context) []string
+	Probe func() (indexed func(ctx context.Context, dir string) bool, done func())
+	Add   func(ctx context.Context, dir string) bool
+	Index IndexFunc // runs an index for the Projects panel; nil offers no actions
 
 	openStore func(ctx context.Context, home string, readOnly bool) (telemetry.Store, error) // test seam
 }
@@ -52,6 +75,11 @@ type Server struct {
 	led  *ledger
 	csrf string
 	h    http.Handler
+	jobs *indexer
+
+	mu sync.Mutex
+	// comparing holds the one comparison that may run.
+	comparing chan struct{}
 }
 
 // New validates opts and builds the handler. The ledger is not touched here.
@@ -77,7 +105,8 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{opts: opts, csrf: csrf, led: &ledger{home: opts.Home, open: opts.openStore}}
+	s := &Server{opts: opts, csrf: csrf, comparing: make(chan struct{}, 1), led: &ledger{home: opts.Home, open: opts.openStore}}
+	s.jobs = &indexer{run: opts.Index, now: opts.Now}
 	s.h = s.routes()
 	return s, nil
 }
@@ -91,6 +120,7 @@ func (s *Server) Handler() http.Handler { return s.h }
 // a sessions grant and a ledger exists.
 func (s *Server) Run(ctx context.Context) {
 	defer s.led.close()
+	defer s.jobs.close()
 	t := time.NewTicker(linkCheckEvery)
 	defer t.Stop()
 	for {
@@ -112,11 +142,12 @@ func (s *Server) reconcileLinker(ctx context.Context) {
 		s.led.stopLinker()
 		return
 	}
-	if s.led.linking() {
-		return
-	}
+	// Asked before linking(): it stops a linker whose ledger was purged.
 	st, err := s.led.store(ctx)
 	if err != nil {
+		return
+	}
+	if s.led.linking() {
 		return
 	}
 	if _, empty := st.(emptyStore); empty {
@@ -158,25 +189,50 @@ func (s *Server) adapter(client string) sessionlink.Adapter {
 }
 
 func (s *Server) routes() http.Handler {
-	const p = "/api/dashboard/v1/"
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+p+"overview", s.overview)
-	mux.HandleFunc("GET "+p+"sessions", s.sessions)
-	mux.HandleFunc("GET "+p+"sessions/{id}", s.session)
-	mux.HandleFunc("GET "+p+"sessions/{id}/transcript", s.transcript)
-	mux.HandleFunc("GET "+p+"calls/{id}", s.call)
-	mux.HandleFunc("GET "+p+"failures", s.failures)
-	mux.HandleFunc("GET "+p+"tools", s.tools)
-	mux.HandleFunc("GET "+p+"memory", s.memory)
-	mux.HandleFunc("GET "+p+"evidence", s.evidence)
-	mux.HandleFunc("GET "+p+"consent", s.consentGet)
-	mux.HandleFunc("POST "+p+"consent", s.consentPost)
+	mux.Handle(apiPrefix, s.usageRoutes())
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteMessage(w, http.StatusNotFound, "not found")
 	})
 	mux.Handle("/", spaHandler())
 	return s.secure(httpx.Guard(mux))
 }
+
+const apiPrefix = "/api/dashboard/v1/"
+
+func (s *Server) usageRoutes() http.Handler {
+	const p = apiPrefix
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+p+"capabilities", s.capabilities)
+	mux.HandleFunc("GET "+p+"overview", s.overview)
+	mux.HandleFunc("GET "+p+"sessions", s.sessions)
+	mux.HandleFunc("GET "+p+"sessions/{id}", s.session)
+	mux.HandleFunc("GET "+p+"sessions/{id}/transcript", s.transcript)
+	mux.HandleFunc("GET "+p+"failures", s.failures)
+	mux.HandleFunc("GET "+p+"knowledge", s.knowledge)
+	mux.HandleFunc("GET "+p+"calls/{id}/compare", s.compare)
+	mux.HandleFunc("GET "+p+"memory", s.memory)
+	mux.HandleFunc("GET "+p+"consent", s.consentGet)
+	mux.HandleFunc("POST "+p+"consent", s.consentPost)
+	mux.HandleFunc("GET "+p+"index", s.indexState)
+	mux.HandleFunc("POST "+p+"index/folders", s.folderList)
+	mux.HandleFunc("POST "+p+"index/folder", s.folderCheck)
+	mux.HandleFunc("POST "+p+"index", s.indexPost)
+	mux.HandleFunc("POST "+p+"index/stop", s.indexStop)
+	mux.HandleFunc(p, func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteMessage(w, http.StatusNotFound, "not found")
+	})
+	return mux
+}
+
+// API is the usage API alone, for a listener that brings its own gate.
+func (s *Server) API() http.Handler { return s.secure(httpx.Guard(s.usageRoutes())) }
+
+// Wrap adds the security headers and, in remote mode, the bearer check to h.
+func (s *Server) Wrap(h http.Handler) http.Handler { return s.secure(h) }
+
+// Shell is the embedded app, which holds no data of its own.
+func Shell() http.Handler { return (&Server{}).secure(spaHandler()) }
 
 // secure sets the response headers and, in remote mode, requires the bearer
 // token on every request (constant-time compare).
@@ -190,10 +246,20 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
 		}
-		if s.opts.AllowRemote && !s.bearerOK(r) {
-			h.Set("WWW-Authenticate", `Bearer realm="leankg-dashboard"`)
-			httpx.WriteMessage(w, http.StatusUnauthorized, "unauthorized: send Authorization: Bearer <token>")
-			return
+		if s.opts.AllowRemote {
+			// One gate reads the header: the accounts when they are on,
+			// else the listener's token.
+			if s.opts.AccountGate != nil {
+				if gate := s.opts.AccountGate(r.Context()); gate != nil {
+					gate(next).ServeHTTP(w, r)
+					return
+				}
+			}
+			if !s.bearerOK(r) {
+				h.Set("WWW-Authenticate", `Bearer realm="leankg-dashboard"`)
+				httpx.WriteMessage(w, http.StatusUnauthorized, "unauthorized: send Authorization: Bearer <token>")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

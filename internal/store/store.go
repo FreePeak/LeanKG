@@ -21,11 +21,15 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
+	"sync"
+	"sync/atomic"
 
+	"github.com/FreePeak/LeanKG/internal/errs"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	_ "modernc.org/sqlite"
 )
 
@@ -41,6 +45,11 @@ const (
 
 // Store is a handle to one project's slice of the SQLite store.
 type Store struct {
+	stmts   sync.Map     // query -> *sql.Stmt, see read
+	decoded decodedEdges // the edge blobs read
+	noted   atomic.Int64 // new (target, prefix) pairs since the last fold
+	used    atomic.Int64 // and bytes of uses
+	gitText gitText      // the text read from git, not the store
 	db      *sql.DB
 	mode    Mode
 	path    string
@@ -50,25 +59,47 @@ type Store struct {
 // Project returns the tenant key this handle reads and writes.
 func (s *Store) Project() string { return s.project }
 
+// sqliteDriver is the database/sql driver every store opens with. The query
+// plan test swaps in one that records each statement.
+var sqliteDriver = "sqlite"
+
 // openSQLite opens the store at path for the standalone tenant. It is the
 // direct-open entry tests and tools use when no project directory is involved.
 func openSQLite(ctx context.Context, path string, mode Mode) (*Store, error) {
 	return openSQLiteProject(ctx, path, mode, StandaloneProjectID)
 }
 
+// missingStore is the refusal to read a store that does not exist: the coded
+// error a caller reads, which still is os.ErrNotExist to errors.Is.
+type missingStore struct{ coded *errs.Error }
+
+func (e missingStore) Error() string { return e.coded.Error() }
+
+func (e missingStore) Unwrap() []error { return []error{e.coded, os.ErrNotExist} }
+
+// ErrOlderLayout is the read-only refusal of a store only a writer can rebuild.
+var ErrOlderLayout = errors.New("has the layout of an older leankg")
+
 // openSQLiteProject opens (creating if needed in RW mode) the store at path
 // for one project. project is the tenant key (ProjectID) every row of
 // project-owned data is scoped to.
 func openSQLiteProject(ctx context.Context, path string, mode Mode, project string) (*Store, error) {
 	if mode == RO {
-		if _, err := os.Stat(path); err != nil {
-			return nil, fmt.Errorf("store: read-only open of missing store %s: %w", path, err)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return nil, missingStore{coded: errs.NewError(errs.ProjectNotInitialized, "there is no index store at "+path+": nothing has been indexed there",
+				"run `leankg index <dir>` on the project, or point LEANKG_DB_PATH at the store you meant")}
+		} else if err != nil {
+			return nil, fmt.Errorf("store: read-only open of %s: %w", path, err)
 		}
-	} else if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("store: create store dir: %w", err)
+	} else if err := leankghome.PrepareDatabase(path); err != nil {
+		return nil, fmt.Errorf("store: %w", err)
 	}
 
-	dsn := "file:" + path + "?_pragma=busy_timeout(10000)"
+	dsn := "file:" + path + "?_pragma=busy_timeout(" + strconv.FormatInt(leankghome.BusyTimeout.Milliseconds(), 10) + ")"
+	// Names, rows and texts sit in tables of their own: 8 MB of page cache,
+	// not the default 2, keeps a walk and a first index from reading the same
+	// pages again and again.
+	dsn += "&_pragma=cache_size(-8000)"
 	newFile := false
 	if mode == RO {
 		dsn += "&_pragma=query_only(ON)"
@@ -77,12 +108,14 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		// only while a VACUUM rewrites the file, and that rewrite is the
 		// operator's call (UpgradePageSize), never this package's.
 		newFile = newStoreFile(path)
-		if !newFile {
-			dsn += "&_pragma=journal_mode(WAL)"
-		}
 		dsn += "&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)"
+		// A transaction takes the write lock when it begins, where
+		// busy_timeout applies. A deferred one that reads before it writes
+		// fails with SQLITE_BUSY at once when another process committed in
+		// between, which two projects indexing into the shared store do.
+		dsn += "&_txlock=immediate"
 	}
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open(sqliteDriver, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}
@@ -97,24 +130,37 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 		// The order is the whole trick: SQLite keeps the page size in the
 		// file header, and switching the database into WAL writes that
 		// header — so the page size has to be set BEFORE the journal mode,
-		// which is why a NEW store does not take journal_mode from the DSN
-		// (the driver's pragmas run at connect, before this code can set
-		// the page size on an empty file).
+		// which is why journal_mode is not in the DSN (the driver's pragmas
+		// run at connect, before this code can set the page size on an empty
+		// file).
 		if _, err := db.ExecContext(ctx, "PRAGMA page_size = "+strconv.Itoa(DefaultPageSize)); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("store: set page size: %w", err)
 		}
-		if _, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL"); err != nil {
+	}
+	if mode == RW {
+		if err := leankghome.EnableWAL(ctx, db); err != nil {
 			db.Close()
-			return nil, fmt.Errorf("store: enable WAL: %w", err)
+			return nil, fmt.Errorf("store: %w", err)
 		}
 	}
 	s := &Store{db: db, mode: mode, path: path, project: project}
+	if mode == RO {
+		// Only a writer can rebuild the older layout, and no query reads it.
+		var old int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('code_elements', 'edge')`).Scan(&old); err == nil && old > 0 {
+			db.Close()
+			return nil, fmt.Errorf("store: %s %w: run `leankg index <dir>` on a repository to rebuild it", path, ErrOlderLayout)
+		}
+	}
 	return s, nil
 }
 
-// Close closes the underlying database.
-func (s *Store) Close() error { return s.db.Close() }
+// Close closes the underlying database and the git process, if one started.
+func (s *Store) Close() error {
+	s.gitText.close()
+	return s.db.Close()
+}
 
 // Path returns the store file path.
 func (s *Store) Path() string { return s.path }
@@ -141,6 +187,12 @@ func (m Mode) String() string {
 
 // Migrate applies all pending migrations (RW only). Migrations are applied in
 // order and recorded in schema_migrations; each runs inside one transaction.
+//
+// Every step reads without a lock whether it has anything to do, so a start
+// with nothing pending never waits for another process's write. A step with
+// work to do reads that again inside its transaction, which holds the write
+// lock from BEGIN (the DSN's _txlock=immediate): a process that waited for
+// another one to do the work finds it done.
 func (s *Store) Migrate(ctx context.Context) error {
 	if err := migrateModeError(s.mode); err != nil {
 		return err
@@ -149,32 +201,8 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("store: ensure schema_migrations: %w", err)
 	}
 	for _, m := range migrations {
-		var done int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, m.version).Scan(&done); err != nil {
+		if err := s.applyMigration(ctx, m); err != nil {
 			return err
-		}
-		if done == 1 {
-			continue
-		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		if apply := migrationAppliers[m.version]; apply != nil {
-			err = apply(ctx, tx)
-		} else {
-			_, err = tx.ExecContext(ctx, m.ddl)
-		}
-		if err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("store: migration %03d %s: %w", m.version, m.name, err)
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, m.version, m.name)
-		if err == nil {
-			err = tx.Commit()
-		}
-		if err != nil {
-			return fmt.Errorf("store: record migration %03d: %w", m.version, err)
 		}
 	}
 	if err := s.adoptLegacyRows(ctx); err != nil {
@@ -185,11 +213,69 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("store: probe watermark table: %w", err)
 	}
 	if watermarks > 0 {
-		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO write_watermark (project_id, seq, at) VALUES (?, 0, 0)`, s.project); err != nil {
-			return fmt.Errorf("store: seed watermark: %w", err)
+		var seeded int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM write_watermark WHERE project_id = ?`, s.project).Scan(&seeded); err != nil {
+			return fmt.Errorf("store: probe watermark: %w", err)
+		}
+		// An INSERT that ignores its conflict still takes the write lock.
+		if seeded == 0 {
+			if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO write_watermark (project_id, seq, at) VALUES (?, 0, 0)`, s.project); err != nil {
+				return fmt.Errorf("store: seed watermark: %w", err)
+			}
 		}
 	}
-	return s.backfillFTSTerms(ctx)
+	if err := s.backfillFTSTerms(ctx); err != nil {
+		return err
+	}
+	return s.reclaimUpgrade(ctx)
+}
+
+// migrationConn is what a Migrate step runs its statements on: the store
+// itself, or the transaction that holds the write lock. *sql.DB and *sql.Tx
+// satisfy it.
+type migrationConn interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// migrationApplied reports whether the ledger records version.
+func migrationApplied(ctx context.Context, q migrationConn, version int) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, version).Scan(&n)
+	return n == 1, err
+}
+
+// applyMigration applies m unless the ledger records it. The migration and its
+// ledger row commit or roll back together.
+func (s *Store) applyMigration(ctx context.Context, m migration) error {
+	if done, err := migrationApplied(ctx, s.db, m.version); err != nil || done {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if done, err := migrationApplied(ctx, tx, m.version); err != nil || done {
+		return err
+	}
+	if apply := migrationAppliers[m.version]; apply != nil {
+		err = apply(ctx, tx)
+	} else {
+		_, err = tx.ExecContext(ctx, m.ddl)
+	}
+	if err != nil {
+		return fmt.Errorf("store: migration %03d %s: %w", m.version, m.name, err)
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, m.version, m.name)
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		return fmt.Errorf("store: record migration %03d: %w", m.version, err)
+	}
+	return nil
 }
 
 // adoptLegacyRows claims rows written before the store became shared: a
@@ -204,32 +290,44 @@ func (s *Store) adoptLegacyRows(ctx context.Context) error {
 	if s.mode == RO {
 		return nil
 	}
-	tables, err := s.legacyTables(ctx)
+	if tables, err := s.adoptableTables(ctx, s.db); err != nil || len(tables) == 0 {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if len(tables) == 0 {
-		return nil
-	}
-	owned, err := s.hasOtherProjectRows(ctx, tables)
+	defer func() { _ = tx.Rollback() }()
+	tables, err := s.adoptableTables(ctx, tx)
 	if err != nil {
 		return err
-	}
-	if owned {
-		return nil
 	}
 	for _, table := range tables {
-		if _, err := s.db.ExecContext(ctx, `UPDATE `+table+` SET project_id = ? WHERE project_id = ''`, s.project); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET project_id = ? WHERE project_id = ''`, s.project); err != nil {
 			return fmt.Errorf("store: adopt legacy rows in %s: %w", table, err)
 		}
 	}
-	return nil
+	return tx.Commit()
+}
+
+// adoptableTables returns the tables whose legacy rows belong to this project:
+// none when another project already owns rows in one of them.
+func (s *Store) adoptableTables(ctx context.Context, q migrationConn) ([]string, error) {
+	tables, err := legacyTables(ctx, q)
+	if err != nil || len(tables) == 0 {
+		return nil, err
+	}
+	owned, err := s.hasOtherProjectRows(ctx, q, tables)
+	if err != nil || owned {
+		return nil, err
+	}
+	return tables, nil
 }
 
 // legacyScopedTables are the tables that carried project-owned rows before
 // project_id existed (migration 21 added it).
 var legacyScopedTables = []string{
-	"code_elements", "relationships", "code_files", "emb_stamp",
+	"graph_project", "code_files", "emb_stamp",
 	"embedding_state", "embedding_vectors", "embed_runs", "context_metrics",
 	"file_summaries", "knowledge_entries", "incidents", "service_metadata",
 	"env_snapshots", "kv", "write_watermark",
@@ -238,11 +336,11 @@ var legacyScopedTables = []string{
 // legacyTables returns the scoped tables that hold at least one row with an
 // empty project_id. A table that does not exist in this store (a partial
 // synthetic schema) is skipped, never an error.
-func (s *Store) legacyTables(ctx context.Context) ([]string, error) {
+func legacyTables(ctx context.Context, q migrationConn) ([]string, error) {
 	var out []string
 	for _, table := range legacyScopedTables {
 		var n int
-		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id = '' LIMIT 1`).Scan(&n)
+		err := q.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id = '' LIMIT 1`).Scan(&n)
 		switch {
 		case err == nil:
 			out = append(out, table)
@@ -255,10 +353,10 @@ func (s *Store) legacyTables(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-func (s *Store) hasOtherProjectRows(ctx context.Context, tables []string) (bool, error) {
+func (s *Store) hasOtherProjectRows(ctx context.Context, q migrationConn, tables []string) (bool, error) {
 	for _, table := range tables {
 		var n int
-		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id NOT IN ('', ?) LIMIT 1`, s.project).Scan(&n)
+		err := q.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE project_id NOT IN ('', ?) LIMIT 1`, s.project).Scan(&n)
 		switch {
 		case err == nil:
 			return true, nil
@@ -277,7 +375,7 @@ func (s *Store) hasOtherProjectRows(ctx context.Context, tables []string) (bool,
 const ftsTermsVersion = "1"
 
 // backfillFTSTerms rebuilds every elements_fts row with the current
-// ftsContent once per ftsTermsVersion (RS-13: identifier-split names). Rows
+// ftsContent once per store and ftsTermsVersion (RS-13: identifier-split names). Rows
 // written after this point already carry the terms; an unchanged file is
 // never re-extracted, so without this pass an existing store would keep the
 // old rows until each file changed.
@@ -289,50 +387,37 @@ func (s *Store) backfillFTSTerms(ctx context.Context) error {
 	if n < 3 {
 		return nil // a partial (synthetic upgrade-test) schema: nothing to rebuild
 	}
-	if v, ok, err := s.KVGet(ctx, "fts", "terms_version"); err != nil {
+	if done, err := ftsTermsCurrent(ctx, s.db); err != nil || done {
 		return err
-	} else if ok && v == ftsTermsVersion {
-		return nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := tx.QueryContext(ctx, `SELECT id, name, qualified_name, COALESCE(content,'') FROM code_elements`)
-	if err != nil {
-		return fmt.Errorf("store: fts backfill read: %w", err)
-	}
-	type row struct {
-		id int64
-		e  Element
-	}
-	var all []row
-	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.id, &r.e.Name, &r.e.QualifiedName, &r.e.Content); err != nil {
-			rows.Close()
-			return err
-		}
-		all = append(all, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if done, err := ftsTermsCurrent(ctx, tx); err != nil || done {
 		return err
 	}
-	for _, r := range all {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM elements_fts WHERE rowid = ?`, r.id); err != nil {
-			return fmt.Errorf("store: fts backfill delete: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO elements_fts (rowid, name, qualified_name, content) VALUES (?, ?, ?, ?)`,
-			r.id, r.e.Name, r.e.QualifiedName, ftsContent(r.e)); err != nil {
-			return fmt.Errorf("store: fts backfill insert: %w", err)
-		}
+	if err := reindexFTS(ctx, tx); err != nil {
+		return err
+	}
+	if err := s.kvPut(ctx, tx, "fts", "terms_version", ftsTermsVersion); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return s.KVSet(ctx, "fts", "terms_version", ftsTermsVersion)
+	return s.BumpWatermark(ctx)
+}
+
+// ftsTermsCurrent reports whether the keyword rows are of this version. The
+// marker is kept under the project whose run rewrote them, and a rewrite covers
+// every project of the store, so the marker of any project answers.
+func ftsTermsCurrent(ctx context.Context, q migrationConn) (bool, error) {
+	var done bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM kv WHERE key = 'fts' || char(31) || 'terms_version' AND value = ?)`,
+		ftsTermsVersion).Scan(&done)
+	return done, err
 }
 
 // MigrationStep is one embedded schema migration, identified by its

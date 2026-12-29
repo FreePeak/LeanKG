@@ -7,7 +7,6 @@ import (
 	"strconv"
 
 	"github.com/FreePeak/LeanKG/internal/budget"
-	"github.com/FreePeak/LeanKG/internal/errs"
 )
 
 // Answer is one query answer as every transport sees it. Body is the answer
@@ -15,6 +14,7 @@ import (
 // answer before the budget (capture reads it); Stats is the budget accounting.
 type Answer struct {
 	Body  any
+	Text  string // the compact form, set when the request asked for it
 	Raw   map[string]any
 	Stats budget.Stats
 }
@@ -26,9 +26,25 @@ type Answer struct {
 // The cap is args.token_budget when the caller sets one, else the budget
 // table's cap for the action (see internal/budget).
 func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, error) {
+	req.Action = CanonicalAction(req.Action)
 	override, err := tokenBudgetArg(req.Args)
 	if err != nil {
 		return Answer{}, err
+	}
+	if req.Format == FormatCompact {
+		var leftOut int
+		req.Style.maxBytes, req.Style.leftOut = compactBudget(req.Action, override), &leftOut
+		text, raw, err := e.Compact(ctx, req)
+		if err != nil {
+			return Answer{Raw: raw}, err
+		}
+		ans := Answer{Body: map[string]any{"text": text}, Text: text, Raw: raw}
+		if leftOut > 0 {
+			ans.Stats = budget.Stats{Truncated: true,
+				PreTruncationToken: (len(text) + leftOut) / budget.TokenCharsPerToken,
+				Actual:             len(text) / budget.TokenCharsPerToken}
+		}
+		return ans, nil
 	}
 	out, err := e.Query(ctx, req)
 	if err != nil {
@@ -43,7 +59,7 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 // router, "search", which answers search hits. Typed engine payloads are
 // round-tripped through JSON so the budget marker can attach to them.
 func EnforceBudget(v any, action string, override int) (any, budget.Stats) {
-	key := action
+	key := budgetAction(action)
 	if key == "" {
 		key = "search"
 	}
@@ -61,6 +77,15 @@ func EnforceBudget(v any, action string, override int) (any, budget.Stats) {
 		}
 	}
 	return budget.TokenBudget{}.ApplyMax(v, key, maxTokens)
+}
+
+// budgetAction is the budget row of action: implementers answers with callers
+// rows and is cut as callers is.
+func budgetAction(action string) string {
+	if CanonicalAction(action) == verbImplementers {
+		return "callers"
+	}
+	return action
 }
 
 // tokenBudgetArg reads args.token_budget, the caller's own cap in tokens. An
@@ -83,7 +108,7 @@ func ResolveTokenBudget(action string, token any) (int, error) {
 	if override > 0 {
 		return override, nil
 	}
-	return budget.TokenBudget{}.MaxTokensForTool(action), nil
+	return budget.TokenBudget{}.MaxTokensForTool(budgetAction(action)), nil
 }
 
 // queryGraphAction names the budget row query-graph is cut by (ToolBudgets).
@@ -144,5 +169,5 @@ func ParseTokenBudget(v any) (int, error) {
 }
 
 func invalidTokenBudget() error {
-	return errs.NewError(errs.InvalidParam, "token_budget must be a positive whole number", "")
+	return badValue("token_budget must be a positive whole number", "send args.token_budget as a positive whole number, or drop it")
 }

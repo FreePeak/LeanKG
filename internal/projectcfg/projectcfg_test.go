@@ -531,6 +531,53 @@ func TestResolveProjectDBDir(t *testing.T) {
 	}
 }
 
+// A hub process takes where the store is from the operator, never from the
+// repository's leankg.yaml; a local run keeps honouring it.
+func TestRepositoryStoreSettingsAreHonouredOnlyLocally(t *testing.T) {
+	base := t.TempDir()
+	repo, peer := filepath.Join(base, "repo"), filepath.Join(base, "peer")
+	for _, dir := range []string{filepath.Join(repo, ".leankg"), filepath.Join(repo, "src", ".leankg"), filepath.Join(peer, ".leankg")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(peer, filepath.Join(repo, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEANKG_PG_URL", "")
+	t.Setenv("LEANKG_WEBHOOK_SECRET", "")
+	t.Setenv("LEANKG_SETUP", "")
+	dbDir := filepath.Join(repo, ".leankg")
+	for _, hub := range []bool{false, true} {
+		t.Setenv("LEANKG_NO_REPO_EXEC", map[bool]string{true: "1"}[hub])
+		for yaml, anchored := range map[string]string{
+			"project:\n  project_path: '" + peer + "'\n": filepath.Join(peer, ".leankg"),
+			"project:\n  root: ../peer\n":                filepath.Join(peer, ".leankg"),
+			"project:\n  root: linked\n":                 filepath.Join(repo, "linked", ".leankg"),
+			"project:\n  root: src\n":                    filepath.Join(repo, "src", ".leankg"),
+		} {
+			write(t, ConfigPath(dbDir), yaml)
+			want := anchored
+			if hub && !strings.Contains(yaml, "src") {
+				want = dbDir
+			}
+			if got := ResolveProjectDBDir(dbDir); got != want {
+				t.Errorf("hub=%v %q: store directory %s, want %s", hub, yaml, got, want)
+			}
+		}
+		const url = "postgres://u@db.example:5432/leankg"
+		write(t, ConfigPath(repo), "db:\n  url: "+url+"\n")
+		if got, want := PGURL(repo), map[bool]string{false: url}[hub]; got != want {
+			t.Errorf("hub=%v: PGURL = %q, want %q", hub, got, want)
+		}
+		t.Setenv("LEANKG_PG_URL", "operator")
+		if got := PGURL(repo); got != "operator" {
+			t.Errorf("hub=%v: PGURL = %q, want the environment's", hub, got)
+		}
+		t.Setenv("LEANKG_PG_URL", "")
+	}
+}
+
 func TestFindProjectRootWalksUp(t *testing.T) {
 	root := t.TempDir()
 	write(t, ConfigPath(root), "project:\n  name: r\n")

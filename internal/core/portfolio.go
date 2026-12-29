@@ -175,20 +175,30 @@ func childArgs(args map[string]any) map[string]any {
 	return out
 }
 
+// openChild builds an engine over one registered project of a fleet, read-only,
+// and returns what closes its store.
+func openChild(ctx context.Context, o portfolioreg.Options, dir string, opts Options) (*Engine, func() error, error) {
+	st, err := store.OpenBackend(ctx, o.ChildOpenOptions(dir))
+	if err != nil {
+		return nil, nil, err
+	}
+	opts.ProjectDir = dir
+	return New(st, opts), st.Close, nil
+}
+
 // portfolioChild is the per-project executor: open the project read-only, build
 // an Engine over it exactly like the serving transports build one, and run the
 // caller's query through the normal ladder. The handle closes when the child
 // answer is in hand, so a fan-out never accumulates open stores.
 func (e *Engine) portfolioChild(ctx context.Context, p store.ProjectRecord, q portfolioreg.Query) (map[string]any, error) {
-	st, err := store.OpenBackend(ctx, e.portfolioOptions().ChildOpenOptions(p.Dir))
-	if err != nil {
-		return nil, err
-	}
-	defer st.Close()
 	// The parent's already-activated language registry is reused: activation is
 	// per grammar pack, not per project, and a child must not re-probe grammars
 	// the serving process has already resolved.
-	child := New(st, Options{Embedder: e.embedder, ProjectDir: p.Dir, Langs: e.langsReg})
+	child, closeStore, err := openChild(ctx, e.portfolioOptions(), p.Dir, Options{Embedder: e.embedder, Langs: e.langsReg, Fields: e.fields})
+	if err != nil {
+		return nil, err
+	}
+	defer closeStore()
 	return child.Query(ctx, QueryRequest{
 		Action: q.Action, Query: q.Text, Limit: q.Limit, Args: q.Args,
 	})

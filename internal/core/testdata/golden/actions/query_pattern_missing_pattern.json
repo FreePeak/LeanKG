@@ -1,3 +1,3 @@
 {
-  "error": "query pattern requires args.pattern (AST pattern, e.g. \"func $F($A)\")"
+  "error": "LEANKG_ERROR_MISSING_PARAM: query pattern requires args.pattern (AST pattern, e.g. \"func $F($A)\"). Fix: send args.pattern: the AST pattern (docs: docs/mcp-tool-contract.md)"
 }

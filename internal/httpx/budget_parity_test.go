@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -127,10 +128,29 @@ func mcpResultText(t *testing.T, raw []byte) []byte {
 	return []byte(env.Result.Content[0].Text)
 }
 
+// withoutMCPTrim removes from a REST body exactly what MCP leaves out of this
+// answer (internal/mcp/trim.go): the echoed request and the default scope. The
+// list is written out here, not taken from trimAnswer, so a field that MCP
+// starts to drop fails the test until someone accepts it.
+func withoutMCPTrim(t *testing.T, body any) any {
+	t.Helper()
+	out := maps.Clone(body.(map[string]any))
+	retrieval := maps.Clone(out["retrieval"].(map[string]any))
+	if out["query"] != "Widget" || out["limit"] == nil || retrieval["scope"] != "all" {
+		t.Fatalf("REST must keep the fields that MCP trims, got query %v, limit %v, scope %v", out["query"], out["limit"], retrieval["scope"])
+	}
+	delete(out, "query")
+	delete(out, "limit")
+	delete(retrieval, "scope")
+	out["retrieval"] = retrieval
+	return out
+}
+
 // TestSameQueryReturnsOneBodyOnEveryTransport sends one query through REST,
 // ConnectRPC, the web API and MCP, with and without a small token budget, and
-// requires the same result body after normalisation. The budget case is the
-// red-first one: before the budget lived in core, only MCP cut the answer.
+// requires the same result body after normalisation; MCP alone leaves out the
+// fields named in withoutMCPTrim. The budget case is the red-first one: before
+// the budget lived in core, only MCP cut the answer.
 func TestSameQueryReturnsOneBodyOnEveryTransport(t *testing.T) {
 	engine := newSeededParityEngine(t)
 
@@ -164,7 +184,8 @@ func TestSameQueryReturnsOneBodyOnEveryTransport(t *testing.T) {
 			restArgs := `{}`
 			webParams := `{"action":"exact"`
 			rpcArgs := map[string]string{}
-			mcpArgs := map[string]any{"action": "exact", "query": "Widget"}
+			// MCP answers compact unless asked for the full structure.
+			mcpArgs := map[string]any{"action": "exact", "query": "Widget", "format": "json"}
 			if tc.budget > 0 {
 				restArgs = fmt.Sprintf(`{"token_budget":%d}`, tc.budget)
 				webParams += fmt.Sprintf(`,"token_budget":%d`, tc.budget)
@@ -213,8 +234,13 @@ func TestSameQueryReturnsOneBodyOnEveryTransport(t *testing.T) {
 			mres.Body.Close()
 			bodies["MCP"] = decodeBody(t, "MCP", mcpResultText(t, mraw))
 
-			want, _ := json.Marshal(bodies["REST"])
+			full, _ := json.Marshal(bodies["REST"])
+			trimmed, _ := json.Marshal(withoutMCPTrim(t, bodies["REST"]))
 			for name, got := range bodies {
+				want := full
+				if name == "MCP" {
+					want = trimmed
+				}
 				b, _ := json.Marshal(got)
 				if !bytes.Equal(b, want) {
 					t.Errorf("%s body differs from REST:\n got  %s\n want %s", name, b, want)

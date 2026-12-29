@@ -125,17 +125,12 @@ var apiGETs = []struct {
 	path   string
 	status int
 }{
-	{"/api/dashboard/v1/overview?since=7d", http.StatusOK},
-	{"/api/dashboard/v1/overview?since=bogus", http.StatusBadRequest},
+	{"/api/dashboard/v1/overview?days=7", http.StatusOK},
+	{"/api/dashboard/v1/overview?days=bogus", http.StatusBadRequest},
 	{"/api/dashboard/v1/sessions?client=pi&limit=5&offset=0", http.StatusOK},
 	{"/api/dashboard/v1/sessions/claude-code:abc", http.StatusNotFound},
 	{"/api/dashboard/v1/sessions/claude-code:abc/transcript", http.StatusNotFound},
-	{"/api/dashboard/v1/calls/missing", http.StatusNotFound},
-	{"/api/dashboard/v1/failures?group=tool", http.StatusOK},
-	{"/api/dashboard/v1/failures?group=nope", http.StatusBadRequest},
-	{"/api/dashboard/v1/tools", http.StatusOK},
 	{"/api/dashboard/v1/memory?bank=default", http.StatusOK},
-	{"/api/dashboard/v1/evidence", http.StatusOK},
 	{"/api/dashboard/v1/consent", http.StatusOK},
 }
 

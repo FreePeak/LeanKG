@@ -27,6 +27,11 @@ func (r *readerOnly) FindExact(_ context.Context, name string) ([]store.Element,
 	return got, nil
 }
 
+func (r *readerOnly) FindCapped(ctx context.Context, name string) (store.Matches, error) {
+	els, err := r.FindExact(ctx, name)
+	return store.Matches{Elements: els}, err
+}
+
 func (r *readerOnly) Elements(_ context.Context) ([]store.Element, error) {
 	return r.els, nil
 }

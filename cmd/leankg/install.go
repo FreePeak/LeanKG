@@ -14,27 +14,27 @@ import (
 )
 
 // errHookOnlyScope refuses --hook-only with a flag it cannot honour: it writes
-// only the memory hook, so --register-cwd, --http, --url and --project have
-// nothing to write. cmdInstall and Install share this one message.
-var errHookOnlyScope = errors.New("--hook-only needs --register-memory and no --register-cwd, --http, --url or --project")
+// only the memory or search hooks, so --register-cwd, --http, --url and
+// --project have nothing to write. cmdInstall and Install share this message.
+var errHookOnlyScope = errors.New("--hook-only needs --register-memory or --register-search and no --register-cwd, --http, --url or --project")
 
 // checkHookOnlyScope returns the usage refusal (exit 2) when opts sets HookOnly
 // with a flag outside its scope, and nil otherwise.
 func checkHookOnlyScope(opts InstallOptions) error {
-	if opts.HookOnly && (!opts.RegisterMemory || opts.RegisterCWD || opts.HTTP || opts.URL != "" || opts.Project != "") {
+	if opts.HookOnly && (!opts.RegisterMemory && !opts.RegisterSearch || opts.RegisterCWD || opts.HTTP || opts.URL != "" || opts.Project != "") {
 		return cliexit.Usage(errHookOnlyScope)
 	}
 	return nil
 }
 
-// errUnregisterScope refuses --unregister-memory with a flag it cannot combine:
-// it only removes the memory hooks and writes nothing else.
-var errUnregisterScope = errors.New("--unregister-memory cannot be combined with --register-memory, --register-cwd, --hook-only, --http, --url or --project")
+// errUnregisterScope refuses an --unregister flag with a flag it cannot combine:
+// unregistering only removes hooks and writes nothing else.
+var errUnregisterScope = errors.New("--unregister-memory and --unregister-search cannot be combined with --register-memory, --register-search, --register-cwd, --hook-only, --http, --url or --project")
 
 // checkUnregisterScope returns the usage refusal (exit 2) when opts sets
-// UnregisterMemory with another install flag, and nil otherwise.
+// an unregister flag with another install flag, and nil otherwise.
 func checkUnregisterScope(opts InstallOptions) error {
-	if opts.UnregisterMemory && (opts.RegisterMemory || opts.RegisterCWD || opts.HookOnly || opts.HTTP || opts.URL != "" || opts.Project != "") {
+	if (opts.UnregisterMemory || opts.UnregisterSearch) && (opts.RegisterSearch || opts.RegisterMemory || opts.RegisterCWD || opts.HookOnly || opts.HTTP || opts.URL != "" || opts.Project != "") {
 		return cliexit.Usage(errUnregisterScope)
 	}
 	return nil
@@ -47,8 +47,10 @@ type InstallOptions struct {
 	Project          string // optional --project escape hatch (stdio only)
 	RegisterCWD      bool   // also register the SessionStart index hook (claude-code only)
 	RegisterMemory   bool   // also register the memory hooks (claude-code only)
-	HookOnly         bool   // with RegisterMemory: register only those hooks and write no MCP entry
+	HookOnly         bool   // with RegisterMemory or RegisterSearch: register only those hooks and write no MCP entry
 	UnregisterMemory bool   // remove the memory hooks only (claude-code only)
+	RegisterSearch   bool   // also register the search hook (claude-code only)
+	UnregisterSearch bool   // remove the search hook only (claude-code only)
 }
 
 // CurrentCommand returns the stdio command path: the current executable when
@@ -62,8 +64,8 @@ func CurrentCommand() string {
 
 // Install writes the leankg MCP entry for target (one of Clients()) under
 // homeDir and, when opts.RegisterCWD or opts.RegisterMemory is set, registers
-// the matching Claude Code SessionStart hook. With opts.HookOnly it writes only
-// the memory hook. Unknown targets are rejected with the valid set named.
+// the matching Claude Code SessionStart hook; opts.RegisterSearch registers the
+// search hook. With opts.HookOnly it writes only the memory and search hooks. Unknown targets are rejected with the valid set named.
 func Install(homeDir, target string, opts InstallOptions) error {
 	if err := checkHookOnlyScope(opts); err != nil {
 		return err
@@ -71,11 +73,19 @@ func Install(homeDir, target string, opts InstallOptions) error {
 	if err := checkUnregisterScope(opts); err != nil {
 		return err
 	}
-	if opts.UnregisterMemory {
-		return UnregisterMemory(homeDir, target, CurrentCommand())
+	if opts.UnregisterMemory || opts.UnregisterSearch {
+		if opts.UnregisterMemory {
+			if err := UnregisterMemory(homeDir, target, CurrentCommand()); err != nil {
+				return err
+			}
+		}
+		if opts.UnregisterSearch {
+			return UnregisterSearch(homeDir, target, CurrentCommand())
+		}
+		return nil
 	}
 	if opts.HookOnly {
-		return RegisterMemory(homeDir, target, CurrentCommand())
+		return registerOptionalHooks(homeDir, target, CurrentCommand(), opts)
 	}
 	cfg := Config{Mode: "stdio", Exe: CurrentCommand(), Project: opts.Project}
 	if opts.HTTP {
@@ -89,8 +99,18 @@ func Install(homeDir, target string, opts InstallOptions) error {
 			return err
 		}
 	}
+	return registerOptionalHooks(homeDir, target, cfg.Exe, opts)
+}
+
+// registerOptionalHooks registers the memory and search hooks opts asks for.
+func registerOptionalHooks(homeDir, target, exe string, opts InstallOptions) error {
 	if opts.RegisterMemory {
-		return RegisterMemory(homeDir, target, cfg.Exe)
+		if err := RegisterMemory(homeDir, target, exe); err != nil {
+			return err
+		}
+	}
+	if opts.RegisterSearch {
+		return RegisterSearch(homeDir, target, exe)
 	}
 	return nil
 }

@@ -8,14 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"os"
-	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/cliexit"
@@ -34,7 +31,7 @@ type telemetryEnableOpts struct {
 	yes      bool
 }
 
-// cmdTelemetry implements `leankg telemetry status|enable|disable|purge|link|import-ab`.
+// cmdTelemetry implements `leankg telemetry status|enable|disable|purge|link|import-ab|accounts`.
 func cmdTelemetry(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return telemetryUsage()
@@ -95,6 +92,16 @@ func cmdTelemetry(ctx context.Context, args []string) error {
 		if err := telemetryPurge(ctx, home, cutoff, os.Stdout); err != nil {
 			return fatalJSON(err)
 		}
+	case "accounts":
+		fs := flag.NewFlagSet("telemetry accounts", flag.ContinueOnError)
+		forget := fs.String("forget", "", "stop remembering the store at this path")
+		jsonOut := fs.Bool("json", false, "print the remembered stores as JSON")
+		if _, err := parseInterspersed("telemetry accounts", fs, args[1:], 0); err != nil {
+			return err
+		}
+		if err := telemetryAccounts(ctx, *forget, *jsonOut, os.Stdout); err != nil {
+			return fatalJSON(err)
+		}
 	case "link":
 		return cmdTelemetryLink(ctx, args[1:])
 	case "import-ab":
@@ -106,7 +113,7 @@ func cmdTelemetry(ctx context.Context, args []string) error {
 }
 
 func telemetryUsage() error {
-	fmt.Fprintln(os.Stderr, "usage: leankg telemetry status [--json] | enable [--bodies] [--sessions <list|all>] [--yes] | disable | purge (--before <30d|date> | --all) | link | import-ab <dir>")
+	fmt.Fprintln(os.Stderr, "usage: leankg telemetry status [--json] | enable [--bodies] [--sessions <list|all>] [--yes] | disable | purge (--before <30d|date> | --all) | link | import-ab <dir> | accounts [--forget <store path>] [--json]")
 	return cliexit.Code(2)
 }
 
@@ -163,7 +170,7 @@ func telemetryEnable(home string, opts telemetryEnableOpts, in io.Reader, tty bo
 	if err := telemetry.SaveConfig(home, cfg); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "telemetry enabled at %s. Servers read this setting when they start.\n", level)
+	fmt.Fprintf(out, "telemetry enabled at %s. Running processes apply it from their next call, with no restart.\n", level)
 	if env := os.Getenv("LEANKG_TELEMETRY"); env != "" {
 		if eff := telemetry.EffectiveLevel(cfg, env); eff != level {
 			fmt.Fprintf(out, "note: LEANKG_TELEMETRY=%s lowers the effective level to %s.\n", env, eff)
@@ -243,7 +250,8 @@ func telemetryPurge(ctx context.Context, home string, before time.Time, out io.W
 		fmt.Fprintf(out, "no telemetry ledger at %s; nothing to purge\n", telemetry.DBPath(home))
 		return nil
 	}
-	st, err := telemetry.OpenStore(ctx, home, false)
+	// The projects of an older ledger are checked before their rows go.
+	st, err := openGatedLedger(ctx, home, false)
 	if err != nil {
 		return err
 	}
@@ -448,33 +456,21 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// telemetryOnce and telemetryStop make the process Recorder a singleton.
-var (
-	telemetryOnce sync.Once
-	// telemetryBuildOnce guards the lazy build (ReloadTelemetry). It is
-	// separate from telemetryOnce because serve consumes that one at startup
-	// with a Nop when capture is off — reusing it would make the reload a
-	// silent no-op, which is exactly the "first grant after startup does
-	// nothing" bug this reload exists to prevent.
-	telemetryBuildOnce sync.Once
-	// telemetryStop holds the retention sweep's cancel for a lazily built
-	// recorder (ReloadTelemetry), so a close stops the sweep before the store.
-	telemetryStop   func()
-	telemetryStopMu sync.Mutex
-)
+// telemetryOnce makes the process Recorder a singleton.
+var telemetryOnce sync.Once
 
-// telemetryRecorder returns the process-wide capture Recorder: telemetry.Nop
-// unless the user granted consent in $LEANKG_HOME/telemetry.yaml.
-func telemetryRecorder(ctx context.Context) telemetry.Recorder {
+// telemetryRecorder returns the process-wide capture Recorder. It records only
+// what $LEANKG_HOME/telemetry.yaml grants at the moment of each call.
+func telemetryRecorder(ctx context.Context, opened ...func(context.Context)) telemetry.Recorder {
 	telemetryOnce.Do(func() {
-		rec, err := telemetry.Open(ctx, telemetry.Home())
+		rec, err := telemetry.Open(ctx, telemetry.Home(), opened...)
 		if err != nil {
+			// The recorder still follows the file, so a repair takes effect.
 			fmt.Fprintf(os.Stderr, "telemetry: capture disabled: %v\n", err)
-			return
 		}
-		telemetrySinks.setLive(rec)
+		telemetryRec.set(rec)
 	})
-	if rec := telemetrySinks.current(); rec != nil {
+	if rec := telemetryRec.current(); rec != nil {
 		return rec
 	}
 	return telemetry.Nop{}
@@ -512,14 +508,7 @@ func closeTelemetryWithin(budget time.Duration, w io.Writer) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		telemetryStopMu.Lock()
-		stop := telemetryStop
-		telemetryStop = nil
-		telemetryStopMu.Unlock()
-		if stop != nil {
-			stop()
-		}
-		if rec := telemetrySinks.current(); rec != nil {
+		if rec := telemetryRec.current(); rec != nil {
 			_ = rec.Close()
 		}
 	}()
@@ -532,153 +521,24 @@ func closeTelemetryWithin(budget time.Duration, w io.Writer) {
 	}
 }
 
-// ReloadTelemetry re-reads the consent file and applies the level to the live
-// recorder, so granting or withdrawing consent mid-session takes effect without
-// a server restart (the plan-dashboard §8 deviation this closes).
-//
-// The subtle half: a server that started with capture Off has NO recorder at
-// all — telemetry.Open returns a Nop and creates no file, which is the "off
-// means off" contract. Reloading on such a server therefore has to build the
-// recorder on demand, or a first-time grant after startup would still capture
-// nothing and the operator would conclude the reload is broken.
-func ReloadTelemetry(ctx context.Context) error {
-	cfg, err := telemetry.LoadConfig(telemetry.Home())
-	if err != nil {
-		return fmt.Errorf("telemetry reload: %w", err)
-	}
-	level := telemetry.EffectiveLevel(cfg, os.Getenv("LEANKG_TELEMETRY"))
-	if level == telemetry.Off {
-		// Nothing to raise. Lowering a live recorder to Off is still applied,
-		// so a mid-session withdrawal stops capture immediately.
-		if rec := telemetryRecorder(ctx); rec != nil {
-			if err := rec.SetLevel(telemetry.Off); err != nil {
-				return fmt.Errorf("telemetry reload: %w", err)
-			}
-		}
-		return nil
-	}
-	// Build the recorder once for this process if startup found capture off.
-	telemetryBuildOnce.Do(func() {
-		st, oerr := telemetry.OpenStore(ctx, telemetry.Home(), false)
-		if oerr != nil {
-			fmt.Fprintf(os.Stderr, "telemetry reload: open ledger: %v\n", oerr)
-			return
-		}
-		stop, serr := telemetry.StartRetention(ctx, st, cfg.RetentionDays)
-		if serr != nil {
-			fmt.Fprintf(os.Stderr, "telemetry reload: retention: %v\n", serr)
-			return
-		}
-		telemetryStopMu.Lock()
-		telemetryStop = stop
-		telemetryStopMu.Unlock()
-		rec := telemetry.NewRecorder(ctx, st, level, cfg.MaxBodyBytes)
-		telemetrySinks.setLive(rec)
-	})
-	rec := telemetryRecorder(ctx)
-	if rec == nil {
-		return fmt.Errorf("telemetry reload: no recorder available")
-	}
-	if err := rec.SetLevel(level); err != nil {
-		return fmt.Errorf("telemetry reload: %w", err)
-	}
-	// Re-point the consumers at the (possibly new) recorder.
-	telemetrySinks.install(rec)
-	log.Printf("telemetry: consent reloaded at %s", level)
-	return nil
-}
-
-// telemetrySinks re-installs the process recorder into every consumer after a
-// live build. Each consumer holds the Recorder VALUE it was given at startup
-// (mcp.SetRecorder, memory.SetRecorder, session.SetRecorder, the REST and
-// ConnectRPC handlers), so raising a level on a freshly built recorder reaches
-// nobody until the sinks are pointed at it. Without this the reload logs
-// success and captures nothing — the exact "it does not work" report the reload
-// exists to prevent.
-var telemetrySinks sinkRegistry
-
-// AddTelemetrySink registers a consumer to be re-pointed when a reload builds
-// a recorder (serve registers its four sinks once, at startup).
-func AddTelemetrySink(fn func(telemetry.Recorder)) { telemetrySinks.add(fn) }
-
-// watchConsentReload reloads consent on SIGHUP until ctx is done. SIGHUP is the
-// conventional "re-read your config" signal, so it is what an operator already
-// knows to send; the dashboard's consent screen writes the same file and takes
-// effect on the next SIGHUP (or restart).
-func watchConsentReload(ctx context.Context) {
-	ch := make(chan os.Signal, 1)
-	signal.Notify(ch, syscall.SIGHUP)
-	go func() {
-		defer signal.Stop(ch)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ch:
-				if err := ReloadTelemetry(ctx); err != nil {
-					log.Printf("telemetry reload: %v", err)
-				}
-			}
-		}
-	}()
-}
-
-// registerMCPSink records one live MCP server so a consent reload can re-point
-// it. MCP servers are created per listener and lazily per project, so the sink
-// list cannot be known at startup; each New(engine) registers itself here as
-// it is built. The method value keeps the server, not the Recorder it was given
-// at start, so a reload reaches it.
-func registerMCPSink(srv interface{ SetRecorder(telemetry.Recorder) }) {
-	telemetrySinks.add(srv.SetRecorder)
-}
-
-// sinkRegistry is the list of consumers a consent reload re-points. Serve adds
-// to it at startup and from request goroutines (a lazily built MCP server)
-// while the SIGHUP goroutine walks it, so every access takes the lock.
-// sinkRegistry is also the holder of the live process recorder. The SIGHUP
-// reload writes it and request goroutines and shutdown read it, so every
-// access goes through mu.
-type sinkRegistry struct {
+// recorderHolder holds the process recorder: request goroutines and shutdown
+// read it, so every access goes through mu.
+type recorderHolder struct {
 	mu   sync.Mutex
 	live telemetry.Recorder // nil until a recorder is built
-	fns  []func(telemetry.Recorder)
 }
 
-// add registers a consumer and hands it the live recorder when there is one.
-// Both happen under mu, the lock install takes to publish a new recorder, so
-// a consumer built during a reload ends up with the new recorder and never
-// keeps the startup value. fn must not register another sink.
-func (r *sinkRegistry) add(fn func(telemetry.Recorder)) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.fns = append(r.fns, fn)
-	if r.live != nil {
-		fn(r.live)
-	}
+var telemetryRec recorderHolder
+
+func (h *recorderHolder) set(rec telemetry.Recorder) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.live = rec
 }
 
-// setLive makes rec the live recorder without re-pointing consumers.
-func (r *sinkRegistry) setLive(rec telemetry.Recorder) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.live = rec
-}
-
-// current returns the live recorder, or nil before one is set.
-func (r *sinkRegistry) current() telemetry.Recorder {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.live
-}
-
-// install makes rec the live recorder and points every consumer at it. It
-// walks a copy, so a consumer that registers another one does not deadlock.
-func (r *sinkRegistry) install(rec telemetry.Recorder) {
-	r.mu.Lock()
-	r.live = rec
-	fns := append([]func(telemetry.Recorder){}, r.fns...)
-	r.mu.Unlock()
-	for _, fn := range fns {
-		fn(rec)
-	}
+// current returns the process recorder, or nil before one is set.
+func (h *recorderHolder) current() telemetry.Recorder {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.live
 }

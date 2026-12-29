@@ -124,8 +124,8 @@ WORK=$(cd "$WORK" && pwd -P) || exit 2
 mkdir -p "$WORK/raw" "$WORK/home" "$WORK/bin"
 FIXTURE="$WORK/fixture"
 export LEANKG_HOME="$WORK/home"
-# LEANKG_HOME does not redirect the fleet registry, so pin it to the work dir.
-# Without this every `leankg index` in the run would register into the real one.
+# The caller's own LEANKG_PORTFOLIO_DB would win over LEANKG_HOME, so pin the
+# fleet registry to the work dir too.
 export LEANKG_PORTFOLIO_DB="$WORK/home/portfolio.db"
 LEANKG_BIN=${BIN_ARG:-$WORK/bin/leankg}
 if [ -n "$PG_URL_ARG" ]; then export LIVE_PG_URL="$PG_URL_ARG"; fi

@@ -293,3 +293,28 @@ func TestGoDeletedFileDropsItsImportsFromThePackage(t *testing.T) {
 		t.Fatalf("dangling edges = %d, want 0", n)
 	}
 }
+
+// An import that only tests are left to name becomes test_only on the next
+// index, as on a first one: the edge is written again for its metadata alone.
+func TestGoImportsTestOnlyFollowsADeletedFile(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"cmd/app/main.go":  threePackages["cmd/app/main.go"],
+		"cmd/app/serve.go": "package main\n\nimport \"github.com/acme/app/internal/mcp\"\n\nvar _ = mcp.Serve\n",
+		// The test names what the other files name, so the edges stay the same ones.
+		"cmd/app/app_test.go":     "package main\n\nimport (\n\t\"github.com/acme/app/internal/mcp\"\n\t\"github.com/acme/app/internal/store\"\n)\n\nvar _, _ = mcp.Serve, store.Open\n",
+		"internal/mcp/server.go":  threePackages["internal/mcp/server.go"],
+		"internal/store/store.go": threePackages["internal/store/store.go"],
+	})
+	st := newParityStore(t)
+	index(t, st, dir)
+	for _, f := range []string{"cmd/app/main.go", "cmd/app/serve.go"} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index(t, st, dir)
+	e, ok := importEdge(t, st, "cmd/app", "internal/mcp")
+	if !ok || e.Metadata["test_only"] != true {
+		t.Fatalf("cmd/app -> internal/mcp = %+v (found %v), want test_only", e, ok)
+	}
+}

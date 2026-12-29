@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -42,17 +43,8 @@ func Default() *Registry {
 	return &Registry{Version: RegistryVersion, Repos: map[string]*RepoEntry{}}
 }
 
-// Path returns the registry file location: $HOME/.leankg/registry.json
-// (HOME unset or empty falls back to ./.leankg/registry.json, matching the
-// Rust env::var("HOME").unwrap_or(".").to_string() fallback — "." joins as
-// a literal segment the same way Rust's PathBuf::from(".").join() does).
-func Path() string {
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = "."
-	}
-	return filepath.Join(home, ".leankg", "registry.json")
-}
+// Path returns the registry file location: registry.json in leankghome.Dir().
+func Path() string { return filepath.Join(leankghome.Dir(), "registry.json") }
 
 // Load reads the registry file. A missing file yields Default (Rust: same
 // early return). A malformed file is an error, never a silent reset.
@@ -79,7 +71,7 @@ func Load() (*Registry, error) {
 func (r *Registry) Save() error {
 	path := Path()
 	if dir := filepath.Dir(path); dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, leankghome.DirMode); err != nil {
 			return fmt.Errorf("registry: create %s: %w", dir, err)
 		}
 	}

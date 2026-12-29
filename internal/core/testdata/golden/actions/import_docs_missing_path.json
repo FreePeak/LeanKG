@@ -1,3 +1,3 @@
 {
-  "error": "import docs requires path"
+  "error": "LEANKG_ERROR_MISSING_PARAM: import docs requires path. Fix: send path: the docs directory inside the project (docs: docs/mcp-tool-contract.md)"
 }

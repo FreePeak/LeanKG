@@ -192,199 +192,6 @@ func TestSessionDetailSignalsWhenLinked(t *testing.T) {
 		t.Fatalf("signals=%+v want used 1 of 2", d.Calls[0].Signals)
 	}
 
-	row, ok, err := CallDetail(context.Background(), st, "c1")
-	if err != nil || !ok || row.Signals == nil {
-		t.Fatalf("CallDetail linked: ok=%v err=%v signals=%v", ok, err, row.Signals)
-	}
-	if _, ok, _ := CallDetail(context.Background(), st, "missing"); ok {
-		t.Fatal("missing call must report ok=false")
-	}
-}
-
-func TestCallDetailBodiesLevelCarriesArgsAndBody(t *testing.T) {
-	st := &fakeStore{}
-	c := mkCall("c9", "claude-code:a", 0, "query", "search", telemetry.OutcomeZeroHit, 7)
-	c.ArgsRedacted = `{"q":"x"}`
-	c.BodyRedacted = `{"hits":[]}`
-	c.OutcomeReason = "try action=fuzzy"
-	st.calls = []telemetry.CallEvent{c}
-	row, ok, err := CallDetail(context.Background(), st, "c9")
-	if err != nil || !ok {
-		t.Fatal(err)
-	}
-	if row.Args != `{"q":"x"}` || row.Body != `{"hits":[]}` || row.OutcomeReason != "try action=fuzzy" {
-		t.Fatalf("row = %+v", row)
-	}
-}
-
-func TestOverviewSeriesKPIsAndCaptureLevel(t *testing.T) {
-	st := &fakeStore{}
-	day2 := 24 * time.Hour
-	st.calls = []telemetry.CallEvent{
-		mkCall("1", "claude-code:a", 0, "query", "search", telemetry.OutcomeOK, 5),
-		mkCall("2", "claude-code:a", time.Minute, "query", "search", "error:ERR_X", 5),
-		mkCall("3", "claude-code:b", day2, "status", "", telemetry.OutcomeOK, 5),
-	}
-	st.calls[0].TokensSaved = 10
-	st.calls[2].TokensSaved = 5
-	st.calls[2].ClientName = "opencode"
-	cfg := telemetry.Config{Capture: telemetry.Metadata}
-
-	ov, err := Overview(context.Background(), st, cfg, Options{Now: fixedNow()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if k, _ := findKPI(ov.KPIs, "calls"); k.Value != 3 {
-		t.Fatalf("calls kpi=%v want 3", k.Value)
-	}
-	if k, _ := findKPI(ov.KPIs, "tokens_saved"); !k.Estimate || k.Value != 15 {
-		t.Fatalf("tokens_saved=%+v want estimate 15", k)
-	}
-	if len(ov.Series) != 2 {
-		t.Fatalf("series=%+v want 2 local days", ov.Series)
-	}
-	if ov.Series[0].Calls != 2 || ov.Series[0].Errors != 1 || ov.Series[0].Sessions != 1 {
-		t.Fatalf("day0=%+v", ov.Series[0])
-	}
-	if ov.Series[1].Calls != 1 || ov.Series[1].Sessions != 1 {
-		t.Fatalf("day1=%+v", ov.Series[1])
-	}
-	if len(ov.TopFailures) != 1 || ov.TopFailures[0].Key != "error:ERR_X" {
-		t.Fatalf("top failures=%+v", ov.TopFailures)
-	}
-	if len(ov.ByClient) != 2 || ov.ByClient[0].Key != "claude-code" {
-		t.Fatalf("by client=%+v", ov.ByClient)
-	}
-	if len(ov.OutcomeMix) != 2 {
-		t.Fatalf("outcome mix=%+v", ov.OutcomeMix)
-	}
-	if want := string(telemetry.EffectiveLevel(cfg, "")); ov.CaptureLevel != want {
-		t.Fatalf("capture=%q want %q (EffectiveLevel)", ov.CaptureLevel, want)
-	}
-	if ov.SessionsOn {
-		t.Fatal("no sessions grant: SessionsOn must be false")
-	}
-
-	cfg.Sessions = telemetry.SessionsConfig{Enabled: true, Clients: []string{"claude-code"}}
-	ov, _ = Overview(context.Background(), st, cfg, Options{Now: fixedNow()})
-	if !ov.SessionsOn {
-		t.Fatal("granted sessions: SessionsOn must be true")
-	}
-
-	empty, err := Overview(context.Background(), &fakeStore{}, telemetry.Config{}, Options{Now: fixedNow()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if empty.Series == nil || empty.TopFailures == nil || empty.ByClient == nil || empty.OutcomeMix == nil || empty.KPIs == nil {
-		t.Fatal("overview lists must be non-nil when empty")
-	}
-}
-
-func TestOverviewFillsEmptyDaysSinceWindow(t *testing.T) {
-	st := &fakeStore{}
-	st.calls = []telemetry.CallEvent{mkCall("1", "claude-code:a", 48*time.Hour, "query", "search", telemetry.OutcomeOK, 5)}
-	st.calls[0] = mkCall("1", "claude-code:a", 48*time.Hour, "query", "search", telemetry.OutcomeOK, 5)
-	ov, err := Overview(context.Background(), st, telemetry.Config{}, Options{Since: t0, Now: fixedNow()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ov.Series) != 3 {
-		t.Fatalf("series len=%d want 3 (since day through the call day, zero-filled)", len(ov.Series))
-	}
-	if ov.Series[2].Calls != 1 || ov.Series[0].Calls != 0 || ov.Series[1].Calls != 0 {
-		t.Fatalf("series=%+v", ov.Series)
-	}
-}
-
-func TestFailuresGroupingSamplesAndGuidance(t *testing.T) {
-	st := &fakeStore{}
-	for i := 0; i < 7; i++ {
-		c := mkCall(string(rune('a'+i)), "claude-code:a", time.Duration(i)*time.Minute, "query", "search", telemetry.OutcomeZeroHit, 5)
-		c.OutcomeReason = "use action=fuzzy"
-		st.calls = append(st.calls, c)
-	}
-	e := mkCall("z", "claude-code:a", 20*time.Minute, "import", "repo", "error:ERR_DB", 5)
-	e.ClientName = "opencode"
-	e.OutcomeReason = "re-run import"
-	st.calls = append(st.calls, e)
-	st.calls = append(st.calls, mkCall("ok", "claude-code:a", 0, "status", "", telemetry.OutcomeOK, 5))
-
-	f, err := Failures(context.Background(), st, Options{}, "reason")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.Group != "reason" || f.Total != 8 {
-		t.Fatalf("group=%s total=%d want reason/8", f.Group, f.Total)
-	}
-	if len(f.Groups) != 2 || f.Groups[0].Key != telemetry.OutcomeZeroHit || f.Groups[0].Count != 7 {
-		t.Fatalf("groups=%+v", f.Groups)
-	}
-	if math.Abs(f.Groups[0].Share-7.0/8.0) > 1e-9 {
-		t.Fatalf("share=%v", f.Groups[0].Share)
-	}
-	if f.Groups[0].Guidance != "use action=fuzzy" {
-		t.Fatalf("guidance=%q", f.Groups[0].Guidance)
-	}
-	if len(f.Groups[0].Samples) != 5 || f.Groups[0].Samples[0].ID != "g" {
-		t.Fatalf("samples must be the 5 most recent, got %d first=%s", len(f.Groups[0].Samples), f.Groups[0].Samples[0].ID)
-	}
-
-	byClient, _ := Failures(context.Background(), st, Options{}, "client")
-	if byClient.Group != "client" || byClient.Groups[0].Key != "claude-code" || byClient.Groups[0].Count != 7 {
-		t.Fatalf("client groups=%+v", byClient.Groups)
-	}
-	byTool, _ := Failures(context.Background(), st, Options{}, "tool")
-	if byTool.Group != "tool" || byTool.Groups[0].Key != "query.search" {
-		t.Fatalf("tool groups=%+v", byTool.Groups)
-	}
-	odd, _ := Failures(context.Background(), st, Options{}, "bogus")
-	if odd.Group != "reason" {
-		t.Fatalf("unknown group must normalise to reason, got %q", odd.Group)
-	}
-	none, _ := Failures(context.Background(), &fakeStore{}, Options{}, "reason")
-	if none.Groups == nil || none.Total != 0 {
-		t.Fatal("empty failures must have non-nil groups")
-	}
-}
-
-func TestToolsPercentilesRungAndOutcomeMix(t *testing.T) {
-	st := &fakeStore{}
-	lat := []int64{10, 20, 30, 40, 50}
-	for i, l := range lat {
-		c := mkCall(string(rune('a'+i)), "claude-code:a", time.Duration(i)*time.Minute, "query", "search", telemetry.OutcomeOK, l)
-		c.Rung = "L2"
-		c.TokensSaved = 2
-		st.calls = append(st.calls, c)
-	}
-	st.calls = append(st.calls, mkCall("x", "claude-code:a", 0, "status", "", telemetry.OutcomeCold, 3))
-
-	tl, err := Tools(context.Background(), st, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tl.Tools) != 2 {
-		t.Fatalf("tools=%+v", tl.Tools)
-	}
-	q := tl.Tools[0]
-	if q.Tool != "query" || q.Action != "search" || q.Calls != 5 {
-		t.Fatalf("query row=%+v", q)
-	}
-	if q.P50MS != 30 || math.Abs(q.P95MS-48) > 1e-9 {
-		t.Fatalf("p50=%v p95=%v", q.P50MS, q.P95MS)
-	}
-	if len(q.RungMix) != 1 || q.RungMix[0].Key != "L2" || q.RungMix[0].Count != 5 {
-		t.Fatalf("rung mix=%+v", q.RungMix)
-	}
-	if q.TokensSaved != 10 || q.SuccessRate != 1 {
-		t.Fatalf("saved=%d success=%v", q.TokensSaved, q.SuccessRate)
-	}
-	if tl.Tools[1].SuccessRate != 1 || tl.Tools[1].OutcomeMix[0].Key != telemetry.OutcomeCold {
-		t.Fatalf("status row=%+v", tl.Tools[1])
-	}
-	empty, _ := Tools(context.Background(), &fakeStore{}, Options{})
-	if empty.Tools == nil {
-		t.Fatal("tools must be non-nil")
-	}
 }
 
 func TestMemoryKPIsBanksAndRecent(t *testing.T) {
@@ -574,8 +381,9 @@ func TestTranscriptEmptyTurnsFallsBackToSynthetic(t *testing.T) {
 
 func TestEvidenceControlledValidGate(t *testing.T) {
 	st := &fakeStore{}
+	five := 5.0
 	mk := func(task, arm string, tokens int64, valid bool) telemetry.ABRun {
-		return telemetry.ABRun{ID: task + arm + string(rune('0'+tokens%10)) + string(rune('a'+tokens)), Task: task, Arm: arm, Tokens: tokens, Turns: 3, DurationS: 10, ToolCalls: 4, FileReads: 2, CostUSD: 0.5, JudgeScore: 5, Valid: valid}
+		return telemetry.ABRun{ID: task + arm + string(rune('0'+tokens%10)) + string(rune('a'+tokens)), Task: task, Arm: arm, Tokens: tokens, Turns: 3, DurationS: 10, ToolCalls: 4, FileReads: 2, CostUSD: 0.5, JudgeScore: &five, Valid: valid}
 	}
 	st.ab = []telemetry.ABRun{
 		mk("t1", "with", 100, true), mk("t1", "with", 110, true), mk("t1", "with", 120, true),
@@ -711,15 +519,6 @@ func TestHandshakeRowsAreNotCalls(t *testing.T) {
 	hs := mkCall("h1", "s", 0, "", "", telemetry.OutcomeOK, 1)
 	hs.Method = telemetry.MethodInitialize
 	st.calls = []telemetry.CallEvent{hs, mkCall("c1", "s", time.Second, "query", "", telemetry.OutcomeErrorPrefix+"X", 3)}
-	ov, err := Overview(context.Background(), st, telemetry.Config{}, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, k := range ov.KPIs {
-		if k.Key == "calls" && k.Value != 1 {
-			t.Fatalf("calls KPI = %v, want 1 (handshake excluded)", k.Value)
-		}
-	}
 	det, ok, err := SessionDetail(context.Background(), st, "s")
 	if err != nil || !ok {
 		t.Fatalf("detail ok=%v err=%v", ok, err)

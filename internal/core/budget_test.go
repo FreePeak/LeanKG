@@ -92,7 +92,7 @@ func TestEveryQueryActionHasAnExplicitBudget(t *testing.T) {
 		if action == "" {
 			continue // the ladder router is budgeted as "search"
 		}
-		if (budget.TokenBudget{}).MaxTokensForTool(action) == budget.DefaultMaxTokens {
+		if (budget.TokenBudget{}).MaxTokensForTool(budgetAction(action)) == budget.DefaultMaxTokens {
 			t.Errorf("query action %q falls back to the default %d-token cap; add it to budget.ToolBudgets", action, budget.DefaultMaxTokens)
 		}
 	}

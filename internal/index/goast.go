@@ -1,8 +1,8 @@
 package index
 
 import (
+	"github.com/FreePeak/LeanKG/internal/store"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"maps"
 	"reflect"
@@ -44,16 +44,33 @@ type typeRef struct {
 // is an unknown receiver. Otherwise exactly one field is set:
 //   - Type: the receiver has this type (a parameter, a receiver, a declared
 //     variable, a composite literal);
+//   - Type and Var: Type is no type but a name the declaration does not bind: the
+//     package variable of that name (crosspkg.go varType), or else the type of
+//     a method expression T.M;
 //   - Type and Field: the receiver is the field Field of a value of Type (r.field);
 //   - Ctor and Index: the receiver is result number Index (0 for the first) of
 //     a call to the function Ctor: a same-package function, or, when Qual is set,
-//     a function of the package with that import path.
+//     a function of the package with that import path;
+//   - Type, Method and Index: result Index of that method of a value of Type.
+//
+// Field may also follow Ctor: a field of a constructed value.
+//
+// Then lists the further steps, applied last: " .f" is field f of the value,
+// " ()m" the first result of its method m (a chain such as n.X.Type()).
+//
+// Elem, when set, says the receiver is not that value but an element of it: a
+// range or index variable over a container ("[]" for the values of a slice,
+// array or map, "chan " for what a channel delivers).
 type recvRef struct {
-	Type  typeRef
-	Field string
-	Ctor  string
-	Qual  string
-	Index int
+	Elem   string
+	Type   typeRef
+	Var    bool
+	Field  string
+	Ctor   string
+	Qual   string
+	Method string
+	Index  int
+	Then   string
 }
 
 // goDecls are the type declarations of a Go package (or one file of it) that
@@ -64,6 +81,12 @@ type goDecls struct {
 	ifaces  map[string]goIface   // interface type name -> its methods and embedded interfaces
 	ctors   map[string][]typeRef // function name -> the type of each result (zero when not a type name)
 	methods map[string][]string  // type name -> the method names declared on it (all its files)
+	vars    map[string][]goVar   // package variable name -> its declarations, one a build
+	split   map[string]bool      // functions ("f", "T.m") and fields ("T.f") that files type differently
+	builds  map[string]string    // file -> its //go:build expression
+	solo    map[string]bool      // files that are programs of their own (programs.go)
+	xtest   map[string]bool      // files of an external test package (p_test)
+	embeds  []store.GoEmbed      // what each top-level struct embeds, as written
 }
 
 // goIface is one interface type as dispatch sees it: the method names it declares
@@ -73,6 +96,14 @@ type goIface struct {
 	embeds  []typeRef
 }
 
+// goVar is one declaration of a package variable: the file that writes it, its
+// package clause and what that file says of its type. The ref is kept unresolved, so that a lookup
+// through it is recorded by the directory that asks (relink.go), and encoded
+// (encodeRef), as the run holds every package's variables.
+type goVar struct {
+	file, pkg, ref string
+}
+
 // goStruct is one struct type as receiver typing sees it.
 type goStruct struct {
 	fields   map[string]typeRef // named fields whose type is a (qualified) type name
@@ -80,16 +111,53 @@ type goStruct struct {
 }
 
 func newGoDecls() goDecls {
-	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}}
+	return goDecls{structs: map[string]goStruct{}, ifaces: map[string]goIface{}, ctors: map[string][]typeRef{}, methods: map[string][]string{}, vars: map[string][]goVar{}, split: map[string]bool{}, builds: map[string]string{}, solo: map[string]bool{}, xtest: map[string]bool{}}
 }
 
-// merge adds the declarations of another file of the same package.
+// dropUntyped forgets the variables that no declaration types: a lookup finds
+// nothing for them either way. One that only some builds type is kept, so that
+// their type is not taken for all.
+func (d goDecls) dropUntyped() {
+	maps.DeleteFunc(d.vars, func(_ string, vars []goVar) bool {
+		return !slices.ContainsFunc(vars, func(v goVar) bool { return v.ref != "" })
+	})
+}
+
+// declaredIn names the file that the variables of its declarations are written
+// in, and its package clause.
+func (d goDecls) declaredIn(file, pkg string) {
+	for _, vars := range d.vars {
+		for i := range vars {
+			vars[i].file, vars[i].pkg = file, pkg
+		}
+	}
+}
+
+// merge adds the declarations of another file of the same package. Files of two
+// builds may declare a function or a struct field twice: the last one counts,
+// and split keeps the ones whose types differ, which a package variable does not
+// take (crosspkg.go strict).
 func (d *goDecls) merge(o goDecls) {
+	for fn, results := range o.ctors {
+		if was, seen := d.ctors[fn]; seen && !slices.Equal(was, results) {
+			d.split[fn] = true
+		}
+	}
+	for name, s := range o.structs {
+		for field, t := range s.fields {
+			if was, seen := d.structs[name].fields[field]; seen && was != t {
+				d.split[name+"."+field] = true
+			}
+		}
+	}
 	maps.Copy(d.structs, o.structs)
 	maps.Copy(d.ifaces, o.ifaces)
 	maps.Copy(d.ctors, o.ctors)
 	for t, names := range o.methods {
 		d.methods[t] = append(d.methods[t], names...)
+	}
+	for name, vars := range o.vars {
+		d.vars[name] = append(d.vars[name], vars...)
 	}
 }
 
@@ -109,18 +177,26 @@ func (d *goDecls) merge(o goDecls) {
 // (Spec), and an embedded interface is not an element; struct members are not
 // separate elements.
 func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", src, parser.SkipObjectResolution)
-	if err != nil {
+	return goWalk(src, false)
+}
+
+// goWalk is goDefinitions; declsOnly keeps no seeds, for a caller that reads
+// the definitions and declarations alone. The walk is the same one, so the
+// inline interfaces it meets reach decls either way.
+func goWalk(src []byte, declsOnly bool) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
+	fset, f, err := parseGo(src)
+	if f == nil {
 		return nil, nil, nil, bareImports{}, goDecls{}, "", err
 	}
 	imports = importPaths(f)
 	bare = collectBareImports(f)
-	w := &seedWalker{fset: fset, imports: imports, lits: map[string]goIface{}}
+	w := &seedWalker{fset: fset, imports: imports, lits: map[string]goIface{}, declsOnly: declsOnly}
 	decls = newGoDecls()
-	line := func(p token.Pos) int { return fset.Position(p).Line }
+	// Unadjusted: a //line directive must not move an element off its source.
+	line := func(p token.Pos) int { return fset.PositionFor(p, false).Line }
 	add := func(kind, name string, start, end token.Pos, owner string, refs []goSeed) {
 		if name == "_" {
+			bare.uses = append(bare.uses, refs...)
 			return
 		}
 		defs = append(defs, indexDef{Kind: kind, Name: name, StartLine: line(start), EndLine: line(end), Owner: owner})
@@ -133,6 +209,9 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 			if d.Recv != nil && len(d.Recv.List) > 0 {
 				kind, owner = "method", bareTypeName(d.Recv.List[0].Type)
 				decls.methods[owner] = append(decls.methods[owner], d.Name.Name)
+				w.tparams = tparamsOf(d)
+				// Keyed "Type.Method"; a function name holds no dot.
+				decls.ctors[owner+"."+d.Name.Name] = w.resultTypes(d.Type)
 			} else {
 				w.tparams = tparamsOf(d)
 				decls.ctors[d.Name.Name] = w.resultTypes(d.Type)
@@ -159,6 +238,11 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 					}
 					w.tparams = tparamsOf(ts)
 					w.typeDecl(&decls, ts)
+					if st, ok := ts.Type.(*ast.StructType); ok && ts.Name.Name != "_" {
+						for _, e := range structEmbeds(st) {
+							decls.embeds = append(decls.embeds, store.GoEmbed{Struct: ts.Name.Name, Embedded: e})
+						}
+					}
 				}
 			case token.CONST, token.VAR:
 				kind := "variable"
@@ -168,15 +252,19 @@ func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[s
 				for _, s := range d.Specs {
 					vs := s.(*ast.ValueSpec)
 					refs := w.seeds(vs)
-					for _, name := range vs.Names {
+					for i, name := range vs.Names {
 						add(kind, name.Name, vs.Pos(), vs.End(), "", refs)
+						if d.Tok == token.VAR && name.Name != "_" {
+							decls.vars[name.Name] = append(decls.vars[name.Name], goVar{ref: encodeRef(w.specRef(vs, i))})
+						}
 					}
 				}
 			}
 		}
 	}
 	maps.Copy(decls.ifaces, w.lits)
-	return defs, seeds, imports, bare, decls, f.Name.Name, nil
+	bare.dynamic = w.dynamic
+	return defs, seeds, imports, bare, decls, f.Name.Name, err
 }
 
 // ifaceLiteralPrefix starts the synthetic name of an inline interface literal.
@@ -221,6 +309,14 @@ func (w *seedWalker) typeDecl(decls *goDecls, ts *ast.TypeSpec) {
 	switch t := ts.Type.(type) {
 	case *ast.InterfaceType:
 		decls.ifaces[ts.Name.Name] = w.ifaceOf(t)
+		// A call through the interface has the results its spec states.
+		for _, f := range t.Methods.List {
+			if ft, ok := f.Type.(*ast.FuncType); ok {
+				for _, n := range f.Names {
+					decls.ctors[ts.Name.Name+"."+n.Name] = w.resultTypes(ft)
+				}
+			}
+		}
 	case *ast.StructType:
 		s := goStruct{fields: map[string]typeRef{}}
 		for _, f := range t.Fields.List {
@@ -230,12 +326,23 @@ func (w *seedWalker) typeDecl(decls *goDecls, ts *ast.TypeSpec) {
 			}
 			if len(f.Names) == 0 {
 				s.embedded = append(s.embedded, ft)
+				s.fields[ft.Name] = ft // an embedded field is named after its type
 			}
 			for _, n := range f.Names {
 				s.fields[n.Name] = ft
 			}
 		}
 		decls.structs[ts.Name.Name] = s
+	case *ast.ArrayType, *ast.MapType, *ast.ChanType:
+		// A named container keeps its element where a struct keeps a field.
+		if c, ok := w.typeOf(ts.Type); ok {
+			kind := sliceOf
+			if strings.HasPrefix(c.Name, chanOf) {
+				kind = chanOf
+			}
+			c.Name = strings.TrimPrefix(c.Name, kind)
+			decls.structs[ts.Name.Name] = goStruct{fields: map[string]typeRef{kind: c}}
+		}
 	}
 }
 
@@ -269,6 +376,26 @@ func qualifiedOf(els []indexedElem) []qualifiedSeed {
 	return out
 }
 
+// addDotNames lets each exported bare name of fe also name the member of a dot
+// import: the compiler rejects a name that both the package and a dot import
+// declare, so only one of the two lookups can find it.
+func (fe *fileElements) addDotNames(paths []string) {
+	for _, path := range paths {
+		alias := "." + path // no identifier starts with a dot
+		fe.imports[alias] = path
+		for i := range fe.elements {
+			e := &fe.elements[i]
+			for _, s := range e.seeds {
+				if s.Kind == "ident" && token.IsExported(s.Name) {
+					s.Kind, s.Alias = "qualified", alias
+					e.seeds = append(e.seeds, s)
+					fe.qualified = append(fe.qualified, qualifiedSeed{Source: e.qn, Alias: alias, Name: s.Name, Line: s.Line, Call: s.Call})
+				}
+			}
+		}
+	}
+}
+
 // importPaths maps each import name of a file to its import path: the explicit
 // alias, or else the default package name, which is the last path element (a
 // trailing major-version element "v2" is skipped). Dot and blank imports are not
@@ -282,7 +409,7 @@ func importPaths(f *ast.File) map[string]string {
 		if err != nil {
 			continue
 		}
-		name := defaultPackageName(path)
+		name := DefaultPackageName(path)
 		if s.Name != nil {
 			name = s.Name.Name
 		}
@@ -298,6 +425,9 @@ func importPaths(f *ast.File) map[string]string {
 type bareImports struct {
 	blank []string // import _ "p": the package's init runs for its side effects
 	dot   []string // import . "p": its exported names are in scope unqualified
+	uses  []goSeed // the uses in blank declarations, which no element owns
+	// dynamic is the calls through values, which no seed can name.
+	dynamic []goSeed
 }
 
 // collectBareImports returns the blank and dot imports of f, by import path.
@@ -318,8 +448,8 @@ func collectBareImports(f *ast.File) bareImports {
 	return out
 }
 
-// defaultPackageName guesses the package name of an import path.
-func defaultPackageName(path string) string {
+// DefaultPackageName guesses the package name of an import path.
+func DefaultPackageName(path string) string {
 	elems := strings.Split(path, "/")
 	name := elems[len(elems)-1]
 	if isMajorVersion(name) && len(elems) > 1 {
@@ -358,18 +488,23 @@ func isMajorVersion(s string) bool {
 // cleanly (a documented ceiling).
 type seedWalker struct {
 	fset    *token.FileSet
-	imports map[string]string  // import name -> import path
-	env     map[string]recvRef // names the declaration declares -> their receiver type (zero when unknown)
-	tparams map[string]bool    // type parameter names, which shadow package types
-	lits    map[string]goIface // inline interface literals read so far, by literalName
+	imports map[string]string         // import name -> import path
+	env     map[string]recvRef        // names the declaration declares -> their receiver type (zero when unknown)
+	spans   map[string][][2]token.Pos // where each of those names is in scope
+	defs    map[token.Pos]bool        // the identifiers that declare them
+	tparams map[string]bool           // type parameter names, which shadow package types
+	lits    map[string]goIface        // inline interface literals read so far, by literalName
 	out     []goSeed
+	// declsOnly drops the seeds (goWalk).
+	declsOnly bool
+	dynamic   []goSeed // calls through values, over every declaration
 }
 
 // seeds returns the seeds of one declaration root (a FuncDecl, TypeSpec or
 // ValueSpec), in source order. The declaration's own name is never a seed.
 func (w *seedWalker) seeds(root ast.Node) []goSeed {
 	w.tparams = tparamsOf(root)
-	w.env = map[string]recvRef{}
+	w.env, w.spans, w.defs = map[string]recvRef{}, map[string][][2]token.Pos{}, map[token.Pos]bool{}
 	w.scope(root)
 	w.out = nil
 	w.walk(root)
@@ -382,10 +517,13 @@ func (w *seedWalker) seeds(root ast.Node) []goSeed {
 // (typed when recvOf can tell), and range, type-switch, select and local type
 // binds (untyped). A name bound twice to different receivers becomes untyped.
 func (w *seedWalker) scope(root ast.Node) {
-	bind := func(name string, r recvRef) {
+	// ends is where the scope of each enclosing node ends, innermost last.
+	ends, nodes := []token.Pos{root.End()}, []bool(nil)
+	bind := func(name string, at token.Pos, r recvRef) {
 		if name == "_" {
 			return
 		}
+		w.spans[name] = append(w.spans[name], [2]token.Pos{at, ends[len(ends)-1]})
 		if old, seen := w.env[name]; seen && old != r {
 			r = recvRef{}
 		}
@@ -401,16 +539,32 @@ func (w *seedWalker) scope(root ast.Node) {
 				r = recvRef{Type: t}
 			}
 			for _, n := range f.Names {
-				bind(n.Name, r)
+				bind(n.Name, f.Pos(), r)
 			}
 		}
 	}
-	bindExpr := func(e ast.Expr) {
+	bindExpr := func(e ast.Expr, at token.Pos, r recvRef) {
 		if id, ok := e.(*ast.Ident); ok {
-			bind(id.Name, recvRef{})
+			w.defs[id.Pos()] = true
+			bind(id.Name, at, r)
 		}
 	}
 	ast.Inspect(root, func(n ast.Node) bool {
+		if n == nil {
+			if nodes[len(nodes)-1] {
+				ends = ends[:len(ends)-1]
+			}
+			nodes = nodes[:len(nodes)-1]
+			return true
+		}
+		scoped := false
+		switch n.(type) {
+		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause, *ast.IfStmt, *ast.ForStmt,
+			*ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.RangeStmt, *ast.FuncLit:
+			scoped = true
+			ends = append(ends, n.End())
+		}
+		nodes = append(nodes, scoped)
 		switch x := n.(type) {
 		case *ast.FuncDecl:
 			bindFields(x.Recv)
@@ -436,12 +590,14 @@ func (w *seedWalker) scope(root ast.Node) {
 				case len(x.Rhs) == 1:
 					r = w.callRef(x.Rhs[0], i)
 				}
-				bind(id.Name, r)
+				w.defs[id.Pos()] = true
+				bind(id.Name, x.End(), r)
 			}
 		case *ast.RangeStmt:
 			if x.Tok == token.DEFINE {
-				bindExpr(x.Key)
-				bindExpr(x.Value)
+				src := w.recvOf(x.X)
+				bindExpr(x.Key, x.Body.Pos(), elemOf(src, chanOf)) // a slice index or map key resolves to nothing
+				bindExpr(x.Value, x.Body.Pos(), elemOf(src, sliceOf))
 			}
 		case *ast.DeclStmt:
 			gd, ok := x.Decl.(*ast.GenDecl)
@@ -452,19 +608,12 @@ func (w *seedWalker) scope(root ast.Node) {
 				switch sp := s.(type) {
 				case *ast.ValueSpec:
 					for i, id := range sp.Names {
-						var r recvRef
-						switch {
-						case sp.Type != nil:
-							if t, ok := w.typeOf(sp.Type); ok {
-								r = recvRef{Type: t}
-							}
-						case len(sp.Values) == len(sp.Names):
-							r = w.recvOf(sp.Values[i])
-						}
-						bind(id.Name, r)
+						r := w.specRef(sp, i)
+						w.defs[id.Pos()] = true
+						bind(id.Name, sp.End(), r)
 					}
 				case *ast.TypeSpec:
-					bind(sp.Name.Name, recvRef{})
+					bind(sp.Name.Name, sp.Name.Pos(), recvRef{})
 				}
 			}
 		}
@@ -472,10 +621,26 @@ func (w *seedWalker) scope(root ast.Node) {
 	})
 }
 
+// specRef is the type a var declaration gives its name number i: the declared
+// type, or that of its value.
+func (w *seedWalker) specRef(vs *ast.ValueSpec, i int) recvRef {
+	switch {
+	case vs.Type != nil:
+		if t, ok := w.typeOf(vs.Type); ok {
+			return recvRef{Type: t}
+		}
+	case len(vs.Values) == len(vs.Names):
+		return w.recvOf(vs.Values[i])
+	case len(vs.Values) == 1:
+		return w.callRef(vs.Values[0], i)
+	}
+	return recvRef{}
+}
+
 // recvOf reads what the syntax gives of an expression's static type: a name the
-// declaration binds, a composite literal, a field (one level) of a bound name,
-// or the result of a call to a function the declaration does not bind. Anything
-// else is unknown.
+// declaration binds, a name of the package or of an imported one, a composite
+// literal, a field of any of these, or the result of a call to a function the
+// declaration does not bind. Anything else is unknown.
 func (w *seedWalker) recvOf(e ast.Expr) recvRef {
 	switch x := e.(type) {
 	case *ast.ParenExpr:
@@ -491,15 +656,30 @@ func (w *seedWalker) recvOf(e ast.Expr) recvRef {
 			return recvRef{Type: t}
 		}
 	case *ast.Ident:
-		return w.env[x.Name]
+		if w.local(x.Name, x.Pos()) {
+			return w.env[x.Name]
+		}
+		if _, imported := w.imports[x.Name]; !imported {
+			return recvRef{Var: true, Type: typeRef{Name: x.Name}}
+		}
 	case *ast.SelectorExpr:
-		if base, ok := x.X.(*ast.Ident); ok {
-			if r := w.env[base.Name]; r.Field == "" && r.Ctor == "" && r.Type.Name != "" {
-				return recvRef{Type: r.Type, Field: x.Sel.Name}
-			}
+		if alias, ok := w.qualifiedAlias(x); ok {
+			return recvRef{Var: true, Type: typeRef{Path: w.imports[alias], Name: x.Sel.Name}}
+		}
+		r := w.recvOf(x.X)
+		switch {
+		case r == (recvRef{}):
+		case r.Field == "" && r.Elem == "" && r.Method == "" && r.Then == "":
+			r.Field = x.Sel.Name
+			return r
+		default:
+			r.Then += " ." + x.Sel.Name
+			return r
 		}
 	case *ast.CallExpr, *ast.TypeAssertExpr:
 		return w.callRef(e, 0)
+	case *ast.IndexExpr:
+		return elemOf(w.recvOf(x.X), sliceOf)
 	}
 	return recvRef{}
 }
@@ -520,12 +700,31 @@ func (w *seedWalker) callRef(e ast.Expr, index int) recvRef {
 	case *ast.CallExpr:
 		switch fn := instantiated(x.Fun).(type) {
 		case *ast.Ident:
-			if _, declared := w.env[fn.Name]; !declared {
-				return recvRef{Ctor: fn.Name, Index: index}
+			if w.local(fn.Name, fn.Pos()) {
+				break
 			}
+			// make(T) is a T and new(T) a *T, with the methods of T.
+			if (fn.Name == "make" || fn.Name == "new") && len(x.Args) > 0 {
+				if t, ok := w.typeOf(x.Args[0]); ok {
+					return recvRef{Type: t}
+				}
+				break
+			}
+			return recvRef{Ctor: fn.Name, Index: index}
 		case *ast.SelectorExpr:
 			if alias, ok := w.qualifiedAlias(fn); ok {
 				return recvRef{Ctor: fn.Sel.Name, Qual: w.imports[alias], Index: index}
+			}
+			// A method of a value the syntax can type.
+			r := w.recvOf(fn.X)
+			switch {
+			case r == (recvRef{}):
+			case r.Type.Name != "" && r.Field == "" && r.Method == "" && r.Elem == "" && r.Then == "":
+				r.Method, r.Index = fn.Sel.Name, index
+				return r
+			case index == 0:
+				r.Then += " ()" + fn.Sel.Name
+				return r
 			}
 		}
 	}
@@ -582,6 +781,17 @@ func (w *seedWalker) typeOf(e ast.Expr) (typeRef, bool) {
 		return w.typeOf(x.X)
 	case *ast.IndexListExpr:
 		return w.typeOf(x.X)
+	// A container is named by its element: "[]T" (slice, array, variadic or
+	// map values) and "chan T". No type has such a name, so no method resolves
+	// on the container itself.
+	case *ast.ArrayType:
+		return w.container(sliceOf, x.Elt)
+	case *ast.Ellipsis:
+		return w.container(sliceOf, x.Elt)
+	case *ast.MapType:
+		return w.container(sliceOf, x.Value)
+	case *ast.ChanType:
+		return w.container(chanOf, x.Value)
 	case *ast.Ident:
 		return typeRef{Name: x.Name}, !w.tparams[x.Name]
 	case *ast.SelectorExpr:
@@ -592,6 +802,36 @@ func (w *seedWalker) typeOf(e ast.Expr) (typeRef, bool) {
 		}
 	}
 	return typeRef{}, false
+}
+
+const (
+	sliceOf = "[]"
+	chanOf  = "chan "
+)
+
+// container is the typeRef of a container of elem, when elem is a type name.
+func (w *seedWalker) container(kind string, elem ast.Expr) (typeRef, bool) {
+	t, ok := w.typeOf(elem)
+	if !ok {
+		return typeRef{}, false
+	}
+	t.Name = kind + t.Name
+	return t, true
+}
+
+// elemOf is the receiver an element of r has. An element of an element is not
+// followed.
+func elemOf(r recvRef, kind string) recvRef {
+	if r == (recvRef{}) || r.Elem != "" || r.Then != "" {
+		return recvRef{}
+	}
+	if r.Field == "" && r.Method == "" && r.Ctor == "" {
+		if name, ok := strings.CutPrefix(r.Type.Name, kind); ok {
+			return recvRef{Type: typeRef{Path: r.Type.Path, Name: name}}
+		}
+	}
+	r.Elem = kind
+	return r
 }
 
 // walk visits n; a nil or typed-nil node is skipped.
@@ -665,6 +905,16 @@ func (w *seedWalker) visit(n ast.Node) bool {
 			w.value(a)
 		}
 		return false
+	case *ast.SendStmt:
+		w.walk(x.Chan)
+		w.value(x.Value) // `ch <- s.Close` hands the method out
+		return false
+	case *ast.RangeStmt:
+		w.walk(x.Key)
+		w.walk(x.Value)
+		w.value(x.X) // `for v := range s.All` takes the iterator method
+		w.walk(x.Body)
+		return false
 	case *ast.ReturnStmt:
 		// A returned result is a value: `return s.Close` hands the method out.
 		for _, r := range x.Results {
@@ -698,9 +948,17 @@ func (w *seedWalker) callee(e ast.Expr) {
 		for _, ix := range f.Indices {
 			w.walk(ix)
 		}
+	case *ast.FuncLit, *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.FuncType,
+		*ast.InterfaceType, *ast.StructType, *ast.StarExpr:
+		w.walk(e) // a literal called in place, or a conversion
 	default:
+		w.dynamicCall(e.Pos())
 		w.walk(e)
 	}
+}
+
+func (w *seedWalker) dynamicCall(p token.Pos) {
+	w.dynamic = append(w.dynamic, goSeed{Kind: dynamicSeed, Line: w.line(p), Call: true})
 }
 
 // value walks an expression passed or stored as a value: a call argument, an
@@ -747,23 +1005,37 @@ func (w *seedWalker) qualifiedAlias(sel *ast.SelectorExpr) (string, bool) {
 	if _, imported := w.imports[id.Name]; !imported {
 		return "", false
 	}
-	if _, declared := w.env[id.Name]; declared {
+	if w.local(id.Name, id.Pos()) {
 		return "", false
 	}
 	return id.Name, true
 }
 
+// local reports whether name, used at pos, is one the declaration declares:
+// outside its scope the name still means what it means outside.
+func (w *seedWalker) local(name string, pos token.Pos) bool {
+	spans, declared := w.spans[name]
+	return declared && (w.defs[pos] || slices.ContainsFunc(spans, func(s [2]token.Pos) bool { return s[0] <= pos && pos < s[1] }))
+}
+
 // ident records a bare identifier use unless the declaration declares it.
 func (w *seedWalker) ident(id *ast.Ident, call bool) {
-	if _, declared := w.env[id.Name]; id.Name == "_" || declared {
+	if declared := w.local(id.Name, id.Pos()); id.Name == "_" || declared {
+		if call && declared && !w.tparams[id.Name] {
+			w.dynamicCall(id.Pos())
+		}
 		return
 	}
 	w.add(goSeed{Kind: "ident", Name: id.Name, Line: w.line(id.Pos()), Call: call})
 }
 
-func (w *seedWalker) add(s goSeed) { w.out = append(w.out, s) }
+func (w *seedWalker) add(s goSeed) {
+	if !w.declsOnly {
+		w.out = append(w.out, s)
+	}
+}
 
-func (w *seedWalker) line(p token.Pos) int { return w.fset.Position(p).Line }
+func (w *seedWalker) line(p token.Pos) int { return w.fset.PositionFor(p, false).Line }
 
 // tparamsOf returns the type parameter names a declaration declares: those of
 // its function types and type specs, and the receiver's type arguments.

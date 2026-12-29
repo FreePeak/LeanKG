@@ -1,0 +1,88 @@
+{
+  "success": true,
+  "data": {
+    "focus": {
+      "id": "orders/parse.go::ParseOrder",
+      "name": "ParseOrder",
+      "path": "orders/parse.go",
+      "line": 12
+    },
+    "depth": 2,
+    "nodes": [
+      {
+        "id": "orders/parse.go::ParseOrder",
+        "name": "ParseOrder",
+        "path": "orders/parse.go",
+        "line": 12,
+        "level": 0,
+        "entry_point": false,
+        "test": false
+      },
+      {
+        "id": "orders/handler.go::Create",
+        "name": "Create",
+        "path": "orders/handler.go",
+        "line": 10,
+        "level": -1,
+        "entry_point": false,
+        "test": false
+      },
+      {
+        "id": "cmd/shop/main.go::main",
+        "name": "main",
+        "path": "cmd/shop/main.go",
+        "line": 5,
+        "level": -2,
+        "entry_point": true,
+        "test": false
+      },
+      {
+        "id": "orders/parse.go::decode",
+        "name": "decode",
+        "path": "orders/parse.go",
+        "line": 30,
+        "level": 1,
+        "entry_point": false,
+        "test": false
+      }
+    ],
+    "edges": [
+      {
+        "from": "orders/handler.go::Create",
+        "to": "orders/parse.go::ParseOrder"
+      },
+      {
+        "from": "cmd/shop/main.go::main",
+        "to": "orders/handler.go::Create"
+      },
+      {
+        "from": "orders/parse.go::ParseOrder",
+        "to": "orders/parse.go::decode"
+      }
+    ],
+    "folded": [
+      {
+        "level": -1,
+        "hidden": 3
+      }
+    ],
+    "reach": {
+      "functions": 5,
+      "entry_points": 1,
+      "files": [
+        {
+          "path": "orders/handler.go",
+          "relation": "calls it"
+        },
+        {
+          "path": "orders/parse.go",
+          "relation": "called by it"
+        }
+      ]
+    },
+    "unresolved": 1,
+    "tests_hidden": 2,
+    "truncated": false
+  },
+  "error": null
+}

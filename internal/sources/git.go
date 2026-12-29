@@ -18,9 +18,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/FreePeak/LeanKG/internal/gitobj"
 )
 
 // defaultGitTimeout bounds one git invocation when LEANKG_GIT_TIMEOUT is unset.
@@ -266,7 +269,7 @@ func archiveExtract(ctx context.Context, url, auth, refName, dest string, progre
 	defer cancel()
 	archiveURL, env := gitRemote(url, auth)
 	cmd := exec.CommandContext(archCtx, "git", "archive", "--remote", archiveURL, refName, "--format=tar")
-	cmd.Env = env
+	cmd.Env = gitobj.Env(env)
 	stderr := &bytes.Buffer{}
 	cmd.Stderr = stderr
 	pipe, err := cmd.StdoutPipe()
@@ -336,22 +339,32 @@ func extractTar(r io.Reader, dest string) error {
 	}
 }
 
+// noRepositoryCommands keeps git from running what a checkout's content can
+// choose: hooks (core.hooksPath may point into the tree), an fsmonitor program
+// and submodules.
+var noRepositoryCommands = []string{
+	"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+	"-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false",
+}
+
 // runGit runs one git command with argv (never a shell) under the git
 // deadline and returns stdout/stderr as text.
 func runGit(ctx context.Context, dir string, args ...string) (stdout, stderr string, err error) {
 	return runGitEnv(ctx, dir, nil, args...)
 }
 
-// runGitEnv is runGit with an explicit environment; nil inherits the process
-// environment. The credential header of gitRemote travels this way.
+// runGitEnv is runGit with an explicit environment; nil takes the process
+// environment. Either way without what points git elsewhere (gitobj.Env). The credential header of gitRemote travels this way.
 func runGitEnv(ctx context.Context, dir string, env []string, args ...string) (stdout, stderr string, err error) {
 	ctx, cancel := gitContext(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", append(slices.Clone(noRepositoryCommands), args...)...)
+	// A cancelled git may leave a helper (ssh) holding the pipes.
+	cmd.WaitDelay = 5 * time.Second
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = env
+	cmd.Env = gitobj.Env(env)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errBuf
 	err = cmd.Run()

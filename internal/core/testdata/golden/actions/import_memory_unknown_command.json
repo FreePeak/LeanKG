@@ -1,3 +1,3 @@
 {
-  "error": "unknown memory command \"bogus\" (valid: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain)"
+  "error": "LEANKG_ERROR_INVALID_PARAM: unknown memory command \"bogus\". Fix: send command: create, str_replace, insert, delete, delete_document, rename, add, replace, remove, session_retain, remember, forget or supersede (docs: docs/mcp-tool-contract.md)"
 }

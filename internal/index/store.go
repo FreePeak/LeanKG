@@ -12,7 +12,7 @@ import (
 // watcher names it too, since it feeds the same index pass.
 type Store interface {
 	store.IndexWriter
-	store.KV
+	store.KVLister
 	Elements(ctx context.Context) ([]store.Element, error)
 	// FindExact returns the elements whose name or qualified name matches name
 	// case-insensitively, at most 200 of them (cross-package resolution filters).

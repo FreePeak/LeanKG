@@ -23,10 +23,13 @@ import (
 	"github.com/FreePeak/LeanKG/internal/auth"
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/embed"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/langs"
 	"github.com/FreePeak/LeanKG/internal/memory"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 // ParseDirs parses LEANKG_PROJECT_DIRS (comma-separated) into a sorted,
@@ -113,12 +116,18 @@ type Config struct {
 	// engines refuse the fleet paths. The home store is not routed, so it is
 	// unaffected.
 	Hosted bool
+	// Index gives the runner that extracts into a project's store; nil extracts
+	// in this process.
+	Index func(store.OpenOptions) index.Runner
+	// Fields types Go struct fields apart from this process.
+	Fields core.FieldRunner
 	// Logf receives one line per lazily-opened project (may be nil).
 	Logf func(format string, args ...any)
 }
 
 // Router is the multi-project registry.
 type Router struct {
+	trees   core.Trees // working-tree checks of States
 	cfg     Config
 	def     string   // canonical default project dir
 	dirs    []string // registered extra dirs, canonical, sorted
@@ -164,7 +173,18 @@ func NewRouter(defaultDir string, cfg Config) *Router {
 		r.dirs = append(r.dirs, c)
 	}
 	sort.Strings(r.dirs)
+	if len(r.dirs) > 0 || cfg.Hosted {
+		markShared(append([]string{r.def}, r.dirs...)...)
+	}
 	return r
+}
+
+// markShared keeps the repository files of each project from choosing a store
+// outside it: they are served next to one another.
+func markShared(dirs ...string) {
+	for _, dir := range dirs {
+		setupcfg.MarkShared(dir)
+	}
 }
 
 func contains(dirs []string, d string) bool {
@@ -213,6 +233,7 @@ func (r *Router) Add(dir string) error {
 	if c == r.def || contains(r.dirs, c) {
 		return nil
 	}
+	markShared(r.def, c)
 	r.dirs = append(r.dirs, c)
 	sort.Strings(r.dirs)
 	return nil
@@ -678,8 +699,30 @@ func (r *Router) OpenAs(ctx context.Context, selector string, visible func(dir s
 	p.refs++
 	r.mu.Unlock()
 	r.notifyEvicted(evicted...)
+	telemetry.NoteProject(ctx, p.Dir)
 	var once sync.Once
 	return p, func() { once.Do(func() { r.release(p) }) }, nil
+}
+
+// Probe answers which directories hold an index, by reading their stores only:
+// no project is opened. done closes what was read.
+func (r *Router) Probe() (indexed func(ctx context.Context, dir string) (bool, error), done func()) {
+	probe := store.NewProbe(r.cfg.engineName())
+	return func(ctx context.Context, dir string) (bool, error) {
+		dir = canonical(dir)
+		if dir == r.def {
+			r.mu.Lock()
+			p := r.entries[dir]
+			r.mu.Unlock()
+			if p != nil { // the seeded default: never evicted, and opened its own way
+				return p.Engine.Indexed(ctx)
+			}
+		} else {
+			// Read as Add leaves it: a project served next to others chooses no store.
+			setupcfg.MarkShared(dir)
+		}
+		return probe.Indexed(ctx, storeDir(dir), r.cfg.PGURL)
+	}, probe.Close
 }
 
 // makeRoomLocked closes idle least-recently-used projects until one more can
@@ -786,6 +829,11 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	// db_path resolution): the store opens under the anchored project so the
 	// Postgres schema key matches what the project declares. cfg.PGURL stays
 	// process-wide — Rust had a single db tier from db_config_from_cwd.
+	// A .leankg linked out of the project would open another project's store
+	// or memory under this one's name.
+	if err := setupcfg.ConfineRepoFile(dir, filepath.Join(dir, ".leankg")); err != nil {
+		return nil, fmt.Errorf("projects: %w", err)
+	}
 	projectDir := storeDir(dir)
 	// A READ must not rewrite the store it reads.
 	//
@@ -808,7 +856,8 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	if !exists {
 		return nil, notIndexedError(dir, engineName, projectDir)
 	}
-	st, err := store.OpenBackend(ctx, store.OpenOptions{ProjectDir: projectDir, Engine: engineName, PGURL: cfg.PGURL, DBPath: "", Mode: cfg.Mode})
+	spec := store.OpenOptions{ProjectDir: projectDir, Engine: engineName, PGURL: cfg.PGURL, DBPath: "", Mode: cfg.Mode}
+	st, err := store.OpenBackend(ctx, spec)
 	if err != nil {
 		return nil, fmt.Errorf("projects: open store for %s: %w", dir, err)
 	}
@@ -831,7 +880,15 @@ func (cfg Config) open(ctx context.Context, dir string) (*Project, error) {
 	if _, aerr := reg.Activate(ctx, dir); aerr != nil {
 		cfg.Logf("language detection failed for %s: %v", dir, aerr)
 	}
-	eng := core.New(st, core.Options{Memory: mem, Embedder: cfg.Embedder, ProjectDir: dir, Langs: reg, Hosted: cfg.Hosted})
+	embedder := cfg.Embedder
+	if setupcfg.EmbedOffBy(dir) != "" {
+		embedder = nil // "embed": false: no query of this project reaches a provider
+	}
+	var run index.Runner
+	if cfg.Index != nil {
+		run = cfg.Index(spec.Pinned(st))
+	}
+	eng := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: reg, Hosted: cfg.Hosted, Index: run, Fields: cfg.Fields})
 	return &Project{Dir: dir, Name: filepath.Base(dir), Store: st, Engine: eng, Memory: mem}, nil
 }
 
@@ -876,6 +933,9 @@ func (r *Router) Close() error {
 		}
 		if p.Engine != nil {
 			p.Engine.Close()
+		}
+		if p.Memory != nil { // waits for its background writes
+			_ = p.Memory.Close()
 		}
 		if err := p.Store.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("projects: close %s: %w", dir, err)

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -622,7 +623,7 @@ func (s *Store) SearchVectors(ctx context.Context, q VectorQuery) ([]VectorSearc
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+vectorSelectCols+`, embedding_vectors.vec
-		FROM embedding_vectors JOIN code_elements ce ON ce.qualified_name = embedding_vectors.qualified_name
+		FROM embedding_vectors JOIN code_elements ce ON ce.id = `+symOfSQL("embedding_vectors.project_id", "embedding_vectors.qualified_name")+`
 			AND ce.project_id = embedding_vectors.project_id
 		WHERE embedding_vectors.project_id = ? AND embedding_vectors.model_id = ?`, s.project, q.ModelID)
 	if err != nil {
@@ -674,7 +675,10 @@ func (s *Store) SearchVectors(ctx context.Context, q VectorQuery) ([]VectorSearc
 	for i, h := range hits {
 		out[i] = VectorSearchHit{Element: h.el, Similarity: h.val}
 	}
-	return out, nil
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return out, s.fillText(ctx, len(out), func(i int) *Element { return &out[i].Element })
 }
 
 func encodeVec(v []float32) []byte {
@@ -730,6 +734,11 @@ func (s *Store) Watermark(ctx context.Context) (int64, int64, error) {
 		err = s.db.QueryRowContext(ctx, `SELECT seq, at FROM write_watermark WHERE project_id = ?`, s.project).Scan(&seq, &at)
 	} else {
 		err = s.db.QueryRowContext(ctx, `SELECT seq, at FROM write_watermark WHERE id = 1`).Scan(&seq, &at)
+	}
+	// Migrate seeds a project's row, so a project the shared store holds
+	// nothing for has none: it was never written.
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, nil
 	}
 	return seq, at, err
 }

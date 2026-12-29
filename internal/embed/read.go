@@ -1,7 +1,11 @@
 package embed
 
 import (
+	"cmp"
 	"context"
+	"fmt"
+
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // elementText is one embeddable code element: the file it came from (the
@@ -36,22 +40,45 @@ func documentText(e elementText) string {
 	return head + "\n" + e.Content
 }
 
+// unread is what readElements left out because its text cannot be read.
+type unread struct {
+	files, elements map[string]bool // paths, qualified names
+	reason          string          // of the first one
+}
+
+// report records it on a run's report.
+func (u unread) report(rep *Report) {
+	if rep.UnreadableFiles = len(u.files); rep.UnreadableFiles > 0 {
+		rep.Notes = append(rep.Notes, u.note())
+	}
+}
+
+func (u unread) note() string {
+	return fmt.Sprintf("embed: skipped %d file(s) whose indexed text cannot be read: %s", len(u.files), u.reason)
+}
+
 // readElements enumerates every indexed element through the Backend —
 // engine-agnostic (was: sidecar SQLite handle duplicating schema knowledge;
 // collapsed onto Store.Elements at the W4 gate).
-func readElements(ctx context.Context, st Store) ([]elementText, error) {
+func readElements(ctx context.Context, st Store) ([]elementText, unread, error) {
+	missed := unread{files: map[string]bool{}, elements: map[string]bool{}}
 	els, err := st.Elements(ctx)
 	if err != nil {
-		return nil, err
+		return nil, missed, err
 	}
 	out := make([]elementText, 0, len(els))
 	for _, e := range els {
 		if e.ElementType == "package" {
 			continue // a directory's package element (index.packageElementType): no embeddable text of its own
 		}
+		if store.SourceMissing(e.Content) {
+			missed.files[e.FilePath], missed.elements[e.QualifiedName] = true, true
+			missed.reason = cmp.Or(missed.reason, e.Content)
+			continue
+		}
 		out = append(out, elementText{File: e.FilePath, QN: e.QualifiedName, Type: e.ElementType, Name: e.Name, Content: e.Content})
 	}
-	return out, nil
+	return out, missed, nil
 }
 
 // readVectorCounts reports (covered, orphans) via the Backend.

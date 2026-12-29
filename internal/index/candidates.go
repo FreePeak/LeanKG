@@ -2,12 +2,15 @@ package index
 
 import (
 	"context"
+	"errors"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // candidate is one file a run may index. A git candidate names its HEAD blob
@@ -30,28 +33,62 @@ func (c candidate) content(rd *gitobj.Reader) ([]byte, error) {
 	return os.ReadFile(c.abs)
 }
 
+// sizeCandidates reads the blobs whose size git did not list, which a partial
+// clone does not hold, and applies the size cap. A blob that is not there is
+// never fetched: its file is left out and counted in res.Failed and NotPresent.
+func sizeCandidates(cands []candidate, rd *gitobj.Reader, res *Result) ([]candidate, error) {
+	out := cands[:0]
+	for _, c := range cands {
+		if c.size < 0 {
+			src, err := rd.Read(c.oid)
+			switch {
+			case errors.Is(err, gitobj.ErrTooLarge), err == nil && int64(len(src)) > maxFileBytes(c.rel):
+				res.SkippedLarge++
+				continue
+			case errors.Is(err, gitobj.ErrMissing):
+				log.Printf("index: warning: %s skipped: %v", c.rel, err)
+				res.Failed++
+				res.NotPresent++
+				continue
+			case err != nil:
+				return nil, err
+			}
+			c.size = int64(len(src))
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
 // gitCandidates keeps the HEAD blobs the walk would have kept: the same
 // directory rule, the same language gate, and the same size cap.
 func gitCandidates(blobs []gitobj.Blob, owner extOwnerFunc, res *Result) []candidate {
 	var cands []candidate
 	for _, b := range blobs {
-		if inSkippedDir(b.Path) {
+		if inSkippedDir(b.Path) && !trackedSource(b.Path) {
 			continue
 		}
-		if dotFile(b.Path) {
+		if dotFile(b.Path) || SecretPath(b.Path) {
 			continue
 		}
 		lang, ok := fileLang(b.Path, owner)
 		if !ok {
 			continue
 		}
-		if b.Size > maxIndexFileBytes {
+		if b.Size > maxFileBytes(b.Path) {
 			res.SkippedLarge++
 			continue
 		}
 		cands = append(cands, candidate{rel: b.Path, lang: lang, oid: b.OID, size: b.Size})
 	}
 	return cands
+}
+
+// Indexable reports whether an index run takes the repo-relative file rel of
+// size bytes from HEAD: gitCandidates' own rules under the static language gate.
+func Indexable(rel string, size int64) bool {
+	var res Result
+	return len(gitCandidates([]gitobj.Blob{{Path: rel, Size: size}}, staticOwner, &res)) == 1
 }
 
 // HeadIndexableFiles counts the files an index run over dir would take from
@@ -96,6 +133,9 @@ func walkCandidates(ctx context.Context, dir string, owner extOwnerFunc, res *Re
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if SecretPath(rel) {
+			return nil
+		}
 		lang, ok := fileLang(rel, owner)
 		if !ok {
 			return nil
@@ -104,7 +144,7 @@ func walkCandidates(ctx context.Context, dir string, owner extOwnerFunc, res *Re
 		if err != nil {
 			return err
 		}
-		if info.Size() > maxIndexFileBytes {
+		if info.Size() > maxFileBytes(rel) {
 			res.SkippedLarge++ // vendored/minified bundles: not index material
 			return nil
 		}
@@ -119,6 +159,9 @@ func walkCandidates(ctx context.Context, dir string, owner extOwnerFunc, res *Re
 
 // skippedDir reports whether the walk prunes a directory of this name: a
 // skipDirs entry, or any dot-prefixed directory.
+// SkippedDir reports whether an index walk leaves out the folder name.
+func SkippedDir(name string) bool { return skippedDir(name) }
+
 func skippedDir(name string) bool {
 	return skipDirs[name] || strings.HasPrefix(name, ".")
 }
@@ -153,6 +196,23 @@ func inSkippedDir(rel string) bool {
 	return false
 }
 
+// trackedSource reports whether a file git tracks under a build or dist
+// directory is source (src/go/build, src/cmd/dist): only JavaScript, its type
+// declarations and style sheets there are build output.
+func trackedSource(rel string) bool {
+	parts := strings.Split(rel, "/")
+	for _, name := range parts[:len(parts)-1] {
+		if name != "build" && name != "dist" && skippedDir(name) {
+			return false
+		}
+	}
+	switch filepath.Ext(rel) {
+	case ".js", ".jsx", ".mjs", ".cjs", ".css":
+		return false
+	}
+	return !strings.HasSuffix(rel, ".d.ts")
+}
+
 // fileLang is the language a repo-relative file is indexed as, and whether it
 // is a candidate at all: an extension an active language owns, or a file a
 // specialist claims (which has no language of its own).
@@ -165,11 +225,41 @@ func fileLang(rel string, owner extOwnerFunc) (string, bool) {
 
 // gitKeyPrefix marks a ContentHash that names a HEAD blob rather than the
 // SHA-256 of the bytes.
-const gitKeyPrefix = "git:"
+const gitKeyPrefix = store.GitKeyPrefix
 
 func gitKey(oid string) string { return gitKeyPrefix + oid }
 
+// GitKey is the content hash of a file record read from the git blob oid.
+func GitKey(oid string) string { return gitKey(oid) }
+
 func isGitKey(contentHash string) bool { return strings.HasPrefix(contentHash, gitKeyPrefix) }
+
+// markBlob marks where the content of els lies in src, when hash says src is a
+// git blob: the store then keeps no copy of the text.
+func markBlob(els []store.Element, hash string, src []byte) {
+	if oid, ok := strings.CutPrefix(hash, gitKeyPrefix); ok {
+		store.MarkBlob(els, oid, src)
+	}
+}
+
+// markElements is markBlob for a file's extracted elements. Only the marks are
+// kept until the elements are written, beside the elements: every indexedElem,
+// and its copies, would carry a field of its own.
+func (fe *fileElements) markElements(hash string, src []byte) {
+	oid, ok := strings.CutPrefix(hash, gitKeyPrefix)
+	if !ok {
+		return
+	}
+	blob := store.OpenBlob(oid, src)
+	if blob == nil {
+		return
+	}
+	fe.marks = make([]store.BlobMark, len(fe.elements))
+	for i := range fe.elements {
+		e := &fe.elements[i]
+		fe.marks[i] = blob.Mark(e.content, e.start, e.end)
+	}
+}
 
 // docKeyPrefix marks a ContentHash written by internal/docindex (`import docs`,
 // the docs step of `refresh`). Its rows key `<rel>#<slug>`; the index keys

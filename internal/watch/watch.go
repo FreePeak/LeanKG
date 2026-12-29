@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -111,6 +112,8 @@ func clampReconcile(d time.Duration) time.Duration {
 type Options struct {
 	// Registry, when non-nil, scopes re-indexed languages (lazy activation).
 	Registry *langs.Registry
+	// Index does the extraction of a flush; nil extracts in this process.
+	Index index.Runner
 	// Debounce coalesces event paths into one IndexDir run per flush.
 	// Defaults to 500ms when zero or negative.
 	Debounce time.Duration
@@ -345,7 +348,22 @@ func Start(ctx context.Context, st watchStore, root string, opts Options) (*Watc
 // transient. Refresh errors are not surfaced — a snapshot hiccup must not
 // drop an index pass, and doctor reports the lag honestly meanwhile.
 func flushIndex(ctx context.Context, st watchStore, abs string, opts Options) error {
-	if _, err := index.IndexDirWith(ctx, st, abs, opts.Registry); err != nil {
+	run := opts.Index
+	if run == nil {
+		run = func(ctx context.Context, dir string) (index.Result, error) {
+			// Waits for another writer: dropping the flush would lose its commit.
+			unlock, err := index.Lock(ctx, dir)
+			if err != nil {
+				return index.Result{}, err
+			}
+			defer unlock()
+			return index.IndexDirWith(ctx, st, dir, opts.Registry)
+		}
+	}
+	if _, err := run(ctx, abs); err != nil {
+		if ctx.Err() == nil {
+			log.Printf("watch: index %s: %v", abs, err)
+		}
 		return err
 	}
 	_, _ = store.RefreshInventory(ctx, st)

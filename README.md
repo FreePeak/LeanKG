@@ -5,7 +5,7 @@
 <h1 align="center">LeanKG</h1>
 
 <p align="center">
-  <strong>Every code-graph answer says which rung it came from, how fresh it is, and whether you are allowed to see it.</strong><br>
+  <strong>Ask who calls, uses or depends on a symbol, and get an answer that says whether it is complete and how fresh the index is.</strong><br>
   A self-hosted code knowledge graph for AI coding agents, for engineering organizations whose agents must answer from the real codebase under their own access rules.
 </p>
 
@@ -15,6 +15,8 @@
 </p>
 
 <p align="center">
+  <a href="#what-is-new"><strong>What is new</strong></a>
+  &nbsp;&middot;&nbsp;
   <a href="docs/getting-started.md"><strong>Get started</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="docs/architecture.md"><strong>Architecture</strong></a>
@@ -39,21 +41,105 @@
 
 ---
 
+## What is new
+
+An answer now says in its last line whether it is whole, and one question can
+cover every repository below a folder.
+
+### Index from the dashboard
+
+```bash
+leankg dashboard    # http://127.0.0.1:9701
+```
+
+Choose **Add project**, open a folder and index it. A parent folder of several
+repositories works too: pick the repositories to index. Only indexed
+repositories are listed. The project choice also offers the parent folder, as in
+`open-source (2)`, and shows its repositories together.
+
+### Ask about several repositories
+
+```bash
+leankg index --repos work/open-source   # each repository as its own project
+cd work/open-source                     # start the agent or leankg query here
+leankg query Price --action callers --depth 2
+```
+
+```text
+== shop
+shop/store/store.go:10 Checkout calls d1 | o.Total = Price(3)
+shop/store/store.go:14 Handle calls d2 via Checkout | Checkout(o)
+-- callers of store/store.go::Price (depth 2): 2, complete; ...
+== webapp
+webapp/src/pay.ts:8 total calls d1 | export function total(): number { return Price(2); }
+-- callers of src/pay.ts::Price (depth 2): 1, complete; ...
+-- 2 repositories below: complete
+```
+
+The answer comes from every indexed repository below the folder and names it in
+each row. The folder itself is not indexed. Relations between repositories are
+not followed. [Details](docs/cli-reference.md#core-workflow).
+
+### Read the last line
+
+`complete` is a promise: every indexed file that names the symbol was checked.
+
+| Last line says | Meaning | What to do |
+| --- | --- | --- |
+| `complete` | Nothing cut, no open use, index current | No further search |
+| `possible=N` | N places may use the symbol and could not be proven | Check the `path:line possible` lines |
+| `not verified` | LeanKG cannot tell that the answer is whole | Search before you rely on it |
+| `cut to N` | Rows were left out | Raise `--limit` as the line says |
+
+Unresolved call sites are checked for Go, TypeScript and JavaScript. Answers
+about other code say `not verified`. See
+[Relation queries](docs/cli-reference.md#relation-queries).
+
+### New questions
+
+```bash
+# Uses of a Go struct field (reflection, whole-value copy and comparison are not covered)
+leankg query Order.Total --action callers --compress
+# Two levels of callers in one answer
+leankg query Price --action callers --depth 2 --compress
+# Subclasses of a TypeScript class
+leankg query Payment --action implementers --compress
+```
+
+### Upgrading
+
+An index built by another LeanKG version answers
+`not verified; index built by another LeanKG version` until it is rebuilt:
+
+```bash
+leankg index .        # one repository
+leankg index --all    # every registered project that has an index
+```
+
+### Measured against plain search
+
+A/B round 7 (168 runs, commit ef211817, 2026-12-29): an agent with LeanKG
+against the same agent with plain `rg`, on two repositories not used before.
+The goal, set beforehand, was -20% tokens on relation questions with no loss of
+correctness, and it was **met**. Round 6 had missed it with -19.0%.
+
+| Questions | Tokens (95% interval) | Correctness, LeanKG / `rg` |
+| --- | --- | --- |
+| Relations | -25.1% (-36.7 to -12.5) | equal |
+| Other | -3.9% (-36.3 to +35.3) | equal |
+| All | -16.4% (-32.1 to +3.2) | equal |
+
+The gain on relations was larger in the Go repository (-31.5%) than in the
+TypeScript one (-15.7%). For other questions no saving is shown: the interval is
+too wide.
+
+Details: [item 32 of the improvement loop](docs/improvement-loop.md#queue) and
+the [benchmark rules](benchmark/README.md).
+
 ## The problem
 
-An AI coding agent starts every session with no structural knowledge of the
-repository it is working in. It compensates the only way it can: search, open
-files, read, search again. That loop is expensive in tokens and time, and it
-is unreliable — the answer depends on which grep happened to match.
-
-Three failures follow from it:
-
-- **Cost.** Whole files enter the context window to answer a question about
-  one function.
-- **Trust.** A plausible answer cannot be traced to an exact symbol, a
-  keyword hit, or a semantic guess.
-- **Control.** The agent's tooling rarely enforces who may read which
-  repository, and shared servers often have no gate at all.
+An agent starts each session knowing nothing about a repository, so it searches
+and reads again and again: that costs tokens, and no answer can be traced.
 
 ## What LeanKG is
 
@@ -64,39 +150,18 @@ an embedded store, and it can serve one developer or a team behind HTTP.
 | What it gives an agent | How |
 | --- | --- |
 | A targeted answer instead of a file scan | Callers, callees, impact, paths, context and compressed reads from one graph |
-| A traceable answer | Every response reports the retrieval rung, the reason, and index freshness |
+| A traceable answer | A JSON answer reports the retrieval rung, the reason and index freshness; a compact answer ends with its state |
 | Team knowledge in the same place | Memory, incidents, ownership, environments and requirements share the store |
 | One server for many clients | MCP over stdio and HTTP, REST, ConnectRPC, CLI and a web UI over one engine |
 | Access rules at the door | Viewer, Contributor and Admin roles per route, bearer tokens, project grants |
 
 ## Why LeanKG
 
-- **Provenance on every code-graph answer.** A `query` answer names the retrieval rung it came from (`retrieval.rung`, `retrieval.reason`) and how fresh the index is: `freshness` (`cold`, `fresh` or `possibly_stale`), `indexed_at`, and `head_sync` on a git-indexed store. A consumer can tell an exact match from a fallback and a current index from a stale one. The ontology, session, prd, incidents, env_conflicts, service_context, compress and languages actions carry no retrieval, and a portfolio fan-out has none at the top level (each child answer has its own); see [the tool contract](docs/mcp-tool-contract.md).
+- **Provenance.** A JSON `query` answer names the retrieval rung it came from (`retrieval.rung`, `retrieval.reason`) and how fresh the index is: `freshness` (`cold`, `fresh` or `possibly_stale`), `indexed_at`, and `head_sync` on a git-indexed store. A consumer can tell an exact match from a fallback and a current index from a stale one. The ontology, session, prd, incidents, env_conflicts, service_context, compress and languages actions carry no retrieval, and a portfolio fan-out has none at the top level (each child answer has its own); see [the tool contract](docs/mcp-tool-contract.md).
 - **Per-project access.** A bearer token can be limited to named projects with `project:<name>` scopes, and the grant is checked on MCP, REST, auto-config, the dashboard API and project switcher, and portfolio reads. RPC has no grant check of its own: a token that does not cover the default project is refused there. A restricted token lists and revokes only its own token, and cannot create orgs or claim resources. Every query answer's `access` block states the role and project the caller was served as. Viewer, Contributor and Admin roles are declared per HTTP route, and a non-loopback bind is refused without a token.
 - **Several repositories, one server.** `LEANKG_PROJECT_DIRS` registers several repositories in one process. Each request selects its project, and a portfolio query skips the projects the caller cannot see.
 - **Deployment control.** One CGO-free binary and a container image. SQLite needs no database server. PostgreSQL with pgvector is the opt-in for shared, server-scale deployments.
-- **Lower agent cost.** Agents ask for a targeted subgraph (callers, dependents, impact, tests, docs) instead of running grep-and-read loops over whole files. The Rust-era A/B figures are in [Performance](#performance); they have not been re-run on the Go engine.
-
-A real `query` answer, trimmed to the provenance keys (hits, query and limit omitted). It is the output of `leankg query -action exact Greet` on a three-function Go fixture indexed in a git repository, run through the CLI, which calls the same engine as the MCP tool. `indexed_at` is a unix time and differs on each index run.
-
-```json
-{
-  "access": {
-    "project": "fixture-repo",
-    "restricted": false,
-    "role": "admin",
-    "via": "local"
-  },
-  "freshness": "fresh",
-  "head_sync": "match",
-  "indexed_at": 1795510603,
-  "retrieval": {
-    "reason": "exact identifier match",
-    "rung": "L1",
-    "scope": "all"
-  }
-}
-```
+- **Lower agent cost.** Agents ask for a targeted subgraph (callers, dependents, impact, tests, docs) instead of running grep-and-read loops over whole files. See [the measured result](#measured-against-plain-search).
 
 ## How it works
 
@@ -119,52 +184,48 @@ flowchart LR
 Indexing extracts elements (files, functions, types, modules) and their
 relationships (`contains`, `calls`, `imports`, `references`). In a git
 repository the HEAD commit is the source of truth, so uncommitted and ignored
-files do not leak into the graph. Embeddings are incremental, and every vector
+files do not leak into the graph. Embeddings are off unless asked for
+(`--embed`, or a provider in `LEANKG_EMBED_*`); they are incremental, and every vector
 writer is model-stamp guarded: changing the model fails loudly instead of
 mixing vector spaces.
 
-### The retrieval ladder
-
-```mermaid
-flowchart TD
-    Q["Question or symbol"] --> L1{"L1 exact identifier"}
-    L1 -->|hit| A["Answer with retrieval.rung + freshness"]
-    L1 -->|miss| L2{"L2 keyword / fuzzy"}
-    L2 -->|hit| A
-    L2 -->|miss| L3{"L3 semantic"}
-    L3 -->|hit| A
-    L3 -->|"unavailable or miss"| D["Best available rung<br/>reason states why"]
-    D --> A
-```
-
-A query stops at the first rung that can answer. Exact and keyword matches
-need no embedding round trip; semantic search is used when they miss. When a
-rung is unavailable — no vectors yet, for example — the answer comes from the
-next rung down and says so in `retrieval`. The consumer can therefore tell an
-exact match from a fallback without trusting the prose.
-
-### One engine, many doors
-
-```mermaid
-flowchart LR
-    A1["stdio harness"] -->|MCP| MCP["MCP server<br/>import · query · status · authenticate"]
-    A2["HTTP agent or IDE"] -->|"MCP over HTTP"| MCP
-    A3["CI and scripts"] -->|REST| REST["REST API"]
-    A4["Browser"] -->|"web API"| WEB["Web UI server"]
-    MCP --> CORE["One query engine"]
-    REST --> CORE
-    WEB --> CORE
-    CORE --> STORE[("Project store<br/>SQLite · PostgreSQL + pgvector")]
-```
-
-The same question returns the same answer whichever door it came through.
-A process can serve several repositories; on a multi-project server the
-`project` argument is required, because guessing the graph produces confident
-wrong answers.
+A query stops at the first retrieval rung that can answer: exact identifier,
+then keyword, then semantic. MCP, REST, ConnectRPC, CLI and the web UI share
+one engine. On a multi-project server the `project` argument is required.
 
 Read the detailed component map, indexer tiers and trust boundaries in
 [Architecture](docs/architecture.md), and the request and data flows in
 [Flow diagrams](docs/architecture-flow.md).
+
+## Compared with other code graphs (2026-12-27)
+
+Measured by us on golang/go (72 MB of source). The other tools: one run each on 2026-12-27, not measured again. LeanKG: development version at commit 0dcc465, 2026-12-28, median of three runs, under a lower machine load, so compare CPU rather than wall time. Callers found: `io.ReadAll` / `(*Server).Serve` / `strings.TrimSpace`.
+
+| Tool | Store | First index, CPU / wall | Peak memory | One edited file, CPU / wall | Callers found |
+| --- | --- | --- | --- | --- | --- |
+| **LeanKG** | 117.0 MiB | 51.2 / 28.1 s | 0.43 GiB | 1.18 / 0.74 s | 312 / 21 / 271 |
+| [CodeGraph](https://github.com/colbymchenry/codegraph) 1.6.7 | 606 MiB | 176 / 58 s | 3.7 GiB | 16 / 14 s | 0 / 20 / 1 |
+| [codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) 0.13.0 | 1,267 MiB | 106 / 26 s | 1.8 GiB | 104 / 31 s | 310 / 20 / 257 |
+| [GitNexus](https://github.com/abhigyanpatwari/GitNexus) 1.6.12 | 1,903 MiB (graph file 666) | 856 / 378 s | 5.6 GiB | 272 / 185 s | 0 / 2 / 0 |
+| [Graphify](https://github.com/Graphify-Labs/graphify) 0.9.134 | did not finish | - / - s | 2.2 GiB | - | - |
+
+- **Smaller and cheaper to keep fresh:** less than a fifth of the next smallest store in this table, and about 1.2 s of CPU for an edited file.
+- **Not the fastest first index:** codebase-memory-mcp took 26 s of wall time against 28.1 s, with about twice the CPU.
+- **Correctness:** CodeGraph finds fewer callers, but an estimated 96% of its call pairs are right. LeanKG's answers are 91.8% confirmed by the Go type checker in a different test, and it finds 422 of 500 direct callers.
+
+Store size of LeanKG after a first index, without embeddings, at commit 0dcc465 (2026-12-28). "Store before" is a build of 2026-12-27, before names, relations and texts were stored once.
+
+| Repository | Languages | Source | Store before | Store after indexing | Store / source |
+| --- | --- | --- | --- | --- | --- |
+| golang/go | Go | 72 MiB | 870 MiB | **117 MiB** | 1.7 |
+| opencode | TypeScript, Rust | 112 MiB | 674 MiB | **107 MiB** | 1.0 |
+| vscode | TypeScript | 241 MiB | 626 MiB | **179 MiB** | 0.8 |
+| novu (NestJS) | TypeScript | 49 MiB | 134 MiB | **45 MiB** | 0.9 |
+| flutter | Dart | 122 MiB | 1,391 MiB | **134 MiB** | 1.1 |
+| Signal-Android | Java, Kotlin | 38 MiB | 342 MiB | **53 MiB** | 1.5 |
+| WordPress-iOS | Swift, Objective-C | 20 MiB | 158 MiB | **25 MiB** | 1.3 |
+
+Method, all figures and limits: [benchmark/code-graphs.md](benchmark/code-graphs.md).
 
 ## Comparison with context-mode (2026-11-24)
 
@@ -176,19 +237,7 @@ Source: the public README of [context-mode](https://github.com/mksglu/context-mo
 | Per-answer freshness | `freshness` (`cold`, `fresh`, `possibly_stale`), `indexed_at` and `head_sync` (`match`, `stale`) on index-backed answers; the key is omitted from an answer when the head state is unknown, and `status` reports `unknown` | Not documented for indexed content |
 | Role/ACL on reads | Viewer, Contributor and Admin roles per route; `project:<name>` grants enforced on the routed surfaces; RPC has no grant check of its own and refuses a token that lacks the default project | Not documented. The README mentions a PreToolUse deny list, not read roles |
 | Multi-project from one server | `LEANKG_PROJECT_DIRS` serves several repositories from one process; each request selects one | One `context.db` per project under `~/.context-mode`; serving several projects from one server is not documented |
-| Measured answer quality | No quality figure published yet; the judge-blind run in [`benchmarks/cross_tool`](benchmarks/cross_tool) is pending | Not documented. It reports bytes-based reduction (`ctx_bytes` against `raw_bytes`) |
-
-## At a glance
-
-| Area | Value |
-| --- | --- |
-| Language profiles | 40 — [supported languages](docs/languages.md) |
-| MCP tools | 4: `import`, `query`, `status`, `authenticate` — [tool contract](docs/mcp-tool-contract.md) |
-| Access roles | 3: Viewer, Contributor, Admin — [security model](docs/deployment.md#security-and-access-control) |
-| Storage | SQLite (default), PostgreSQL + pgvector (opt-in) — [architecture](docs/architecture.md#storage) |
-| Transports | MCP (stdio, HTTP), REST, ConnectRPC, CLI, web UI |
-| Client targets | `claude-code`, `cursor`, `codex`, `gemini`, `opencode`, `omp`, `xdev` |
-| Footprint | One CGO-free binary; no database server required |
+| Measured answer quality | Call graph on golang/go: [figures](benchmark/code-graphs.md). The agent [benchmark](benchmark/README.md) has not passed yet | Not documented. It reports bytes-based reduction (`ctx_bytes` against `raw_bytes`) |
 
 ## Get started
 
@@ -227,7 +276,7 @@ archives, client wiring, semantic search, verification and troubleshooting.
 | [CLI reference](docs/cli-reference.md) | Commands, query actions, authentication, environment variables |
 | [Central agent memory](docs/central-agent-memory.md) | Cross-repository Claude Code memory: sync, session hook, recall, rollback |
 | [Deployment and security](docs/deployment.md) | Deployment models, security model, scale-out, operations, enterprise limits |
-| [Performance](docs/performance.md) | Measured A/B results, benchmark harness, how to read them |
+| [Performance](docs/performance.md) | Measured figures and how to read them |
 | [Languages](docs/languages.md) | The 40 profiles and extraction tiers |
 | [Embeddings](docs/embedding.md) | Providers, EmbeddingGemma 2, bulk embedding, model stamps |
 | [MCP tool contract](docs/mcp-tool-contract.md) | Tools, arguments, stability tiers and deprecation policy |

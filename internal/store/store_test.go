@@ -306,6 +306,41 @@ func TestReplaceFileRelationships(t *testing.T) {
 	checkReplaceFileRelationships(t, openTestStore(t))
 }
 
+func TestDeleteRows(t *testing.T) {
+	checkDeleteRows(t, openTestStore(t))
+}
+
+// checkDeleteRows runs the row-removal contract against any engine: only the
+// named element and the exact edge go, keyword hit included.
+func checkDeleteRows(t *testing.T, s Backend) {
+	ctx := context.Background()
+	if err := s.UpsertElements(ctx, []Element{
+		{QualifiedName: "f.Rotate", ElementType: "function", Name: "Rotate", FilePath: "f.go", Language: "go"},
+		{QualifiedName: "f.Keep", ElementType: "function", Name: "Keep", FilePath: "f.go", Language: "go"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gone := Relationship{Source: "f.Rotate", Target: "f.Keep", RelType: "calls", Confidence: 1}
+	stays := Relationship{Source: "f.Rotate", Target: "f.Keep", RelType: "references", Confidence: 1}
+	if err := s.UpsertRelationships(ctx, []Relationship{gone, stays}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRows(ctx, []string{"f.Rotate", "f.Absent"}, []Relationship{gone}); err != nil {
+		t.Fatal(err)
+	}
+	els, err := s.Elements(ctx)
+	if err != nil || len(els) != 1 || els[0].QualifiedName != "f.Keep" {
+		t.Fatalf("elements = %v, %v; want f.Keep alone", els, err)
+	}
+	rels, err := s.RelationshipsAll(ctx, 10)
+	if err != nil || len(rels) != 1 || rels[0].RelType != "references" {
+		t.Fatalf("edges = %v, %v; want the references edge alone", rels, err)
+	}
+	if hits, _, err := s.FindFuzzy(ctx, "Rotate", 10); err != nil || len(hits) != 0 {
+		t.Fatalf("keyword hits for the removed element = %v, %v", hits, err)
+	}
+}
+
 // checkReplaceFileRelationships runs the replace contract against any engine.
 func checkReplaceFileRelationships(t *testing.T, s Backend) {
 	ctx := context.Background()
@@ -429,8 +464,7 @@ func TestRelationshipUpsertDedups(t *testing.T) {
 	if err := s.UpsertRelationships(context.Background(), rels); err != nil { // duplicate must overwrite, not duplicate
 		t.Fatal(err)
 	}
-	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM relationships`).Scan(&n); err != nil || n != 1 {
+	if n, err := s.RelationshipCount(context.Background()); err != nil || n != 1 {
 		t.Fatalf("relationship count = %d err %v, want 1", n, err)
 	}
 }
@@ -747,4 +781,34 @@ func TestDeleteOrphanRelationshipsByType(t *testing.T) {
 	if n, err := s.DeleteOrphanRelationships(ctx); err != nil || n != 1 {
 		t.Fatalf("untyped sweep purged %d edges (err %v), want 1 (the hilt edge)", n, err)
 	}
+}
+
+// A serving process sweeps 30 s after every start. A store nothing has written
+// since its last whole sweep holds no new orphan, so it is not read again.
+func TestDeleteOrphanRelationshipsSkipsAnUnchangedStore(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	sweep := func(want int) {
+		t.Helper()
+		if n, err := s.DeleteOrphanRelationships(ctx); err != nil || n != want {
+			t.Fatalf("swept %d edges (%v), want %d", n, err, want)
+		}
+	}
+	sweep(0)
+	seq, _, err := s.Watermark(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertRelationships(ctx, []Relationship{{Source: "a.A", Target: "b.B", RelType: "calls"}}); err != nil {
+		t.Fatal(err)
+	}
+	// An orphan the watermark does not tell of shows whether the store is read.
+	if _, err := s.db.ExecContext(ctx, `UPDATE write_watermark SET seq = ?`, seq); err != nil {
+		t.Fatal(err)
+	}
+	sweep(0)
+	if err := s.BumpWatermark(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sweep(1)
 }

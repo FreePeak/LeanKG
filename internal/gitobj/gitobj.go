@@ -8,12 +8,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,16 +30,14 @@ var ErrNoHEAD = errors.New("gitobj: repository has no commit at HEAD")
 type Blob struct {
 	Path string // slash-separated, relative to the repository root
 	OID  string // git object id, hex
-	Size int64  // blob size in bytes
+	Size int64  // blob size in bytes, -1 for a blob a partial clone does not hold
 }
 
 // IsRepoRoot reports whether dir is the top-level directory of a git work tree.
 // A subdirectory of a repository, or a non-git directory, is false.
 func IsRepoRoot(ctx context.Context, dir string) bool {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	out, _, err := runGit(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
+	top, ok := TopLevel(ctx, dir)
+	if !ok {
 		return false
 	}
 	// Resolve symlinks on both sides, so /var and /private/var compare equal.
@@ -46,8 +48,20 @@ func IsRepoRoot(ctx context.Context, dir string) bool {
 		return false
 	}
 	want, errDir := filepath.EvalSymlinks(abs)
-	got, errTop := filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
+	got, errTop := filepath.EvalSymlinks(top)
 	return errDir == nil && errTop == nil && want == got
+}
+
+// TopLevel is the top directory of the git work tree holding dir, false when
+// there is none.
+func TopLevel(ctx context.Context, dir string) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	out, _, err := runGit(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSuffix(string(out), "\n"), true
 }
 
 // ListHEAD lists the regular-file blobs (modes 100644 and 100755) of HEAD's full
@@ -144,13 +158,11 @@ func ResolveCommit(ctx context.Context, root, rev string) (string, bool, error) 
 // the common dir) and a detached HEAD. ok is false for anything it does not
 // resolve with certainty: an unborn branch, reftable storage, a symbolic ref
 // outside refs/heads, a root without its own .git (a subdirectory of a
-// repository, or a directory that is not one), or GIT_DIR, GIT_COMMON_DIR or
-// GIT_NAMESPACE being set. The caller then asks git, which decides.
+// repository, or a directory that is not one), or GIT_NAMESPACE being set. The
+// caller then asks git, which decides.
 func readHeadRef(root string) (string, bool) {
-	for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_NAMESPACE"} {
-		if _, set := os.LookupEnv(name); set {
-			return "", false
-		}
+	if _, set := os.LookupEnv("GIT_NAMESPACE"); set {
+		return "", false
 	}
 	gitDir := filepath.Join(root, ".git")
 	if info, err := os.Stat(gitDir); err == nil && !info.IsDir() {
@@ -340,9 +352,12 @@ func parseLsTree(out string) ([]Blob, error) {
 		if mode := fields[0]; mode != "100644" && mode != "100755" {
 			continue
 		}
-		size, err := strconv.ParseInt(fields[3], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("gitobj: ls-tree size for %q: %w", path, err)
+		size := int64(-1)
+		if fields[3] != "BAD" { // git's word for an object it does not hold
+			var err error
+			if size, err = strconv.ParseInt(fields[3], 10, 64); err != nil {
+				return nil, fmt.Errorf("gitobj: ls-tree size for %q: %w", path, err)
+			}
 		}
 		blobs = append(blobs, Blob{Path: path, OID: fields[2], Size: size})
 	}
@@ -366,21 +381,33 @@ func checkRef(ref string) error {
 	return nil
 }
 
-// runGit runs git -C dir args with the read-only environment. It returns stdout
-// and stderr separately; the caller applies any deadline through ctx.
+// runGit runs git -C dir args, read-only, fetching nothing and running no
+// command the repository's config names: a partial clone fails a command that
+// needs an object it does not hold. It returns stdout and stderr separately;
+// the caller applies any deadline through ctx.
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = gitEnv()
+	sub := 0 // the subcommand, past any "-c name=value"
+	for sub+1 < len(args) && args[sub] == "-c" {
+		sub += 2
+	}
+	env := localEnv()
+	switch args[sub] {
+	case "diff", "log":
+		args = slices.Insert(slices.Clone(args), sub+1, "--no-ext-diff", "--no-textconv")
+	case "status":
+		// A look inside a submodule would run the filters of its own config.
+		args = slices.Insert(slices.Clone(args), sub+1, "--ignore-submodules=dirty")
+		var err error
+		if env, err = WithoutOwnFilters(ctx, dir, env); err != nil {
+			return nil, "", err
+		}
+	}
+	cmd := Command(ctx, dir, args...)
+	cmd.Env = env
 	var out, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errBuf
 	err := cmd.Run()
 	return out.Bytes(), errBuf.String(), err
-}
-
-// gitEnv is the process environment plus GIT_OPTIONAL_LOCKS=0, so a read never
-// refreshes or locks the index.
-func gitEnv() []string {
-	return append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 }
 
 // gitErr renders a git failure with git's stderr, or the exec error when git
@@ -393,6 +420,28 @@ func gitErr(what, stderr string, err error) error {
 	return fmt.Errorf("gitobj: %s: %s", what, msg)
 }
 
+// MaxBlobBytes is the largest file that is indexed, and so read.
+const MaxBlobBytes = 8 << 20
+
+// ErrTooLarge is the error of Read for a blob over MaxBlobBytes.
+var ErrTooLarge = errors.New("too large")
+
+// ErrMissing is the error of Read for an object the repository does not hold.
+// The reader stays usable.
+var ErrMissing = errors.New("missing")
+
+// IsBlob reports whether content is the blob oid names, by the hash of the
+// repository's format: SHA-256 for 64 digits, else SHA-1.
+func IsBlob(oid string, content []byte) bool {
+	h := sha1.New()
+	if len(oid) == hex.EncodedLen(sha256.Size) {
+		h = sha256.New()
+	}
+	fmt.Fprintf(h, "blob %d\x00", len(content))
+	_, _ = h.Write(content)
+	return hex.EncodeToString(h.Sum(nil)) == oid
+}
+
 // Reader streams blob contents through one long-lived `git cat-file --batch`
 // process. It is not safe for concurrent use.
 type Reader struct {
@@ -400,13 +449,14 @@ type Reader struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	out    *bufio.Reader
+	missed map[string]bool // objects Read found missing
 }
 
-// NewReader starts `git cat-file --batch` in root. The process lives until
-// Close is called or ctx is cancelled.
+// NewReader starts `git cat-file --batch` in root. It reads the objects the
+// repository already holds: none is fetched, so a partial clone answers
+// "missing". The process lives until Close is called or ctx is cancelled.
 func NewReader(ctx context.Context, root string) (*Reader, error) {
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "cat-file", "--batch")
-	cmd.Env = gitEnv()
+	cmd := Command(ctx, root, "cat-file", "--batch")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("gitobj: cat-file stdin: %w", err)
@@ -445,6 +495,13 @@ func (r *Reader) Read(oid string) ([]byte, error) {
 	}
 	fields := strings.Fields(header)
 	if len(fields) == 2 && (fields[1] == "missing" || fields[1] == "ambiguous") {
+		if fields[1] == "missing" {
+			if r.missed == nil {
+				r.missed = map[string]bool{}
+			}
+			r.missed[oid] = true
+			return nil, fmt.Errorf("gitobj: object %s is %w", oid, ErrMissing)
+		}
 		return nil, fmt.Errorf("gitobj: object %s is %s", oid, fields[1])
 	}
 	if len(fields) != 3 {
@@ -453,6 +510,12 @@ func (r *Reader) Read(oid string) ([]byte, error) {
 	size, err := strconv.ParseInt(fields[2], 10, 64)
 	if err != nil || size < 0 {
 		return nil, fmt.Errorf("gitobj: cat-file size in header %q", header)
+	}
+	if size > MaxBlobBytes {
+		if _, err := io.CopyN(io.Discard, r.out, size+1); err != nil {
+			return nil, r.pipeErr("contents of "+oid, err)
+		}
+		return nil, fmt.Errorf("gitobj: object %s of %d bytes is %w", oid, size, ErrTooLarge)
 	}
 	body := make([]byte, size+1) // the contents, then the LF cat-file appends
 	if _, err := io.ReadFull(r.out, body); err != nil {
@@ -463,6 +526,12 @@ func (r *Reader) Read(oid string) ([]byte, error) {
 	}
 	return body[:size], nil
 }
+
+// Missed reports whether a Read asked for oid and the repository did not hold it.
+func (r *Reader) Missed(oid string) bool { return r.missed[oid] }
+
+// Kill ends the process at once, so a blocked Read returns. Close it after.
+func (r *Reader) Kill() { _ = r.cmd.Process.Kill() }
 
 // Close stops the cat-file process by closing its stdin, then returns its exit
 // error, if any.

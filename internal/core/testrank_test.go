@@ -18,7 +18,7 @@ func TestIsTestPath(t *testing.T) {
 func TestDemoteTestHits(t *testing.T) {
 	h := func(fp string) map[string]any { return map[string]any{"file_path": fp} }
 	hits := []map[string]any{h("a_test.go"), h("a.go"), h("b_test.go"), h("b.go"), h("c.go")}
-	got := demoteTestHits(hits, 4, true, false)
+	got := demoteTestHits(hits, 4, true, false, "")
 	want := []string{"a.go", "a_test.go", "b.go", "b_test.go"} // a_test 0→2, b_test 2→4 ties c.go and keeps its earlier order
 	if len(got) != len(want) {
 		t.Fatalf("len = %d, want %d", len(got), len(want))
@@ -47,11 +47,11 @@ func TestDemoteDocHits(t *testing.T) {
 	code := map[string]any{"element_type": "function", "file_path": "a.go"}
 	hits := []map[string]any{doc, code, mdFile} // doc 0+2, code 1, README.mdx 2+2
 
-	got := demoteTestHits(hits, 3, false, true)
+	got := demoteTestHits(hits, 3, false, true, "")
 	if got[0]["file_path"] != "a.go" {
 		t.Fatalf("doc demotion must put the code hit first, got %v", got)
 	}
-	if kept := demoteTestHits(hits, 3, false, false); kept[0]["file_path"] != "CLAUDE.md" {
+	if kept := demoteTestHits(hits, 3, false, false, ""); kept[0]["file_path"] != "CLAUDE.md" {
 		t.Fatalf("without the doc flag the order must be unchanged, got %v", kept)
 	}
 	for q, want := range map[string]bool{

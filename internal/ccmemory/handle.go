@@ -46,6 +46,15 @@ func NewHandle(home string, open *memory.Memory) *Handle {
 // index. A failed or absent open is not cached, so a sync that runs later is
 // picked up without a restart.
 func (h *Handle) Get(ctx context.Context) (*memory.Memory, error) {
+	return h.open(ctx, false)
+}
+
+// Create is Get for a write: it creates the central root when there is none.
+func (h *Handle) Create(ctx context.Context) (*memory.Memory, error) {
+	return h.open(ctx, true)
+}
+
+func (h *Handle) open(ctx context.Context, create bool) (*memory.Memory, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -55,7 +64,7 @@ func (h *Handle) Get(ctx context.Context) (*memory.Memory, error) {
 		return h.mem, nil
 	}
 	index := filepath.Join(memory.GlobalRoot(h.home), "index.db")
-	if _, err := os.Stat(index); err != nil {
+	if _, err := os.Stat(index); err != nil && !(create && errors.Is(err, fs.ErrNotExist)) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, ErrNoCentralRoot
 		}

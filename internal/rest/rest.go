@@ -248,7 +248,7 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 			}
 			entries, err := mem.Recall(r.Context(), bank, body.Query, body.Limit)
 			if err != nil {
-				httpx.WriteError(w, err)
+				writeRecallError(w, err)
 				return
 			}
 			// The list is never null: an empty bank and a bank that was never
@@ -285,6 +285,10 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 				httpx.WriteError(w, err)
 				return
 			}
+			if err := core.CheckMemoryBanks(r.Context(), mem, engine.ProjectDir(), mem.WriteBank(scope, body.CWD, body.Bank)); err != nil {
+				httpx.WriteError(w, err)
+				return
+			}
 			res, err := mem.SessionRetain(r.Context(), scope, body.CWD, body.Bank, body.SessionID, body.Turns, body.RetainedThroughUserTurn, body.Tags)
 			if err != nil {
 				httpx.WriteError(w, err)
@@ -308,6 +312,10 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 				httpx.WriteError(w, err)
 				return
 			}
+			if err := core.CheckMemoryBanks(r.Context(), mem, engine.ProjectDir(), mem.SessionReadBanks(scope, body.CWD, body.Bank)...); err != nil {
+				httpx.WriteError(w, err)
+				return
+			}
 			banks, entries, err := mem.SessionRecall(r.Context(), scope, body.CWD, body.Bank, body.Query, body.Limit)
 			if err != nil {
 				httpx.WriteError(w, err)
@@ -321,6 +329,10 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 			q := r.URL.Query()
 			scope, err := memory.ParseScope(q.Get("scope"))
 			if err != nil {
+				httpx.WriteError(w, err)
+				return
+			}
+			if err := core.CheckMemoryBanks(r.Context(), mem, engine.ProjectDir(), mem.SessionReadBanks(scope, q.Get("cwd"), bank)...); err != nil {
 				httpx.WriteError(w, err)
 				return
 			}
@@ -353,7 +365,32 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 	if cfg.hindsightCompat && mem != nil {
 		registerHindsightCompat(mux, mem)
 	}
-	return reservedBankGuard(httpx.Guard(mux))
+	return reservedBankGuard(sharedBankGuard(engine, mem, httpx.Guard(mux)))
+}
+
+// pathBank is the bank a bank-scoped route names; ok is false elsewhere. The
+// mux matches the escaped segment and unescapes it, so this does the same.
+func pathBank(r *http.Request) (string, bool) {
+	p := r.URL.EscapedPath()
+	if !strings.HasPrefix(p, "/api/v1/memory/banks/") && !strings.HasPrefix(p, "/v1/default/banks/") {
+		return "", false
+	}
+	bank, err := url.PathUnescape(segmentAfter(strings.Split(p, "/"), "banks"))
+	return bank, err == nil
+}
+
+// sharedBankGuard applies core.CheckMemoryBanks to every route that names its
+// bank in the path.
+func sharedBankGuard(engine *core.Engine, mem *memory.Memory, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bank, ok := pathBank(r); ok {
+			if err := core.CheckMemoryBanks(r.Context(), mem, engine.ProjectDir(), bank); err != nil {
+				httpx.WriteError(w, err)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // reservedBankGuard refuses with 403 any bank-scoped request whose bank segment
@@ -362,12 +399,8 @@ func Handler(engine *core.Engine, mem *memory.Memory, opts ...HandlerOption) htt
 // modifies a reserved bank file, and the body does not echo the name.
 func reservedBankGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.EscapedPath()
-		if strings.HasPrefix(p, "/api/v1/memory/banks/") || strings.HasPrefix(p, "/v1/default/banks/") {
-			// The mux matches the escaped segment and unescapes it, so do the same.
-			if bank, err := url.PathUnescape(segmentAfter(strings.Split(p, "/"), "banks")); err == nil && refuseReservedBank(w, bank) {
-				return
-			}
+		if bank, ok := pathBank(r); ok && refuseReservedBank(w, bank) {
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

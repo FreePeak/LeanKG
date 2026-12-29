@@ -33,7 +33,7 @@ func TestServeBindRefusesExposedREST(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the leankg binary")
 	}
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
@@ -81,7 +81,7 @@ func TestServeBindAcceptsLoopbackREST(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the leankg binary")
 	}
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
@@ -108,7 +108,7 @@ func TestServeBindRefusesExposedRPCAndMCP(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the leankg binary")
 	}
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)
@@ -235,7 +235,7 @@ func TestServeBindAcceptsWildcardWithSiteAdmin(t *testing.T) {
 //
 // The route is built inside serve, so the check runs against the real process.
 func TestServeUIFileRouteExposure(t *testing.T) {
-	bin := buildLeanKG(t)
+	bin := cliBinary(t)
 	proj := seedProject(t)
 	if out, err := exec.Command(bin, "index", proj, "--auto").CombinedOutput(); err != nil {
 		t.Fatalf("index: %v\n%s", err, out)

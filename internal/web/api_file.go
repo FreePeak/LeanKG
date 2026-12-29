@@ -10,6 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/FreePeak/LeanKG/internal/auth"
+	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 )
 
 // maxFileBytes bounds /api/file reads. The Rust engine read the whole file;
@@ -20,6 +24,7 @@ const maxFileBytes = 1 << 20
 type fileResolveError struct {
 	status int
 	msg    string
+	secret bool // final: no sibling mount may answer for this name
 }
 
 // cleanProjectRelativePath strips `./` and maps absolute paths under the
@@ -94,6 +99,9 @@ func tryUnderRoot(cleanPath, root string) (resolved string, ferr *fileResolveErr
 			msg:    "Path '" + cleanPath + "' is a directory; use /api/graph/expand-service?path=…&all=true to load its subgraph",
 		}, false
 	}
+	if index.SecretFile(root, cleanPath, resolved) {
+		return "", &fileResolveError{status: http.StatusForbidden, msg: index.SecretRefusal(cleanPath).Error(), secret: true}, false
+	}
 	return resolved, nil, true
 }
 
@@ -141,6 +149,8 @@ func resolveReadableFile(cleanPath, primary string, extras []string) (string, *f
 		switch {
 		case found:
 			return resolved, nil
+		case ferr != nil && ferr.secret:
+			return "", ferr
 		case ferr != nil && ferr.status == http.StatusBadRequest:
 			return "", ferr
 		case ferr != nil && ferr.status == http.StatusForbidden:
@@ -167,7 +177,11 @@ func (h *apiH) getFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clean := cleanProjectRelativePath(raw, h.projectDir)
-	extras := projectDirsFromEnv()
+	// Sibling mounts belong to other projects, and this probe knows no grant.
+	var extras []string
+	if !auth.ProjectLimited(r.Context()) {
+		extras = projectDirsFromEnv()
+	}
 
 	resolved, ferr := resolveReadableFile(clean, h.projectDir, extras)
 	if ferr != nil {
@@ -175,10 +189,13 @@ func (h *apiH) getFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := os.Open(resolved)
+	// resolved holds no link: one put there since the check is not followed, and
+	// a FIFO does not block the open.
+	sep := string(filepath.Separator)
+	f, _, err := pathguard.Open(sep, strings.TrimPrefix(resolved, sep))
 	if err != nil {
 		respondEnvelope(w, http.StatusInternalServerError,
-			failEnvelope("Failed to read file '"+clean+"': "+err.Error()))
+			failEnvelope("Failed to read file '"+clean+"': "+pathguard.Why(err)))
 		return
 	}
 	defer f.Close()

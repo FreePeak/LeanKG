@@ -3,6 +3,7 @@ package maintain
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -39,7 +40,7 @@ func smallFreelistFixture(t *testing.T) store.Backend {
 			Name:          "Fn" + itoa(i),
 			FilePath:      p,
 			Language:      "go",
-			Content:       strings.Repeat("x", 800) + itoa(i),
+			Content:       noise(i, 800),
 		}}); err != nil {
 			t.Fatalf("upsert: %v", err)
 		}
@@ -218,4 +219,14 @@ func TestCurrentModelIDNamesTheNewestRun(t *testing.T) {
 	if id != "embeddinggemma-2" {
 		t.Fatalf("CurrentModelID = %q, want embeddinggemma-2", id)
 	}
+}
+
+// noise is content the store cannot compress away, so deleting it frees pages.
+func noise(seed, n int) string {
+	r := rand.New(rand.NewSource(int64(seed)))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(33 + r.Intn(90))
+	}
+	return string(b)
 }

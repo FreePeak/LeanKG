@@ -1,101 +1,132 @@
 import { useState } from 'react';
-import { Link } from 'react-router';
-import { AsyncBody, PageHeader } from '@/components/page-state';
-import { KPIGrid } from '@/components/stat-tile';
-import { CaptureBanner } from '@/components/capture-banner';
-import { DailyChart } from '@/components/charts/daily-chart';
-import { BarList } from '@/components/charts/bar-list';
-import { OutcomeBar } from '@/components/charts/outcome-bar';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { useAsync } from '@/api/hooks';
-import { SINCE_OPTIONS } from '@/lib/options';
-import { humanize } from '@/lib/format';
+import { apiGet } from '@/api/client';
+import type { Failures, Overview } from '@/api/types';
+import { useLoad } from '@/api/use-load';
+import { Columns } from '@/components/columns';
+import { setCapture } from '@/components/consent';
+import { Latency } from '@/components/latency';
+import { Bars, Box, Command, DataTable, Head, Loading, Period } from '@/components/ui';
+import { groupFailures } from '@/lib/errors';
+import { clientName, fmtDay, fmtInt, fmtValue } from '@/lib/format';
+import { dayTotal } from '@/lib/metrics';
+import { overviewHeadline, VERDICTS, verdictLabel, type Verdict } from '@/lib/verdict';
+import { scopeOf, windowKey, windowParams, type View } from '@/view';
+import { ProjectsPanel } from '@/components/projects';
+import { folderName } from '@/lib/projects';
 
-export function OverviewPage() {
-  const [since, setSince] = useState<string>('7d');
-  const state = useAsync((api, signal) => api.overview(since, signal), [since]);
+const COUNTS = ['first_time', 'second_search', 'failed', 'unknown'] as const;
 
+function RecordingNotice({ view, data }: { view: View; data: Overview }) {
+  const [error, setError] = useState('');
+  const [started, setStarted] = useState(false);
+  if (view.caps?.recording !== 'off') {
+    return started ? <div className="alert" role="status"><p>Recording is on. New look-ups appear here.</p></div> : null;
+  }
+  const last = [...data.daily].reverse().find(dayTotal);
+  const start = () => setCapture('metadata').then(() => { setStarted(true); view.reloadCaps(); }, (e: Error) => setError(`Recording did not start. ${e.message}. Reload the page and try again.`));
   return (
-    <>
-      <PageHeader
-        title="Overview"
-        description="What LeanKG did for your agents, on this machine."
-        actions={
-          <Select value={since} onValueChange={setSince}>
-            <SelectTrigger aria-label="Time window">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {SINCE_OPTIONS.map((o) => (
-                <SelectItem key={o.value} value={o.value}>
-                  {o.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        }
-      />
-      <AsyncBody
-        data={state.data}
-        error={state.error}
-        loading={state.loading}
-        reload={state.reload}
-        isEmpty={(o) => o.kpis.length === 0 && o.series.length === 0}
-        emptyTitle="No LeanKG calls in this window."
-        emptyHint="Calls appear here once an agent uses LeanKG with capture on."
-      >
-        {(o) => (
-          <div className="flex flex-col gap-5">
-            <CaptureBanner capture={o.capture_level} />
-            <KPIGrid kpis={o.kpis} />
-            <div className="grid gap-5 lg:grid-cols-3">
-              <Card className="lg:col-span-2">
-                <CardHeader>
-                  <CardTitle>Daily activity</CardTitle>
-                  <CardDescription>Calls and errors per day, local time.</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  {o.series.length ? <DailyChart series={o.series} /> : <p className="text-sm text-muted-foreground">No daily data yet.</p>}
-                </CardContent>
-              </Card>
-              <Card>
-                <CardHeader>
-                  <CardTitle>Outcome mix</CardTitle>
-                  <CardDescription>How LeanKG calls ended.</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <OutcomeBar mix={o.outcome_mix} />
-                </CardContent>
-              </Card>
-            </div>
-            <div className="grid gap-5 md:grid-cols-2">
-              <Card>
-                <CardHeader>
-                  <CardTitle>Top failure reasons</CardTitle>
-                  <CardDescription>
-                    <Link to="/failures" className="underline underline-offset-2">
-                      See failures with guidance
-                    </Link>
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <BarList items={o.top_failures} label={humanize} color="var(--status-critical)" emptyText="No failures in this window." />
-                </CardContent>
-              </Card>
-              <Card>
-                <CardHeader>
-                  <CardTitle>Per-client split</CardTitle>
-                  <CardDescription>Calls by agent client.</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <BarList items={o.by_client} label={humanize} />
-                </CardContent>
-              </Card>
-            </div>
+    <div className="alert">
+      <p>
+        Recording is off{last ? `. The last recorded look-up was on ${fmtDay(last.date)}, and these figures no longer change` : ''}. Starting it keeps the action, outcome, wait and token counts of each call on this computer, without the questions.
+      </p>
+      <button type="button" className="btn k" onClick={start}>Start recording</button>
+      {error ? <p className="problem" role="alert">{error}</p> : null}
+    </div>
+  );
+}
+
+function Days({ view, data }: { view: View; data: Overview }) {
+  const [only, setOnly] = useState<Verdict>();
+  const days = data.daily.map((d) => ({ date: d.date, values: COUNTS.map((k) => d[k]) }));
+  const totals = COUNTS.map((k) => data.totals[k] ?? 0);
+  return (
+    <Box title="Look-ups per day" act={<Period view={view} />}>
+      <div className="kpi">
+        {VERDICTS.map((v, i) => (
+          <button key={v} type="button" aria-pressed={only === v} onClick={() => setOnly(only === v ? undefined : v)}>
+            <span className="v">{fmtInt(totals[i])}</span>
+            <span className="k"><i className={`sq ${v}`} />{verdictLabel(v)}</span>
+          </button>
+        ))}
+      </div>
+      <Columns days={days} height={236} only={only} />
+      {data.totals.lookups ? (
+        <DataTable caption="Look-ups per day" head={['Day', ...VERDICTS.map(verdictLabel)]}
+          rows={days.filter((d) => d.values.some(Boolean)).map((d) => [<a key={d.date} href={view.href({ page: 'sessions', day: d.date })}>{fmtDay(d.date)}</a>, ...d.values])} />
+      ) : <p className="dim">No look-ups in this period. Ask your agent about this code, or choose a longer period.</p>}
+    </Box>
+  );
+}
+
+function Why({ view }: { view: View }) {
+  const state = useLoad(`failures ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal));
+  return (
+    <Box title="Why look-ups failed" act={state.data?.total ? <a href={view.href({ page: 'failures' })}>all {fmtInt(state.data.total)}</a> : undefined}>
+      <Loading state={state} what="the failures">
+        {(data) => data.total ? (
+          <Bars rows={groupFailures(data, !!view.url.hide).slice(0, 5).map((g) => ({
+            key: g.key, label: g.title, value: g.count, shown: fmtInt(g.count), href: view.href({ page: 'failures', cause: g.key }),
+            extra: g.command ? <Command text={g.command} /> : <p className="dim s help">{g.help}</p>,
+          }))} />
+        ) : <p className="dim">No look-up failed in this period.</p>}
+      </Loading>
+    </Box>
+  );
+}
+
+function Tokens({ data }: { data: Overview }) {
+  const value = (key: string) => data.metrics?.find((m) => m.key === key)?.value ?? null;
+  const back = value('out_tokens'), saved = value('tokens_saved');
+  const show = (v: number | null) => (v === null ? 'Not measured' : fmtValue(v, 'count'));
+  return (
+    <Box title="Tokens">
+      {back || saved ? <div className="ratio" aria-hidden="true"><i style={{ flex: back ?? 0 }} /><i className="rest" style={{ flex: saved ?? 0 }} /></div> : null}
+      <div className="sides">
+        <div><div className="big">{show(back)}</div><div className="s dim">returned to agents</div></div>
+        <div className="r"><div className="big">{show(saved)}</div><div className="s dim">saved against reading files, estimate</div></div>
+      </div>
+    </Box>
+  );
+}
+
+function Who({ view, data }: { view: View; data: Overview }) {
+  const all = data.clients.reduce((n, c) => n + c.lookups, 0);
+  return (
+    <Box title="Who asked">
+      {all ? (
+        <Bars rows={data.clients.map((c) => ({ key: c.client, label: clientName(c.client), value: c.lookups, shown: `${Math.round((100 * c.lookups) / all)}%`, href: view.href({ client: c.client }) }))} />
+      ) : <p className="dim">No agent asked anything in this period.</p>}
+    </Box>
+  );
+}
+
+export function OverviewPage({ view }: { view: View }) {
+  const state = useLoad(`overview ${windowKey(view)} ${view.caps?.recording}`, scopeOf(view), (signal) => apiGet<Overview>('overview', windowParams(view), signal));
+  return (
+    <Loading state={state} what="the overview" frame={<Box title="Look-ups per day"><p className="dim wait" role="status">Loading the overview</p></Box>}>
+      {(data) => (
+        <>
+          <Head {...overviewHeadline(data.totals)} />
+          {view.folder ? (
+            <p className="s dim">Figures of the {view.folder.repos.length} repositories in {folderName(view.caps?.folders ?? [], view.folder, !!view.url.hide)}. <a href={view.href({ project: undefined })}>Show all look-ups</a></p>
+          ) : view.url.project ? (
+            <p className="s dim">Figures of the chosen project only. <a href={view.href({ project: undefined })}>Show all look-ups</a></p>
+          ) : view.caps?.filtered ? null : (
+            <p className="s dim">Figures cover all recorded look-ups on this computer.{view.project ? <> <a href={view.href({ project: view.project.id })}>Show only the chosen project</a></> : null}</p>
+          )}
+          <RecordingNotice view={view} data={data} />
+          {view.folder ? <ProjectsPanel view={view} /> : null}
+          <Days view={view} data={data} />
+          <div className="two">
+            <Why view={view} />
+            <Box title="How long an answer took"><Latency least={3} lookups={data.daily.flatMap((d) => d.lookups ?? [])} /></Box>
           </div>
-        )}
-      </AsyncBody>
-    </>
+          <div className="two">
+            <Tokens data={data} />
+            <Who view={view} data={data} />
+          </div>
+        </>
+      )}
+    </Loading>
   );
 }

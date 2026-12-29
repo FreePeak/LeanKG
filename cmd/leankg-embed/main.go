@@ -30,6 +30,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/cliargs"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/embed"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -179,7 +180,7 @@ func lock(dir string) (func(), error) {
 	if lockDir == "" || lockDir == "." {
 		lockDir = filepath.Join(dir, ".leankg")
 	}
-	if err := os.MkdirAll(lockDir, 0o755); err != nil {
+	if err := os.MkdirAll(lockDir, leankghome.DirMode); err != nil {
 		return nil, err
 	}
 	lockPath := filepath.Join(lockDir, "embed.lock")
@@ -319,6 +320,9 @@ func cmdImport(ctx context.Context, args []string) error {
 	report, err := embed.ImportNDJSON(ctx, st, cfg, *modelID, *revision, *distance, *dims, r)
 	if err != nil {
 		return fmt.Errorf("import: %w", err)
+	}
+	for _, note := range report.Notes {
+		fmt.Fprintln(os.Stderr, note)
 	}
 	b, _ := json.Marshal(report)
 	fmt.Println(string(b))

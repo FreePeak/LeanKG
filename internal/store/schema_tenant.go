@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 )
 
@@ -308,7 +307,7 @@ CREATE INDEX idx_env_snapshots_qn ON env_snapshots (qualified_name);
 
 // applyTenantMigration runs the blocks for the tables present in the store,
 // skipping append-only tables that already carry project_id.
-func applyTenantMigration(ctx context.Context, tx *sql.Tx) error {
+func applyTenantMigration(ctx context.Context, tx migrationConn) error {
 	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table'`)
 	if err != nil {
 		return err
@@ -350,10 +349,33 @@ func applyTenantMigration(ctx context.Context, tx *sql.Tx) error {
 
 // migrationAppliers are migrations whose DDL runs through Go (migration 21
 // adapts to whichever tables a store actually has).
-var migrationAppliers = map[int]func(context.Context, *sql.Tx) error{
-	21: applyTenantMigration,
+var migrationAppliers = map[int]func(context.Context, migrationConn) error{
+	21:               applyTenantMigration,
+	22:               applyTypeIndex,
+	25:               applyCompactGraph,
+	relationsVersion: applyRelationsPerFile,
+	gitTextVersion:   applyGitText,
+}
+
+// applyTypeIndex indexes the element types of a project, so the Go type
+// declarations can be read on their own to follow embedding. A store without
+// the elements table has nothing to index.
+func applyTypeIndex(ctx context.Context, tx migrationConn) error {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'code_elements'`).Scan(&n); err != nil || n == 0 {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_code_elements_type ON code_elements (project_id, element_type)`)
+	return err
 }
 
 func init() {
 	migrations = append(migrations, migration{version: 21, name: "shared-store-tenant", ddl: ""})
+	migrations = append(migrations, migration{version: 22, name: "element-type-index", ddl: ""})
+	migrations = append(migrations, migration{version: 23, name: "go-uses", ddl: goUsesDDL})
+	// 25: the compact graph (graph.go). 24 dropped indexes of the tables it
+	// replaces and was never released.
+	migrations = append(migrations, migration{version: 25, name: "compact-graph", ddl: ""})
+	migrations = append(migrations, migration{version: relationsVersion, name: "relations-per-file", ddl: ""})
+	migrations = append(migrations, migration{version: gitTextVersion, name: "git-text", ddl: ""})
 }

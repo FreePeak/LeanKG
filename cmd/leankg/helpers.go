@@ -1,16 +1,19 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -28,9 +31,11 @@ import (
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/refresh"
 	"github.com/FreePeak/LeanKG/internal/rest"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/sources"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/summarize"
+	"github.com/FreePeak/LeanKG/internal/webhook"
 )
 
 // httpMux wraps the MCP handler with a /health endpoint for supervision.
@@ -58,12 +63,16 @@ func gateAutoConfig(st store.Backend, mcp, autoConfig http.Handler) http.Handler
 
 // restRoot mounts the REST listener's routes around its gated handler. The
 // auth bootstrap is public by design (its handlers enforce their own checks).
+// The git webhook is public to the gate because a git host cannot send a
+// bearer token: internal/webhook authenticates every call with its own secret
+// and answers 404 while none is set.
 // On a hosted listener /health answers ahead of the gate, so an orchestrator
 // probe needs no token, and the project registry is mounted with its own Admin
 // check. Everything else sits behind the bearer gate.
-func restRoot(st auth.Store, hosted bool, projectAdmin, api http.Handler) http.Handler {
+func restRoot(st auth.Store, hosted bool, projectAdmin, gitHook, api http.Handler) http.Handler {
 	root := http.NewServeMux()
 	root.Handle("/api/v1/auth/", auth.Public(auth.Routes(st)))
+	root.Handle("POST "+webhook.Path, auth.Public(gitHook))
 	if hosted {
 		root.Handle("GET /health", auth.Public(rest.HealthHandler()))
 		root.Handle("/api/v1/projects", auth.Public(projectAdmin))
@@ -114,6 +123,23 @@ func joinFleet(done <-chan struct{}, budget time.Duration) bool {
 type endpoint struct {
 	addr string
 	h    http.Handler
+	// open reports whether the server gates nobody (see openGate). Nil is a
+	// listener with no gate at all.
+	open func(context.Context) bool
+	// bodyTimeout overrides the default bodyTimeout; tests shorten it.
+	bodyTimeout time.Duration
+}
+
+// bodyTimeout is how long an unauthenticated request body may take to arrive.
+const bodyTimeout = 30 * time.Second
+
+// openGate reports whether st authenticates no caller. An unknown state counts
+// as open, the stricter side for the browser guard.
+func openGate(st auth.Store) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		gated, err := auth.GateEnabled(ctx, st)
+		return err != nil || !gated
+	}
 }
 
 // listener is a bound socket and the server that serves it.
@@ -123,7 +149,8 @@ type listener struct {
 }
 
 // bindAll binds every endpoint before anything serves, so a port that is
-// already in use is reported before a request is accepted. When one bind
+// already in use is reported before a request is accepted. Every listener is
+// wrapped in the guards its requests need before a route sees them. When one bind
 // fails, the listeners bound so far are closed and the error is returned.
 func bindAll(eps ...endpoint) ([]listener, error) {
 	ls := make([]listener, 0, len(eps))
@@ -135,7 +162,10 @@ func bindAll(eps ...endpoint) ([]listener, error) {
 			}
 			return nil, fmt.Errorf("bind %s: %w", ep.addr, err)
 		}
-		ls = append(ls, listener{ln: ln, srv: &http.Server{Handler: ep.h, ReadHeaderTimeout: 5 * time.Second}})
+		ls = append(ls, listener{ln: ln, srv: &http.Server{
+			Handler:           httpx.BodyDeadline(cmp.Or(ep.bodyTimeout, bodyTimeout), httpx.BrowserGuard(ep.open, webhook.Path, ep.h)),
+			ReadHeaderTimeout: 5 * time.Second,
+		}})
 	}
 	return ls, nil
 }
@@ -198,7 +228,7 @@ func openEngine(ctx context.Context, dir string, mode store.Mode) (*core.Engine,
 	// `leankg query --action semantic` could never reach L3 even with a
 	// provider running — found dogfooding the real repo.
 	var embedder embed.Provider
-	if cfg, cerr := embedConfigFromEnv(); cfg.Provider != "" || cfg.BaseURL != "" {
+	if cfg, cerr := embedConfigFromEnv(); embedenv.Asked(cfg, false) && !queryEmbedOff(dir) {
 		if cerr == nil {
 			p, _, perr := embed.Attach(cfg)
 			if cerr = perr; perr == nil {
@@ -214,7 +244,7 @@ func openEngine(ctx context.Context, dir string, mode store.Mode) (*core.Engine,
 	if _, aerr := reg.Activate(ctx, dir); aerr == nil {
 		langReg = reg
 	}
-	return core.New(st, core.Options{Embedder: embedder, ProjectDir: dir, Langs: langReg}), st, nil
+	return core.New(st, core.Options{Embedder: embedder, ProjectDir: dir, Langs: langReg, Fields: childFields}), st, nil
 }
 
 // hookMaxFilesDefault is the indexable-file count above which the SessionStart
@@ -273,11 +303,18 @@ func embedConfigFromEnv() (embed.Config, error) {
 	return embedenv.Load(os.Getenv)
 }
 
+// errEmbedNotAsked is the skip reason of a verb that embeds nobody asked for.
+var errEmbedNotAsked = errors.New("not asked for: pass --embed or set LEANKG_EMBED_PROVIDER or LEANKG_EMBED_BASE_URL")
+
 // embedStart is the start function for the configuration cfg names (a spawning
-// start for a manual run). A malformed configuration is returned by the function
+// start for a manual run). It starts nothing unless embedding was asked for
+// (embedenv.Asked; requested is the verb's --embed). A malformed configuration is returned by the function
 // rather than by the caller, so it degrades the embed stage with its reason.
-func embedStart(cfg embed.Config, cfgErr error) func(context.Context) (embed.Provider, func(), error) {
+func embedStart(cfg embed.Config, cfgErr error, requested bool) func(context.Context) (embed.Provider, func(), error) {
 	return func(ctx context.Context) (embed.Provider, func(), error) {
+		if !embedenv.Asked(cfg, requested) {
+			return nil, func() {}, errEmbedNotAsked
+		}
 		if cfgErr != nil {
 			return nil, func() {}, cfgErr
 		}
@@ -285,11 +322,59 @@ func embedStart(cfg embed.Config, cfgErr error) func(context.Context) (embed.Pro
 	}
 }
 
-// embedStartFromEnv is embedStart over the environment, for verbs that refresh
-// the index and embed in one pass.
-func embedStartFromEnv() func(context.Context) (embed.Provider, func(), error) {
+// startQueryEmbedder starts the query-time provider of a serve over dir, or
+// returns nil when none is configured, "embed": false turns it off, or it will
+// not start. release is never nil.
+//
+// A query-time embedder is an OPTION on the serve path, not a precondition: the
+// engine serves exact (L1), fuzzy (L2), graph, memory, REST and UI without it,
+// and the L3 rung already degrades with a reason when no embedder is wired
+// (core.rungSemantic). So a provider that will not start — no llama.cpp
+// installed, a port held by something else, a model that will not load — costs
+// L3 and nothing else. It used to be log.Fatalf, which meant one failed sidecar
+// took the whole MCP server down with it: an operator's server answered no
+// health probe at all, and the client reported "unreachable" with no clue why
+// (found 2026-10-03 driving xdev's autostart, where LEANKG_EMBED_SIDECAR_PORT
+// pointed at a port a previous sidecar still held).
+func startQueryEmbedder(ctx context.Context, dir string, cfg embed.Config, cfgErr error) (embed.Provider, func()) {
+	noop := func() {}
+	if !embedenv.Asked(cfg, false) || queryEmbedOff(dir) {
+		return nil, noop
+	}
+	p, release, err := embedStart(cfg, cfgErr, false)(ctx)
+	if err != nil {
+		log.Printf("embed provider unavailable — serving without L3 semantic: %v", err)
+		return nil, noop
+	}
+	return p, release
+}
+
+// queryEmbedOff reports whether "embed": false covers dir, and says so: no
+// query, memory recall included, may then contact or wait for a provider.
+func queryEmbedOff(dir string) bool {
+	off := setupcfg.EmbedOffBy(dir)
+	if off != "" {
+		log.Printf("embed provider not used: turned off by %s", off)
+	}
+	return off != ""
+}
+
+// embedFromEnv is embedStart and its policy over the environment, for verbs
+// that refresh the index and embed in one pass. requested is the verb's --embed.
+func embedFromEnv(requested bool) (func(context.Context) (embed.Provider, func(), error), refresh.EmbedPolicy) {
 	cfg, err := embedConfigFromEnv()
-	return embedStart(cfg, err)
+	policy := embedPolicy(cfg, err)
+	policy.Requested = requested
+	return embedStart(cfg, err, requested), policy
+}
+
+// embedPolicy lets the embed stage skip a sidecar with nothing to do; a
+// malformed configuration is left for the start function to report.
+func embedPolicy(cfg embed.Config, cfgErr error) refresh.EmbedPolicy {
+	if cfgErr != nil {
+		return refresh.EmbedPolicy{}
+	}
+	return refresh.EmbedPolicy{Config: &cfg}
 }
 
 // hookEmbedStart is the hook's provider policy for the embed stage. It attaches
@@ -339,7 +424,22 @@ func indexStoreDir(project, target string) string {
 // honoured between files: a done ctx stops the run with its error. A ctx that
 // carries a spent index.WithBudget stops it between directories with
 // index.ErrBudget. Either way the directories already written stay committed.
-func runIndex(ctx context.Context, project, target, source, refName, auth string, rebaseRoot ...bool) error {
+// The summary goes to out: a --stdio server's stdout is the MCP stream, so only
+// the CLI verbs pass os.Stdout. The caller holds the store's index lock.
+// indexMode is what `index` asks of runIndex beyond an update.
+type indexMode struct {
+	rebaseRoot, rebuild bool
+	// run does the extraction in place of this process; nil extracts here.
+	run index.Runner
+	// at is the store a serving process resolved at its start; nil resolves it.
+	at *store.OpenOptions
+}
+
+func runIndex(ctx context.Context, out io.Writer, project, target, source, refName, auth string, modes ...indexMode) error {
+	var mode indexMode
+	if len(modes) > 0 {
+		mode = modes[0]
+	}
 	dir := indexStoreDir(project, target)
 	indexTarget := target
 	if source != "" {
@@ -381,7 +481,7 @@ func runIndex(ctx context.Context, project, target, source, refName, auth string
 		}
 		projectcfg.EnsureIdentityFieldsForDB(filepath.Join(dir, ".leankg"), abs)
 	}
-	st, err := openStore(ctx, dir, "", store.RW)
+	st, err := openAt(ctx, mode.at, dir, store.RW)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
@@ -393,13 +493,22 @@ func runIndex(ctx context.Context, project, target, source, refName, auth string
 	if _, aerr := reg.Activate(ctx, indexTarget); aerr != nil {
 		return fmt.Errorf("language detection: %w", aerr)
 	}
-	if len(rebaseRoot) > 0 && rebaseRoot[0] {
+	if mode.rebaseRoot {
 		// The checkout moved: adopt the new root deliberately (RS-02 tripwire).
 		if err := index.RebaseRoot(ctx, st, indexTarget); err != nil {
 			return fmt.Errorf("rebase root: %w", err)
 		}
 	}
-	res, err := index.IndexDirWith(ctx, st, indexTarget, reg)
+	run := index.IndexDirWith
+	if mode.rebuild {
+		run = index.Rebuild
+	}
+	var res index.Result
+	if mode.run != nil {
+		res, err = mode.run(ctx, indexTarget)
+	} else {
+		res, err = run(ctx, st, indexTarget, reg)
+	}
 	if err != nil {
 		return fmt.Errorf("index %s: %w", indexTarget, err)
 	}
@@ -408,40 +517,49 @@ func runIndex(ctx context.Context, project, target, source, refName, auth string
 	// and the orphan sweep removes edges the run did not write.
 	// The run already succeeded, so a count that cannot be read is a warning on
 	// stderr with exit 0, and the summary keeps the figures it does have.
+	// Files that could not be read or extracted; each was logged by name.
+	failed := ""
+	if res.Failed > 0 {
+		failed = fmt.Sprintf(" failed=%d", res.Failed)
+	}
+	if note := res.NotPresentNote(); note != "" {
+		failed += " (" + note + ")"
+	}
+	// Files read only in part, with up to three of their names.
+	if part, perr := index.PartialFiles(ctx, st); perr != nil {
+		fmt.Fprintf(os.Stderr, "index: warning: partly read files unavailable: %v\n", perr)
+	} else if len(part) > 0 {
+		failed += fmt.Sprintf(" partial=%d (%s)", len(part), strings.Join(part[:min(len(part), 3)], ", "))
+	}
 	elements, eerr := st.ElementCount(ctx)
 	relationships, rerr := st.RelationshipCount(ctx)
 	if cerr := errors.Join(eerr, rerr); cerr != nil {
 		fmt.Fprintf(os.Stderr, "index: warning: stored totals unavailable: %v\n", cerr)
-		fmt.Printf("indexed %s: files=%d skipped=%d\n", indexTarget, res.Files, res.Skipped)
+		fmt.Fprintf(out, "indexed %s: files=%d skipped=%d%s\n", indexTarget, res.Files, res.Skipped, failed)
 	} else {
-		fmt.Printf("indexed %s: files=%d elements=%d relationships=%d skipped=%d\n",
-			indexTarget, res.Files, elements, relationships, res.Skipped)
+		fmt.Fprintf(out, "indexed %s: files=%d elements=%d relationships=%d skipped=%d%s\n",
+			indexTarget, res.Files, elements, relationships, res.Skipped, failed)
 	}
 	// The count line ends the command with no obvious next step, and the one
 	// that matters (wire an agent) lives in a different verb.
-	fmt.Println("next: leankg install --target <client>  (claude-code | cursor | codex | gemini | opencode | omp | xdev)")
+	fmt.Fprintln(out, "next: leankg install --target <client>  (claude-code | cursor | codex | gemini | opencode | omp | xdev)")
 
 	// Issue #376: stamp the project in the fleet registry. Best-effort by
 	// contract — a fleet-bookkeeping failure must never turn a successful index
 	// into a failed command, and an unreachable registry (a Postgres fleet the
 	// CLI cannot see) is exactly that. dir, not indexTarget: dir is the store's
 	// project identity, which is what a portfolio child opens.
-	if rerr := portfolioreg.RegisterAfterIndex(ctx,
-		portfolioreg.Options{Engine: os.Getenv("LEANKG_DB_ENGINE"), PGURL: projectcfg.PGURL(dir)},
+	registry := portfolioreg.Options{Engine: os.Getenv("LEANKG_DB_ENGINE")}
+	if mode.at != nil {
+		registry = portfolioreg.Options{Engine: mode.at.Engine, PGURL: mode.at.PGURL}
+	} else {
+		registry.PGURL = projectcfg.PGURL(dir)
+	}
+	if rerr := portfolioreg.RegisterAfterIndex(ctx, registry,
 		st, dir); rerr != nil {
 		fmt.Fprintf(os.Stderr, "index: portfolio registry: %v\n", rerr)
 	}
 
-	// Optional LLM-meaning pass (issue #297): OFF unless opted in —
-	// summarizing spends tokens and indexing must never start calling an
-	// LLM just because one is configured for the query tier.
-	if sr, ran, serr := summarize.RunAfterIndex(ctx, st, dir); ran {
-		if serr != nil {
-			fmt.Fprintf(os.Stderr, "index: post-index summarize skipped: %v\n", serr)
-		} else {
-			fmt.Println(sr.Summary())
-		}
-	}
 	// Freshness bookkeeping: status/doctor compare the watermark against this
 	// snapshot, and the CLI writer path bypasses the Engine — without it a
 	// freshly indexed project reads as possibly_stale forever.
@@ -451,24 +569,58 @@ func runIndex(ctx context.Context, project, target, source, refName, auth string
 	return nil
 }
 
+// summarizeAfterIndex is the optional LLM-meaning pass (issue #297) after a
+// successful runIndex: OFF unless opted in — summarizing spends tokens and
+// indexing must never start calling an LLM just because one is configured for
+// the query tier. Call it after releasing the index lock: the pass waits on the
+// LLM for minutes, and takes the lock itself to write its nodes.
+func summarizeAfterIndex(ctx context.Context, out io.Writer, dir string, at ...*store.OpenOptions) {
+	if !summarize.AfterIndexEnabled() {
+		return
+	}
+	st, err := openAt(ctx, append(at, nil)[0], dir, store.RW)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "index: post-index summarize skipped: open store: %v\n", err)
+		return
+	}
+	defer st.Close()
+	sr, ran, serr := summarize.RunAfterIndex(ctx, st, dir)
+	switch {
+	case !ran:
+		return
+	case serr != nil:
+		fmt.Fprintf(os.Stderr, "index: post-index summarize skipped: %v\n", serr)
+	default:
+		fmt.Fprintln(out, sr.Summary())
+	}
+	if _, ierr := store.RefreshInventory(ctx, st); ierr != nil {
+		fmt.Fprintf(os.Stderr, "index: inventory snapshot: %v\n", ierr)
+	}
+}
+
 // indexEmbed runs the incremental embed that follows a successful index, on the
 // project store at storeDir. A manual run may spawn the provider; the hook only
 // attaches (embed.AttachHookProvider) and only within LEANKG_HOOK_MAX_EMBED
-// (hookEmbedStart). It never fails the command: a skip or a failed embed prints
+// (hookEmbedStart). Unasked (embedenv.Asked; requested is --embed) it does
+// nothing, silently: vectors already stored stay as they are. It never fails the command: a skip or a failed embed prints
 // one `embed skipped:` line and returns.
-func indexEmbed(ctx context.Context, storeDir string, hook bool) {
+func indexEmbed(ctx context.Context, storeDir string, hook, requested bool) {
+	cfg, cfgErr := embedConfigFromEnv()
+	if !embedenv.Asked(cfg, requested) {
+		return
+	}
 	st, err := openStore(ctx, storeDir, "", store.RW)
 	if err != nil {
 		fmt.Printf("embed skipped: open store: %v\n", err)
 		return
 	}
 	defer st.Close()
-	cfg, cfgErr := embedConfigFromEnv()
-	start := embedStart(cfg, cfgErr)
+	start, policy := embedStart(cfg, cfgErr, requested), embedPolicy(cfg, cfgErr)
+	policy.Requested = requested
 	if hook {
 		start = hookEmbedStart(st, storeDir, cfg, cfgErr)
 	}
-	rep, skipped, err := refresh.EmbedStage(ctx, st, storeDir, start, "incremental")
+	rep, skipped, err := refresh.EmbedStage(ctx, st, storeDir, start, "incremental", policy)
 	switch {
 	case err != nil:
 		fmt.Printf("embed skipped: %v\n", err)
@@ -514,4 +666,10 @@ func sameIndexRoot(a, b string) (bool, error) {
 		return false, err
 	}
 	return na == nb, nil
+}
+
+// embedAsked reports whether the environment alone asks for embeddings.
+func embedAsked() bool {
+	cfg, _ := embedConfigFromEnv()
+	return embedenv.Asked(cfg, false)
 }

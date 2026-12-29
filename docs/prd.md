@@ -10,6 +10,83 @@
 
 ## Changelog
 
+### search-words: several words rank by the words an element holds (SEARCH-WORDS-01) (2026-12-27)
+
+**Requirement (SEARCH-WORDS-01).** A query of several words ranks elements by how many of its words each one holds, and a guessed name falls back to the nearest real name. Search uses no embeddings.
+
+The calling agent's model is the semantic part: it is taught to send likely names, other words and the doc line and signature it expects instead of the question, and a compact search of 8 words or more with no limit lists up to 30 rows to choose from.
+
+### search-hook: one graph line after a search, opt-in in Claude Code (SEARCH-HOOK-01) (2026-12-27)
+
+**Requirement (SEARCH-HOOK-01).** `leankg hook search` is an opt-in hook for Claude Code that adds one line of graph facts after a search. A live session was checked; the benefit is not shown yet.
+
+### ui-one-web: one dashboard for usage, sessions, code map, failures and knowledge (UI-ONE-WEB) (2026-12-27)
+
+**Requirement (UI-ONE-WEB).** One dashboard app shows usage, sessions, code map, failures and knowledge, served by `leankg dashboard` and `leankg serve --ui`. The ui-v2 app is removed.
+
+### index-robust: a directive or an unreadable file does not stop the index (INDEX-ROBUST-01) (2026-12-27)
+
+**Requirement (INDEX-ROBUST-01).** A line directive does not crash the index. A file that cannot be extracted is skipped and counted in the index summary.
+
+### hub-auth: a token, account or web page gains nothing beyond what it was given (FR-HUB-AUTH-01) (2026-12-27)
+
+**Trigger:** a review of commit 6d887c9: a viewer could become a full admin through an org it created, any account could claim any project, and a web page could mint a token on an open server.
+
+**Acceptance:** (1) an org role never raises a token; a minted token keeps its minter's org and project scope and ends with it. (2) Only a server admin claims projects, or registers accounts on a gated hub; a scoped admin manages only its own scope. (3) An open server refuses cross-origin browser requests and, on loopback, foreign `Host` names. (4) `auth admin init` refuses a git-tracked env file and a password it did not generate. (5) An unauthenticated request body that stalls is cut after 30 seconds.
+
+### hub-files: a shared server keeps files, memory and tools inside the caller's reach (FR-HUBFILE-01) (2026-12-27)
+
+**Trigger:** a review of commit 6d887c9: a viewer could read a project's `.env`, which holds the admin password, and host files through pushed memory links.
+
+**Acceptance:** (1) No read, import or index path takes a secret-bearing file, also through a symlink or another letter case. (2) A caller limited to some projects reads only its project's files and, under `--memory-global`, only that project's bank. (3) A link inside a repository's memory tree that leaves the tree is refused on every run; a memory folder link leaving the project is refused on an untrusted server and followed on a local run. (4) A server that indexes pushed content or serves several projects runs no repository tool at index or query time.
+
+**Requirement (HUB-SEC-03).** A listening server refuses to start when a repository file names a store or a root outside the repository, unless `LEANKG_TRUST_REPO=1` is set. Secret files with a language code in the name are refused.
+
+### store-file-modes: what LeanKG keeps is its owner's alone (FR-STORE-MODE-01) (2026-12-27)
+
+**Trigger:** `leankg.db` was created `0644` in a `0755` home, and the telemetry ledger and memory indexes the same, so other local users could read them.
+
+**Acceptance:** (1) A new SQLite database (store, fleet registry, telemetry ledger, memory index) is `0600`, its `-wal` and `-shm` too, and a LeanKG home or database directory that is made is `0700`, under any umask. (2) A writer tightens an existing one only in LeanKG's home, directly in it or in its `memory` tree, and the directory itself only for `~/.leankg`. (3) A database in a project directory or a path the user chose keeps its mode, as does a folder that already existed. (4) A read-only open changes no mode. (5) Processes that start together on a new telemetry ledger all open it. Tests: `filemode_test.go` in `internal/store`, `internal/telemetry`, `internal/memory`, `internal/harnessdocs` and `internal/registry`, `internal/index/lockmode_test.go`, `internal/leankghome/database_test.go`, `internal/refresh/filemode_test.go`, `cmd/leankg-embed/filemode_test.go`. Limits: Markdown memory files and `registry.json` keep their mode; a project's `.leankg` that another writer made first stays `0755`; with `LEANKG_HOME` set, an older `--memory-global` index under `~/.leankg` is not tightened.
+
+### concurrent-first-start: servers that start together on a new store all start (FR-START-01..02) (2026-12-27)
+
+**Trigger (v0.43.0):** six servers started together on an empty home, and five exited while migrating, most on `UNIQUE constraint failed: schema_migrations.version`.
+
+**Acceptance:** (1) Concurrent first opens of a missing store all succeed and leave each migration recorded once, the larger page size and WAL. (2) A start with nothing pending takes no write lock, so it does not wait for an index run. (3) A migration, the adoption of legacy rows and the FTS terms rebuild check again after taking the lock, and each happens once. (4) Five rounds of six servers on an empty home: none exits, and every round stores the elements, relationships and migrations of a single first start. (5) A first start indexes the project, one server of several doing the work, unless an `mcp.*` setting switches auto-index off: `serve` starts it after the store is open. Tests: `internal/store/migrate_race_test.go`, `internal/store/migrate_concurrent_test.go`, `cmd/leankg/firststart_test.go`. Limits: SQLite only, the PostgreSQL migrator still reads its ledger without a lock; an older binary starting at the same moment can still exit, and when it held the index lock that start indexes nothing; the auto-index gate does not read the stored auto/manual setup choice.
+
+### release-regressions: fixes against v0.43.0 (FR-REG-01) (2026-12-27)
+
+- Indexing, refresh, import and watch work on a project directory that cannot be written, with the shared store.
+- `serve --memory` answers `initialize` at once during a memory index rebuild; memory calls report that the index is being prepared.
+- Search matches rows an older release writes into the current memory index.
+- The post-index summarize pass does not hold the index lock while it waits on the LLM.
+
+### hub-merge: what the hub slices do together (FR-HUB-MERGE-01..02) (2026-12-27)
+
+**Acceptance:** (1) `leankg index` releases the index lock before it embeds. (2) A received push and its commit wait for a running index and answer 503 past the bound. (3) A writer waits at most 2 s for the bank lock, so a session start still prints its memory block while another process holds it. (4) The harness index is masked by `~/.leankg/memory/scrub.txt` also when `LEANKG_HOME` moves its banks, and no memory command changes those banks.
+
+### embed-config-gate: `"embed": false` turns automatic embedding off (2026-12-27)
+
+`"embed": false` in the project's `.leankg/config.json`, else in `$LEANKG_HOME/config.json`, stops every automatic embed path and names the file on the `embed skipped` line; `--no-embed` and `setup --embed` win over both, `leankg-embed` always embeds, and query-time embedding in `serve` is unaffected. A `false` that an earlier release wrote unasked (next to `setup`, without `config_version`) is ignored. An empty backlog spawns no sidecar while the collection identity and sidecar command line are unchanged. Acceptance: `TestIndexEmbedConfigGate`, `TestRefreshEmbedConfigGate`, `TestIndexNothingToEmbedStartsNoSidecar` (`cmd/leankg/index_embedoff_test.go`), `TestSaveNeverInventsEmbed` (`internal/setupcfg`).
+
+### auto-index-lock: one index run per store (FR-LOCK-01..04) (2026-12-27)
+
+**Trigger (v0.43.0):** six `serve --stdio --memory` processes started on one stale store all auto-indexed. One failed with `SQLITE_BUSY`, the graph ended with fewer relationships than one run produces, a later reindex did not restore them, and `status` said fresh. The orphan sweep of one run removed edges into files another run had deleted and not yet rewritten; unchanged directories are never re-linked, and the file records read as current. The `indexed ...` line also went to stdout, the MCP stream.
+
+**Acceptance:** (1) every writer of a project's graph takes `.leankg/index.lock`; start-up auto-index never waits, and re-checks freshness once it has the lock. (2) Concurrent auto-index on a stale store ends with the element and relationship counts of one run. (3) A `--stdio` start on a stale store writes only JSON-RPC to stdout. (4) Two projects writing the shared store at once do not fail with `SQLITE_BUSY` (RW transactions take the write lock at begin). Who waits and who skips: [CLI reference](cli-reference.md#one-index-run-per-store). `leankg gc` and `leankg vacuum` wait for it before they sweep. (5) A run that changes the graph and does not finish, a first index included, reads `possibly_stale` and is resumed by auto-index. Open limits: a first index interrupted by an older version carries no mark; a project without git is auto-indexed only with `require_git_for_auto_index: false`.
+
+### hub-incremental-sync - a hub stays in step with its repositories (HUB-01..HUB-03) (2026-12-27)
+
+**HUB-01, exit status.** A rejected `leankg push` or `leankg pull` exits 1 with the reason on stderr. Before this a `413` or `401` exited 0 and looked like a success. Acceptance: `TestPushAndPullExitNonZeroWhenTheRemoteRefuses` (`cmd/leankg/federation_test.go`).
+
+**HUB-02, batched push with deletes.** `leankg push` compares a hash per file with the receiver (`GET /api/v2/graph/manifest`), sends the changed files in requests under the unchanged 1 MiB cap (`POST /api/v2/graph/push`), and then removes stale rows (`POST /api/v2/graph/commit`). Provenance stays in row metadata (`federation_source`, `federation_push`, `federation_shared`), so there is no migration. Acceptance: a symbol and a file deleted locally leave the hub; rows the hub indexed, or another source wrote, stay; an interrupted push removes nothing and repeating it converges; `?project=` obeys the project grant; a read-only project refuses (`internal/federation/sync_test.go`, `cmd/leankg/push_project_test.go`).
+
+**HUB-03, git webhook.** `POST /api/v1/webhook/git?project=<name>` on the REST listener fetches and fast-forwards that project's checkout, then runs `leankg index` as a child process. It is off unless `LEANKG_WEBHOOK_SECRET` is set, verifies a GitHub HMAC or GitLab token, takes nothing from the payload, answers 202 and coalesces signals per project. A dirty or diverged checkout is left alone and logged. Acceptance: `internal/webhook/webhook_test.go`, `internal/sources/fastforward_test.go`, `cmd/leankg/webhook_test.go`. Setup: `docs/deployment.md`.
+
+**HUB-SEC, content and callers a hub does not trust.** An index on a server runs no command the repository names, the webhook fetches without the index lock and runs no hook or checkout-configured command, a push writes only its own source (bound to a repository and an owner, with a checked `push_id`), an empty or half-indexed store is not pushed, pull writes under the index lock, `forget` refuses where `supersede` does, and telemetry masks the text of memory writes. Acceptance: `internal/index/repoexec_test.go`, `internal/federation/sync_test.go`, `internal/federation/server_test.go`, `internal/sources/fastforward_test.go`, `cmd/leankg/webhook_test.go`, `cmd/leankg/federation_test.go`, `internal/ccmemory/notes_test.go`, `internal/telemetry/writer_isolated_test.go`.
+
+**HUB-SEC-02, a pushed repository chooses no store.** On a server that indexes pushed content or serves several projects, `db.standalone_db_path`, `db.url` and anchors leaving the project are ignored and logged without values; `.leankg` and config links leading outside it are refused or not followed. Local runs are unchanged. Acceptance: `cmd/leankg/webhook_repoconfig_test.go`, `cmd/leankg/sharedserve_test.go`, `cmd/leankg/repolink_test.go`, `internal/projectcfg/projectcfg_test.go`.
+
 ### graph-accuracy: callers and callees answer per call site; the Go extractor reads the AST (2026-11-20)
 
 **Trigger:** callers returned a name list with no call lines, a bare name shared by several functions answered for one of them only, and the Go regex tier missed package-level constants, variables and interface methods.
@@ -26,11 +103,33 @@
 - **Store hygiene.** Same-named elements of one file get distinct qualified names (the first repeat is `name (2)`; each later repeat takes the lowest free number). The index sweeps orphan edges next to the orphan vectors, and its summary prints the stored totals, which equal `leankg status`.
 - **extractorVersion 4 to 20.** Stores recorded under another version re-extract every file once. The version history is the comment at `internal/index/index.go:283`.
 
+### harness-index - which rule, skill, agent or command covers X (FR-HARNESS-01) (2026-12-27)
+
+**Requirement.** An agent in any harness can ask which rule, skill, agent, command or memory covers a subject and get the path to read, across Claude Code, opencode, Antigravity and `~/.agents`. Only allow-listed paths are opened; settings, auth, token, database and history files never are.
+
+**Acceptance.** `leankg harness sync` then `harness search <query>` (CLI) and `query action=memory command=harness_search` (MCP) return name, kind, harnesses, scope, path, description and an excerpt of at most 300 characters. Symlinked and identical copies are one row. Project rows are visible only from their project; excluded projects are not indexed. A project-limited token is refused and hosted mode serves nothing. `memory sync`, `migrate` and `restore` leave the `cci-h-` banks alone. Claude Code plugin files are not indexed, because enablement is recorded only in `settings.json`. Details: [harness index](harness-index.md).
+
+### dirty-tree-signal: answers say when the working tree has uncommitted changes (2026-12-27)
+
+**Trigger:** on v0.43.0 an uncommitted function is absent from the graph (by design), yet answers read `freshness=fresh head_sync=match`.
+
+**Acceptance** (`internal/core/worktree_test.go`): `status` and `query` of a git-backed project carry `worktree {dirty, files, sample, guidance}` when indexable files differ from HEAD, and a hit in such a file carries `file_changed: true`. A clean tree, a non-git project, ignored or unindexed files, and a failing git leave both out. `freshness` and `head_sync` are unchanged. One `git status` (1 s bound, no index lock) answers for 3 s per project.
+
+**Requirement (FRESHNESS-02).** An answer that names a file with uncommitted changes is `possibly_stale`, and a short commit id made only of letters is found.
+
 ### central-agent-memory - memories shared across repositories, derived from Claude Code's files (CAM-00..CAM-20) (2026-11-27)
 
 **Requirement (CAM-00..CAM-20).** A `user` or `feedback` memory written in one repository is recallable from, and injected into, a session in any other repository. `project` and `reference` memories stay repository-scoped unless a caller asks for all memories. Claude Code's memory files stay canonical: LeanKG keeps a derived, one-way, idempotent copy in `cc-` banks, synced at `SessionStart`. The hook fails open, a deny-list masks secrets and user-listed patterns before any store write, and the MCP surface stays at four tools. Plan, decisions and task breakdown: `docs/plan-central-agent-memory.md`.
 
 **Status.** Implemented in PRs #619 (CAM-02..CAM-11, CAM-20: `leankg memory sync`, `leankg memory migrate`), #620 (CAM-12..CAM-15: `agent_recall` query action, `leankg memory recall`) and #621 (CAM-16..CAM-19: `leankg memory hook`, `install --register-memory`, reference docs). Assumption A3 is verified on a real install (2026-11-27); A2 is supported but not verified for linked worktrees; A6 is not verified. Tracker rows are in `docs/prd-task-tracker.md` under `central-agent-memory`.
+
+**Requirement (MEM-RECALL-01).** Memory recall answers within half a second on a 12 MB bank and does not wait for an embedding provider. `embed: false` stops the provider.
+
+### agent-memory-write - an agent saves, corrects and drops central memories (CAM-21) (2026-12-27)
+
+**Requirement (CAM-21).** Through the `import` tool (`action=memory`) and `leankg memory`, an agent can `remember`, `supersede` and `forget` a memory that `agent_recall` returns at once. Each fact is a readable Markdown file under the central root, the banks are derived from it, and `memory sync` rebuilds them. Claude Code's files are never written; a forgotten or superseded one is hidden until its text changes. Exclude, isolate and scrub rules apply, and the MCP surface stays at four tools.
+
+**Acceptance.** Remember then recall; update in place; rebuild after deleting banks and index; sync of either source leaves the other's rows; forget archives; an interrupted supersede never loses both; two writers lose nothing; path traversal and symlink escape are refused; `dia`, `don`, `dem` and decomposed queries find `địa`, `đơn`, `đêm`. Guide: `docs/central-agent-memory.md#saving-memories`.
 
 ### hosted-multi-tenant - one cell serves many orgs, each seeing only its own projects (FR-HOST-01..04) (2026-11-25)
 
@@ -2823,7 +2922,7 @@ The 6→15 upgrade ran live against this repo's real 53 MB store by starting the
 - **Wired, not just landed**: `resolveProjectDir` consults the anchor; `pgURLFor` applies Rust's precedence (env > `db:` yaml > default) at the store call sites; `index` self-heals a missing `project_path` before deriving the schema; `serve`/`doctor`/`status` resolve their store through `FindProjectRoot`/`ResolveProjectRoot`; `status` publishes the effective config (with `mcp.auth_token` redacted); `doctor --deep` adds the config `project_path` as a schema-identity candidate and gains a `config` check (WARN unreadable, FAIL dangling anchor); each `LEANKG_PROJECT_DIRS` project honors its own anchor.
 - **`internal/setupcfg` + `internal/setup` + `internal/indexgate`** — FR-ZCP-13 end to end: the auto/manual choice persisted at `<project>/.leankg/config.json` (unknown keys preserved), `leankg setup [--reset|--clone|--index|--embed|--status]` (repo resolution from `LEANKG_REPOS`/`LEANKG_PROJECT_DIRS`/`LEANKG_WORKSPACE_DIR`, cloning via `internal/sources`, the config template written through the preserving merge), and the auto-index decision table (`ReadOnly|Disabled|Fresh|NoGit|Index` + the `LEANKG_SKIP_FRESHNESS_CHECK` escape hatch) driven by the `mcp.auto_index_*` keys — with the question asked once on `index` (flags > `LEANKG_SETUP_MODE` > stored > TTY prompt > manual).
 
-**Deliberate choices:** `status` keeps the store-watermark `freshness` definition the v4.4.3 contract already publishes (the Rust git-commit variant would be a second, conflicting definition); an explicit `leankg index` always indexes — manual mode governs the automatic paths only; setup stages run in-process through a `Stages` seam rather than re-exec'ing the binary.
+**Deliberate choices:** `status` keeps the store-watermark `freshness` definition the v4.4.3 contract already publishes (the Rust git-commit variant would be a second, conflicting definition); an explicit `leankg index` always indexes — the stored auto/manual choice does not gate `serve` auto-index, which the `mcp.*` settings and `LEANKG_SKIP_FRESHNESS_CHECK` switch off; setup stages run in-process through a `Stages` seam rather than re-exec'ing the binary.
 
 ### v4.9.0-parity-second-wave — the Rust internals nobody had ported (2026-09-12)
 
@@ -3192,11 +3291,11 @@ The 6→15 upgrade ran live against this repo's real 53 MB store by starting the
 
 **FR-ZCP-13 — First-run setup contract (Should Have, P1; registration verb `leankg add` superseded by `leankg index` in the Go engine)**
 
-- **One question, asked once.** The first time a user touches a repo with no `.leankg` config (install wizard, first `leankg` CLI call, or the router's L0 response), LeanKG asks exactly one question: **auto or manual?** Auto = init + index + embed (catalog default model) proceed unattended (index/embed always background); manual = `init` only, with `index`/`embed` as explicit commands. The choice persists in `.leankg/config.json` (`{"setup": "auto"|"manual", "embed": bool}`) and governs every later attach; `--auto`/`--manual` flags and `LEANKG_SETUP_MODE` override per invocation for scripts/CI. No silent re-prompting; `leankg setup --reset` re-asks.
+- **One question, asked once.** The first time a user touches a repo with no `.leankg` config (install wizard, first `leankg` CLI call, or the router's L0 response), LeanKG asks exactly one question: **auto or manual?** Auto = init + index + embed (catalog default model) proceed unattended (index/embed always background); manual = `init` only, with `index`/`embed` as explicit commands. The choice persists in `.leankg/config.json` (`{"setup": "auto"|"manual", "embed": bool}`) and governs every later attach; `--auto`/`--manual` flags and `LEANKG_SETUP_MODE` override per invocation for scripts/CI. No silent re-prompting; `leankg setup --reset` re-asks. Behaviour today: only `leankg index` reads the stored choice, so it switches nothing off; `serve` auto-index is switched off by the `mcp.*` settings and `LEANKG_SKIP_FRESHNESS_CHECK`.
 - **Embeddings are a preference, not a prerequisite.** Choosing auto-with-embed on a non-`--features` build (or a machine without the model cache) stores the preference and serves L2/L1 results (the ladder, FR-ZCP-03) while `embed` is pending or unavailable — the answer changes what is *eventually* indexed, never whether queries work.
 - **Registration verb (Go engine: `leankg index <path>`; the designed-but-unbuilt Rust name `leankg add <path> [--embed]` is superseded)** — the one-command way to grow coverage: registers the repo (registry row once FR-ZCP-09 lands; store creation today), applies the persisted setup choice (or the flag), returns immediately with status-shaped per-project output. `leankg index .` inside a portfolio parent registers children without indexing them (T0 manifests, FR-ZCP-09). `leankg status` lists everything added with freshness + rung.
 - **Zero dead ends**: `install --target` (FR-ZCP-04) prints the `add`/`index` commands in its output; the L0 router response names the exact next command; error strings carry runnable fixes (FR-ZCP-12 T1).
-- AC: fresh machine + fresh repo → one auto/manual answer → queries work during indexing (`freshness: cold`, L0/L1) → embeddings arrive later with no further user action; `leankg index ../other-repo` from an indexed repo returns < 2 s and other-repo appears in `leankg status` with its own schema; manual-mode users are never auto-indexed.
+- AC: fresh machine + fresh repo → one auto/manual answer → queries work during indexing (`freshness: cold`, L0/L1) → embeddings arrive later with no further user action; `leankg index ../other-repo` from an indexed repo returns < 2 s and other-repo appears in `leankg status` with its own schema; `serve` auto-index is switched off by the `mcp.*` settings and `LEANKG_SKIP_FRESHNESS_CHECK`, not by manual mode.
 
 ### 3.2 Default Toolset (FR-ZCP-03) — **P0**
 
@@ -3378,7 +3477,7 @@ LeanKG as harness memory **via MCP** (no fork of OMP's closed `memory.backend` e
 
 | Milestone | Scope | Gate |
 |---|---|---|
-| **M1 — Zero-config attach** | FR-ZCP-01, FR-ZCP-02, FR-ZCP-13 | New repo, zero config → correct answers; no "not initialized" failures; one setup question (auto/manual) honored everywhere; the registration verb (Go: `leankg index`) returns instantly with status |
+| **M1 — Zero-config attach** | FR-ZCP-01, FR-ZCP-02, FR-ZCP-13 | New repo, zero config → correct answers; no "not initialized" failures; one setup question (auto/manual), asked once; the registration verb (Go: `leankg index`) returns instantly with status |
 | **M2 — One-tool surface** | FR-ZCP-03 (+04) | Default set = 1 router tool; ladder degrades L3→L0 with `retrieval` provenance and zero hard errors; v3.8.5 probe suite passes; `install --target` writes project-less URLs |
 | **M3 — Honest search** | FR-ZCP-05, FR-ZCP-06 | FTS ranking + freshness in every response; no F1 regression |
 | **M4 — Harness memory** | FR-ZCP-07 (rides FR-SMA-01..04) | retain → recall round-trip works in OMP + OpenCode sessions; mnemopi-compatible bank/cursor contract verified against OMP session resume |
@@ -3413,6 +3512,15 @@ Order: M1 → M2 → M3 → M4 → M5 → M6 → M7 → M8, with M8's T1 tier (e
 
 ---
 
+### Search quality and compact relation answers (2026-12-27)
+
+Acceptance:
+
+- A question of two or more plain words takes the hybrid rung even when it names a path or a call; no ontology score switches a rung off.
+- `query --action callers|callees|impact --compress` answers without a server in under 150 ms, one line per result, never merges same-named symbols, and marks uncertain edges.
+- MCP `tools/list` stays within 5,000 bytes; a default MCP query answer drops the echoed request, default values and empty fields, and keeps every field that signals a doubt.
+- A vector or ontology import leaves a clean project `fresh`.
+
 ## 6. Non-Functional Requirements
 
 | Metric | Target |
@@ -3433,7 +3541,7 @@ Order: M1 → M2 → M3 → M4 → M5 → M6 → M7 → M8, with M8's T1 tier (e
 | Error contract (T1) | 100% of CLI+MCP error variants: stable code + cause clause + runnable fix + doc anchor; CI lints every string; allowlisted exceptions shrink, never grow |
 | Time-to-first-value (T2) | Cold happy path (install → init → serve → one JSON config block → first useful query) ≤ 5 min, CI-timed on a fresh environment, number published in README |
 | Claim hygiene (T1) | Every "zero-config"-class README/docs claim maps to a named script or CI job that executes it literally; claims without a passing script are deleted |
-| Setup friction (FR-ZCP-13) | Exactly one auto/manual question per user, persisted; the registration verb (Go: `leankg index`) returns < 2 s; manual mode never auto-indexes |
+| Setup friction (FR-ZCP-13) | Exactly one auto/manual question per user, persisted; the registration verb (Go: `leankg index`) returns < 2 s; `serve` auto-index is switched off by the `mcp.*` settings and `LEANKG_SKIP_FRESHNESS_CHECK`, not by manual mode |
 | Test layering (v4.11.2 contract) | Unit tests in-process + fast (no real provider/network/sleeps; `go test ./...` is the whole gate, 300 s CI budget); real embed/LLM/PG calls live in env-gated integration/e2e (`LEANKG_TEST_PG_URL`, live sidecar, `ttfv` job); **benchmarks never run in CI** |
 
 ## 6b. Rust CLI parity — per-verb disposition

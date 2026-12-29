@@ -1,0 +1,38 @@
+{
+  "session_id": "claude-code:synthetic-1",
+  "synthetic": false,
+  "messages": [
+    {
+      "id": "user:claude-code:synthetic-1:0",
+      "role": "user",
+      "createdAt": "2026-01-15T09:05:00Z",
+      "content": [
+        {
+          "type": "text",
+          "text": "Who calls ParseOrder?"
+        }
+      ],
+      "tokens": 0
+    },
+    {
+      "id": "assistant:claude-code:synthetic-1:1",
+      "role": "assistant",
+      "createdAt": "2026-01-15T09:06:00Z",
+      "content": [
+        {
+          "type": "tool-call",
+          "tool": {
+            "type": "tool-call",
+            "toolCallId": "tool-1",
+            "toolName": "mcp__leankg__query",
+            "argsText": "{\"action\":\"callers\",\"query\":\"ParseOrder\"}",
+            "result": "3 callers",
+            "isError": false,
+            "fallback": false
+          }
+        }
+      ],
+      "tokens": 310
+    }
+  ]
+}

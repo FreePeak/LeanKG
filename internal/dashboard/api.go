@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"reflect"
-	"strconv"
 
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/sessionlink"
@@ -19,43 +18,22 @@ type reqCtx struct {
 	st   telemetry.Store
 	cfg  telemetry.Config
 	opts metrics.Options
+	// chosen are the folders of the project choice; nil when none is chosen.
+	chosen map[string]bool
 }
 
-// prepare loads the config and the ledger for one request and parses the
-// shared filters. It writes the error response and returns false on failure.
+// prepare is view for the routes that read metrics.Options.
 func (s *Server) prepare(w http.ResponseWriter, r *http.Request) (reqCtx, bool) {
-	cfg, err := s.config()
-	if err != nil {
-		log.Printf("dashboard: telemetry config: %v", err)
-		httpx.WriteMessage(w, http.StatusInternalServerError, "telemetry config unreadable")
-		return reqCtx{}, false
+	rc, _, ok := s.view(w, r)
+	return rc, ok
+}
+
+// report is respond for a report whose rows are look-ups or sessions.
+func (s *Server) report(w http.ResponseWriter, rc reqCtx, v any, err error) {
+	if err == nil {
+		v, err = rc.labelled(v)
 	}
-	st, err := s.led.store(r.Context())
-	if err != nil {
-		log.Printf("dashboard: telemetry ledger: %v", err)
-		httpx.WriteMessage(w, http.StatusInternalServerError, "telemetry ledger unavailable")
-		return reqCtx{}, false
-	}
-	q := r.URL.Query()
-	since := s.opts.Since
-	if v := q.Get("since"); v != "" {
-		t, err := ParseSince(v, s.opts.Now())
-		if err != nil {
-			httpx.WriteMessage(w, http.StatusBadRequest, err.Error())
-			return reqCtx{}, false
-		}
-		since = t
-	}
-	project := s.opts.Project
-	if v := q.Get("project"); v != "" {
-		project = v
-	}
-	return reqCtx{st: st, cfg: cfg, opts: metrics.Options{
-		Since:   since,
-		Client:  q.Get("client"),
-		Project: project,
-		Now:     s.opts.Now,
-	}}, true
+	s.respond(w, v, err)
 }
 
 func (s *Server) respond(w http.ResponseWriter, v any, err error) {
@@ -70,45 +48,6 @@ func (s *Server) respond(w http.ResponseWriter, v any, err error) {
 		return
 	}
 	respondJSON(w, http.StatusOK, v)
-}
-
-func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
-	rc, ok := s.prepare(w, r)
-	if !ok {
-		return
-	}
-	out, err := metrics.Overview(r.Context(), rc.st, rc.cfg, rc.opts)
-	s.respond(w, out, err)
-}
-
-func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
-	rc, ok := s.prepare(w, r)
-	if !ok {
-		return
-	}
-	limit, offset, ok := paging(w, r)
-	if !ok {
-		return
-	}
-	out, err := metrics.SessionList(r.Context(), rc.st, rc.opts, r.URL.Query().Get("outcome"), limit, offset)
-	s.respond(w, out, err)
-}
-
-func (s *Server) session(w http.ResponseWriter, r *http.Request) {
-	rc, ok := s.prepare(w, r)
-	if !ok {
-		return
-	}
-	out, found, err := metrics.SessionDetail(r.Context(), rc.st, r.PathValue("id"))
-	if err != nil {
-		s.respond(w, nil, err)
-		return
-	}
-	if !found {
-		httpx.WriteMessage(w, http.StatusNotFound, "session not found")
-		return
-	}
-	respondJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) transcript(w http.ResponseWriter, r *http.Request) {
@@ -128,66 +67,12 @@ func (s *Server) transcript(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) call(w http.ResponseWriter, r *http.Request) {
-	rc, ok := s.prepare(w, r)
-	if !ok {
-		return
-	}
-	out, found, err := metrics.CallDetail(r.Context(), rc.st, r.PathValue("id"))
-	if err != nil {
-		s.respond(w, nil, err)
-		return
-	}
-	if !found {
-		httpx.WriteMessage(w, http.StatusNotFound, "call not found")
-		return
-	}
-	respondJSON(w, http.StatusOK, out)
-}
-
-var failureGroups = map[string]bool{"reason": true, "tool": true, "client": true}
-
-func (s *Server) failures(w http.ResponseWriter, r *http.Request) {
-	rc, ok := s.prepare(w, r)
-	if !ok {
-		return
-	}
-	group := r.URL.Query().Get("group")
-	if group == "" {
-		group = "reason"
-	}
-	if !failureGroups[group] {
-		httpx.WriteMessage(w, http.StatusBadRequest, "group must be reason, tool or client")
-		return
-	}
-	out, err := metrics.Failures(r.Context(), rc.st, rc.opts, group)
-	s.respond(w, out, err)
-}
-
-func (s *Server) tools(w http.ResponseWriter, r *http.Request) {
-	rc, ok := s.prepare(w, r)
-	if !ok {
-		return
-	}
-	out, err := metrics.Tools(r.Context(), rc.st, rc.opts)
-	s.respond(w, out, err)
-}
-
 func (s *Server) memory(w http.ResponseWriter, r *http.Request) {
 	rc, ok := s.prepare(w, r)
 	if !ok {
 		return
 	}
 	out, err := metrics.Memory(r.Context(), rc.st, rc.opts, r.URL.Query().Get("bank"))
-	s.respond(w, out, err)
-}
-
-func (s *Server) evidence(w http.ResponseWriter, r *http.Request) {
-	rc, ok := s.prepare(w, r)
-	if !ok {
-		return
-	}
-	out, err := metrics.Evidence(r.Context(), rc.st, rc.opts, s.transcriptSource(rc.cfg))
 	s.respond(w, out, err)
 }
 
@@ -204,7 +89,8 @@ func (s *Server) transcriptSource(cfg telemetry.Config) metrics.TranscriptSource
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if !telemetry.SessionsGranted(cfg, sess.ClientName) || sess.TranscriptPath == "" {
+		// Read again: a grant withdrawn during this request ends the reading.
+		if !telemetry.SessionsGranted(s.configFn()(), sess.ClientName) || sess.TranscriptPath == "" {
 			return nil, nil
 		}
 		a := s.adapter(sess.ClientName)
@@ -217,28 +103,6 @@ func (s *Server) transcriptSource(cfg telemetry.Config) metrics.TranscriptSource
 			SessionID: sess.ClientSessionID,
 		}, maxTranscriptTurns)
 	}
-}
-
-func paging(w http.ResponseWriter, r *http.Request) (limit, offset int, ok bool) {
-	limit, offset = 50, 0
-	q := r.URL.Query()
-	if v := q.Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 500 {
-			httpx.WriteMessage(w, http.StatusBadRequest, "limit must be between 1 and 500")
-			return 0, 0, false
-		}
-		limit = n
-	}
-	if v := q.Get("offset"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 {
-			httpx.WriteMessage(w, http.StatusBadRequest, "offset must be 0 or more")
-			return 0, 0, false
-		}
-		offset = n
-	}
-	return limit, offset, true
 }
 
 // respondJSON writes v through the shared writer with every nil slice written as [] (RS-09: no null lists).

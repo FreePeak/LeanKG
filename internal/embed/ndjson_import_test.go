@@ -438,3 +438,21 @@ func TestImportNeverOverwritesStoredTextCap(t *testing.T) {
 		t.Fatalf("import overwrote the stored text cap: TextCap = %d, want 4032", got)
 	}
 }
+
+// An import moves the write watermark, so it must take the inventory snapshot
+// too: otherwise a clean, embedded project answers possibly_stale.
+func TestImportLeavesTheIndexFresh(t *testing.T) {
+	ctx := context.Background()
+	gc := gemmaCfg(t, newFixedVectorServer(t, rawGemmaVector()).URL, "512")
+	st := testStore(t)
+	seed(t, st, el("a::f1", "func f1() {}"))
+	if _, err := store.RefreshInventory(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := importGemma(t, st, gc, exportAsVectorFile(t, exportGemma(t, st, gc), rawGemmaVector())); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if got := store.Freshness(ctx, st, 1); got != store.FreshnessFresh {
+		t.Fatalf("freshness after import = %q, want fresh", got)
+	}
+}

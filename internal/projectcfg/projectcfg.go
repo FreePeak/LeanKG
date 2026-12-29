@@ -26,6 +26,8 @@ import (
 	"path/filepath"
 
 	"github.com/FreePeak/LeanKG/internal/lsp"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
+	"github.com/FreePeak/LeanKG/internal/setupcfg"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"gopkg.in/yaml.v3"
 )
@@ -245,10 +247,20 @@ func Parse(data []byte) (ProjectConfig, error) {
 	return cfg, nil
 }
 
+// readConfig reads <dir>/leankg.yaml, where dir is a project or its .leankg
+// directory.
+func readConfig(dir string) ([]byte, error) {
+	project := dir
+	if filepath.Base(dir) == ".leankg" {
+		project = filepath.Dir(dir)
+	}
+	return setupcfg.ReadRepoFile(project, ConfigPath(dir))
+}
+
 // Load reads <dir>/leankg.yaml. Both a missing file and a malformed document
 // are errors (Rust: `read_to_string(...)?` then `from_str(...)?`).
 func Load(dir string) (ProjectConfig, error) {
-	data, err := os.ReadFile(ConfigPath(dir))
+	data, err := readConfig(dir)
 	if err != nil {
 		return DefaultProjectConfig(), err
 	}
@@ -311,7 +323,7 @@ func ResolveProjectRoot(dbDir string) string {
 // The fallback is auth disabled with the static provider.
 func AuthFromDir(dbDir string) AuthSettings {
 	for dir := dbDir; ; {
-		if data, err := os.ReadFile(ConfigPath(dir)); err == nil {
+		if data, err := readConfig(dir); err == nil {
 			if cfg, err := Parse(data); err == nil {
 				return cfg.Auth
 			}
@@ -330,9 +342,25 @@ func AuthFromDir(dbDir string) AuthSettings {
 //
 // Order: a live `project.project_path` anchor wins, then a non-"." project.root
 // (or its parent), then dbDir itself. An absent or malformed config, or an
-// anchor pointing at a directory with no .leankg, leaves dbDir unchanged.
+// anchor pointing at a directory with no .leankg, leaves dbDir unchanged. So
+// does an anchor that leaves the project, when the process indexes content other
+// people control or serves it next to other projects: it would open another
+// project's store.
 func ResolveProjectDBDir(dbDir string) string {
-	data, err := os.ReadFile(ConfigPath(dbDir))
+	at, project := anchoredDBDir(dbDir), filepath.Dir(dbDir)
+	if at != dbDir && pathguard.Escapes(at, project) && setupcfg.IgnoreRepoStoreSetting(project, "project.project_path or project.root") {
+		return dbDir
+	}
+	return at
+}
+
+// Anchor is the .leankg directory the config at <dbDir>/leankg.yaml points at,
+// dbDir itself when it points nowhere else. ResolveProjectDBDir decides whether
+// it is followed.
+func Anchor(dbDir string) string { return anchoredDBDir(dbDir) }
+
+func anchoredDBDir(dbDir string) string {
+	data, err := readConfig(dbDir)
 	if err != nil {
 		return dbDir
 	}
@@ -374,26 +402,34 @@ func ResolveProjectDBDir(dbDir string) string {
 // result is nil — the walk never continues past it. Resolving the connection
 // string itself is PGURL below, not each caller re-deriving the ladder.
 func DBConfigFromDir(dir string) *DBConfig {
+	p := NearestConfig(dir)
+	if p == "" {
+		return nil
+	}
+	data, err := readConfig(filepath.Dir(p))
+	if err != nil {
+		return nil
+	}
+	cfg, err := Parse(data)
+	if err != nil {
+		return nil
+	}
+	return cfg.DB
+}
+
+// NearestConfig is the first leankg.yaml walking up from dir, or "".
+func NearestConfig(dir string) string {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		abs = dir
 	}
 	for d := abs; ; {
-		p := ConfigPath(d)
-		if pathIsFile(p) {
-			data, err := os.ReadFile(p)
-			if err != nil {
-				return nil
-			}
-			cfg, err := Parse(data)
-			if err != nil {
-				return nil
-			}
-			return cfg.DB
+		if p := ConfigPath(d); pathIsFile(p) {
+			return p
 		}
 		parent := filepath.Dir(d)
 		if parent == d {
-			return nil
+			return ""
 		}
 		d = parent
 	}
@@ -414,12 +450,13 @@ func StandaloneDBPath(dir string) string {
 // PGURL is the Postgres DSN for one project directory: the LEANKG_PG_URL
 // environment variable > the nearest leankg.yaml `db.url` > "" (the store's
 // built-in default). Empty means "no Postgres requested", never "connect
-// somewhere unknown".
+// somewhere unknown". A process that indexes content other people control takes
+// the environment only.
 func PGURL(dir string) string {
 	if v := os.Getenv("LEANKG_PG_URL"); v != "" {
 		return v
 	}
-	if db := DBConfigFromDir(dir); db != nil {
+	if db := DBConfigFromDir(dir); db != nil && db.URL != "" && !setupcfg.IgnoreRepoStoreSetting(dir, "db.url") {
 		return db.URL
 	}
 	return ""

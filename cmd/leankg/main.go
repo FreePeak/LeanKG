@@ -24,8 +24,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -33,8 +35,8 @@ import (
 	"github.com/FreePeak/LeanKG/internal/ccmemory"
 	"github.com/FreePeak/LeanKG/internal/cliexit"
 	"github.com/FreePeak/LeanKG/internal/core"
+	"github.com/FreePeak/LeanKG/internal/dashboard"
 	"github.com/FreePeak/LeanKG/internal/doctor"
-	"github.com/FreePeak/LeanKG/internal/embed"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/flock"
 	"github.com/FreePeak/LeanKG/internal/httpx"
@@ -46,6 +48,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/portfolioreg"
 	"github.com/FreePeak/LeanKG/internal/projectcfg"
 	"github.com/FreePeak/LeanKG/internal/projects"
+	"github.com/FreePeak/LeanKG/internal/refresh"
 	"github.com/FreePeak/LeanKG/internal/rest"
 	restauto "github.com/FreePeak/LeanKG/internal/rest/auto"
 	"github.com/FreePeak/LeanKG/internal/rpc"
@@ -55,6 +58,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"github.com/FreePeak/LeanKG/internal/web"
+	"github.com/FreePeak/LeanKG/internal/webhook"
 )
 
 // verbFunc is the handler shape of every verb: the root context from main, the
@@ -63,9 +67,10 @@ type verbFunc func(ctx context.Context, args []string) error
 
 // verbs routes every command name to its handler.
 var verbs = map[string]verbFunc{
-	"serve": cmdServe,
-	"index": cmdIndex,
-	"query": cmdQuery,
+	"serve":        cmdServe,
+	"index":        cmdIndex,
+	fieldTypesVerb: cmdFieldTypes,
+	"query":        cmdQuery,
 	"impact": func(ctx context.Context, args []string) error {
 		return cmdQuery(ctx, append([]string{args[0], "--kind", "impact"}, args[1:]...))
 	},
@@ -125,6 +130,8 @@ var verbs = map[string]verbFunc{
 	"register-project":   cmdRegisterProject,
 	"projects":           cmdProjects,
 	"memory":             cmdMemory,
+	"hook":               cmdHook,
+	"harness":            cmdHarness,
 	"help":               showUsage,
 	"-h":                 showUsage,
 	"--help":             showUsage,
@@ -174,6 +181,7 @@ Usage:
                  [--lines SPEC] [--fresh] [--limit N] [--depth N]
                  [--service NAME] [--env E] [--base REF] [--head REF]
   leankg run [--compress] -- <command> [args...]
+  leankg hook search < hook.json   (one line of graph facts after a search, or nothing)
   leankg detect-clusters [--path DIR] [--min-hub-edges N]
   leankg report [--project DIR] [--project-name NAME] [--out FILE]
   leankg gods [--project DIR] [--limit N] [--exclude-hubs-percentile N]
@@ -190,6 +198,7 @@ Usage:
                    [--allow-remote --token T] [--format text|json]
   leankg telemetry status [--json] | enable [--bodies] [--sessions LIST|all] [--yes] | disable
                    | purge (--before 30d | --all) | link [--older-than 2m] | import-ab DIR
+                   | accounts [--forget <store path>] [--json]
   leankg auth register     [--project DIR] --email EMAIL --password PW --name NAME
   leankg auth token create [--project DIR] --name NAME [--role admin|contributor|viewer]
                            [--account-id ID] [--org-id ID] [--scopes a,b] [--ttl 24h]
@@ -198,7 +207,7 @@ Usage:
   leankg tunnels [--path DIR] [--limit N]
   leankg quality [--path DIR] [--min-lines N] [--lang L]
   leankg reflect <question> <outcome> [--nodes a,b] [--note TEXT]
-  leankg refresh [PATH] [--project DIR] [--docs DIR] [--source URI] [--ref-name REF] [--auth TOKEN] [--full]
+  leankg refresh [PATH] [--project DIR] [--docs DIR] [--source URI] [--ref-name REF] [--auth TOKEN] [--full] [--embed]
   leankg register <name> | unregister <name> | list | status-repo <name>
   leankg register-project <dir> [--name N] [--project DIR] [--engine sqlite|postgres]
   leankg projects [--json] [--forget DIR] [--project DIR] [--engine sqlite|postgres]
@@ -222,7 +231,7 @@ Usage:
   leankg team-map [--env production] [--project DIR]
   leankg serve  [--project DIR] [--stdio] [--http ADDR] [--rest ADDR] [--read-only] [--memory] [--embed-provider P]
   leankg setup [--reset] [--clone] [--index] [--embed] [--status]
-  leankg index <dir> [--hook] [--no-embed] [--source URI] [--ref-name REF] [--auth TOKEN] [--rebase-root]
+  leankg index <dir> [--hook] [--embed] [--no-embed] [--source URI] [--ref-name REF] [--auth TOKEN] [--rebase-root]
   leankg prd [--source docs/prd.md] [--environment local] [--project DIR]
   leankg prd-trace [FEATURE_ID] [--project DIR]
   leankg push --remote URL --token TOKEN [--env local] [--project DIR]
@@ -238,6 +247,8 @@ search|exact|fuzzy|semantic|element|impact|languages|prd|incidents|env_conflicts
 service_context|portfolio|findings (portfolio = #376 fleet read via the registry;
 queried through the same core wiring the MCP transports use; findings = review
 points for --base..--head, which needs an index built from the head commit).
+Embeddings are off unless asked for: --embed, or LEANKG_EMBED_PROVIDER or
+LEANKG_EMBED_BASE_URL (index, refresh, serve); --no-embed wins.
 Time filters (audit --since/--until): RFC3339 | epoch seconds | 90s|30m|24h|7d.
 
 Defaults: --http 127.0.0.1:9699 (MCP streamable HTTP, loopback) when neither
@@ -247,7 +258,7 @@ token is configured (leankg auth token create, or LEANKG_TOKEN_ADMIN);
 --ui is the one deliberately public listener.
 LEANKG_PROJECT_DIRS (comma-separated) registers extra projects; REST/MCP
 requests select one with ?project= (dir path or name).
-`, memoryUsageText("  "))
+`, memoryUsageText("  ")+"\n  "+strings.Join(harnessSynopsis, "\n  "))
 }
 
 // newScopedMCPServer builds the MCP server for a surface that already serves
@@ -346,12 +357,12 @@ func centralMemoryWired(gateOn bool, binds []string) bool {
 // so the file reader would serve any file under the project root to the LAN.
 // The gate is read per request, so a token revoked while serving closes the
 // route at once. An unknown gate state counts as off (fail closed).
-func uiFileGate(st auth.Store, addr string, next http.Handler) http.Handler {
+func uiOpenGate(st auth.Store, addr, what string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gated, err := auth.GateEnabled(r.Context(), st)
 		if servebind.Exposed(addr, err == nil && gated) {
 			httpx.WriteError(w, errs.NewError(errs.PermissionDenied,
-				"the dashboard file viewer is refused on a non-loopback --ui bind while no auth token is configured",
+				what+" is refused on a non-loopback bind while no auth token is configured",
 				"bind 127.0.0.1 (--ui 127.0.0.1:PORT), or configure a token (leankg auth token create, or LEANKG_TOKEN_VIEWER)"))
 			return
 		}
@@ -388,26 +399,48 @@ func rpcHandler(st auth.Store, router *projects.Router, engine *core.Engine, rec
 }
 
 // dashboardHandler is the dashboard listener's handler. One address, two
-// surfaces: /api/ wins, the SPA fallback serves everything else (web.Handler
-// returns JSON 404 for unknown api/* paths). The API handler routes ?project=
+// surfaces: /api/ wins, the dashboard shell serves everything else (unknown
+// api/* paths are a JSON 404). The API handler routes ?project=
 // like the REST and MCP mounts, so the dashboard follows the selected project.
 // The dashboard's project switcher is real only when this listener serves
-// several projects: hand the handler the router's Authorize, which bounds the
-// answer to the registered set and to the caller's grant (unknown selectors
-// still refuse). Authorize never opens a store or starts language servers, so
-// asking the UI about a path has no side effect.
-func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory) http.Handler {
+// several projects: hand the handler the router's AuthorizeAs, which bounds the
+// answer to the registered set and to the caller's org scope and grant, the
+// decision REST routing makes (unknown selectors still refuse). It never opens a
+// store or starts language servers, so asking the UI about a path has no side
+// effect.
+func dashboardHandler(st auth.Store, addr string, router *projects.Router, engine *core.Engine, mem *memory.Memory, usage *dashboard.Server) http.Handler {
 	switcher := func(ctx context.Context, path string) (string, error) {
 		if router == nil {
 			return "", errors.New("no project registry")
 		}
-		return router.Authorize(ctx, path)
+		ac, _ := auth.AuthFrom(ctx)
+		scope, err := auth.ProjectScope(ctx, st, ac)
+		if err != nil {
+			return "", auth.ProjectDenied(path)
+		}
+		dir, err := router.AuthorizeAs(ctx, path, scope)
+		// The handler answers any refusal but PermissionDenied from the
+		// filesystem, which would tell a scoped caller which paths exist.
+		if err != nil && scope != nil {
+			return "", auth.ProjectDenied(path)
+		}
+		return dir, err
 	}
-	dash := routeByProject(router, st, nil,
-		web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher)),
-		func(p *projects.Project) http.Handler {
-			return web.APIHandler(p.Engine, p.Memory, web.WithProjectDir(p.Dir), web.WithProjectSwitcher(switcher))
+	// A directory that was never indexed has no code to serve.
+	var dash http.Handler
+	if router != nil {
+		var unnamed http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			httpx.WriteMessage(w, http.StatusNotFound, "choose a project: this folder has no index")
 		})
+		if engine != nil {
+			unnamed = web.APIHandler(engine, mem, web.WithProjectSwitcher(switcher))
+		}
+		dash = routeByProject(router, st, nil,
+			unnamed,
+			func(p *projects.Project) http.Handler {
+				return web.APIHandler(p.Engine, p.Memory, web.WithProjectDir(p.Dir), web.WithProjectSwitcher(switcher))
+			})
+	}
 	uiMux := http.NewServeMux()
 	// Liveness for container/orchestrator probes on this listener: the
 	// SPA fallback would answer 200 for /health anyway, but with HTML,
@@ -420,14 +453,24 @@ func dashboardHandler(st auth.Store, addr string, router *projects.Router, engin
 	// D1: /api/file serves any file under the project root. It needs the
 	// bearer token (Viewer minimum) whenever the gate is on. With the gate off
 	// it is served only on a loopback --ui bind; any other bind refuses it
-	// (uiFileGate), because the middleware resolves every caller to Admin when
+	// (uiOpenGate), because the middleware resolves every caller to Admin when
 	// no token exists. The Render demo therefore needs a token for the viewer.
-	uiMux.Handle("GET /api/file", auth.Public(uiFileGate(st, addr, auth.MiddlewareWithStore(st, auth.Require(auth.Viewer, dash)))))
-	// The data routes are gated like REST: the gate resolves the caller (401 on
-	// no or unknown token while it is on) and the grant rides the request
-	// context into the router. The static shell below stays public.
-	uiMux.Handle("/api/", auth.Public(auth.MiddlewareWithStore(st, dash)))
-	uiMux.Handle("/", auth.Public(web.Handler()))
+	if dash != nil {
+		uiMux.Handle("GET /api/file", auth.Public(uiOpenGate(st, addr, "the dashboard file viewer", auth.MiddlewareWithStore(st, auth.Require(auth.Viewer, dash)))))
+		// The data routes are gated like REST: the gate resolves the caller (401 on
+		// no or unknown token while it is on) and the grant rides the request
+		// context into the router. The static shell below stays public.
+		uiMux.Handle("/api/", auth.Public(auth.MiddlewareWithStore(st, dash)))
+	} else {
+		uiMux.Handle("/api/", auth.Public(http.NotFoundHandler()))
+	}
+	// Usage data holds prompts and code: an unscoped server admin when the gate
+	// is on, loopback only when it is off.
+	if usage != nil {
+		uiMux.Handle("/api/dashboard/v1/", auth.Public(uiOpenGate(st, addr, "usage data",
+			auth.MiddlewareWithStore(st, auth.RequireServerAdmin(guardHomeLedger(st, usage.API()))))))
+	}
+	uiMux.Handle("/", auth.Public(dashboard.Shell()))
 	return uiMux
 }
 
@@ -443,7 +486,7 @@ func serve(ctx context.Context, args []string) error {
 	engineName := fs.String("engine", "", "storage engine: sqlite|postgres (default: LEANKG_DB_ENGINE, else sqlite; postgres needs LEANKG_PG_URL)")
 	embedProvider := fs.String("embed-provider", "", "query-time embedder: openai|local|deterministic (env LEANKG_EMBED_* configure it; empty = L3 degrades with reason)")
 	rpcAddr := fs.String("rpc", "", "ConnectRPC address (gRPC + gRPC-Web + JSON, e.g. 127.0.0.1:9090; a non-loopback address needs an auth token)")
-	uiAddr := fs.String("ui", "", "dashboard address serving the embedded ui-v2 build (e.g. 127.0.0.1:8081; deliberately public — its API is unauthenticated)")
+	uiAddr := fs.String("ui", "", "dashboard address serving the embedded ui-dashboard build (e.g. 127.0.0.1:8081; deliberately public — its API is unauthenticated)")
 	hindsightCompat := fs.Bool("hindsight-compat", false, "on the REST listener, mount the Hindsight-wire compat aliases (/v1/default/banks/...) that omp's memory.backend=hindsight speaks; requires --memory")
 	memoryGlobal := fs.Bool("memory-global", false, "keep the memory layer in ~/.leankg/memory instead of <project>/.leankg/memory (shared/portfolio memory root; requires --memory)")
 	hosted := fs.Bool("hosted", false, "serve a hosted control plane: every call names its project, routed project stores are read-only, the portfolio fan-out and the maintenance fleet are off, and POST/DELETE /api/v1/projects register projects (needs --rest and a token source; refuses --read-only, --memory-global, --ui, --rpc, --stdio)")
@@ -483,9 +526,9 @@ func serve(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	// SIGHUP re-reads consent: an operator who grants or withdraws telemetry
-	// mid-session must not have to restart the server (plan v4.15 §8).
-	watchConsentReload(ctx)
+	// Consent is read on every recorded call, so there is nothing to reload.
+	// SIGHUP stays ignored: a script that still sends it must not end serve.
+	signal.Ignore(syscall.SIGHUP)
 
 	dir := *project
 	if dir == "" {
@@ -498,11 +541,18 @@ func serve(ctx context.Context, args []string) error {
 	// leankg.yaml project.project_path / project.root anchor, canonicalized
 	// before use (Rust MCPServer::resolve_project_root, N3); the writer applies
 	// the same rule (anchorProjectDir).
-	dir = anchorProjectDir(dir)
-
+	markSharedServe(dir, *hosted)
+	// A listener beyond loopback decides before the first leankg.yaml setting is
+	// read; an auth gate is added once the store holding the accounts is open.
+	exposed := exposedBy(addr, *restAddr, *rpcAddr, *uiAddr)
+	defer setupcfg.Serving(exposed, nil)()
 	eng := *engineName
 	if eng == "" {
 		eng = envOr("LEANKG_DB_ENGINE", "sqlite")
+	}
+	dir, err := serveDir(ctx, dir, eng, *dbFlag, !*stdio)
+	if err != nil {
+		return err
 	}
 	// Exposure gate (RS-03, enforced) before any side effect: a listener that
 	// leaves the loopback interface is REFUSED unless a token gates its
@@ -526,16 +576,21 @@ func serve(ctx context.Context, args []string) error {
 		}
 	}
 
+	// Every index run of this server ends before serve returns. This one covers
+	// an early return; the one after the router runs before the stores close.
+	runs := newIndexRuns()
+	defer runs.stop()
+
 	// Standalone mode skips the project-gated sidecars (they expect
 	// a .leankg dir in dir — FR-P2-3).
 	if dbPath := projectcfg.StandaloneDBPath(dir); dbPath != "" {
 		goto afterSidecars
 	}
-	// FR-ZCP-13: the auto-index gates the mcp.auto_index_* keys configure, and
-	// the LEANKG_SETUP=1 post-bind setup trigger. Both run in the background so
-	// the listener binds immediately.
-	go maybeAutoIndexOnStart(ctx, dir, *readOnly)
-	go maybeRunServeSetup(ctx, dir)
+	// The LEANKG_SETUP=1 post-bind setup trigger, in the background so the
+	// listener binds immediately.
+	runs.start(ctx, func(ctx context.Context) {
+		maybeRunServeSetup(ctx, dir, func(d string) index.Runner { return runs.runner(envRunner(d)) })
+	})
 
 afterSidecars:
 
@@ -547,25 +602,37 @@ afterSidecars:
 	if err != nil {
 		return fmt.Errorf("open store: %s", storeErrText(eng, err))
 	}
+	// Resolved once: a later change of the repository's files moves nothing.
+	pgURL := projectcfg.PGURL(dir)
 	defer st.Close()
 	if !*readOnly {
 		if err := st.Migrate(ctx); err != nil {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
+	if !*stdio {
+		setupcfg.Serving(exposed, servingGate(ctx, st))
+	}
+	logRepoTrust(dir)
+	// FR-ZCP-13: the auto-index gates the mcp.auto_index_* keys configure, in
+	// the background. It reads the store to decide, so it starts once the store
+	// exists: a first start finds it empty and indexes.
+	if projectcfg.StandaloneDBPath(dir) == "" {
+		server := store.OpenOptions{ProjectDir: dir, PGURL: pgURL, Mode: mode}.Pinned(st)
+		runs.start(ctx, func(ctx context.Context) {
+			maybeAutoIndexOnStart(ctx, dir, *readOnly, runs.runner(childRunner(server)), &server)
+		})
+	}
 
 	// Process-wide capture sink (plan v4.15): a no-op unless the user granted
 	// consent in telemetry.yaml. Memory and lesson events and the REST and
 	// ConnectRPC call rows all go to it.
-	rec := telemetryRecorder(ctx)
+	// A store with accounts on is remembered by the ledger it serves and records
+	// into, now and when the recorder makes one.
+	noteAccounts := func(ctx context.Context) { rememberGated(ctx, st, false) }
+	noteAccounts(ctx)
+	rec := telemetryRecorder(ctx, noteAccounts)
 	defer closeTelemetry()
-	// The sinks are registered so a SIGHUP consent reload can re-point them at
-	// a recorder built after startup (capture was off then). Every consumer
-	// holds the value it was given, so a level change reaches nobody until this
-	// list is replayed.
-	AddTelemetrySink(memory.SetRecorder)
-	AddTelemetrySink(session.SetRecorder)
-
 	memory.SetRecorder(rec)
 	session.SetRecorder(rec)
 
@@ -580,15 +647,18 @@ afterSidecars:
 		// repository into ~/.leankg/memory, so several projects can share
 		// one memory service. Opt-in — the default stays per-project, so an
 		// existing deployment's banks never move underneath it. The root is
-		// logged because it is also the single-writer anchor: two servers on
-		// one root append to the same JSONL with no cross-process lock.
-		if mem, err = memory.Open(ctx, dir, *memoryGlobal); err != nil {
+		// logged; several servers may share it, since every bank write and
+		// index rebuild takes <root>/banks.lock.
+		if mem, err = memory.OpenServing(ctx, dir, *memoryGlobal || repoParent(ctx, dir)); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return nil
 			}
 			return fmt.Errorf("memory: %w", err)
 		}
 		log.Printf("leankg memory root %s", mem.Root())
+		// Waits for its background preparing and embedding, which write the
+		// index; the router closes the routed projects' layers, not this one.
+		defer func() { _ = mem.Close() }()
 	}
 
 	// Storage maintenance runs LATER, once the router exists: a serving
@@ -599,28 +669,8 @@ afterSidecars:
 	if *embedProvider != "" {
 		embedCfg.Provider = *embedProvider
 	}
-	var embedder embed.Provider
-	if embedCfg.Provider != "" {
-		// A query-time embedder is an OPTION on the serve path, not a
-		// precondition: the engine serves exact (L1), fuzzy (L2), graph,
-		// memory, REST and UI without it, and the L3 rung already degrades
-		// with a reason when no embedder is wired (core.rungSemantic). So a
-		// provider that will not start — no llama.cpp installed, a port held
-		// by something else, a model that will not load — costs L3 and
-		// nothing else. It used to be log.Fatalf, which meant one failed
-		// sidecar took the whole MCP server down with it: an operator's
-		// server answered no health probe at all, and the client reported
-		// "unreachable" with no clue why (found 2026-10-03 driving
-		// xdev's autostart, where LEANKG_EMBED_SIDECAR_PORT pointed at a
-		// port a previous sidecar still held).
-		p, release, perr := embedStart(embedCfg, embedCfgErr)(ctx)
-		if perr != nil {
-			log.Printf("embed provider unavailable — serving without L3 semantic: %v", perr)
-		} else {
-			defer release()
-			embedder = p
-		}
-	}
+	embedder, releaseEmbedder := startQueryEmbedder(ctx, dir, embedCfg, embedCfgErr)
+	defer releaseEmbedder()
 	// Lazy language activation: detect the languages this codebase (incl.
 	// nested repos) actually uses; everything else stays idle.
 	langReg := langs.DefaultRegistry()
@@ -668,7 +718,8 @@ afterSidecars:
 			defer agentMem.Close()
 		}
 	}
-	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg, Hosted: *hosted, AgentMemory: agentMem})
+	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg, Hosted: *hosted, AgentMemory: agentMem,
+		Index: runs.runner(childRunner(store.OpenOptions{ProjectDir: dir, PGURL: pgURL, Mode: mode}.Pinned(st))), Fields: runs.fields(childFields)})
 	defer engine.Close()
 
 	// Multi-project serving (LEANKG_PROJECT_DIRS): register the extra
@@ -680,16 +731,19 @@ afterSidecars:
 		ExtraDirs:  projects.ParseDirs(os.Getenv("LEANKG_PROJECT_DIRS")),
 		Mode:       mode,
 		EngineName: eng,
-		PGURL:      projectcfg.PGURL(dir),
+		PGURL:      pgURL,
 		Memory:     *withMemory,
 		Embedder:   embedder,
 		Hosted:     *hosted,
 		Logf:       log.Printf,
+		Index:      func(spec store.OpenOptions) index.Runner { return runs.runner(childRunner(spec)) },
+		Fields:     runs.fields(childFields),
 	})
 	router.SeedDefault(&projects.Project{
 		Dir: dir, Name: filepath.Base(dir), Store: st, Engine: engine, Memory: mem,
 	})
 	defer router.Close()
+	defer runs.stop()
 	if *hosted {
 		// The claims in the home store are the registrations that survive a restart.
 		if err := restoreClaimedProjects(ctx, st, router); err != nil {
@@ -754,7 +808,7 @@ afterSidecars:
 			// maintenance: a row for a project that left the fleet must not
 			// outlive it, and nothing else ever pruned the registry. The
 			// callback runs once per pass, so this is once per tick.
-			sweepRegistry(fctx, eng, dir)
+			sweepRegistry(fctx, eng, dir, pgURL)
 			return fleetTargets(fctx, dir, st, mem, router.List(), eng, keepModelIDs)
 		}, maintain.Options{Logf: log.Printf, KeepModelIDs: keepModelIDs}, interval, maintain.FirstIdle), shutdownTimeout)
 		defer cancelFleet()
@@ -773,7 +827,8 @@ afterSidecars:
 		srv := newScopedMCPServer(engine, router)
 		srv.SetAuthStore(st) // authenticate logs in against the store serve opened
 		srv.SetRecorder(rec) // plan v4.15 DS-04: capture tools/call and identity
-		registerMCPSink(srv)
+		// The session waits for its calls in flight, so a stop ends their runs.
+		defer context.AfterFunc(ctx, runs.end)()
 		log.Printf("leankg serve (stdio) project=%s engine=%s", dir, st.Engine())
 		if err := srv.RunStdio(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			return fmt.Errorf("stdio: %w", err)
@@ -789,13 +844,11 @@ afterSidecars:
 		mcpSrv.SetProjectRouter(router)
 		mcpSrv.SetAuthStore(st)
 		mcpSrv.SetRecorder(rec) // plan v4.15 DS-04/DS-05: HTTP capture and headers
-		registerMCPSink(mcpSrv)
 		h := httpMux(mcpSrv.HTTPHandler())
 		h = routeByProject(router, st, resolveCaller(st), h, func(p *projects.Project) http.Handler {
 			pSrv := newScopedMCPServer(p.Engine, router)
 			pSrv.SetAuthStore(st)
 			pSrv.SetRecorder(rec)
-			registerMCPSink(pSrv)
 			return httpMux(pSrv.HTTPHandler())
 		})
 		// RegisterAutoConfig RETURNS the wrapped mux; the endpoint lives in
@@ -803,9 +856,9 @@ afterSidecars:
 		// except /api/v1/mcp/auto-config. Auto-config is the one write route on
 		// this listener, so it alone is gated (CX-02).
 		autoConfig := restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
-			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr)))
+			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr, false), embedPolicy(embedCfg, embedCfgErr)))
 		h = gateAutoConfig(st, h, autoConfig)
-		eps = append(eps, endpoint{addr: addr, h: h})
+		eps = append(eps, endpoint{addr: addr, h: h, open: openGate(st)})
 	}
 	if *restAddr != "" {
 		var restOpts []rest.HandlerOption
@@ -818,28 +871,58 @@ afterSidecars:
 			return rest.Handler(p.Engine, p.Memory, restOpts...)
 		})
 		h = restauto.RegisterAutoConfig(h, engine, restauto.WithRouter(router), restauto.WithJobs(jobs),
-			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr)))
-		// The REST capture handler is built explicitly so a consent reload can
-		// re-point its sink (a level raise that reached nobody was the bug).
+			restauto.WithEmbedStart(embedStart(embedCfg, embedCfgErr, false), embedPolicy(embedCfg, embedCfgErr)))
 		cap := rest.NewCaptureHandler(rec, telemetry.TransportREST)
 		h = cap.Wrap(h)
-		AddTelemetrySink(cap.SetRecorder)
 		// /api/v1/auth/* is public by design: register/login/token are the
 		// bootstrap (the handlers enforce their own caller/account checks), and
 		// Rust registered them outside the auth middleware for the same reason.
 		// Everything else sits behind the bearer gate.
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve the leankg binary: %w", err)
+		}
+		hook := webhook.Handler(webhook.Config{
+			Secret:  os.Getenv(webhook.SecretEnv),
+			Resolve: registeredProject(router),
+			// The child index must reach the stores this server reads, which
+			// flags may have chosen rather than the environment.
+			Run: updateAndIndex(exe, func(project string) []string {
+				env := append(os.Environ(), "LEANKG_DB_ENGINE="+eng)
+				if pgURL != "" {
+					env = append(env, "LEANKG_PG_URL="+pgURL)
+				}
+				if *dbFlag != "" && project == router.Default() {
+					env = append(env, store.StandalonePathEnv+"="+*dbFlag)
+				}
+				return env
+			}),
+			Go:   jobs.Go,
+			Logf: log.Printf,
+		})
 		root := restRoot(st, *hosted, projectAdminRoute(st, router, portfolioreg.Options{
-			Engine: eng, PGURL: projectcfg.PGURL(dir),
-		}), h)
+			Engine: eng, PGURL: pgURL,
+		}), hook, h)
 		log.Printf("leankg serve (REST) on %s", *restAddr)
-		eps = append(eps, endpoint{addr: *restAddr, h: root})
+		eps = append(eps, endpoint{addr: *restAddr, h: root, open: openGate(st)})
 	}
 	if *rpcAddr != "" {
 		log.Printf("leankg serve (ConnectRPC: gRPC+gRPC-Web+JSON) on %s", *rpcAddr)
-		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec)})
+		eps = append(eps, endpoint{addr: *rpcAddr, h: rpcHandler(st, router, engine, rec), open: openGate(st)})
 	}
 	if *uiAddr != "" {
-		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem)
+		usage, err := newUsageServer(router, dashboard.Options{})
+		if err != nil {
+			return err
+		}
+		lctx, stopLinking := context.WithCancel(ctx)
+		linkDone := make(chan struct{})
+		go func() {
+			defer close(linkDone)
+			usage.Run(lctx)
+		}()
+		defer func() { stopLinking(); <-linkDone }()
+		uiMux := dashboardHandler(st, *uiAddr, router, engine, mem, usage)
 		log.Printf("leankg serve (UI) on %s", *uiAddr)
 		// The UI listener is deliberately NOT gated by the exposure rule: the
 		// dashboard is public by design (the Render demo serves
@@ -853,7 +936,7 @@ afterSidecars:
 			}
 			log.Printf("warning: dashboard bound to %s — its query/import API is unauthenticated and /api/file is refused unless a token is configured; bind loopback or front it with a proxy", bound)
 		}
-		eps = append(eps, endpoint{addr: *uiAddr, h: uiMux})
+		eps = append(eps, endpoint{addr: *uiAddr, h: uiMux, open: openGate(st)})
 	}
 	ls, err := bindAll(eps...)
 	if err != nil {
@@ -905,10 +988,14 @@ func maintenanceStoreExists(ctx context.Context, dir, engine string) bool {
 // Like the store maintenance it rides, the sweep does not run when the
 // maintenance loop is disabled (LEANKG_VACUUM_INTERVAL_HOURS=0): the
 // registry is swept as often as the fleet is maintained, and not more often.
-func sweepRegistry(ctx context.Context, eng, dir string) {
+func sweepRegistry(ctx context.Context, eng, dir string, resolved ...string) {
+	url := append(resolved, "")[0]
+	if len(resolved) == 0 {
+		url = projectcfg.PGURL(dir)
+	}
 	rep, err := portfolioreg.AutoSweep(ctx, portfolioreg.Options{
 		Engine: eng,
-		PGURL:  projectcfg.PGURL(dir),
+		PGURL:  url,
 	})
 	if err != nil {
 		log.Printf("maintenance: registry sweep: %v", err)
@@ -930,7 +1017,7 @@ func sweepRegistry(ctx context.Context, eng, dir string) {
 // index.db sat at 4 KB plus a 124.8 KB WAL, untouched for a week, with the
 // duplicate rows still in the bank file.
 func fleetTargets(ctx context.Context, defaultDir string, st store.Backend, mem *memory.Memory, routed []string, eng string, keepModelIDs []string) []maintain.Target {
-	out := []maintain.Target{{Store: st, Mem: mem, Label: filepath.Base(defaultDir)}}
+	out := []maintain.Target{{Store: st, Dir: defaultDir, Mem: mem, Label: filepath.Base(defaultDir)}}
 	for _, d := range routed {
 		// A shutdown stops the fleet build: no target for the projects left.
 		if ctx.Err() != nil {
@@ -1073,6 +1160,11 @@ func doctorDeep(ctx context.Context, projectFlag, format string) int {
 	return code
 }
 
+// indexGCPercent is GOGC for the index verb: on a project of 10,000 script files
+// 50 keeps the peak under 200 MB where the default takes 40 more, for a few
+// percent of CPU.
+const indexGCPercent = 50
+
 func cmdIndex(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("index", flag.ContinueOnError)
 	project := fs.String("project", "", "project directory (default cwd)")
@@ -1084,13 +1176,35 @@ func cmdIndex(ctx context.Context, args []string) error {
 	rebase := fs.Bool("rebase-root", false, "adopt this directory as the store's index root (after moving a checkout); without it a store built from another root refuses the walk")
 	hook := fs.Bool("hook", false, "SessionStart hook mode: exit 0 without indexing when HEAD exceeds LEANKG_HOOK_MAX_FILES or another index of the store is running; the embed is skipped when the backlog exceeds LEANKG_HOOK_MAX_EMBED")
 	hookBudgetFlag := fs.Duration("hook-budget", 0, "with --hook: time budget for the index and embed (default LEANKG_HOOK_BUDGET, else 10s); once spent, the index stops before its next directory (a started directory always finishes) and the embed stops; prints one line and exits 0")
-	noEmbed := fs.Bool("no-embed", false, "index only: skip the incremental embed that follows a successful index")
+	embedFlag := fs.Bool("embed", false, "embed after the index; without it, only a provider named by LEANKG_EMBED_PROVIDER or LEANKG_EMBED_BASE_URL embeds")
+	noEmbed := fs.Bool("no-embed", false, "index only; wins over --embed and the environment")
+	rebuild := fs.Bool("rebuild", false, "forget the code facts and extract every file again; documents, memory, notes, git history, conversations and requirements stay")
+	all := fs.Bool("all", false, "every registered project that has an index, one after the other (see `leankg projects`)")
+	repos := fs.Bool("repos", false, "every repository below the directory, one after the other, each as its own project")
+	worker := fs.String("worker", "", "internal: the version of the serving process that asks for an extraction")
+	lockWait := fs.String("lock-wait", "", "internal: with --worker, how long to wait for another writer")
+	stopOnEOF := fs.Bool("stop-on-eof", false, "for the dashboard: stop between directories when standard input closes; no first-run question, summaries or embedding; fail at once if another process indexes")
 	positional, err := parseInterspersed("index", fs, args, 1)
 	if err != nil {
 		return err
 	}
 	if *auto && *manual {
 		return errors.New("index: --auto and --manual are mutually exclusive")
+	}
+	if *rebuild && *hook {
+		return errors.New("index: --rebuild and --hook are mutually exclusive")
+	}
+	if *repos {
+		if *all || len(positional) != 1 || *source != "" || *project != "" || *hook || *stopOnEOF || *rebase {
+			return errors.New("index: --repos takes one directory and no --all, --project, --source, --hook or --rebase-root")
+		}
+		return indexRepos(ctx, positional[0], args)
+	}
+	if *all {
+		if len(positional) > 0 || *source != "" || *project != "" || *hook || *stopOnEOF || *rebase {
+			return errors.New("index: --all takes no directory, --project, --source, --hook or --rebase-root")
+		}
+		return indexAll(ctx, args)
 	}
 	if len(positional) == 0 && *source == "" {
 		return errors.New("index requires a directory argument (or --source)")
@@ -1118,6 +1232,9 @@ func cmdIndex(ctx context.Context, args []string) error {
 			return fmt.Errorf("index: refusing to index %s: not a directory", target)
 		}
 	}
+	if *worker != "" {
+		return indexWorker(ctx, *worker, *lockWait, indexStoreDir(*project, target), target)
+	}
 	// The hook's time budget covers the size gate, the index and the embed. The
 	// size gate and the embed stop at the hard deadline hardCtx; the index stops
 	// softly, between directories, once the budget is spent (index.WithBudget).
@@ -1130,9 +1247,16 @@ func cmdIndex(ctx context.Context, args []string) error {
 		defer cancel()
 		indexCtx = index.WithBudget(ctx, hardCtx.Done())
 	}
+	if *stopOnEOF {
+		indexCtx = stopOnClose(ctx)
+	}
 	// The hook's size gate runs before any side effect: no setup-mode
 	// persistence, no .leankg, no store.
 	if *hook && *source == "" {
+		if repoParent(hardCtx, target) {
+			fmt.Printf("leankg index --hook: skipped %s: it holds repositories; index them with: leankg index --repos %s\n", target, core.ShellQuote(target))
+			return nil
+		}
 		if msg := hookBigRepoSkip(hardCtx, target); msg != "" {
 			fmt.Println(msg)
 			return nil
@@ -1141,30 +1265,49 @@ func cmdIndex(ctx context.Context, args []string) error {
 	// One index per store at a time. Hook mode gives up on a held lock so a
 	// session start never queues behind a running index; a manual run waits.
 	storeDir := indexStoreDir(*project, target)
-	lockPath := filepath.Join(storeDir, ".leankg", "index.lock")
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
-		return fmt.Errorf("index: create .leankg: %v", err)
-	}
 	var unlock func()
-	if *hook {
-		unlock, err = flock.TryLock(lockPath)
+	if *hook || *stopOnEOF {
+		unlock, err = index.TryLock(storeDir)
+		if *stopOnEOF && errors.Is(err, flock.ErrHeld) {
+			return errors.New("index: another LeanKG process is indexing this project; try again when it is done")
+		}
 		if errors.Is(err, flock.ErrHeld) {
 			fmt.Printf("leankg index --hook: skipped %s: another index of this store is running\n", storeDir)
 			return nil
 		}
 	} else {
-		unlock, err = flock.Lock(lockPath)
+		unlock, err = index.Lock(ctx, storeDir)
 	}
 	if err != nil {
-		return fmt.Errorf("index: lock %s: %v", lockPath, err)
+		return fmt.Errorf("index: lock %s: %w", index.LockPath(storeDir), err)
 	}
+	// Released before the embed stage, which has its own lock and can run long.
+	unlock = sync.OnceFunc(unlock)
 	defer unlock()
+
+	// Collect sooner than the default while indexing: the peak is one huge
+	// script file parsed on top of the garbage of the files before it.
+	if os.Getenv("GOGC") == "" {
+		defer debug.SetGCPercent(debug.SetGCPercent(indexGCPercent))
+	}
+	defer guardIndexRun()()
+	mode := indexMode{rebaseRoot: *rebase, rebuild: *rebuild}
+	if *stopOnEOF {
+		if err := runIndex(indexCtx, os.Stdout, *project, target, *source, *refName, sourceAuth(*authFlag), mode); err != nil {
+			return fmt.Errorf("index: %w", err)
+		}
+		return nil
+	}
 
 	// FR-ZCP-13 first-run contract: exactly one auto/manual question per user,
 	// persisted. Precedence: flags > LEANKG_SETUP_MODE > the stored choice >
 	// the interactive prompt (TTY only) > manual. Registration is `index` —
 	// the Rust `add` verb this travelled with does not exist here.
-	root := projectcfg.FindProjectRoot(*project)
+	// The setup config belongs to the project whose store this run writes.
+	root := storeDir
+	if abs, err := filepath.Abs(storeDir); err == nil {
+		root = abs
+	}
 	var flagMode *setupcfg.SetupMode
 	if *auto {
 		m := setupcfg.ModeAuto
@@ -1179,22 +1322,25 @@ func cmdIndex(ctx context.Context, args []string) error {
 		envPtr = &envMode
 	}
 	stored, _ := setupcfg.Load(root)
+	if stored.InventedEmbed {
+		log.Printf(`setup: removed "embed": false from %s: an earlier release wrote it unasked; add it again to turn embedding off`, setupcfg.PathFor(root))
+	} else if home, _ := setupcfg.LoadHome(); home.InventedEmbed && !*hook {
+		refresh.WarnIgnoredEmbed(setupcfg.HomePath())
+	}
 	decision := setupcfg.ResolveMode(flagMode, envPtr, stored.Setup, setupcfg.Interactive(), promptSetupMode)
 	if decision.Source == setupcfg.SourcePrompt {
 		log.Printf("setup mode: %s (asked once, stored in %s)", decision.Mode, setupcfg.PathFor(root))
 	} else if decision.Source != setupcfg.SourceStored {
 		log.Printf("setup mode: %s (%s)", decision.Mode, decision.Source)
 	}
-	mode := decision.Mode
-	if err := setupcfg.Save(root, setupcfg.Config{Setup: &mode, Embed: stored.Embed}); err != nil {
+	setup := decision.Mode
+	if err := setupcfg.Save(root, setupcfg.Config{Setup: &setup, Embed: stored.Embed}); err != nil {
 		log.Printf("setup mode: cannot persist choice: %v", err)
 	}
 	// An explicit `index` always indexes, whatever the mode: manual mode governs
 	// the AUTOMATIC paths (serve's auto-index gate, the setup pipeline), not a
 	// command the user typed.
-	_ = mode
-
-	if err := runIndex(indexCtx, *project, target, *source, *refName, sourceAuth(*authFlag), *rebase); err != nil {
+	if err := runIndex(indexCtx, os.Stdout, *project, target, *source, *refName, sourceAuth(*authFlag), mode); err != nil {
 		switch {
 		case *hook && errors.Is(err, index.ErrBudget):
 			fmt.Printf("leankg index --hook: paused %s after its %s time budget: every directory it started is finished and kept, none was rolled back, and the next session start indexes the remaining directories\n", storeDir, budget)
@@ -1204,8 +1350,10 @@ func cmdIndex(ctx context.Context, args []string) error {
 		}
 		return fmt.Errorf("index: %w", err)
 	}
+	unlock()
+	summarizeAfterIndex(indexCtx, os.Stdout, storeDir)
 	if !*noEmbed {
-		indexEmbed(hardCtx, storeDir, *hook)
+		indexEmbed(hardCtx, storeDir, *hook, *embedFlag)
 	}
 	return nil
 }

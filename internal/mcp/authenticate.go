@@ -19,8 +19,8 @@ const authenticateTokenTTL = 24 * time.Hour
 const authenticateSchema = `{
 	"type": "object",
 	"properties": {
-		"username": {"type": "string", "minLength": 1, "description": "site-admin username (LEANKG_ADMIN_USERNAME in the server's .env, as written by leankg auth admin init)"},
-		"password": {"type": "string", "minLength": 1, "description": "site-admin password (LEANKG_ADMIN_PASSWORD in the server's .env)"}
+		"username": {"type": "string", "minLength": 1, "description": "LEANKG_ADMIN_USERNAME"},
+		"password": {"type": "string", "minLength": 1, "description": "LEANKG_ADMIN_PASSWORD"}
 	},
 	"required": ["username", "password"],
 	"additionalProperties": false

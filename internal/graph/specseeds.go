@@ -83,10 +83,8 @@ func ExpandSpecSeeds(ctx context.Context, st graphStore, seeds []string) ([]stri
 // specSeedLimit caps the seeds one expansion adds to the given ones.
 const specSeedLimit = 64
 
-// StoreFindExactLimit is the row cap of FindExact: LIMIT 200 in
-// internal/store/elements.go:559 and internal/store/store_pg.go:329. A lookup
-// that returns this many rows may have dropped some.
-const StoreFindExactLimit = 200
+// StoreFindExactLimit is the most elements one name lookup of a walk reads.
+const StoreFindExactLimit = store.FindExactCap
 
 // specExpander memoizes the dispatch targets of each spec for one expansion, so
 // a name shared by many specs reads each caller's edges once.
@@ -143,11 +141,11 @@ func (x specExpander) dispatchTargets(ctx context.Context, el store.Element) ([]
 // sharingSpecs are the other specs of el's method name whose callers dispatch to
 // at least one of impls, sorted.
 func (x specExpander) sharingSpecs(ctx context.Context, el store.Element, impls []string) ([]string, bool, error) {
-	cands, err := x.st.FindExact(ctx, el.Name)
+	found, err := x.st.FindCapped(ctx, el.Name)
 	if err != nil {
 		return nil, false, err
 	}
-	truncated := len(cands) >= StoreFindExactLimit
+	cands, truncated := found.Elements, found.Cut
 	want := map[string]bool{}
 	for _, qn := range impls {
 		want[qn] = true

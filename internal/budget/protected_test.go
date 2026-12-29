@@ -1,6 +1,7 @@
 package budget
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -102,5 +103,23 @@ func TestASmallAnswerIsNeverReducedToJustTheMarker(t *testing.T) {
 	}
 	if stats.Actual != stats.PreTruncationToken {
 		t.Errorf("an untruncated answer must report itself whole: actual=%d pre=%d", stats.Actual, stats.PreTruncationToken)
+	}
+}
+
+// What an answer did not check or read must outlast a tight budget: without it
+// the rest reads as whole.
+func TestATightBudgetKeepsWhatTheAnswerDidNotCheck(t *testing.T) {
+	payload := map[string]any{
+		"index_unchecked": "git status took over 1 s",
+		"not_searched":    "pour also in up to 340 other files, not read",
+		"extra":           strings.Repeat("word ", 400),
+		"callers":         []any{strings.Repeat("a/b.go::Call ", 40), strings.Repeat("c/d.go::Call ", 40)},
+	}
+	out, _ := (TokenBudget{}).ApplyMax(payload, "query", 40)
+	got := out.(map[string]any)
+	for _, key := range []string{"index_unchecked", "not_searched"} {
+		if got[key] == nil {
+			t.Errorf("%s was dropped: %v", key, got)
+		}
 	}
 }

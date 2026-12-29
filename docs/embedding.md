@@ -7,6 +7,15 @@ API) or `deterministic` (tests only). Every variable is listed with an example i
 The catalog rows (model id, pinned revision, dimensions, query and document prefixes)
 live in `internal/embed/catalog.go`.
 
+## When LeanKG embeds
+
+Embeddings are off by default. `index`, `refresh` and `serve` embed, and may start
+a `llama-server`, only when `LEANKG_EMBED_PROVIDER` or `LEANKG_EMBED_BASE_URL` is
+set, or when asked by flag (`index --embed`, `refresh --embed`, `setup --embed`,
+`serve --embed-provider`). `--no-embed` wins. Vectors already in a store are kept
+but not updated without that; `leankg doctor` reports the elements that have none.
+`leankg-embed` run by hand needs no opt-in.
+
 ## Embedding providers
 
 LeanKG embeds through one provider, chosen by `LEANKG_EMBED_PROVIDER`: `local` (a

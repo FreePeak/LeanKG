@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/FreePeak/LeanKG/internal/envfile"
+	"github.com/FreePeak/LeanKG/internal/leankghome"
 	"github.com/FreePeak/LeanKG/internal/memory/reserved"
 )
 
@@ -235,7 +237,7 @@ type RetainResult struct {
 // The caller's ctx carries the transport identity (telemetry.WithIdentity) and
 // cancels the call before any row is written.
 func (m *Memory) SessionRetain(ctx context.Context, scope Scope, cwd, bank, sessionID string, turns []string, throughUserTurn int, tags []string) (RetainResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return RetainResult{}, err
 	}
 	start := time.Now()
@@ -296,7 +298,7 @@ func (m *Memory) SessionRetain(ctx context.Context, scope Scope, cwd, bank, sess
 // nothing to rank on, so it returns the banks' newest rows, the same cold read
 // FirstTurnMemories does.
 func (m *Memory) SessionRecall(ctx context.Context, scope Scope, cwd, bank, query string, limit int) (banks []string, entries []Entry, err error) {
-	banks = m.sessionReadBanks(scope, cwd, bank)
+	banks = m.SessionReadBanks(scope, cwd, bank)
 	if query == "" {
 		if err := ctx.Err(); err != nil {
 			return banks, nil, err
@@ -327,11 +329,11 @@ func (m *Memory) WriteBank(scope Scope, cwd, bank string) string {
 	return scope.WriteBank(BankName(m.scopeCwd(cwd)))
 }
 
-// sessionReadBanks resolves the read-bank list for the (scope, cwd, bank)
+// SessionReadBanks resolves the read-bank list for the (scope, cwd, bank)
 // triple: a non-empty bank names one bank exactly (bank-name mode — the
 // REST /banks/{bank} contract); otherwise the scope matrix maps the cwd's
 // mnemopi bank.
-func (m *Memory) sessionReadBanks(scope Scope, cwd, bank string) []string {
+func (m *Memory) SessionReadBanks(scope Scope, cwd, bank string) []string {
 	if bank != "" {
 		return []string{bank}
 	}
@@ -367,7 +369,7 @@ func (m *Memory) sessionCursor(ctx context.Context, sessionID string) (int, bool
 // stored cursor, never a write (RS-07: the REST handler answered
 // `retained: N` for batches this gate had dropped).
 func (m *Memory) Retain(ctx context.Context, bank string, entries []Entry, throughUserTurn int) (RetainResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return RetainResult{}, err
 	}
 	start := time.Now()
@@ -402,7 +404,7 @@ func (m *Memory) Retain(ctx context.Context, bank string, entries []Entry, throu
 // cursor would silently drop every write after the first (a missing cursor
 // is 0, and 0 <= 0 short-circuits).
 func (m *Memory) RetainRaw(ctx context.Context, bank string, entries []Entry) error {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return err
 	}
 	start := time.Now()
@@ -446,13 +448,16 @@ func applyEntryDefaults(entries []Entry) {
 // count). The count goes to telemetry; the Hindsight retain response does not
 // carry it.
 func (m *Memory) RetainReplacing(ctx context.Context, bank string, entries []Entry, replaceDocs []string) (int, error) {
-	if err := ctx.Err(); err != nil {
+	if err := m.ready(ctx); err != nil {
 		return 0, err
 	}
 	start := time.Now()
 	applyEntryDefaults(entries)
-	m.bankMu.Lock()
-	defer m.bankMu.Unlock()
+	unlock, err := m.lockBanks(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	replaced := 0
 	if len(replaceDocs) > 0 {
 		drop := make(map[string]bool, len(replaceDocs))
@@ -503,8 +508,11 @@ func (m *Memory) DeleteDocuments(ctx context.Context, bank string, ids []string)
 		return 0, nil
 	}
 	start := time.Now()
-	m.bankMu.Lock()
-	defer m.bankMu.Unlock()
+	unlock, err := m.lockBanks(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	n, err := m.rewriteBankLocked(ctx, bank, func(e Entry) bool { return drop[entryDocumentID(e)] || drop[e.ID] })
 	if err != nil {
 		return 0, err
@@ -568,34 +576,37 @@ func rowKey(e Entry) string {
 // rewriteBankLocked drops the rows drop selects and atomically replaces the
 // bank file (temp file + rename, so a crash leaves the old bank intact).
 // Lines that fail to parse are kept verbatim: a rewrite must never be the
-// thing that loses data. Callers hold bankMu.
+// thing that loses data. drop runs on several goroutines. Callers hold lockBanks.
 func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(Entry) bool) (int, error) {
-	path := m.bankPath(bank)
-	data, err := os.ReadFile(path)
+	data, err := m.readFile(bankRel(bank))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
 		}
 		return 0, fmt.Errorf("memory: read bank %s: %w", bank, err)
 	}
+	lines := strings.Split(string(data), "\n")
+	gone := make([]bool, len(lines))
+	eachParallel(len(lines), func(i int) {
+		var e Entry
+		gone[i] = json.Unmarshal([]byte(lines[i]), &e) == nil && drop(e)
+	})
 	var kept strings.Builder
 	removed := 0
-	for _, line := range strings.Split(string(data), "\n") {
-		if line == "" {
-			continue
-		}
-		var e Entry
-		if json.Unmarshal([]byte(line), &e) == nil && drop(e) {
+	for i, line := range lines {
+		switch {
+		case line == "":
+		case gone[i]:
 			removed++
-			continue
+		default:
+			kept.WriteString(line)
+			kept.WriteByte('\n')
 		}
-		kept.WriteString(line)
-		kept.WriteByte('\n')
 	}
 	if removed == 0 {
 		return 0, nil
 	}
-	if err := writeBankFile(path, kept.String()); err != nil {
+	if err := m.writeBank(bank, kept.String()); err != nil {
 		return 0, err
 	}
 	if err := m.reindexBankLocked(ctx, bank); err != nil {
@@ -604,16 +615,18 @@ func (m *Memory) rewriteBankLocked(ctx context.Context, bank string, drop func(E
 	return removed, nil
 }
 
-// writeBankFile replaces a bank file atomically: the new content goes to a
-// temp file next to it and a rename puts it in place. A crash leaves the
-// old bank intact — a compaction must never be the thing that loses data.
-func writeBankFile(path, content string) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("memory: rewrite bank %s: %w", path, err)
+// writeBank replaces a bank file atomically and durably: the new content goes
+// to a synced temp file next to it and a rename puts it in place. A crash
+// leaves the old bank intact — a compaction must never be the thing that loses
+// data.
+func (m *Memory) writeBank(bank, content string) error {
+	tree, err := m.files()
+	if err == nil {
+		defer tree.Close()
+		err = confined(bankRel(bank), envfile.WriteAtomicIn(tree, bankRel(bank), content, 0o644))
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("memory: rewrite bank %s: %w", path, err)
+	if err != nil {
+		return fmt.Errorf("memory: rewrite bank %s: %w", bank, err)
 	}
 	return nil
 }
@@ -622,7 +635,7 @@ func writeBankFile(path, content string) error {
 // with prefix (every bank when prefix is empty) with its duplicate rows
 // collapsed. Callers hold no lock: each bank is compacted under bankMu.
 func (m *Memory) compactBanks(ctx context.Context, prefix string) error {
-	banks, err := os.ReadDir(filepath.Join(m.root, "banks"))
+	banks, err := m.readDir("banks")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -640,9 +653,12 @@ func (m *Memory) compactBanks(ctx context.Context, prefix string) error {
 		if !strings.HasPrefix(bank, prefix) {
 			continue
 		}
-		m.bankMu.Lock()
-		_, err := m.compactBankLocked(ctx, bank)
-		m.bankMu.Unlock()
+		unlock, err := m.lockBanks(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = m.compactBankLocked(ctx, bank)
+		unlock()
 		if err != nil {
 			return err
 		}
@@ -667,8 +683,7 @@ func (m *Memory) compactBanks(ctx context.Context, prefix string) error {
 // crash-safe (temp file + rename) and the index is re-derived from the
 // rewritten file. Callers hold bankMu.
 func (m *Memory) compactBankLocked(ctx context.Context, bank string) (int, error) {
-	path := m.bankPath(bank)
-	data, err := os.ReadFile(path)
+	data, err := m.readFile(bankRel(bank))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
@@ -727,7 +742,7 @@ func (m *Memory) compactBankLocked(ctx context.Context, bank string) (int, error
 	if removed == 0 && !rewritten {
 		return 0, nil
 	}
-	if err := writeBankFile(path, kept.String()); err != nil {
+	if err := m.writeBank(bank, kept.String()); err != nil {
 		return 0, err
 	}
 	if err := m.reindexBankLocked(ctx, bank); err != nil {
@@ -744,13 +759,21 @@ func (m *Memory) compactBankLocked(ctx context.Context, bank string) (int, error
 // appendBank writes rows to the bank's JSONL, creating the banks dir on
 // first use. Raw append, no cursor logic — callers own idempotency.
 func (m *Memory) appendBank(ctx context.Context, bank string, entries []Entry) error {
-	m.bankMu.Lock()
-	defer m.bankMu.Unlock()
+	unlock, err := m.lockBanks(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return m.appendBankLocked(ctx, bank, entries)
 }
 
 func (m *Memory) appendBankLocked(ctx context.Context, bank string, entries []Entry) error {
-	if err := os.MkdirAll(filepath.Join(m.root, "banks"), 0o755); err != nil {
+	tree, err := m.files()
+	if err != nil {
+		return err
+	}
+	defer tree.Close()
+	if err := confined("banks", tree.MkdirAll("banks", leankghome.DirMode)); err != nil {
 		return fmt.Errorf("memory: create banks dir: %w", err)
 	}
 	// The dedupe runs BEFORE the append: a row written without a client
@@ -762,8 +785,8 @@ func (m *Memory) appendBankLocked(ctx context.Context, bank string, entries []En
 	if err := m.dedupeBankLocked(ctx, bank, entries); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(m.bankPath(bank), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
+	f, err := tree.OpenFile(bankRel(bank), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err = confined(bankRel(bank), err); err != nil {
 		return fmt.Errorf("memory: open bank %s: %w", bank, err)
 	}
 	defer f.Close()
@@ -838,7 +861,7 @@ func (m *Memory) RecallBanks(ctx context.Context, banks []string, query string, 
 // A cancelled ctx returns ctx.Err() and records nothing.
 func (m *Memory) RecallFiltered(ctx context.Context, banks []string, query string, limit int, keep func(Entry) bool) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, stoppedRecall(ctx, "starting", err)
 	}
 	if limit <= 0 {
 		limit = 8
@@ -851,10 +874,10 @@ func (m *Memory) RecallFiltered(ctx context.Context, banks []string, query strin
 	if err != nil {
 		return nil, err
 	}
-	// The dense arm swallows its own errors, so a cancel that landed during
-	// it is re-checked here: no partial result is returned or recorded.
+	// A cancel that landed after the last read is re-checked here: no result
+	// the caller cannot receive is returned or recorded.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, stoppedRecall(ctx, "answering", err)
 	}
 	recordRecall(ctx, banks, query, limit, rows, denseIDs, start)
 	return rows, nil
@@ -879,7 +902,7 @@ func (m *Memory) recentBanksCounting(banks []string, limit int, keep func(Entry)
 	var rows []Entry
 	seenIDs := map[string]bool{}
 	for _, bank := range banks {
-		data, err := os.ReadFile(m.bankPath(bank))
+		data, err := m.readFile(bankRel(bank))
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
