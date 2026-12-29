@@ -98,7 +98,7 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   and `any` is said to be implemented by every type. `?name` marks a type the
   index cannot tell (a type parameter, a name it cannot resolve, an embedded
   interface it does not hold), and then the answer is `not verified`, as it is
-  in any language but Go. It is also `not verified` when a type that is not
+  in any language but Go, TypeScript and JavaScript (below). It is also `not verified` when a type that is not
   listed could implement through a type that is not indexed, embedded directly
   or through other types: the reason names each as `dir::Name (path.Type)`.
   Such a type cannot give a method whose signature names a type of the indexed
