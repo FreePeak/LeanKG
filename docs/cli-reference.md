@@ -12,7 +12,7 @@ leankg index . --embed                  # index + incremental embed
 leankg index <dir> --hook               # session-start mode with a time budget
 leankg writer --project <dir>           # index once, then re-index on each new commit
 leankg query "parseConfig"              # the search ladder, JSON list of elements, 10 (--limit)
-leankg query "parseConfig" --compress   # path:line name | source line
+leankg query "parseConfig" --compress   # path:line name | source line; top 3: "  :line | body line" for query words the row lacks
 leankg query Engine.IndexDir --action callers --compress   # or callees, impact
 leankg impact src/main.go --depth 3     # blast radius of a file or element
 leankg status                           # health, inventory, freshness, embed state, uncommitted changes

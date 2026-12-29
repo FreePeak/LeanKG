@@ -468,6 +468,10 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 	if low, _ := resp["retrieval"].(map[string]any); low["confidence"] == "low" {
 		tail = "-- low confidence: may not be about this codebase\n"
 	}
+	extras, err := e.rowExtras(ctx, req, resp, hits, els, lines)
+	if err != nil {
+		return "", resp, err
+	}
 	// The budget is taken from the hits first, then said.
 	reserved := len(tail) + stateRoom
 	kept, dropped := fitLines(lines, reserved, req.Style.maxBytes)
@@ -486,7 +490,7 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 		advice = " (" + req.Style.tokenBudget(full) + " for " + of + ")"
 		resp["truncated"] = true
 	}
-	return strings.Join(kept, "") + tail + searchState(resp, req.Style, advice), resp, nil
+	return withExtras(kept, extras, reserved, req.Style.maxBytes) + tail + searchState(resp, req.Style, advice), resp, nil
 }
 
 // stateRoom is what a state line needs of the budget.
