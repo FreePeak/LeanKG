@@ -298,15 +298,41 @@ func writeGoPackage(ctx context.Context, st Store, r packageResolver, dir string
 // that holds it, as cross-package linking does; dirs are the directories of its
 // Go files.
 func ImportDirs(root string, dirs map[string]bool) (func(imp string) (string, bool), error) {
-	mods, err := loadGoModules(root, dirs, nil, nil)
+	cx, err := importTable(root, dirs)
 	if err != nil {
 		return nil, err
 	}
-	cx := &crossIndex{mods: mods, dirSet: dirs, base: indexByLastElement(slices.Collect(maps.Keys(dirs)))}
 	return func(imp string) (string, bool) {
 		d := cx.lookupDir(imp)
 		return d, d != ""
 	}, nil
+}
+
+// ImportDirsFrom is ImportDirs as a file of the directory from reads the path:
+// the module of the file comes first, and more than one directory means that the
+// path does not say which package it is.
+func ImportDirsFrom(root string, dirs map[string]bool) (func(imp, from string) []string, error) {
+	cx, err := importTable(root, dirs)
+	if err != nil {
+		return nil, err
+	}
+	return func(imp, from string) []string {
+		if cx.mods != nil {
+			return cx.mods.resolveFrom(imp, from, cx.dirSet)
+		}
+		if d := cx.lookupDir(imp); d != "" {
+			return []string{d}
+		}
+		return nil
+	}, nil
+}
+
+func importTable(root string, dirs map[string]bool) (*crossIndex, error) {
+	mods, err := loadGoModules(root, dirs, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &crossIndex{mods: mods, dirSet: dirs, base: indexByLastElement(slices.Collect(maps.Keys(dirs)))}, nil
 }
 
 // Unit is what holds the package of file: its directory, or the file itself

@@ -228,21 +228,5 @@ func receiverName(recv *ast.FieldList) string {
 	if len(recv.List) == 0 {
 		return ""
 	}
-	e := recv.List[0].Type
-	for {
-		switch x := e.(type) {
-		case *ast.StarExpr:
-			e = x.X
-		case *ast.IndexExpr:
-			e = x.X
-		case *ast.IndexListExpr:
-			e = x.X
-		case *ast.ParenExpr:
-			e = x.X
-		case *ast.Ident:
-			return x.Name
-		default:
-			return ""
-		}
-	}
+	return embeddedName(recv.List[0].Type)
 }

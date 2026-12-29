@@ -304,7 +304,7 @@ func compactRelations(ctx context.Context, dir string, req core.QueryRequest) er
 		return fatalJSON(err)
 	}
 	defer st.Close()
-	engine := core.New(st, core.Options{ProjectDir: dir})
+	engine := core.New(st, core.Options{ProjectDir: dir, Fields: childFields})
 	defer engine.Close()
 	text, _, err := engine.Compact(ctx, req)
 	if err != nil {

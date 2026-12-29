@@ -87,11 +87,14 @@ func workerEnv(spec store.OpenOptions, dir string) []string {
 // runStoppable runs an index child that stops when its input closes, which also
 // happens when this process dies, and returns the end of its output. The error
 // is the last line the child wrote to standard error.
-func runStoppable(cmd *exec.Cmd) ([]byte, error) {
+func runStoppable(cmd *exec.Cmd, input ...[]byte) ([]byte, error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // Ctrl-C reaches it as a stop
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
+	}
+	for _, b := range input { // the request, ahead of the close that stops
+		go func() { _, _ = stdin.Write(b) }()
 	}
 	cmd.Cancel = func() error {
 		_ = stdin.Close()
@@ -99,7 +102,10 @@ func runStoppable(cmd *exec.Cmd) ([]byte, error) {
 	}
 	cmd.WaitDelay = stopGrace
 	var out, errOut tailBuffer
-	cmd.Stdout, cmd.Stderr = &out, io.MultiWriter(os.Stderr, &errOut)
+	if cmd.Stdout == nil {
+		cmd.Stdout = &out
+	}
+	cmd.Stderr = io.MultiWriter(os.Stderr, &errOut)
 	if err := cmd.Run(); err != nil {
 		line := errOut.lastLine()
 		// An older binary put in this one's place knows no worker; it prints its

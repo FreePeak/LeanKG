@@ -291,6 +291,9 @@ func main() {}
 	}
 }
 
+// liveDB is where the store of the last liveRepo is.
+var liveDB string
+
 // liveRepo is a directory and its store: write puts a file there, run indexes
 // it again and answers with the rows.
 func liveRepo(t *testing.T) (dir string, write func(name, src string), run func() []string) {
@@ -307,7 +310,8 @@ func liveRepo(t *testing.T) (dir string, write func(name, src string), run func(
 			t.Fatal(err)
 		}
 	}
-	st, err := store.OpenBackend(ctx, store.OpenOptions{DBPath: filepath.Join(t.TempDir(), "s.db"), Mode: store.RW})
+	liveDB = filepath.Join(t.TempDir(), "s.db")
+	st, err := store.OpenBackend(ctx, store.OpenOptions{DBPath: liveDB, Mode: store.RW})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,7 +24,7 @@ func TestMissSaysWhatExists(t *testing.T) {
 		{"impact", "Retries", "Retries is declared at web/types.ts:5 and is not an indexed symbol"},
 		{"implementers", "Retries", "Retries is declared at web/types.ts:5 and is not an indexed symbol"},
 		{"callers", "Bar.size", "Bar is declared at web/bar.ts:1; size is not an indexed member of it"},
-		{"callers", "a.T.Name", "T is declared at a/a.go:3; Name is not an indexed member of it"},
+		{"callers", "a.T.Name", "a/a.go:4 field T.Name"},
 		{"impact", "web/limits.ts", "web/limits.ts is indexed and holds no symbol"},
 		{"callers", "web/limits.ts", "web/limits.ts is indexed and holds no symbol"},
 		{"context", "Options.retries", "Options is declared at web/types.ts:2"},

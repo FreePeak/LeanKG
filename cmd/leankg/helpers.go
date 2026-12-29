@@ -244,7 +244,7 @@ func openEngine(ctx context.Context, dir string, mode store.Mode) (*core.Engine,
 	if _, aerr := reg.Activate(ctx, dir); aerr == nil {
 		langReg = reg
 	}
-	return core.New(st, core.Options{Embedder: embedder, ProjectDir: dir, Langs: langReg}), st, nil
+	return core.New(st, core.Options{Embedder: embedder, ProjectDir: dir, Langs: langReg, Fields: childFields}), st, nil
 }
 
 // hookMaxFilesDefault is the indexable-file count above which the SessionStart

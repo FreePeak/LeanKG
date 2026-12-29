@@ -264,6 +264,41 @@ func (ms goModules) resolve(imp string, known map[string]bool) string {
 	return dir
 }
 
+// resolveFrom is resolve for an import written in a file of the directory from:
+// of two modules of one path the module of from has it, and from outside both
+// the path names the package of each.
+func (ms goModules) resolveFrom(imp, from string, known map[string]bool) (dirs []string) {
+	best := ""
+	for _, m := range ms {
+		if (imp == m.path || strings.HasPrefix(imp, m.path+"/")) && len(m.path) > len(best) {
+			best = m.path
+		}
+	}
+	if best == "" { // the standard library, or not of the project
+		if dir := ms.resolve(imp, known); dir != "" {
+			return []string{dir}
+		}
+		return nil
+	}
+	own, rest := ms.owner(from), strings.TrimPrefix(strings.TrimPrefix(imp, best), "/")
+	for _, m := range ms {
+		if m.path != best {
+			continue
+		}
+		dir := path.Join(m.dir, rest)
+		found := known[dir] && ms.owner(dir) == m.dir
+		switch {
+		case m.dir == own && found:
+			return []string{dir}
+		case m.dir == own:
+			return nil
+		case found && !slices.Contains(dirs, dir):
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
 // owner is the directory of the module that owns dir: the longest module
 // directory that holds it.
 func (ms goModules) owner(dir string) string {

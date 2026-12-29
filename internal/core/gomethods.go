@@ -670,14 +670,22 @@ func bareEmbed(x ast.Expr) ast.Expr {
 	}
 }
 
+// embeddedName is the name a type is written with, "" for one that has none.
 func embeddedName(x ast.Expr) string {
-	switch t := bareEmbed(x).(type) {
-	case *ast.Ident:
-		return t.Name
-	case *ast.SelectorExpr:
-		return t.Sel.Name
+	if id := embeddedIdent(x); id != nil {
+		return id.Name
 	}
 	return ""
+}
+
+func embeddedIdent(x ast.Expr) *ast.Ident {
+	switch t := bareEmbed(x).(type) {
+	case *ast.Ident:
+		return t
+	case *ast.SelectorExpr:
+		return t.Sel
+	}
+	return nil
 }
 
 // target is the "unit name" the embedded type x of file stands for.

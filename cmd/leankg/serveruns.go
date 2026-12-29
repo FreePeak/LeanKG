@@ -1,12 +1,13 @@
-// The index runs of one server. serve ends them and waits for them before it
-// closes its stores: a run that outlives the server still writes the project
-// and the LeanKG home.
+// The index runs and field children of one server. serve ends them and waits for
+// them before it closes its stores: a run that outlives the server still writes
+// the project and the LeanKG home.
 package main
 
 import (
 	"context"
 	"sync"
 
+	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/index"
 )
 
@@ -47,6 +48,18 @@ func (r *indexRuns) runner(run index.Runner) index.Runner {
 		}
 		defer done()
 		return run(ctx, dir)
+	}
+}
+
+// fields is run as a run of this server: a stop ends its child too.
+func (r *indexRuns) fields(run core.FieldRunner) core.FieldRunner {
+	return func(ctx context.Context, req core.FieldRequest) (core.FieldReply, error) {
+		ctx, done, ok := r.join(ctx)
+		if !ok {
+			return core.FieldReply{}, context.Canceled
+		}
+		defer done()
+		return run(ctx, req)
 	}
 }
 

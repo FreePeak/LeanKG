@@ -51,6 +51,28 @@ func Oversize(dir string, names func(rel string) ([]string, error)) ([]string, e
 	return out, walk("")
 }
 
+// LinkedGo lists the Go files under dir that are links: no index run takes them
+// and no query reads them.
+func LinkedGo(dir string) (out []string, err error) {
+	err = filepath.WalkDir(dir, func(at string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && at != dir && skippedDir(d.Name()) {
+			return filepath.SkipDir
+		}
+		if d.Type()&fs.ModeSymlink == 0 || filepath.Ext(at) != ".go" || dotFile(d.Name()) {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, at)
+		if err == nil && !SecretPath(rel) {
+			out = append(out, filepath.ToSlash(rel))
+		}
+		return err
+	})
+	return out, err
+}
+
 // searchedSource reports whether an answer looks for a name in the file when the
 // index left it out.
 func searchedSource(path string) bool {

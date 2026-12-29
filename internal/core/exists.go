@@ -36,7 +36,13 @@ func (e *Engine) MissName(ctx context.Context, name string, unknown *UnknownSymb
 	} else {
 		what += " is not in the index"
 	}
-	truth, err := e.whatExists(ctx, name)
+	truth, err := "", error(nil)
+	if unknown != nil {
+		truth = unknown.said
+	}
+	if truth == "" {
+		truth, err = e.whatExists(ctx, name)
+	}
 	if err != nil {
 		return "", err
 	}
