@@ -260,9 +260,10 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) (reqCtx, metrics.V
 	}
 	path := s.opts.Project
 	var chosen map[string]bool
+	var all []project
 	if id := q.Get("project"); id != "" {
-		all, err := s.projects(r.Context(), st)
-		if err != nil {
+		var err error
+		if all, err = s.projects(r.Context(), st); err != nil {
 			s.respond(w, nil, err)
 			return reqCtx{}, none, false
 		}
@@ -285,7 +286,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request) (reqCtx, metrics.V
 	v := metrics.View{Level: telemetry.EffectiveLevel(cfg, os.Getenv("LEANKG_TELEMETRY")), Since: since, Client: q.Get("client"), Project: path, Now: now,
 		Granted: func(client string) bool { return telemetry.SessionsGranted(cfg, client) },
 	}
-	return reqCtx{st: st, cfg: cfg, chosen: chosen, opts: metrics.Options{Since: since, Client: v.Client, Project: path, Now: s.opts.Now}}, v, true
+	return reqCtx{st: st, cfg: cfg, chosen: chosen, projects: all, opts: metrics.Options{Since: since, Client: v.Client, Project: path, Now: s.opts.Now}}, v, true
 }
 
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {

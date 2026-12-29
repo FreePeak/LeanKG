@@ -20,6 +20,8 @@ type reqCtx struct {
 	opts metrics.Options
 	// chosen are the folders of the project choice; nil when none is chosen.
 	chosen map[string]bool
+	// projects is the list the choice was read from; nil when none was read.
+	projects []project
 }
 
 // prepare is view for the routes that read metrics.Options.
