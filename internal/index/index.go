@@ -180,6 +180,7 @@ func IndexDirWith(ctx context.Context, st Store, dir string, reg *langs.Registry
 			return string(l), ok
 		}
 	}
+	store.ClearStopped(st)
 	res, err := indexDir(ctx, st, dir, owner)
 	if err != nil {
 		return res, err

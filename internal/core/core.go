@@ -685,6 +685,11 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 	if why := e.unlisted(ctx); why != nil {
 		out["registry_unreadable"] = why.Error()
 	}
+	if why := store.StoppedReason(e.st); why != "" {
+		out["last_index_run"] = map[string]any{"state": "incomplete", "why": why,
+			"do": "set LEANKG_INDEX_MAX_MB higher (MB; 0 removes the limit) and run `leankg index " + ShellQuote(e.projectDir) + "`"}
+		demoteFreshness(out)
+	}
 	if partial, err := index.PartialFiles(ctx, e.st); err != nil {
 		return nil, err
 	} else if len(partial) > 0 {

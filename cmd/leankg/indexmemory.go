@@ -7,7 +7,10 @@ import (
 	"runtime/metrics"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // indexMaxMB is the memory an index run may use. golang/go needs about 500 MB.
@@ -65,7 +68,19 @@ func guardIndexMemory(limit uint64, exceeded func(string)) func() {
 // it. A serving process must not use it: it would end the server.
 var guardIndexRun = func() (stop func()) { return guardIndexMemory(indexMemoryLimit(), endIndex) }
 
+// noteStopped records on the store being indexed why the process ends.
+var noteStopped atomic.Pointer[func(string)]
+
+// noteStopsOn makes st the store that records why this process was ended.
+func noteStopsOn(st any) {
+	note := store.StopNoter(st)
+	noteStopped.Store(&note)
+}
+
 func endIndex(reason string) {
 	fmt.Fprintln(os.Stderr, reason)
+	if note := noteStopped.Load(); note != nil {
+		(*note)(reason)
+	}
 	os.Exit(1)
 }
