@@ -23,7 +23,7 @@ import (
 // indexAll runs `index` with args on each registered project that has an
 // index, never two at once. One that fails does not stop the rest.
 func indexAll(ctx context.Context, args []string) error {
-	projects, err := portfolioreg.Projects(ctx, portfolioOptions("", "."))
+	projects, err := portfolioreg.ProjectsToWrite(ctx, portfolioOptions("", "."))
 	if err != nil && !errors.Is(err, portfolioreg.ErrNoRegistry) {
 		return fmt.Errorf("index: %w", err)
 	}
@@ -92,7 +92,7 @@ func indexRepos(ctx context.Context, dir string, args []string) error {
 	if home, _ := userHomeDir(); index.Within(home, root) {
 		return errors.New("index: the home folder, or a folder that holds it, is not searched; name a folder inside it")
 	}
-	known, err := portfolioreg.Projects(ctx, portfolioOptions("", "."))
+	known, err := portfolioreg.ProjectsToWrite(ctx, portfolioOptions("", "."))
 	if err != nil && !errors.Is(err, portfolioreg.ErrNoRegistry) {
 		return fmt.Errorf("index: %w", err)
 	}

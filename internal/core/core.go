@@ -682,6 +682,9 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 	if e.outdated(ctx) {
 		out[outdatedField] = OutdatedReason
 	}
+	if why := e.unlisted(ctx); why != nil {
+		out["registry_unreadable"] = why.Error()
+	}
 	if partial, err := index.PartialFiles(ctx, e.st); err != nil {
 		return nil, err
 	} else if len(partial) > 0 {

@@ -11,7 +11,7 @@ const (
 	indexOutdated = "built by another LeanKG version"
 	// OutdatedReason is what an answer, status and the list of projects say of
 	// such an index, under outdatedField.
-	OutdatedReason = "index " + indexOutdated + ", run: leankg index ."
+	OutdatedReason = index.OutdatedReason
 	outdatedField  = "index_outdated"
 	// headOutdated is the head state of such an index: no commit of it counts.
 	headOutdated = "outdated"
