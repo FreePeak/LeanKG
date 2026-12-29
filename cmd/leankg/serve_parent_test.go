@@ -37,6 +37,17 @@ func TestServeInAParentFolderWritesNoStoreThere(t *testing.T) {
 			t.Errorf("missing %q in: %s", want, out)
 		}
 	}
+	// JSON asks one project only: it says so, and never "nothing indexed".
+	for _, body := range []string{
+		`{"action":"callers","query":"Target"}`,
+		`{"action":"search","query":"Target","format":"json"}`,
+		`{"action":"explain","query":"Target"}`,
+	} {
+		out := postQuery(t, addr, body)
+		if strings.Contains(out, "no elements indexed") || !strings.Contains(out, "project=") || !strings.Contains(out, "a, b") {
+			t.Errorf("%s answered: %s", body, out)
+		}
+	}
 	stop()
 	if _, err := os.Stat(filepath.Join(parent, ".leankg")); err == nil {
 		t.Error("serve wrote .leankg into the parent folder")

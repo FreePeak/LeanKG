@@ -47,8 +47,9 @@ form) answers from those projects and no others:
   least one row, and the `token_budget` a cut line names holds the whole answer.
 
 The CLI prints this compact form there with or without `--compress`, and
-`--kind impact` answers as `--action impact`; `format=json` still asks the folder
-itself. `serve` and `index --hook` started there do not index the folder and
+`--kind impact` answers as `--action impact`; `format=json` (and a REST request
+that names no format) is refused there with a message that names what to send,
+because it answers one project only. `serve` and `index --hook` started there do not index the folder and
 write nothing into it (with `--memory` the memory root is then the global one; with
 `LEANKG_STORE_LAYOUT=project` and no store there yet, `serve` keeps its own in a
 temporary folder that it removes when it ends). A caller whose

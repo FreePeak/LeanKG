@@ -117,6 +117,33 @@ func (e *Engine) parentOf(ctx context.Context) (*Below, bool) {
 	return FindBelow(ctx, e.projectDir, e.st.Engine(), Options{Embedder: e.embedder, Langs: e.langsReg, Fields: e.fields})
 }
 
+// oneProject refuses a JSON question about the code in a parent folder of
+// repositories: it answers from one store, and the folder's own holds no index,
+// so it would read as "nothing found". Only the compact form asks every
+// repository below.
+func (e *Engine) oneProject(ctx context.Context, action string) error {
+	if !Compactable(action) && action != "explain" {
+		return nil
+	}
+	b, ok := e.parentOf(ctx)
+	if !ok {
+		return e.unlisted(ctx)
+	}
+	rels := make([]string, len(b.indexed))
+	for i, p := range b.indexed {
+		rels[i] = b.rel(p)
+	}
+	hint := "name one repository with project=<path>"
+	if Compactable(action) {
+		hint = "send format=compact to ask every repository below, or " + hint
+	}
+	if len(rels) > 3 {
+		rels = append(rels[:3], "...")
+	}
+	return errs.NewError(errs.InvalidParam,
+		"this folder is no indexed project itself and format=json answers one project only; indexed below: "+strings.Join(rels, ", "), hint)
+}
+
 // unlisted says why a folder with no index of its own cannot be asked about the
 // repositories below it: the registry is one only a run that writes can read.
 func (e *Engine) unlisted(ctx context.Context) error {

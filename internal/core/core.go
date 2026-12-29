@@ -890,6 +890,9 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	if werr != nil {
 		return nil, werr
 	}
+	if err := e.oneProject(ctx, req.Action); err != nil {
+		return nil, err
+	}
 	demoteTest := demotesTests(req.Action) && !mentionsTests(req.Query)
 	demoteDoc := demotesTests(req.Action) && !mentionsDocs(req.Query)
 	ranked := demotesTests(req.Action)
