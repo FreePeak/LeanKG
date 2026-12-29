@@ -127,7 +127,7 @@ func TestScriptHeirsSaysWhatWasWalked(t *testing.T) {
 				t.Errorf("%s: no %q in\n%s", symbol, name, text)
 			}
 		}
-		want := "complete; index fresh; direct and indirect subclasses, implementers and sub-interfaces, tests included"
+		want := "complete; index fresh; direct and indirect subclasses, implementers and sub-interfaces in indexed files, tests included"
 		if state := lastLine(text); !strings.HasSuffix(state, want) {
 			t.Errorf("%s: want the line to end %q:\n%s", symbol, want, text)
 		}

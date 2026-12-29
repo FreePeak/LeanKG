@@ -1223,6 +1223,10 @@ func covered(verb string, res Relations) string {
 	default:
 		return ""
 	}
+	// Folders such as vendor and build are not indexed, and may hold more.
+	if verb == verbImplementers {
+		said += " in indexed files"
+	}
 	switch {
 	case !res.ProdOnly:
 		said += ", tests included"
