@@ -133,7 +133,7 @@ func (e *Engine) oneProject(ctx context.Context, action string) error {
 	for i, p := range b.indexed {
 		rels[i] = b.rel(p)
 	}
-	hint := "ask one repository by itself: --project <folder>/<repository>, on the command or on a server started for it"
+	hint := "ask one repository by itself: a server or MCP session started with `leankg serve --project <folder>/<repository>`, or --project <folder>/<repository> on the command line"
 	if Compactable(action) {
 		hint = "send format=compact to ask every repository below, or " + hint
 	}

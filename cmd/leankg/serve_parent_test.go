@@ -41,9 +41,11 @@ func TestServeInAParentFolderAnswersFromBelow(t *testing.T) {
 		`{"action":"callers","query":"Target"}`,
 		`{"action":"search","query":"Target","format":"json"}`,
 		`{"action":"explain","query":"Target"}`,
+		// A request cannot choose a repository below: the remedy is a server.
+		`{"action":"explain","query":"Target","project":"` + filepath.ToSlash(filepath.Join(parent, "a")) + `"}`,
 	} {
 		out := postQuery(t, addr, body)
-		if strings.Contains(out, "no elements indexed") || !strings.Contains(out, "--project") || !strings.Contains(out, "a, b") {
+		if strings.Contains(out, "no elements indexed") || !strings.Contains(out, "leankg serve --project") || !strings.Contains(out, "a, b") {
 			t.Errorf("%s answered: %s", body, out)
 		}
 	}
