@@ -5,6 +5,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -101,7 +102,9 @@ func TestFoldersOffered(t *testing.T) {
 	}{
 		{"two below one folder", []string{"os/a", "os/b", "other/c"}, nil, []string{"os: a b"}},
 		{"one deeper still belongs to it", []string{"os/a", "os/go/b"}, nil, []string{"os: a b"}},
-		{"never a folder inside another", []string{"os/a", "os/b", "os/x/c", "os/x/d"}, nil, []string{"os: a b c d"}},
+		{"a folder inside another is offered too", []string{"os/a", "os/b", "os/x/c", "os/x/d"}, nil, []string{"os: a b c d", "x: c d"}},
+		{"an outer folder does not hide the inner one", []string{"w/os/a", "w/os/b", "w/os/c", "w/os/d", "w/x/e", "w/y/f"}, nil, []string{"w: a b c d e f", "os: a b c d"}},
+		{"an outer folder needs two of its own", []string{"w/os/a", "w/os/b", "w/x/e"}, nil, []string{"os: a b"}},
 		{"two folders of their own", []string{"w/be/a", "w/be/b", "w/app/c", "w/app/d"}, nil, []string{"app: c d", "be: a b"}},
 		{"not the home folder", []string{"home/a", "home/b"}, nil, []string{}},
 		{"not a folder that is indexed", []string{"mono", "mono/sub", "mono/sub2"}, nil, []string{}},
@@ -174,5 +177,78 @@ func TestFolderUpdateAll(t *testing.T) {
 	srv.jobs.wg.Wait()
 	if got := f.seen(); !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("indexed %q", got)
+	}
+}
+
+// The ledger's limit counts the folder's rows, not those of other projects.
+func TestFolderLimitCountsItsRowsOnly(t *testing.T) {
+	srv, dirs := grouped(t, []string{"os/a", "os/b", "other/c"}, nil, map[string]int{"os/a": 3, "os/b": 2}, nil)
+	ctx := context.Background()
+	st, err := telemetry.OpenStore(ctx, srv.opts.Home, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	// Many newer rows of another project.
+	for i := range 50 {
+		at := time.Now().Add(time.Duration(i) * time.Second)
+		id := fmt.Sprintf("other-%02d", i)
+		c := telemetry.CallEvent{ID: id, TS: at, Method: telemetry.MethodToolsCall, Tool: "query", Action: "callers", Project: dirs["other/c"], SessionID: "s" + id, Outcome: "ok"}
+		c.ClientName = "claude-code"
+		if err := st.InsertCalls(ctx, []telemetry.CallEvent{c}); err != nil {
+			t.Fatal(err)
+		}
+		m := telemetry.MemoryEvent{ID: id, TS: at, Verb: "recall"}
+		m.Cwd = dirs["other/c"]
+		if err := st.InsertMemoryEvents(ctx, []telemetry.MemoryEvent{m}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 3 {
+		ev := telemetry.MemoryEvent{ID: fmt.Sprintf("mine-%d", i), TS: time.Now().Add(-time.Duration(i+1) * time.Hour), Verb: "recall"}
+		ev.Cwd = dirs["os/a"]
+		if err := st.InsertMemoryEvents(ctx, []telemetry.MemoryEvent{ev}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := srv.projects(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folders := srv.folders(all)
+	i := slices.IndexFunc(folders, func(f folder) bool { return f.Name == "os" })
+	f := newFolderStore(st, folders[i].members)
+	for _, c := range []struct {
+		limit, offset int
+		calls         []string
+		sessions, mem int
+	}{
+		{0, 0, []string{"os/b-a", "os/a-a", "os/b-b", "os/a-b", "os/a-c"}, 2, 3},
+		{4, 0, []string{"os/b-a", "os/a-a", "os/b-b", "os/a-b"}, 2, 3},
+		{2, 4, []string{"os/a-c"}, 0, 0},
+		{1, 1, []string{"os/a-a"}, 1, 1},
+		{0, 3, []string{"os/a-b", "os/a-c"}, 0, 0},
+	} {
+		q := telemetry.CallFilter{Limit: c.limit, Offset: c.offset}
+		calls, err := f.Calls(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, x := range calls {
+			got = append(got, x.ID)
+		}
+		sessions, err := f.Sessions(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mem, err := f.MemoryEvents(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, c.calls) || len(sessions) != c.sessions || len(mem) != c.mem {
+			t.Errorf("limit %d offset %d: calls %q, %d sessions, %d memory events; want %q, %d, %d",
+				c.limit, c.offset, got, len(sessions), len(mem), c.calls, c.sessions, c.mem)
+		}
 	}
 }

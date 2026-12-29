@@ -108,7 +108,7 @@ export default function App() {
               <select aria-label="Project" aria-busy={wanted !== null} value={url.project ?? project?.id ?? ''} onChange={(e) => (e.target.value === '+' ? setAdding(true) : open(e.target.value))}>
                 {url.project && !folder && !projects.some((p) => p.id === url.project) ? <option value={url.project}>Not found</option> : null}
                 {projectGroups(projects, !!url.hide, folders).map((g) => {
-                  const options = g.choices.map((p) => <option key={p.id} value={p.id} title={p.path}>{p.label}</option>);
+                  const options = g.choices.map((p) => <option key={p.id} value={p.id} title={p.full ?? p.path} aria-label={p.full}>{p.label}</option>);
                   return g.label ? <optgroup key={g.label} label={g.label}>{options}</optgroup> : options;
                 })}
                 {runs.status?.actions ? <option value="+">Add project</option> : null}

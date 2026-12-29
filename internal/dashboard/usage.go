@@ -21,6 +21,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/httpx"
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/pathguard"
 	"github.com/FreePeak/LeanKG/internal/servebind"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"github.com/FreePeak/LeanKG/internal/telemetry/metrics"
@@ -51,8 +52,9 @@ type project struct {
 	Index     projectIndex `json:"index"`
 	LocalRoot string       `json:"local_root,omitempty"` // to this machine only
 	path      string
-	dir       string // canonical; path is what the ledger filters on
-	Lookups   int    `json:"lookups"` // recorded, of any age
+	dir       string   // canonical; path is what the ledger filters on
+	paths     []string // every project path the ledger holds that lies in dir
+	Lookups   int      `json:"lookups"` // recorded, of any age
 }
 
 type capabilities struct {
@@ -81,9 +83,17 @@ func (s *Server) projects(ctx context.Context, st telemetry.Store) ([]project, e
 		return nil, err
 	}
 	lookups, recorded := map[string]int{}, map[string]string{}
+	spelled := map[string]string{} // recorded project path -> canonical dir
 	for _, c := range calls {
-		if c.Project != "" && metrics.IsLookup(c) {
-			dir := index.CanonicalRoot(telemetry.ExpandHome(c.Project))
+		if c.Project == "" {
+			continue
+		}
+		dir, ok := spelled[c.Project]
+		if !ok {
+			dir = index.CanonicalRoot(telemetry.ExpandHome(c.Project))
+			spelled[c.Project] = dir
+		}
+		if metrics.IsLookup(c) {
 			lookups[dir]++
 			recorded[dir] = c.Project
 		}
@@ -112,6 +122,11 @@ func (s *Server) projects(ctx context.Context, st telemetry.Store) ([]project, e
 			continue
 		}
 		p := project{Name: metrics.ProjectName(dir), PathLabel: s.pathLabel(dir), Index: projectIndex{State: "unknown"}, Lookups: lookups[dir], path: cmp.Or(recorded[dir], dir), dir: dir}
+		for path, in := range spelled {
+			if pathguard.Within(in, dir) {
+				p.paths = append(p.paths, path)
+			}
+		}
 		names[p.Name]++
 		out = append(out, p)
 	}

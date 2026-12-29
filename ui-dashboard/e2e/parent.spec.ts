@@ -16,7 +16,10 @@ test('a folder is chosen, survives a reload, updates its repositories only and i
   });
   await page.goto('/#/overview');
   const select = page.getByRole('combobox', { name: 'Project' });
-  await select.selectOption({ label: 'src, 2 repositories' });
+  const entry = page.getByRole('option', { name: 'src, 2 repositories' });
+  await expect(entry).toHaveText('src (2)');
+  await expect(entry).toHaveAttribute('title', 'src, 2 repositories');
+  await select.selectOption({ label: 'src (2)' });
   await expect(page).toHaveURL(/project=folder%2Fsrc%7E1a2b3c4d/);
   await page.reload();
   await expect(select).toHaveValue(folder.id);

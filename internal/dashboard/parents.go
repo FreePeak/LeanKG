@@ -29,8 +29,8 @@ type folder struct {
 	members   []project
 }
 
-// folders are the folders that hold two or more repositories no folder below
-// them holds already; of two such folders one inside the other, only the outer.
+// folders are the folders that hold two or more repositories no offered folder
+// below them holds; one may lie inside another, and each counts all below it.
 // The home folder, what lies above it and the root are never one. A project
 // inside another is part of it, not a repository of its own.
 func (s *Server) folders(all []project) []folder {
@@ -63,7 +63,7 @@ func (s *Server) folders(all []project) []folder {
 		for _, dir := range free {
 			grouped[dir] = true
 		}
-		found = append(slices.DeleteFunc(found, func(o string) bool { return pathguard.Within(o, d) }), d)
+		found = append(found, d)
 	}
 	slices.Sort(found)
 	out := []folder{}
@@ -102,12 +102,17 @@ func (s *Server) named(all []project, id string) []project {
 type folderStore struct {
 	telemetry.Store
 	repos []project
-	of    map[string]string   // recorded project path -> project id, "" for none
+	paths []string            // the project paths the ledger holds for them
+	of    map[string]string   // recorded path -> project id, "" for none
 	rows  map[string][]string // look-up or session id -> project ids
 }
 
 func newFolderStore(st telemetry.Store, repos []project) *folderStore {
-	return &folderStore{Store: st, repos: repos, of: map[string]string{}, rows: map[string][]string{}}
+	f := &folderStore{Store: st, repos: repos, of: map[string]string{}, rows: map[string][]string{}}
+	for _, p := range repos {
+		f.paths = append(f.paths, p.paths...)
+	}
+	return f
 }
 
 // repo is the id of the repository that recorded path lies in, "" outside all.
@@ -130,14 +135,45 @@ func (f *folderStore) note(row, repo string) {
 	}
 }
 
-// only keeps the rows whose recorded path, as path says, is in the folder.
-func only[T any](f *folderStore, in []T, err error, path func(T) string) ([]T, error) {
-	return slices.DeleteFunc(in, func(x T) bool { return f.repo(path(x)) == "" }), err
+// page applies the offset and limit of q, which count the folder's rows only.
+func page[T any](in []T, q telemetry.CallFilter) []T {
+	in = in[min(q.Offset, len(in)):]
+	if q.Limit > 0 {
+		in = in[:min(q.Limit, len(in))]
+	}
+	return in
+}
+
+// merged asks the ledger once for each recorded path of the folder, so that the
+// ledger filters before it limits and no other project's row is held: at most
+// offset+limit rows a path. newest is the ledger's own order.
+func merged[T any](f *folderStore, q telemetry.CallFilter, read func(telemetry.CallFilter) ([]T, error), newest func(a, b T) int) ([]T, error) {
+	each := q
+	each.Offset = 0
+	if q.Limit > 0 {
+		each.Limit = q.Offset + q.Limit
+	}
+	var out []T
+	for _, path := range f.paths {
+		if q.Project != "" && q.Project != path {
+			continue
+		}
+		each.Project = path
+		rows, err := read(each)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rows...)
+	}
+	slices.SortFunc(out, newest)
+	return page(out, q), nil
 }
 
 func (f *folderStore) Calls(ctx context.Context, q telemetry.CallFilter) ([]telemetry.CallEvent, error) {
-	all, err := f.Store.Calls(ctx, q)
-	out, err := only(f, all, err, func(c telemetry.CallEvent) string { return c.Project })
+	out, err := merged(f, q, func(q telemetry.CallFilter) ([]telemetry.CallEvent, error) { return f.Store.Calls(ctx, q) },
+		func(a, b telemetry.CallEvent) int {
+			return cmp.Or(b.TS.Compare(a.TS), strings.Compare(b.ID, a.ID))
+		})
 	for _, c := range out {
 		f.note(c.ID, f.repo(c.Project))
 		f.note(c.SessionID, f.repo(c.Project))
@@ -146,13 +182,18 @@ func (f *folderStore) Calls(ctx context.Context, q telemetry.CallFilter) ([]tele
 }
 
 func (f *folderStore) Sessions(ctx context.Context, q telemetry.CallFilter) ([]telemetry.Session, error) {
-	all, err := f.Store.Sessions(ctx, q)
-	return only(f, all, err, func(s telemetry.Session) string { return s.Project })
+	return merged(f, q, func(q telemetry.CallFilter) ([]telemetry.Session, error) { return f.Store.Sessions(ctx, q) },
+		func(a, b telemetry.Session) int {
+			return cmp.Or(b.LastTS.Compare(a.LastTS), strings.Compare(b.ID, a.ID))
+		})
 }
 
+// MemoryEvents reads them all first: the ledger cannot filter them by folder.
 func (f *folderStore) MemoryEvents(ctx context.Context, q telemetry.CallFilter) ([]telemetry.MemoryEvent, error) {
-	all, err := f.Store.MemoryEvents(ctx, q)
-	return only(f, all, err, func(m telemetry.MemoryEvent) string { return m.Cwd })
+	every := q
+	every.Limit, every.Offset = 0, 0
+	all, err := f.Store.MemoryEvents(ctx, every)
+	return page(slices.DeleteFunc(all, func(m telemetry.MemoryEvent) bool { return f.repo(m.Cwd) == "" }), q), err
 }
 
 // labelled adds "repos" to every row of a folder's report that is a look-up or
