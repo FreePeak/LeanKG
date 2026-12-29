@@ -140,7 +140,7 @@ A look-up's verdict comes from what it recorded when it ran and from a repeated 
 - **Answered in full**: the mark is `complete` and nothing above holds, for any language: the engine says `complete` only of what it checked. A row without a mark but with a recorded body is full when it is a callers, callees or impact answer over Go files.
 - **Cannot be judged**: the row could never have been full, so it is outside the judged total (`judgement` in `GET /overview`). `before_mark`: recorded before the answer mark, without a body to read. `no_claim`: the action claims no completeness, such as a search. Each day look-up carries `judged`, so the overview tiles, chart and table add up to the headline; their failures stay on the failures page.
 
-`GET /overview` and `GET /sessions` take `kind=agents`, `scripts` or `all` (the default).
+`GET /overview` and `GET /sessions` take `kind=agents`, `scripts` or `all` (the default). The overview, sessions and failures pages have a switch for it: they show agents first, keep the choice in the URL and say how many look-ups it hides.
 
 The same rules read a compact answer, the default of the MCP `query` tool: its rows and state line (`cut`, `possible=N`, `not verified`, `index behind` or `dirty`, `not found`) are read by one reader, `internal/telemetry/metrics/compactanswer.go`. A list of candidates for an ambiguous name counts as **Partial**. The plain-search comparison shows the tokens recorded for the answer the agent received; only a call with no recorded count is estimated from a new answer in the same form.
 

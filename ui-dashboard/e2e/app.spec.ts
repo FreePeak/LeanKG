@@ -12,7 +12,7 @@ test('/ opens the overview: the finding, then a column for every day', async ({ 
   const chart = page.getByRole('group', { name: 'Look-ups per day' });
   await expect(chart.getByRole('img')).toHaveCount(contract('overview').daily.length);
   expect((await chart.boundingBox())!.y, 'daily chart above the fold').toBeLessThan(700);
-  await page.getByRole('button', { name: /^1 Failed/ }).click();
+  await page.getByRole('button', { name: /^1 Answered in part/ }).click();
   await expect(chart.locator('rect.g.full')).toHaveCount(0);
 });
 

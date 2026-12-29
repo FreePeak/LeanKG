@@ -95,7 +95,7 @@ test('the real binary: all six pages show their main figure, with no error', asy
   page.on('requestfailed', (r) => problems.push(`${r.url()} ${r.failure()?.errorText}`));
   page.on('response', (r) => r.status() >= 400 && problems.push(`${r.url()} ${r.status()}`));
   const pages: [string, RegExp][] = [
-    ['overview', /(judged look-ups? (was|were) answered in full|could (not )?be judged)/],
+    ['overview', /(judged look-ups? (was|were) answered in full|No look-up can be judged yet)/],
     ['sessions', /^Sessions\./],
     ['map?symbol=orders%2Fparse.go%3A%3AParseOrder', /^Changing ParseOrder reaches [1-9]/],
     ['failures', /^1 look-up failed\./],

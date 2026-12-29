@@ -50,9 +50,9 @@ export function overviewHeadline(j: Judgement): Headline {
       some(j.cannot_judge.before_mark, 'was recorded before LeanKG stored whether an answer was complete', 'were recorded before LeanKG stored whether an answer was complete'),
       some(j.cannot_judge.no_claim, 'does not say whether it is complete, such as a text search', 'do not say whether they are complete, such as a text search'),
     ].filter(Boolean);
-    return only(why.length ? `No look-up can be judged yet: ${why.join(', and ')}.` : 'No look-ups in this period.');
+    return why.length ? { lead: 'No look-up can be judged yet:', rest: `${why.join(', and ')}.` } : only('No look-ups in this period.');
   }
-  return { lead: `${fmtInt(j.full)} of ${plural(j.judged, 'judged look-up')} ${j.full === 1 ? 'was' : 'were'} answered in full,`, rest: `${fmtInt(j.partial)} in part, ${fmtInt(j.failed)} failed.` };
+  return { lead: `${fmtInt(j.full)} of ${plural(j.judged, 'judged look-up')} ${j.full === 1 || j.judged === 1 ? 'was' : 'were'} answered in full,`, rest: `${fmtInt(j.partial)} in part, ${fmtInt(j.failed)} failed.` };
 }
 
 /** The look-ups of one day by verdict, in the order of VERDICTS, agreeing with the headline. */

@@ -24,13 +24,14 @@ describe('verdict text', () => {
   it('leads with the judged look-ups and leaves the rest out', () => {
     expect(overviewHeadline(j(0, 11, 14, 20, 5))).toEqual({ lead: '0 of 25 judged look-ups were answered in full,', rest: '11 in part, 14 failed.' });
     expect(overviewHeadline(j(1, 0, 0))).toEqual({ lead: '1 of 1 judged look-up was answered in full,', rest: '0 in part, 0 failed.' });
+    expect(overviewHeadline(j(0, 1, 0)).lead).toBe('0 of 1 judged look-up was answered in full,');
     expect(overviewHeadline(j(0, 0, 0))).toEqual({ lead: 'No look-ups in this period.', rest: '' });
   });
 
   it('says in one sentence why nothing could be judged, with no "0 of 0"', () => {
-    expect(overviewHeadline(j(0, 0, 0, 49)).lead).toBe('No look-up can be judged yet: 49 were recorded before LeanKG stored whether an answer was complete.');
-    expect(overviewHeadline(j(0, 0, 0, 0, 1)).lead).toBe('No look-up can be judged yet: 1 does not say whether it is complete, such as a text search.');
-    expect(overviewHeadline(j(0, 0, 0, 1, 3)).lead).toBe('No look-up can be judged yet: 1 was recorded before LeanKG stored whether an answer was complete, and 3 do not say whether they are complete, such as a text search.');
+    expect(overviewHeadline(j(0, 0, 0, 49))).toEqual({ lead: 'No look-up can be judged yet:', rest: '49 were recorded before LeanKG stored whether an answer was complete.' });
+    expect(overviewHeadline(j(0, 0, 0, 0, 1))).toEqual({ lead: 'No look-up can be judged yet:', rest: '1 does not say whether it is complete, such as a text search.' });
+    expect(overviewHeadline(j(0, 0, 0, 1, 3))).toEqual({ lead: 'No look-up can be judged yet:', rest: '1 was recorded before LeanKG stored whether an answer was complete, and 3 do not say whether they are complete, such as a text search.' });
   });
 
   it('names the two reasons in short', () => {
