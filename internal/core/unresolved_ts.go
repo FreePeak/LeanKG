@@ -401,7 +401,7 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 	}
 	if a.literal {
 		out.Unverified = true
-		out.Unsearched = strings.TrimPrefix(out.Unsearched+"\na literal constant: reads by a computed key, by destructuring or of its whole module are not all listed", "\n")
+		out.Unsearched = strings.TrimPrefix(out.Unsearched+"\n"+literalNote, "\n")
 	}
 	if positional != "" {
 		out.Unverified = true

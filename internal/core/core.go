@@ -927,6 +927,11 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 		}
 	}
 	out, err := e.query(ctx, req)
+	if err == nil && out != nil && readsIndex(req.Action) && !isSearchAction(req.Action) {
+		if err := e.markLiteral(ctx, req, out); err != nil {
+			return nil, err
+		}
+	}
 	if req.Format != FormatCompact {
 		delete(out, weakLeftOut)
 	}

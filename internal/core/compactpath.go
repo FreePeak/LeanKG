@@ -96,7 +96,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 	}
 	var forward, back pathAnswer
 	var b answerText
-	var words []string
+	var words, reversed []string
 	var note, reverseNote, result string
 	if route.Path != nil {
 		if forward, err = e.hops(ctx, reads, route.Path); err != nil {
@@ -113,6 +113,7 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 				return "", nil, err
 			}
 			if reverse.Path != nil {
+				reversed = reverse.Path
 				if back, err = e.hops(ctx, reads, reverse.Path); err != nil {
 					return "", nil, err
 				}
@@ -123,6 +124,13 @@ func (e *Engine) compactPath(ctx context.Context, req QueryRequest) (string, map
 				}
 				reverseNote = fmt.Sprintf("%s, %s leads to %s:", only, named[1], named[0])
 			}
+		}
+	}
+
+	if !req.Style.literal {
+		steps := slices.Concat(route.Path, reversed)
+		if req.Style.literal, err = e.namesLiteral(ctx, steps...); err != nil {
+			return "", nil, err
 		}
 	}
 

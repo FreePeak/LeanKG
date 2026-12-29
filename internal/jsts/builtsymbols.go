@@ -5,7 +5,8 @@ package jsts
 
 // constants makes the symbols of one declarator of the module, whose unheld
 // variables are those from first on: its value, from "from" to end, is what a
-// call or an object builds, or, for an exported constant, is data.
+// call or an object builds, or, for an exported constant, is data. An exported
+// object is data too: its properties are read in more ways than are walked.
 func (p *parser) constants(first, pattern int, name string, from, start, end int, exported bool) {
 	built := p.builtValue(start, end)
 	if !built && !(exported && p.dataValue(start, end)) {
@@ -20,7 +21,7 @@ func (p *parser) constants(first, pattern int, name string, from, start, end int
 		if k < 0 {
 			return
 		}
-		p.f.Symbols[k].Data = !built
+		p.f.Symbols[k].Data = !built || exported && p.is(start, "{")
 		p.symbolSpans = append(p.symbolSpans, symbolSpan{span{from, end}, p.module(), k})
 		for i := first; i < len(p.unheld); i++ {
 			if p.unheld[i].name == n {

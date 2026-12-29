@@ -55,6 +55,7 @@ type CompactStyle struct {
 	maxBytes    int    // the token budget; 0 is uncut
 	leftOut     *int   // where a renderer adds the bytes the budget left out
 	open        *bool  // set when a state line does not say complete
+	literal     bool   // a literal constant is asked about, or on the path
 	rebuild     string // how to index, when "this folder" is not the one to
 	deep        deepWords
 }
@@ -158,6 +159,12 @@ func (e *Engine) compact(ctx context.Context, req QueryRequest) (text string, ra
 	}
 	if err := e.unlisted(ctx); err != nil {
 		return "", nil, err
+	}
+	if !isSearchAction(req.Action) {
+		to, _ := req.Args["to"].(string)
+		if req.Style.literal, err = e.namesLiteral(ctx, req.Query, to); err != nil {
+			return "", nil, e.scrubPaths(err)
+		}
 	}
 	switch {
 	case IsRelationVerb(req.Action):
@@ -774,7 +781,7 @@ func uncheckedIndex(why string) string { return indexUnchecked + ", " + why }
 // complete is said only of a whole answer from a fresh index, and an index of
 // another version verifies nothing.
 func state(words []string, detail, index string, style CompactStyle) string {
-	if index == indexOutdated && !slices.Contains(words, stateUnverified) {
+	if (index == indexOutdated || style.literal) && !slices.Contains(words, stateUnverified) {
 		words = append(words, stateUnverified)
 	}
 	switch {
@@ -1195,7 +1202,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		uncertain = recursion + uncertain
 	}
 	end := state(words, uncertain, index, style)
-	whole := len(words) == 0 && index == indexFresh
+	whole := len(words) == 0 && index == indexFresh && !style.literal
 	if level := style.deep.level(res, whole); level != "" {
 		end += "; " + level
 	}
