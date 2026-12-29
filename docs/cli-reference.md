@@ -446,6 +446,18 @@ Figures cover all recorded look-ups until a project is chosen. The actions are
 offered only to a browser on the same machine, not with `--allow-remote` and not
 by `serve --ui`.
 
+The project choice also offers a folder that holds two or more listed
+repositories, above them and with their number, as in `opensources (4)`. It is
+read from the list, and is never the home folder or the root. A folder is offered
+when two or more repositories below it are in no offered folder deeper down, so
+one offered folder may lie inside another: each repository is listed once, under
+the deepest, and the outer entry counts all it holds. With a folder chosen, the usage figures and lists cover its
+repositories and name the repository of each row, the Overview shows each index
+with one Update all for these repositories, search asks every one of them, and
+the code map asks which repository. A repository that is not listed is neither
+counted nor named. A memory event counts when its working directory lies in one
+of them.
+
 ## Push and pull
 
 ```bash

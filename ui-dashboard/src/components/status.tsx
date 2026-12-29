@@ -2,8 +2,8 @@
 import { useEffect, useState } from 'react';
 import { refresh, useFreshness } from '@/api/use-load';
 import { fmtTime, fmtWhen, plural } from '@/lib/format';
-import { projectName } from '@/lib/projects';
-import type { View } from '@/view';
+import { folderName, projectName } from '@/lib/projects';
+import { folderRepos, type View } from '@/view';
 import { setCapture } from './consent';
 import { Seg } from './ui';
 
@@ -64,11 +64,13 @@ export function StatusLine({ view }: { view: View }) {
   const projects = view.caps?.projects ?? [];
   const project = view.project;
   const index = project?.index;
+  const repos = folderRepos(view);
   const made = index?.indexed_at ? `, ${fmtWhen(index.indexed_at)}` : '';
-  const state = !index ? '' : index.state === 'fresh' ? `index up to date${made}` : index.state === 'stale' && index.reason ? index.reason : index.state === 'stale' ? `index behind by ${plural(index.files_changed ?? 0, 'file')}${made}` : index.state === 'incomplete' ? 'index incomplete' : index.state === 'not_indexed' ? 'not indexed' : 'index state unknown';
+  const state = view.folder ? `${repos.filter((p) => p.index.state === 'fresh').length} of ${repos.length} indexes up to date` : !index ? '' : index.state === 'fresh' ? `index up to date${made}` : index.state === 'stale' && index.reason ? index.reason : index.state === 'stale' ? `index behind by ${plural(index.files_changed ?? 0, 'file')}${made}` : index.state === 'incomplete' ? 'index incomplete' : index.state === 'not_indexed' ? 'not indexed' : 'index state unknown';
   return (
     <footer className="line">
       {project ? <span className="m">{projectName(projects, project.name, !!view.url.hide)}</span> : null}
+      {view.folder ? <span className="m">{folderName(view.caps?.folders ?? [], view.folder, !!view.url.hide)}</span> : null}
       <Recording view={view} />
       {state ? <a className="idx" href={view.href({ page: 'measurements', section: 'index' })}>{state}</a> : null}
       <Updated />

@@ -5,8 +5,8 @@ import { MapFrame, TrackMap } from '@/components/track';
 import { Box, Command, Copy, Loading, Seg } from '@/components/ui';
 import { plural } from '@/lib/format';
 import { mapHeadline } from '@/lib/map-layout';
-import { codeSelector } from '@/lib/projects';
-import { scopeOf, type View } from '@/view';
+import { codeSelector, folderName, repoNames } from '@/lib/projects';
+import { folderRepos, scopeOf, type View } from '@/view';
 
 const SOURCE_LINES = 12;
 
@@ -75,11 +75,24 @@ function Start({ view }: { view: View }) {
   );
 }
 
+function Choose({ view }: { view: View }) {
+  const projects = view.caps?.projects ?? [];
+  const hide = !!view.url.hide;
+  return (
+    <>
+      <h1>Choose a repository of {folderName(view.caps?.folders ?? [], view.folder!, hide)}</h1>
+      <p>A call map is read from the code index of one repository.</p>
+      <ul className="files">{folderRepos(view).map((p) => <li key={p.id}><a href={view.href({ project: p.id, page: 'map' })}>{repoNames(projects, [p.id], hide)}</a><span className="dim">{hide ? '' : p.path_label}</span></li>)}</ul>
+    </>
+  );
+}
+
 export function MapPage({ view }: { view: View }) {
   const { symbol, depth, file, tests } = view.url;
   const project = codeSelector(view.project);
-  const state = useLoad(symbol ? `map ${symbol} ${depth} ${tests}` : null, scopeOf(view), (signal) => codeGet<GraphMap>('graph/map', { symbol, depth, tests: tests ? 1 : undefined, project }, signal));
+  const state = useLoad(symbol && !view.folder ? `map ${symbol} ${depth} ${tests}` : null, scopeOf(view), (signal) => codeGet<GraphMap>('graph/map', { symbol, depth, tests: tests ? 1 : undefined, project }, signal));
   if (view.caps && !view.caps.code) return <><h1>This server has no code index to read.</h1><p>Run this inside an indexed project.</p><Command text="leankg dashboard" /></>;
+  if (view.folder) return <Choose view={view} />;
   if (file) return <FileView view={view} file={file} />;
   if (!symbol) return <Start view={view} />;
   const root = view.project;

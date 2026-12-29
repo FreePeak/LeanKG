@@ -60,13 +60,14 @@ export function toHash(s: UrlState): string {
   return `#/${s.page}${query ? `?${query}` : ''}`;
 }
 
-/** The next state for a change. Details of the old page, project or session are dropped. */
+/** The next state for a change. Details of the old page, project or session are dropped.
+ * A project switch opens the Overview unless the change names a page. */
 export function patch(s: UrlState, change: Partial<UrlState>): UrlState {
   let base: UrlState = s;
   const newPage = change.page !== undefined && change.page !== s.page;
   const newProject = 'project' in change && change.project !== s.project;
   // A project switch always opens its Overview.
-  if (newProject) change = { ...change, page: 'overview' };
+  if (newProject) change = { ...change, page: change.page ?? 'overview' };
   if (newPage || newProject) {
     base = { page: s.page, days: s.days, depth: s.depth };
     for (const k of SHARED) if (s[k]) base[k] = s[k];

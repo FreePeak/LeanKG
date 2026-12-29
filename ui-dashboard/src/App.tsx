@@ -9,7 +9,7 @@ import { useFirstAdded } from '@/components/repos';
 import { Problem } from '@/components/ui';
 import { clientName, fmtInt } from '@/lib/format';
 import { keyAction, NAV } from '@/lib/keys';
-import { chosenProject, codeSelector, keepProject, lastProject, projectGroups, projectName } from '@/lib/projects';
+import { chosenProject, codeSelector, folderName, keepProject, lastProject, projectGroups, projectName } from '@/lib/projects';
 import { parseHash, patch, toHash, type UrlState } from '@/lib/url';
 import { FailuresPage } from '@/pages/failures';
 import { KnowledgePage } from '@/pages/knowledge';
@@ -45,7 +45,9 @@ export default function App() {
   const [switchError, setSwitchError] = useState<{ name: string; error: Error } | null>(null);
   const [wanted, setWanted] = useState<string | null>(null);
   const projects = caps.data?.projects ?? [];
-  const project = chosenProject(projects, url.project, lastProject());
+  const folders = caps.data?.folders ?? [];
+  const folder = folders.find((f) => f.id === url.project);
+  const project = folder ? undefined : chosenProject(projects, url.project, lastProject());
   const [adding, setAdding] = useState(false);
   const runs = useRuns(() => { caps.reload(); void refresh(); });
 
@@ -53,13 +55,14 @@ export default function App() {
   const open = async (id: string) => {
     setSwitchError(null);
     setWanted(id);
+    const chosen = folders.find((f) => f.id === id);
     try {
-      if (caps.data?.code) await codeGet('index/status', { project: codeSelector(projects.find((p) => p.id === id)) });
+      if (caps.data?.code && !chosen) await codeGet('index/status', { project: codeSelector(projects.find((p) => p.id === id)) });
       else await apiGet('sessions', { project: id, limit: 1 });
-      keepProject(id);
+      if (!chosen) keepProject(id);
       go({ project: id });
     } catch (e) {
-      setSwitchError({ name: projectName(projects, projects.find((p) => p.id === id)?.name ?? id, !!url.hide), error: e as Error });
+      setSwitchError({ name: chosen ? folderName(folders, chosen, !!url.hide) : projectName(projects, projects.find((p) => p.id === id)?.name ?? id, !!url.hide), error: e as Error });
     } finally {
       setWanted(null);
     }
@@ -86,7 +89,7 @@ export default function App() {
 
   useAutoRefresh(!!caps.data && caps.data.recording !== 'off');
 
-  const view: View = { url, go, href, caps: caps.data, reloadCaps: caps.reload, project, runs, addProject: () => setAdding(true) };
+  const view: View = { url, go, href, caps: caps.data, reloadCaps: caps.reload, project, folder, runs, addProject: () => setAdding(true) };
   const failed = useLoad(caps.data ? `failures ${windowKey(view)}` : null, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal)).data?.total;
   const Screen = SCREENS[url.page];
   const unauthorized = caps.error instanceof ApiError && caps.error.status === 401;
@@ -103,9 +106,9 @@ export default function App() {
             <div className="name">leankg</div>
             {projects.length ? (
               <select aria-label="Project" aria-busy={wanted !== null} value={url.project ?? project?.id ?? ''} onChange={(e) => (e.target.value === '+' ? setAdding(true) : open(e.target.value))}>
-                {url.project && !projects.some((p) => p.id === url.project) ? <option value={url.project}>Not found</option> : null}
-                {projectGroups(projects, !!url.hide).map((g) => {
-                  const options = g.choices.map((p) => <option key={p.id} value={p.id} title={p.path}>{p.label}</option>);
+                {url.project && !folder && !projects.some((p) => p.id === url.project) ? <option value={url.project}>Not found</option> : null}
+                {projectGroups(projects, !!url.hide, folders).map((g) => {
+                  const options = g.choices.map((p) => <option key={p.id} value={p.id} title={p.full ?? p.path} aria-label={p.full}>{p.label}</option>);
                   return g.label ? <optgroup key={g.label} label={g.label}>{options}</optgroup> : options;
                 })}
                 {runs.status?.actions ? <option value="+">Add project</option> : null}
