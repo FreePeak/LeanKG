@@ -23,25 +23,45 @@ var (
 )
 
 // buildLine is the expression of the //go:build line of src, "" without one.
+// As in go/build, the line counts only before the first code and outside a
+// /* */ comment.
 func buildLine(src []byte) string {
-	for line := range strings.Lines(string(src)) {
-		line = strings.TrimSpace(line)
-		if constraint.IsGoBuild(line) {
-			// A copy: a substring would keep the text of the whole file alive for
-			// as long as the run holds the expression.
-			return strings.Clone(strings.TrimSpace(strings.TrimPrefix(line, "//go:build")))
+	inComment := false
+	for line := range bytes.Lines(bytes.TrimPrefix(src, []byte("\ufeff"))) {
+		line = bytes.TrimSpace(line)
+		if !inComment && bytes.HasPrefix(line, []byte("//go:build")) && constraint.IsGoBuild(string(line)) {
+			// A copy of the line alone, so that an expression a run holds does
+			// not keep the text of the whole file alive.
+			return strings.TrimSpace(strings.TrimPrefix(string(line), "//go:build"))
 		}
-		if strings.HasPrefix(line, "package ") {
-			break
+		for len(line) > 0 {
+			if inComment {
+				_, rest, closed := bytes.Cut(line, []byte("*/"))
+				if !closed {
+					break
+				}
+				inComment, line = false, bytes.TrimSpace(rest)
+				continue
+			}
+			if bytes.HasPrefix(line, []byte("//")) {
+				break
+			}
+			rest, opens := bytes.CutPrefix(line, []byte("/*"))
+			if !opens {
+				return ""
+			}
+			inComment, line = true, rest
 		}
 	}
 	return ""
 }
 
-// nameTags are the OS and architecture a file name asks for (name_GOOS_GOARCH.go).
+// nameTags are the OS and architecture a file name asks for, as go/build reads
+// it: name_GOOS_GOARCH before the first dot, "_test" left out.
 func nameTags(rel string) []string {
 	base := rel[strings.LastIndex(rel, "/")+1:]
-	base = strings.TrimSuffix(strings.TrimSuffix(base, ".go"), "_test")
+	base, _, _ = strings.Cut(base, ".")
+	base = strings.TrimSuffix(base, "_test")
 	if !strings.Contains(base, "_") {
 		return nil // asked for every link: no allocation for the common name
 	}
@@ -64,10 +84,13 @@ func nameTags(rel string) []string {
 
 // Constraint is what the Go file rel, whose text is src, asks of a build: its
 // //go:build expression with the tags of its name, cut to constraintShown, and
-// "" for a file every build takes.
+// "" for a file every build takes. No build takes a file whose name starts with
+// "_" or ".": it says "ignore".
 func Constraint(rel string, src []byte) string {
-	head, _, _ := bytes.Cut(src, []byte("\npackage "))
-	r := ruleOf(rel, buildLine(head))
+	if base := rel[strings.LastIndex(rel, "/")+1:]; strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") {
+		return "ignore"
+	}
+	r := ruleOf(rel, buildLine(src))
 	expr := r.expr
 	for _, tag := range slices.Backward(r.name) {
 		switch {

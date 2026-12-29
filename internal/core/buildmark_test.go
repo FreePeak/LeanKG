@@ -22,7 +22,12 @@ func TestRowsSayTheirBuildConstraint(t *testing.T) {
 		"a/p_test.go":         "package a\n\nfunc helper() { Target() }\n",
 		"a/w_windows_test.go": "package a\n\nfunc winHelper() { Target() }\n",
 		"a/c.go":              "package a\n\ntype Conf struct{ Name string }\n",
-		"a/r.go":              "//go:build !plan9\n\npackage a\n\nfunc Read(c Conf) string { return c.Name }\n",
+		// What Go builds: a rule inside a comment is none, a name is cut at its
+		// first dot, and no build takes a file that starts with "_".
+		"a/blk.go":        "/*\n//go:build windows\n*/\n\npackage a\n\nfunc Blk() { Target() }\n",
+		"a/x.pb_linux.go": "package a\n\nfunc Dot() { Target() }\n",
+		"a/_linux.go":     "package a\n\nfunc Under() { Target() }\n",
+		"a/r.go":          "//go:build !plan9\n\npackage a\n\nfunc Read(c Conf) string { return c.Name }\n",
 	}))
 	for _, c := range []struct {
 		action, query string
@@ -32,6 +37,7 @@ func TestRowsSayTheirBuildConstraint(t *testing.T) {
 			"a/w_windows.go:3 Win calls d1 [windows] |", "a/l_linux_amd64.go:5 Lin calls d1 [amd64 && linux] |",
 			"a/u_arm64.go:7 Arm calls d1 [arm64 && (unix || plan9)] |", "a/w_windows_test.go:3 winHelper calls d1 [windows] |",
 			"a/p.go:3 Plain calls d1 |", "a/p_test.go:3 helper calls d1 |",
+			"a/blk.go:7 Blk calls d1 |", "a/x.pb_linux.go:3 Dot calls d1 |", "a/_linux.go:3 Under calls d1 [ignore] |",
 			// A long one is cut.
 			"a/z.go:5 Long calls d1 [!aix && !illumos && !js && !zos && !wasip1 &&...] |",
 		}},
