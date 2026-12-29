@@ -182,6 +182,11 @@ func TestScriptBlockVarHidesImport(t *testing.T) {
 		"for":     "for (const k of o) { var x = k }",
 		"else":    "if (!o) {} else { var x = o }",
 		"nested":  "while (o) { switch (o.k) { default: break } if (o) { var x = o; break } }",
+		"case":    "switch (o) { case 1: { var x = o } }",
+		"default": "switch (o) { default: { var x = o } }",
+		"label":   "out: { var x = o }",
+		"bare":    "if (o) {}\n  { var x = o }",
+		"no semi": "o.go()\n  { var x = o }",
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := indexed(t, map[string]string{
@@ -195,6 +200,33 @@ func TestScriptBlockVarHidesImport(t *testing.T) {
 				if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: query}); strings.Contains(text, caller) {
 					t.Errorf("%s certain caller:\n%s", query, text)
 				}
+			}
+		})
+	}
+}
+
+// A "var" in the body of a function or a namespace stays there.
+func TestScriptVarStaysInItsFunction(t *testing.T) {
+	for name, block := range map[string]string{
+		"function":      "function g() { var x = o }",
+		"return type":   "function g(): { k: number } { var x = o; return x }",
+		"arrow":         "const g = () => { var x = o }",
+		"short arrow":   "o.map(k => { var x = k })",
+		"async arrow":   "o.map(async (k: any): Promise<void> => { var x = k })",
+		"expression":    "o.on(function () { var x = o })",
+		"method":        "class K { run() { var x = o } }",
+		"object method": "const k = { run() { var x = o } }",
+		"static block":  "class K { static { var x = 1 } }",
+		"accessor":      "class K { get v(): number { var x = 1; return x } }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{
+				"c.ts":   "export class C { mVar() {} }\n",
+				"app.ts": "import { C } from './c'\nexport const x = new C()\n",
+				"use.ts": "import { x } from './app'\nexport function a(o: any) {\n  " + block + "\n  x.mVar()\n}\n",
+			})
+			if text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "c.ts::C.mVar"}); !strings.Contains(text, " a calls") {
+				t.Errorf("lost the caller:\n%s", text)
 			}
 		})
 	}

@@ -101,6 +101,7 @@ func (p *parser) fnBodyAt(head, at int) {
 	b := fnBody{head, at, 0}
 	if p.is(at, "{") {
 		b.end = p.end(at)
+		p.funcBodies[at] = true
 	} else {
 		b.end = p.exprEnd(at)
 	}

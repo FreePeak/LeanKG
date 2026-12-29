@@ -64,6 +64,7 @@ type parser struct {
 	heritages   []heritage
 	symbolSpans []symbolSpan
 	namespaces  map[int]bool // by the "{" of their body
+	funcBodies  map[int]bool // the "{" of each function body (returned.go)
 	infers      []string
 	// effects is set once a name of the "effect" library is bound.
 	effects bool
@@ -184,7 +185,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.brackets()
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
-	p.namespaces = map[int]bool{}
+	p.namespaces, p.funcBodies = map[int]bool{}, map[int]bool{}
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
@@ -1587,17 +1588,12 @@ func (p *parser) varScope(i int) span {
 	return s
 }
 
-// statementBlock reports that the "{" at open is no body of a function, class or
-// namespace.
+// statementBlock reports that the "{" at open is no body of a function, a static
+// block, a namespace or a declared module: whatever stands before it.
 func (p *parser) statementBlock(open int) bool {
 	k := open - 1
-	if p.is(k, ")") && p.match[k] > 0 {
-		h := p.match[k] - 1
-		return p.is(h, "if") || p.is(h, "for") || p.is(h, "while") || p.is(h, "switch") || p.is(h, "catch") ||
-			p.is(h, "await") && p.is(h-1, "for")
-	}
-	return p.is(k, "else") || p.is(k, "try") || p.is(k, "catch") || p.is(k, "finally") || p.is(k, "do") ||
-		p.is(k, "{") || p.is(k, ";")
+	return !p.funcBodies[open] && !p.namespaces[open] && !p.is(k, "static") && !p.is(k, "global") &&
+		!(k > 0 && p.t[k].kind == tString && p.is(k-1, "module"))
 }
 
 // declaredIn is where a write can reach what the keyword at i declares in scope:
