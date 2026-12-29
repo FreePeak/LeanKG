@@ -248,6 +248,19 @@ func (s *Server) grantedEngine(ctx context.Context, eng *core.Engine) (*core.Eng
 	return nil, noRelease, auth.ProjectDenied("")
 }
 
+// repoGated gives a limited caller's answer over a parent folder the router's
+// decision for each repository below it.
+func (s *Server) repoGated(ctx context.Context) context.Context {
+	if s.router == nil || !auth.ProjectLimited(ctx) {
+		return ctx
+	}
+	visible := visibleOf(ctx)
+	return core.WithRepoGate(ctx, func(dir string) bool {
+		_, err := s.router.AuthorizeAs(ctx, dir, visible)
+		return err == nil
+	})
+}
+
 // noRelease is the lease of an engine the server holds for its own lifetime
 // (the wrapped engine), so there is nothing to release.
 func noRelease() {}
@@ -729,7 +742,7 @@ func (s *Server) handleQuery(ctx context.Context, req *mcp.CallToolRequest) (*mc
 		return nil, err
 	}
 	defer release()
-	ans, err := eng.QueryAnswer(ctx, in)
+	ans, err := eng.QueryAnswer(s.repoGated(ctx), in)
 	if err != nil {
 		s.finishCall(ctx, eng, req, started, in.Action, ans.Raw, nil, budget.Stats{}, err)
 		return nil, err
@@ -757,7 +770,7 @@ func (s *Server) handleStatus(ctx context.Context, req *mcp.CallToolRequest) (*m
 		return nil, err
 	}
 	defer release()
-	out, err := eng.Status(ctx)
+	out, err := eng.Status(s.repoGated(ctx))
 	if err != nil {
 		s.finishCall(ctx, eng, req, started, "", out, nil, budget.Stats{}, err)
 		return nil, err

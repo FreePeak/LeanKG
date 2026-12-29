@@ -52,8 +52,9 @@ type CompactStyle struct {
 	// SnippetOnly leaves a hit's source line out unless the hit's own snippet
 	// covers it, so that no element is read again.
 	SnippetOnly bool
-	maxBytes    int  // the token budget; 0 is uncut
-	leftOut     *int // where a renderer adds the bytes the budget left out
+	maxBytes    int   // the token budget; 0 is uncut
+	leftOut     *int  // where a renderer adds the bytes the budget left out
+	open        *bool // set when a state line does not say complete
 	deep        deepWords
 }
 
@@ -147,6 +148,11 @@ func (e *Engine) compact(ctx context.Context, req QueryRequest) (text string, ra
 	case !Compactable(req.Action):
 		return "", nil, errs.NewError(errs.InvalidParam, fmt.Sprintf("action %q has no compact form", req.Action),
 			"drop format, or send format=json")
+	}
+	if b, ok := e.parentOf(ctx); ok {
+		return b.Compact(ctx, req)
+	}
+	switch {
 	case IsRelationVerb(req.Action):
 		text, raw, err = e.compactRelations(ctx, req)
 		return text, raw, e.scrubPaths(err)
@@ -759,6 +765,9 @@ func state(words []string, detail, index string, style CompactStyle) string {
 	default:
 		words = []string{stateUnverified}
 	}
+	if style.open != nil && (len(words) != 1 || words[0] != stateComplete) {
+		*style.open = true
+	}
 	if index == indexBehind {
 		index += ", " + style.reindex()
 	}
@@ -812,6 +821,9 @@ func (e *Engine) Miss(ctx context.Context, what string, suggestions []string, re
 	present, err := e.st.ElementPresence(ctx)
 	if err != nil {
 		return "", err // an unreadable index is no miss
+	}
+	if style.open != nil && (index != indexFresh || present == 0) {
+		*style.open = true
 	}
 	if present == 0 {
 		out.line("-- nothing is indexed, %s", style.reindex())

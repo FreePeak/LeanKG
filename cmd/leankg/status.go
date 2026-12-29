@@ -35,6 +35,12 @@ func cmdStatus(ctx context.Context, args []string) error {
 	// owning project, then honor the config's project_path anchor. The store
 	// lives under the ANCHORED dir — the directory the serving transports key
 	// the schema on — so status must inspect that same store.
+	// A parent folder of repositories answers for itself, not for a project
+	// above it, as query does.
+	if below, ok := belowFolder(ctx, dir); ok {
+		printJSON(below.Status(ctx))
+		return nil
+	}
 	dir = projectcfg.FindProjectRoot(dir)
 	dbDir := projectcfg.ResolveProjectRoot(filepath.Join(dir, ".leankg"))
 	storeDir := filepath.Dir(dbDir)
