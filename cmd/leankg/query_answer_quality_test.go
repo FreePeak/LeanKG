@@ -251,7 +251,7 @@ func TestCompactCallersListsCallsOfARenamedPackage(t *testing.T) {
 		t.Fatalf("index exit %d: %s", code, stderr)
 	}
 	out := queryOK(t, dir, "Ping", "--action", "callers", "--compress")
-	if !strings.Contains(out, "app/app.go:5 possible | func Use() { tools.Ping() }") || strings.Contains(out, "complete") {
+	if !strings.Contains(out, "app/app.go:5 Use possible | func Use() { tools.Ping() }") || strings.Contains(out, "complete") {
 		t.Fatalf("output = %q", out)
 	}
 }
