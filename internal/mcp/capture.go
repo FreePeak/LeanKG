@@ -117,6 +117,18 @@ func (s *Server) identityFor(ctx context.Context) (telemetry.Identity, string) {
 	return s.stdio, telemetry.TransportStdio
 }
 
+// identityOf is identityFor for one request. Over HTTP the name the client gave
+// at initialize, where the session kept it, is better than the User-Agent of
+// its HTTP library; the explicit client header still wins.
+func (s *Server) identityOf(ctx context.Context, req mcp.Request) (telemetry.Identity, string) {
+	id, transport := s.identityFor(ctx)
+	info, extra := clientInfoOf(req), req.GetExtra()
+	if transport != telemetry.TransportStdio && info != nil && info.Name != "" && (extra == nil || extra.Header.Get(headerClient) == "") {
+		id.ClientName, id.ClientVersion = normalizeClient(info.Name), info.Version
+	}
+	return id, transport
+}
+
 // capture is the receiving middleware installed before resolveToolNames, so
 // it also sees unknown-tool and argument failures.
 func (s *Server) capture(next mcp.MethodHandler) mcp.MethodHandler {
@@ -153,7 +165,7 @@ func (s *Server) captureHandshake(ctx context.Context, rec telemetry.Recorder, n
 		info = clientInfoOf(req)
 	}
 	s.noteClient(ctx, info)
-	id, transport := s.identityFor(ctx)
+	id, transport := s.identityOf(ctx, req)
 	cls := telemetry.Classify(nil, err)
 	ev := telemetry.CallEvent{
 		ID:            newEventID(started),
@@ -229,7 +241,7 @@ func (s *Server) captureCall(ctx context.Context, level telemetry.Level, rec tel
 	s.noteClient(ctx, clientInfoOf(req))
 	raw := []byte(call.Params.Arguments)
 	secret := secretCall(call.Params.Name)
-	id, transport := s.identityFor(ctx)
+	id, transport := s.identityOf(ctx, req)
 	top := readCallFields(raw)
 	ev := telemetry.CallEvent{
 		ID:          newEventID(started),

@@ -327,3 +327,12 @@ func TestReadCompactSkipsTheLinesUnderASearchRow(t *testing.T) {
 		t.Errorf("known %v count %d files %v", a.known, a.count, a.files)
 	}
 }
+
+// Over HTTP an agent says its name at initialize: the User-Agent of its HTTP
+// library must not turn it into a script.
+func TestHTTPClientIsNamedByWhatItSaidAtInitialize(t *testing.T) {
+	_, ask := agent(t, map[string]string{"go.mod": "module demo/x\n\ngo 1.22\n", "a/a.go": "package a\n\nfunc A() {}\n"})
+	if c := ask(map[string]any{"action": "callers", "query": "A"}); c.ClientName != "claude-code" {
+		t.Errorf("client %q over %s, want claude-code", c.ClientName, c.Transport)
+	}
+}
