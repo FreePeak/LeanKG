@@ -114,8 +114,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   call that builds a constant is the constant's. `implementers` of a type or
   class lists the classes that say they implement it, through other interfaces
   or base classes too. It is `complete` when every indexed file that names the
-  type was checked for such a class. TypeScript is structural: a class or object
-  that only matches the type is not found. Not symbols: locals,
+  type was checked for such a class, and the end line then says what was walked:
+  direct and indirect subclasses, implementers and sub-interfaces. TypeScript
+  is structural: a class or object that only matches the type is not found. Not
+  symbols: locals,
   plain literals, `declare` blocks, default exports without a name.
   A type name that a file neither declares nor imports counts only for a type
   declared in a file with no `import` or `export` (ambient). A member of a

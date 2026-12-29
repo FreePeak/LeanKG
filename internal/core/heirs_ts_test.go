@@ -103,3 +103,33 @@ func lastLine(text string) string {
 	text = strings.TrimRight(text, "\n")
 	return text[strings.LastIndex(text, "\n")+1:]
 }
+
+// The end line of a whole list names the walk that was made, for each shape of
+// head; the rows prove that the walk is that wide.
+func TestScriptHeirsSaysWhatWasWalked(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"a.ts": "export class Base {}\nexport class Sub extends Base {}\nexport class SubSub extends Sub {}\n" +
+			"export class Acts implements Base {}\nexport interface Wider extends Base {}\nexport class Last implements Wider {}\n",
+		"b.ts": "export interface Port { a?: string }\nexport interface Sea extends Port {}\n" +
+			"export class Dock implements Sea {}\nexport class Pier extends Dock {}\n",
+		"c.ts": "export type Shape = { a?: string }\nexport interface Round extends Shape {}\nexport class Ball implements Round {}\n",
+		"d.js": "export class Root {}\nexport class Leaf extends Root {}\nexport class Tip extends Leaf {}\n",
+	})
+	for symbol, names := range map[string][]string{
+		"a.ts::Base":  {"Sub ", "SubSub ", "Acts ", "Wider ", "Last "},
+		"b.ts::Port":  {"Sea ", "Dock ", "Pier "},
+		"c.ts::Shape": {"Round ", "Ball "},
+		"d.js::Root":  {"Leaf ", "Tip "},
+	} {
+		text := compactText(t, e, core.QueryRequest{Action: "implementers", Query: symbol})
+		for _, name := range names {
+			if !strings.Contains(text, name) {
+				t.Errorf("%s: no %q in\n%s", symbol, name, text)
+			}
+		}
+		want := "complete; index fresh; direct and indirect subclasses, implementers and sub-interfaces, tests included"
+		if state := lastLine(text); !strings.HasSuffix(state, want) {
+			t.Errorf("%s: want the line to end %q:\n%s", symbol, want, text)
+		}
+	}
+}

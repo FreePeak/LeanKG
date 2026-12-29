@@ -52,6 +52,7 @@ type Relations struct {
 	// same of Total.
 	PossibleAtLeast bool
 	Every           bool // every type implements the seed, so none is listed
+	heirs           bool // the implementers are of a TypeScript head (scriptHeirs)
 	// Of Implementers, those the index cannot tell.
 	ImplementersUnsure int
 	Note               string // calls that leave the repository, or callers outside it
@@ -507,7 +508,7 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 	}
 	switch verb {
 	case verbImplementers:
-		if e.isScriptHead(seed) {
+		if out.heirs = e.isScriptHead(seed); out.heirs {
 			if w.rows, w.missed, err = e.scriptHeirs(ctx, reads, seed, ask.dirty(), keep); err == nil && seed.ElementType != "class" {
 				w.missed.Note = strings.Trim(structuralNote+"\n"+w.missed.Note, "\n")
 			}

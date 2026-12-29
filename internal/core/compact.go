@@ -1202,14 +1202,17 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 func covered(verb string, res Relations) string {
 	said := ""
 	switch {
-	case res.Every || res.Note != "":
+	// The structural note says what is no implementer, not what was left out.
+	case res.Every || res.Note != "" && res.Note != structuralNote:
 		return ""
 	case verb == "callers" && res.Depth < 2:
 		said = "every indexed file naming it checked"
 	case verb == "callers", verb == "impact":
 		said = "every indexed file naming these checked"
+	case verb == verbImplementers && res.heirs:
+		said = "direct and indirect subclasses, implementers and sub-interfaces"
 	case verb == verbImplementers:
-		// Only those of a Go interface are ever whole.
+		// The others that are ever whole are those of a Go interface.
 		said = "embedded method sets counted"
 	default:
 		return ""
