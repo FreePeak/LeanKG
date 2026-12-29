@@ -628,6 +628,9 @@ func (e *Engine) refreshInventory(ctx context.Context) (store.Inventory, error) 
 //   - Reads whose failure is NAMED in their own error field (space,
 //     last_embed_run): they publish no substitute value, so they falsify nothing.
 func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
+	if b, ok := e.parentOf(ctx); ok {
+		return b.Status(ctx, CompactStyle{}), nil
+	}
 	els, err := e.st.ElementCount(ctx)
 	if err != nil {
 		return nil, err

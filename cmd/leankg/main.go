@@ -649,7 +649,7 @@ afterSidecars:
 		// existing deployment's banks never move underneath it. The root is
 		// logged; several servers may share it, since every bank write and
 		// index rebuild takes <root>/banks.lock.
-		if mem, err = memory.OpenServing(ctx, dir, *memoryGlobal); err != nil {
+		if mem, err = memory.OpenServing(ctx, dir, *memoryGlobal || repoParent(ctx, dir)); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return nil
 			}
@@ -1253,6 +1253,10 @@ func cmdIndex(ctx context.Context, args []string) error {
 	// The hook's size gate runs before any side effect: no setup-mode
 	// persistence, no .leankg, no store.
 	if *hook && *source == "" {
+		if repoParent(hardCtx, target) {
+			fmt.Printf("leankg index --hook: skipped %s: it holds repositories; index them with: leankg index --repos %s\n", target, core.ShellQuote(target))
+			return nil
+		}
 		if msg := hookBigRepoSkip(hardCtx, target); msg != "" {
 			fmt.Println(msg)
 			return nil

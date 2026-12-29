@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -115,6 +116,23 @@ func cmdQuery(ctx context.Context, args []string) error {
 			fmt.Fprintf(os.Stderr, "query: unknown --action %q\nvalid: %s\n", *action, queryActionList())
 			return cliexit.Code(2)
 		}
+		if core.Compactable(*action) {
+			args := map[string]any{}
+			for name, value := range map[string]string{"to": *to, "scope": *scope, "mode": *mode} {
+				if provided[name] {
+					args[name] = value
+				}
+			}
+			if provided["depth"] {
+				args["depth"] = *depth
+			}
+			if provided["kind"] && *action == "entrypoints" {
+				args["kind"] = *kind
+			}
+			if handled, err := queryBelow(ctx, dir, core.QueryRequest{Action: *action, Query: q, Limit: *limit, Args: args}); handled {
+				return err
+			}
+		}
 		if *compressOut && core.IsRelationVerb(*action) {
 			suffix := " --action " + *action + " --compress"
 			asked := 0 // the verb's own default
@@ -202,6 +220,17 @@ func cmdQuery(ctx context.Context, args []string) error {
 		}
 		printJSON(out)
 		return nil
+	}
+
+	// From a parent folder, --kind impact answers as --action impact does.
+	asked := core.QueryRequest{Query: q, Limit: *limit}
+	if *kind == "impact" {
+		asked.Action, asked.Args = "impact", map[string]any{"depth": *depth}
+	}
+	if *kind == "name" || *kind == "" || *kind == "impact" {
+		if handled, err := queryBelow(ctx, dir, asked); handled {
+			return err
+		}
 	}
 
 	engine, st, err := openEngine(ctx, dir, store.RO)
@@ -312,6 +341,54 @@ func compactRelations(ctx context.Context, dir string, req core.QueryRequest) er
 	}
 	fmt.Print(text)
 	return nil
+}
+
+// holdsIndex reports whether dir is an indexed project itself.
+func holdsIndex(ctx context.Context, dir string) bool {
+	st, err := openStore(ctx, dir, "", store.RO)
+	if err != nil {
+		return false
+	}
+	defer st.Close()
+	held, err := store.HoldsIndex(ctx, st)
+	return err != nil || held // an unreadable store is the folder's own to report
+}
+
+// repoParent reports whether dir only holds repositories: it is none itself and
+// has no index. Nothing that runs by itself may index it or write into it.
+func repoParent(ctx context.Context, dir string) bool {
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil || holdsIndex(ctx, dir) {
+		return false
+	}
+	return len(index.FindRepos(ctx, dir).Paths) > 0
+}
+
+// belowFolder is the indexed repositories under dir when dir is no indexed
+// project itself.
+func belowFolder(ctx context.Context, dir string) (*core.Below, bool) {
+	if holdsIndex(ctx, dir) {
+		return nil, false
+	}
+	return core.FindBelow(ctx, dir, "", core.Options{Fields: childFields})
+}
+
+// queryBelow answers a question asked in a parent folder of repositories, in
+// the compact form, and reports whether it did.
+func queryBelow(ctx context.Context, dir string, req core.QueryRequest) (bool, error) {
+	below, ok := belowFolder(ctx, dir)
+	if !ok {
+		return false, nil
+	}
+	req.Style = core.CompactStyle{CLI: true, SnippetOnly: true}
+	if req.Action != "" {
+		req.Style.Suffix = " --action " + req.Action + " --compress"
+	}
+	text, _, err := below.Compact(ctx, req)
+	if err != nil {
+		return true, fatalJSON(err)
+	}
+	fmt.Print(text)
+	return true, nil
 }
 
 // printNotFound answers a name `--kind impact` does not hold: a result, not an

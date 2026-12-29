@@ -32,6 +32,29 @@ code is 1 when any failed. A repository has a `.git` folder and is not searched
 inside; hidden and skipped folders and symbolic links are left out; the search
 goes 5 levels down, to 200 repositories, for about 5 seconds.
 
+**Asking from the parent folder.** In a folder that is no indexed project itself
+and has indexed projects below it, `query` (CLI, and the MCP tool in its compact
+form) answers from those projects and no others:
+
+- one `== <path>` block per repository with a result, its row paths written from
+  the parent folder; the others share one `-- no result in:` line;
+- `-- not indexed:` (with the command that indexes them), `-- not read:` and
+  `-- not asked:` (beyond `LEANKG_PORTFOLIO_MAX_REPOS`) name the rest;
+- the last line is the state of the whole answer: `complete` only when every
+  repository below answered complete or is freshly indexed and does not hold
+  the name. A search claims no state there, only the freshness of the index.
+  The size budget is shared between the blocks, each with a result shows at
+  least one row, and the `token_budget` a cut line names holds the whole answer.
+
+The CLI prints this compact form there with or without `--compress`, and
+`--kind impact` answers as `--action impact`; `format=json` still asks the folder
+itself. `serve` and `index --hook` started there do not index the folder and
+write nothing into it (with `--memory` the memory root is then the global one). A caller whose
+token is limited to some projects needs a grant for the parent folder, is told
+only of the repositories it may read, and is never told `complete`. `status`
+there lists the repositories below with their state. Relations between
+repositories are not followed.
+
 ## Relation queries
 
 | Question | Command (`query -h` prints it) |
