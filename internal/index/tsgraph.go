@@ -778,13 +778,20 @@ func (p *tsProject) useOf(m *tsModule, r jsts.Ref) (tsValue, float64) {
 		if v.of != nil {
 			conf = tsTypedConf
 		}
+		instance := v.of != nil || r.Bind.Type != ""
 		v = v.asReceiver()
 		// A typed name and "new T()" hold an instance of the class, not the class.
 		v.ofInstance = v.ofInstance || r.Bind.Type != "" || r.RecvKind == jsts.Typed
 		if r.Via != "" && (v.isDef() || v.isModule() || v.isMade()) {
-			if v = p.member(v, r.Via, 0).asReceiver(); !v.isDef() && !v.isModule() {
+			v = p.member(v, r.Via, 0)
+			instance = instance || v.of != nil
+			if v = v.asReceiver(); !v.isDef() && !v.isModule() {
 				return tsOpen, 0
 			}
+		}
+		// A member that the file writes may hold another function.
+		if r.Rewritten && instance {
+			return tsOpen, 0
 		}
 		if v.isDef() || v.isModule() || v.isMade() {
 			return p.member(v, r.Name, 0), conf

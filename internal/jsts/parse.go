@@ -70,7 +70,11 @@ type parser struct {
 	// paramScopes is, by the last token of a function, what its parameters are
 	// bound over.
 	paramScopes map[int]span
-	infers      []string
+	// created holds the names that a declaration sets to "new C()", and
+	// memberWrites what is written of a name in one scope.
+	created      map[string]bool
+	memberWrites map[declared]writtenMembers
+	infers       []string
 	// effects is set once a name of the "effect" library is bound.
 	effects bool
 	// writes is, by name, where it is written (writes.go); nil until asked.
@@ -192,6 +196,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
 	p.namespaces, p.funcBodies = map[int]bool{}, map[int]bool{}
 	p.classBodies, p.paramScopes = map[int]*classBody{}, map[int]span{}
+	p.created, p.memberWrites = map[string]bool{}, map[declared]writtenMembers{}
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
@@ -1592,6 +1597,7 @@ func (p *parser) variables(i int) {
 				}
 			case p.is(start, "new"):
 				typ = p.typeName(start + 1)
+				p.created[name] = true
 				// Under another annotation, or given an instance of another class
 				// later, it is neither: the compiler and the run name different ones.
 				if annotated >= 0 && p.typeName(annotated) != typ || p.t[i].text != "const" && p.rebuilt(scope, name, typ, nameAt) {
@@ -2572,6 +2578,9 @@ func (p *parser) bind() {
 				if r.RecvKind == Field || r.RecvKind == Typed {
 					r.Bind.Type = q.recvName
 				}
+				if r.RecvKind == Named {
+					r.Rewritten = p.rewrittenMember(q.at, q.recvName, cmp.Or(r.Via, r.Name))
+				}
 				if r.Bind.Type != "" {
 					t := p.lookup(q.at, r.Bind.Type)
 					t.Type = r.Bind.Type
@@ -2595,7 +2604,8 @@ func (p *parser) bind() {
 			}
 			if !typed || b != (Binding{}) {
 				p.f.Exports[q.export] = b
-				if c := p.instances[q.name]; c != "" && b.Kind == Local {
+				// One whose member is written here is no sure instance anywhere.
+				if c := p.instances[q.name]; c != "" && b.Kind == Local && !p.membersWritten(p.module(), q.name).any() {
 					p.instance(q.export, c)
 				}
 				p.exportedValue(q.export, q.name)
