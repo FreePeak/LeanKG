@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,9 +13,9 @@ import (
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
-// A server started in a parent folder with the per-project layout writes no
-// store there, and answers from the repositories below.
-func TestServeInAParentFolderWritesNoStoreThere(t *testing.T) {
+// A server started in a parent folder with the per-project layout answers from
+// the repositories below, also after it ran there once and was restarted.
+func TestServeInAParentFolderAnswersFromBelow(t *testing.T) {
 	needCLI(t)
 	gittest.SkipWithoutGit(t)
 	serveEnv(t)
@@ -49,23 +48,90 @@ func TestServeInAParentFolderWritesNoStoreThere(t *testing.T) {
 		}
 	}
 	stop()
-	if _, err := os.Stat(filepath.Join(parent, ".leankg")); err == nil {
-		t.Error("serve wrote .leankg into the parent folder")
+	addr = "127.0.0.1:" + freePortStr(t)
+	startStopped(t, "--project", parent, "--rest", addr)
+	if out := postQuery(t, addr, `{"action":"callers","query":"Target","format":"compact"}`); !strings.Contains(out, "a/src/x.go:5") {
+		t.Errorf("after a restart: %s", out)
+	}
+}
+
+// In a parent folder too, serve reads the store that `auth` writes there: a
+// token made beside a running server closes the gate, and it stays closed with
+// its accounts after a restart.
+func TestServeInAParentFolderKeepsTheGate(t *testing.T) {
+	needCLI(t)
+	gittest.SkipWithoutGit(t)
+	serveEnv(t)
+	isolateIndex(t)
+	t.Setenv(store.StoreLayoutEnv, store.StoreLayoutProject)
+	const query = `{"action":"callers","query":"Target","format":"compact"}`
+	const account = `{"email":"o@x.test","password":"password123","name":"o"}`
+	for name, closeGate := range map[string]func(parent, addr string){
+		"CLI token": func(parent, _ string) {
+			if err := cmdAuth(context.Background(), []string{"token", "create", "--name", "t", "--role", "admin", "--project", parent}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"REST account and token": func(_, addr string) {
+			if code, out := post(t, addr, "/api/v1/auth/register", account); code >= 300 {
+				t.Fatalf("first account: %d %s", code, out)
+			}
+			// The token is what closes the gate; an account alone does not.
+			if code, out := post(t, addr, "/api/v1/auth/token", `{"role":"admin","name":"t"}`); code >= 300 {
+				t.Fatalf("first token: %d %s", code, out)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent := filepath.Join(t.TempDir(), "parent")
+			parentRepo(t, parent, "a", "package x\n\nfunc Target() {}\n")
+			if err := cmdIndex(context.Background(), []string{"--no-embed", "--repos", parent}); err != nil {
+				t.Fatal(err)
+			}
+			addr := "127.0.0.1:" + freePortStr(t)
+			stop := startStopped(t, "--project", parent, "--rest", addr)
+			if code, out := post(t, addr, "/api/v1/query", query); code != http.StatusOK {
+				t.Fatalf("before the gate: %d %s", code, out)
+			}
+			closeGate(parent, addr)
+			if code, out := post(t, addr, "/api/v1/query", query); code != http.StatusUnauthorized {
+				t.Errorf("running server, no token: %d %s", code, out)
+			}
+			stop()
+			addr = "127.0.0.1:" + freePortStr(t)
+			startStopped(t, "--project", parent, "--rest", addr)
+			if code, out := post(t, addr, "/api/v1/query", query); code != http.StatusUnauthorized {
+				t.Errorf("after a restart, no token: %d %s", code, out)
+			}
+			if name != "REST account and token" {
+				return
+			}
+			if code, out := post(t, addr, "/api/v1/auth/register", account); code != http.StatusBadRequest {
+				t.Errorf("after a restart, a first account again: %d %s", code, out)
+			}
+		})
 	}
 }
 
 // postQuery posts body to the query route once the server listens.
 func postQuery(t *testing.T, addr, body string) string {
 	t.Helper()
+	_, out := post(t, addr, "/api/v1/query", body)
+	return out
+}
+
+// post posts body to path once the server listens.
+func post(t *testing.T, addr, path, body string) (int, string) {
+	t.Helper()
 	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
-		res, err := http.Post("http://"+addr+"/api/v1/query", "application/json", strings.NewReader(body))
+		res, err := http.Post("http://"+addr+path, "application/json", strings.NewReader(body))
 		if err == nil {
 			defer res.Body.Close()
 			out, err := io.ReadAll(res.Body)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return string(out)
+			return res.StatusCode, string(out)
 		}
 		if time.Since(start) > 30*time.Second {
 			t.Fatal(err)

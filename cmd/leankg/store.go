@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -42,30 +40,6 @@ func openStoreWith(ctx context.Context, dir, engine, dbPath string, mode store.M
 		dbPath = projectcfg.StandaloneDBPath(dir)
 	}
 	return store.OpenBackend(ctx, store.OpenOptions{ProjectDir: dir, Engine: engine, PGURL: projectcfg.PGURL(dir), DBPath: dbPath, Mode: mode})
-}
-
-// parentStorePath is dbPath, except where serve would create the per-project
-// store in a folder that only holds repositories: then it is a file outside
-// it, removed by remove, so the parent stays untouched and the repositories
-// below answer. A store that already exists there is used as it is.
-func parentStorePath(ctx context.Context, dir, engine, dbPath string) (path string, remove func(), err error) {
-	remove = func() {}
-	if engine == "" {
-		engine = envOr("LEANKG_DB_ENGINE", "sqlite")
-	}
-	if engine != store.EngineSQLite || dbPath != "" || projectcfg.StandaloneDBPath(dir) != "" ||
-		os.Getenv(store.StoreLayoutEnv) != store.StoreLayoutProject {
-		return dbPath, remove, nil
-	}
-	if _, err := os.Stat(store.DefaultStorePath(dir)); !errors.Is(err, os.ErrNotExist) || !repoParent(ctx, dir) {
-		return dbPath, remove, nil
-	}
-	tmp, err := os.MkdirTemp("", "leankg-parent-*")
-	if err != nil {
-		return "", remove, fmt.Errorf("serve: %w", err)
-	}
-	log.Printf("%s holds repositories and is indexed as none; they answer, and nothing is stored in it", dir)
-	return filepath.Join(tmp, "leankg.db"), func() { _ = os.RemoveAll(tmp) }, nil
 }
 
 // openAt opens the store at names, in mode; nil is the one openStore gives dir.

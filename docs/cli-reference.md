@@ -49,10 +49,11 @@ form) answers from those projects and no others:
 The CLI prints this compact form there with or without `--compress`, and
 `--kind impact` answers as `--action impact`; `format=json` (and a REST request
 that names no format) is refused there with a message that names what to send,
-because it answers one project only. `serve` and `index --hook` started there do not index the folder and
-write nothing into it (with `--memory` the memory root is then the global one; with
-`LEANKG_STORE_LAYOUT=project` and no store there yet, `serve` keeps its own in a
-temporary folder that it removes when it ends). A caller whose
+because it answers one project only. `serve` and `index --hook` started there do not index the folder
+(with `--memory` the memory root is then the global one). With
+`LEANKG_STORE_LAYOUT=project`, `serve` still keeps the folder's own store in its
+`.leankg`, which holds no index: it is the store `auth ... --project <folder>`
+writes, so tokens and accounts close the gate at once and are kept. A caller whose
 token is limited to some projects needs a grant for the parent folder, is told
 only of the repositories it may read, and is never told `complete`. `status`
 there lists the repositories below with their state. Relations between
