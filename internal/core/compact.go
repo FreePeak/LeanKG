@@ -156,6 +156,9 @@ func (e *Engine) compact(ctx context.Context, req QueryRequest) (text string, ra
 	if b, ok := e.parentOf(ctx); ok {
 		return b.Compact(ctx, req)
 	}
+	if err := e.unlisted(ctx); err != nil {
+		return "", nil, err
+	}
 	switch {
 	case IsRelationVerb(req.Action):
 		text, raw, err = e.compactRelations(ctx, req)

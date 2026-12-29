@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/auth"
+	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/portfolioreg"
 	"github.com/FreePeak/LeanKG/internal/store"
@@ -113,6 +115,24 @@ func (e *Engine) parentOf(ctx context.Context) (*Below, bool) {
 		return nil, false
 	}
 	return FindBelow(ctx, e.projectDir, e.st.Engine(), Options{Embedder: e.embedder, Langs: e.langsReg, Fields: e.fields})
+}
+
+// unlisted says why a folder with no index of its own cannot be asked about the
+// repositories below it: the registry is one only a run that writes can read.
+func (e *Engine) unlisted(ctx context.Context) error {
+	if e.hosted || e.projectDir == "" {
+		return nil
+	}
+	if held, err := store.HoldsIndex(ctx, e.st); err != nil || held {
+		return nil
+	}
+	_, err := portfolioreg.Projects(ctx, portfolioreg.Options{Engine: e.st.Engine()})
+	if !errors.Is(err, store.ErrOlderLayout) {
+		return nil
+	}
+	return errs.NewError(errs.IndexUnavailable,
+		"the project registry has the layout of an older leankg, so no indexed repository can be listed",
+		"run `leankg index <dir>` on a repository, or `leankg index --repos <folder>`, then ask again")
 }
 
 // rel is the path of a project of b from its folder.

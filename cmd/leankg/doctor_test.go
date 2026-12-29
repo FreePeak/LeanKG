@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,11 @@ func doctorProject(t *testing.T, broken bool) string {
 	dir := t.TempDir()
 	seedProjectDir(t, dir, "Hello")
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package p\n\nfunc Hello() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A healthy project is one an index run of this build wrote: the seeded
+	// rows alone record no extractor version.
+	if err := runIndex(context.Background(), io.Discard, "", dir, "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if broken {

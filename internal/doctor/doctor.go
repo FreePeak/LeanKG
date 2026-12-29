@@ -221,6 +221,19 @@ type Probes interface {
 type dbProbes struct {
 	db     *sql.DB
 	engine string
+	open   store.OpenOptions // the same store, for a read through its roles
+}
+
+// Outdated is index.Outdated of the probed store.
+func (p *dbProbes) Outdated(ctx context.Context) (bool, error) {
+	probe := store.NewProbe(p.open.Engine)
+	defer probe.Close()
+	st, done, err := probe.Store(ctx, p.open.ProjectDir, p.open.PGURL)
+	if err != nil || st == nil {
+		return false, err
+	}
+	defer done()
+	return index.Outdated(ctx, st)
 }
 
 // openProbes opens the production probe handle for a project directory:
@@ -250,7 +263,7 @@ func sqliteProbes(projectDir string) (*dbProbes, error) {
 	if err != nil {
 		return nil, fmt.Errorf("doctor: open %s: %w", dbPath, err)
 	}
-	return &dbProbes{db: db, engine: store.EngineSQLite}, nil
+	return &dbProbes{db: db, engine: store.EngineSQLite, open: store.OpenOptions{ProjectDir: projectDir, Engine: store.EngineSQLite, Mode: store.RO}}, nil
 }
 
 // pgProbes connects to the Postgres from pgURL, pins search_path to the
@@ -273,7 +286,7 @@ func pgProbes(ctx context.Context, projectDir, pgURL string) (*dbProbes, error) 
 		_ = db.Close()
 		return nil, fmt.Errorf("doctor: connect postgres: %w", err)
 	}
-	return &dbProbes{db: db, engine: store.EnginePostgres}, nil
+	return &dbProbes{db: db, engine: store.EnginePostgres, open: store.OpenOptions{ProjectDir: projectDir, Engine: store.EnginePostgres, PGURL: pgURL, Mode: store.RO}}, nil
 }
 
 // Close releases the probe handle.
@@ -670,6 +683,19 @@ func checkMigrations(ctx context.Context, p Probes, _ Env) Finding {
 // checkIndexFreshness: indexed files vs on-disk indexable files.
 func checkIndexFreshness(ctx context.Context, p Probes, env Env) Finding {
 	const check = "index-freshness"
+	// Every file may be indexed and every link still be one this build knows to
+	// be wrong.
+	if o, ok := p.(interface {
+		Outdated(context.Context) (bool, error)
+	}); ok {
+		switch old, err := o.Outdated(ctx); {
+		case err != nil:
+			return Finding{check, StatusFail, fmt.Sprintf("cannot read the index version: %v", err),
+				"the store should be readable after an index; verify connectivity and schema."}
+		case old:
+			return Finding{check, StatusWarn, index.OutdatedReason, "Run `leankg index .` in the project; it reads every file again."}
+		}
+	}
 	// The bookkeeping table is the source of truth for "the indexer has seen
 	// this file": a supported file that legitimately yields ZERO elements
 	// (configs, entry stubs, header-only C) still carries a code_files row.

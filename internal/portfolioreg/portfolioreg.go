@@ -189,6 +189,24 @@ func Open(ctx context.Context, o Options, mode store.Mode) (Registry, error) {
 	}
 }
 
+// ProjectsToWrite is Projects for a run that will write the registry: one of an
+// older layout is rebuilt first, its rows kept, as registering after an index
+// does.
+func ProjectsToWrite(ctx context.Context, o Options) ([]store.ProjectRecord, error) {
+	rows, err := Projects(ctx, o)
+	if !errors.Is(err, store.ErrOlderLayout) {
+		return rows, err
+	}
+	reg, err := Open(ctx, o, store.RW)
+	if err != nil {
+		return nil, err
+	}
+	if err := reg.Close(); err != nil {
+		return nil, err
+	}
+	return Projects(ctx, o)
+}
+
 // ChildOpenOptions are the store.OpenOptions that open one registered
 // project's store READ-ONLY: the sqlite child resolves to the shared store (or
 // <dir>/.leankg/leankg.db with LEANKG_STORE_LAYOUT=project), the Postgres

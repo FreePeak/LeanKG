@@ -62,7 +62,7 @@ func (p *Probe) Store(ctx context.Context, projectDir, pgURL string) (st Backend
 	f, seen := p.files[path]
 	if !seen {
 		f, err = openSQLiteProject(ctx, path, RO, StandaloneProjectID)
-		if errors.Is(err, errOlderLayout) {
+		if errors.Is(err, ErrOlderLayout) {
 			f, err = openOlderLayout(path)
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {

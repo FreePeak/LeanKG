@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/portfolioreg"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
@@ -34,7 +35,9 @@ type FleetStatus struct {
 	Elements    int    `json:"elements"`
 	Files       int    `json:"files"`
 	Fresh       string `json:"freshness,omitempty"`
-	Unreadable  string `json:"error,omitempty"`
+	// Reason says why a stale project is, when no changed file does.
+	Reason     string
+	Unreadable string `json:"error,omitempty"`
 	// Missing marks a registration whose checkout no longer exists on disk.
 	// Informational, like a T0 parent (Manifest below) — a vanished fixture
 	// must not drag the exit code.
@@ -108,6 +111,12 @@ func (f fleetProbe) Fleet(ctx context.Context) ([]FleetStatus, error) {
 			st.Applied = applied
 			els, _ := child.ElementCount(ctx)
 			st.Fresh = store.Freshness(ctx, child, els)
+			switch old, err := index.Outdated(ctx, child); {
+			case err != nil:
+				st.Unreadable = err.Error()
+			case old:
+				st.Fresh, st.Reason = store.FreshnessPossiblyStale, index.OutdatedReason
+			}
 		}
 		_ = child.Close()
 		out = append(out, st)
@@ -182,7 +191,11 @@ func checkFleet(ctx context.Context, _ Probes, env Env) Finding {
 				strings.Join(unknown, ", ")))
 		case p.Fresh == store.FreshnessPossiblyStale || p.Fresh == store.FreshnessCold:
 			stale++
-			lines = append(lines, fmt.Sprintf("%s: current, %s", p.Project, p.Fresh))
+			line := fmt.Sprintf("%s: current, %s", p.Project, p.Fresh)
+			if p.Reason != "" {
+				line += " (" + p.Reason + ")"
+			}
+			lines = append(lines, line)
 		default:
 			lines = append(lines, fmt.Sprintf("%s: current, %s", p.Project, p.Fresh))
 		}
