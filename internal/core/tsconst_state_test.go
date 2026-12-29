@@ -52,3 +52,13 @@ func TestLiteralConstantAnswersAreNotVerified(t *testing.T) {
 		}
 	}
 }
+
+// A function that constants hold keeps the sites and the state it had before
+// constants were symbols.
+func TestConstantRowsKeepAFunctionComplete(t *testing.T) {
+	e := constantTree(t)
+	text := compactText(t, e, core.QueryRequest{Action: "callers", Query: "data.ts::alpha"})
+	if !strings.Contains(text, "data.ts:4 HANDLERS") || !strings.Contains(text, ": 1, complete; index fresh") {
+		t.Errorf("callers of alpha:\n%s", text)
+	}
+}
