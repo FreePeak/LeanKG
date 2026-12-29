@@ -22,7 +22,10 @@ var (
 	// calls and 1.
 	compactUnlined = regexp.MustCompile(`^([^ :]+\.\w+) (?:.+ d\d+|[^ ]+(?: [a-z_\-]+)?(?: \?\w+)?(?: \(file changed\))?$)`)
 	// The lines of the asked symbol that call a callee, at the end of its row.
-	compactCalls  = regexp.MustCompile(` @(\d+(?:,\d+)*)$`)
+	compactCalls = regexp.MustCompile(` @(\d+(?:,\d+)*)$`)
+	// What follows the lines of a possible site, with the declaration they are
+	// in or without it.
+	compactSite   = regexp.MustCompile(`^(?:[^|]* )?possible \| `)
 	compactFooter = regexp.MustCompile(`^-- (callers|callees|impact|implementers|context|path) of (.*?): (.*)$`)
 	compactTotal  = regexp.MustCompile(`^(?:at least )?(\d+)`)
 	compactForAll = regexp.MustCompile(`(?:limit=|--limit )(\d+) for all`)
@@ -115,7 +118,7 @@ func readCompact(a answer, action, body string) answer {
 			other = true
 		default:
 			if m := compactRow.FindStringSubmatch(line); m != nil {
-				if strings.HasPrefix(m[3], "possible | ") {
+				if compactSite.MatchString(m[3]) {
 					out.open = true
 					continue
 				}

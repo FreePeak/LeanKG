@@ -140,6 +140,16 @@ func readBoth(c telemetry.CallEvent) (answer, string) {
 	return a, v
 }
 
+func TestAPossibleRowIsNoCallerWithOrWithoutADeclarationName(t *testing.T) {
+	for _, row := range []string{"a.ts:3", "a.ts:3 outer > inner"} {
+		body := row + " possible | x.m()\n-- callers of a.ts::C.m: 0, possible=1; index fresh\n"
+		got := readCompact(answer{}, "callers", body)
+		if !got.open || len(got.sites) != 0 {
+			t.Errorf("%q: open=%v sites=%v", row, got.open, got.sites)
+		}
+	}
+}
+
 func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 	dir, ask := agent(t, shop())
 	check := func(name string, args map[string]any) {
