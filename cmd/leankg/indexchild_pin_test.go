@@ -154,8 +154,9 @@ func TestAStuckChildEndsAtTheDeadline(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAStuckChildEndsAtTheDeadline$")
-	cmd.Env = append(os.Environ(), stuckWorkerEnv+"=1")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.short", "-test.run=^TestAStuckChildEndsAtTheDeadline$")
+	// The child ends by os.Exit, so what its TestMain makes goes with this test.
+	cmd.Env = append(os.Environ(), stuckWorkerEnv+"=1", "TMPDIR="+t.TempDir())
 	cmd.Stdin = strings.NewReader("") // the parent is gone
 	var exit *exec.ExitError
 	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != 1 || ctx.Err() != nil {

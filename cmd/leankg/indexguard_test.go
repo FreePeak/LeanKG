@@ -10,6 +10,7 @@ func TestIndexingCommandsHaveTheMemoryCeiling(t *testing.T) {
 	t.Setenv("LEANKG_WORKSPACE_DIR", "")
 	t.Setenv("LEANKG_PROJECT_DIRS", t.TempDir())
 	t.Setenv("LEANKG_REPOS", "")
+	t.Setenv("LEANKG_CLONE_ROOT", t.TempDir()) // else setup marks this package folder
 	guarded := 0
 	old := guardIndexRun
 	guardIndexRun = func() func() { guarded++; return func() {} }
