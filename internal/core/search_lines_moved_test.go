@@ -41,3 +41,18 @@ func TestNoExtraLinesOfAnElementThatIsNotAsIndexed(t *testing.T) {
 		}
 	}
 }
+
+// An include has no body: what follows it in the file is not its line.
+func TestNoBodyLineOfAnImport(t *testing.T) {
+	dir := t.TempDir()
+	gittest.WriteFile(t, dir, "l.c", "#include <stdio.h>\n\n/*\n * quantum rebate here\n */\nstatic int\nrebate(void)\n{\n\treturn 1;\n}\n")
+	e := indexedEngine(t, dir)
+	got, _, err := e.Compact(context.Background(), QueryRequest{Query: "stdio quantum", Style: CompactStyle{CLI: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, found := strings.Cut(got, "l.c:1 stdio.h")
+	if _, under, _ := strings.Cut(after, "\n"); !found || strings.HasPrefix(under, "  :") {
+		t.Errorf("want an include row with no line under it:\n%s", got)
+	}
+}

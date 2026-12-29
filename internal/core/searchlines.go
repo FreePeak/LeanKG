@@ -117,8 +117,12 @@ func (e *Engine) callsLine(ctx context.Context, el store.Element, last int) (str
 
 // bodyLine is the line below el's first one that holds the most query words
 // among those holding one that shown lacks, the first of equals; "" if none.
-// lines are el's from line first on.
+// lines are el's from line first on. An import has no body: its range runs on
+// to the next definition the extractor knows.
 func bodyLine(el store.Element, lines []string, first int, shown uint64, held func(string) uint64) string {
+	if el.ElementType == "import" {
+		return ""
+	}
 	best, out := 0, ""
 	for i := max(el.LineStart+1-first, 0); i < len(lines) && first+i <= el.LineEnd; i++ {
 		// Only what is printed counts: a long line is cut.
