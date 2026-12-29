@@ -133,7 +133,7 @@ func (e *Engine) oneProject(ctx context.Context, action string) error {
 	for i, p := range b.indexed {
 		rels[i] = b.rel(p)
 	}
-	hint := "name one repository with project=<path>"
+	hint := "ask one repository by itself: --project <folder>/<repository>, on the command or on a server started for it"
 	if Compactable(action) {
 		hint = "send format=compact to ask every repository below, or " + hint
 	}

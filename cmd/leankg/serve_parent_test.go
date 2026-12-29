@@ -43,9 +43,19 @@ func TestServeInAParentFolderAnswersFromBelow(t *testing.T) {
 		`{"action":"explain","query":"Target"}`,
 	} {
 		out := postQuery(t, addr, body)
-		if strings.Contains(out, "no elements indexed") || !strings.Contains(out, "project=") || !strings.Contains(out, "a, b") {
+		if strings.Contains(out, "no elements indexed") || !strings.Contains(out, "--project") || !strings.Contains(out, "a, b") {
 			t.Errorf("%s answered: %s", body, out)
 		}
+	}
+	// The remedy the message names works: one repository asked by itself.
+	one := filepath.Join(parent, "a")
+	if err := cmdQuery(context.Background(), []string{"Target", "--project", one}); err != nil {
+		t.Errorf("query --project: %v", err)
+	}
+	oneAddr := "127.0.0.1:" + freePortStr(t)
+	startStopped(t, "--project", one, "--rest", oneAddr)
+	if code, out := post(t, oneAddr, "/api/v1/query", `{"action":"explain","query":"Target"}`); code != http.StatusOK {
+		t.Errorf("serve --project on one repository: %d %s", code, out)
 	}
 	stop()
 	addr = "127.0.0.1:" + freePortStr(t)
