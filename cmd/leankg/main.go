@@ -575,6 +575,11 @@ func serve(ctx context.Context, args []string) error {
 		}
 	}
 
+	// Every index run of this server ends before serve returns. This one covers
+	// an early return; the one after the router runs before the stores close.
+	runs := newIndexRuns()
+	defer runs.stop()
+
 	// Standalone mode skips the project-gated sidecars (they expect
 	// a .leankg dir in dir — FR-P2-3).
 	if dbPath := projectcfg.StandaloneDBPath(dir); dbPath != "" {
@@ -582,7 +587,9 @@ func serve(ctx context.Context, args []string) error {
 	}
 	// The LEANKG_SETUP=1 post-bind setup trigger, in the background so the
 	// listener binds immediately.
-	go maybeRunServeSetup(ctx, dir, envRunner)
+	runs.start(ctx, func(ctx context.Context) {
+		maybeRunServeSetup(ctx, dir, func(d string) index.Runner { return runs.runner(envRunner(d)) })
+	})
 
 afterSidecars:
 
@@ -611,7 +618,9 @@ afterSidecars:
 	// exists: a first start finds it empty and indexes.
 	if projectcfg.StandaloneDBPath(dir) == "" {
 		server := store.OpenOptions{ProjectDir: dir, PGURL: pgURL, Mode: mode}.Pinned(st)
-		go maybeAutoIndexOnStart(ctx, dir, *readOnly, childRunner(server), &server)
+		runs.start(ctx, func(ctx context.Context) {
+			maybeAutoIndexOnStart(ctx, dir, *readOnly, runs.runner(childRunner(server)), &server)
+		})
 	}
 
 	// Process-wide capture sink (plan v4.15): a no-op unless the user granted
@@ -646,6 +655,9 @@ afterSidecars:
 			return fmt.Errorf("memory: %w", err)
 		}
 		log.Printf("leankg memory root %s", mem.Root())
+		// Waits for its background preparing and embedding, which write the
+		// index; the router closes the routed projects' layers, not this one.
+		defer func() { _ = mem.Close() }()
 	}
 
 	// Storage maintenance runs LATER, once the router exists: a serving
@@ -706,7 +718,7 @@ afterSidecars:
 		}
 	}
 	engine := core.New(st, core.Options{Memory: mem, Embedder: embedder, ProjectDir: dir, Langs: langReg, Hosted: *hosted, AgentMemory: agentMem,
-		Index: childRunner(store.OpenOptions{ProjectDir: dir, PGURL: pgURL, Mode: mode}.Pinned(st))})
+		Index: runs.runner(childRunner(store.OpenOptions{ProjectDir: dir, PGURL: pgURL, Mode: mode}.Pinned(st)))})
 	defer engine.Close()
 
 	// Multi-project serving (LEANKG_PROJECT_DIRS): register the extra
@@ -723,12 +735,13 @@ afterSidecars:
 		Embedder:   embedder,
 		Hosted:     *hosted,
 		Logf:       log.Printf,
-		Index:      childRunner,
+		Index:      func(spec store.OpenOptions) index.Runner { return runs.runner(childRunner(spec)) },
 	})
 	router.SeedDefault(&projects.Project{
 		Dir: dir, Name: filepath.Base(dir), Store: st, Engine: engine, Memory: mem,
 	})
 	defer router.Close()
+	defer runs.stop()
 	if *hosted {
 		// The claims in the home store are the registrations that survive a restart.
 		if err := restoreClaimedProjects(ctx, st, router); err != nil {
@@ -812,6 +825,8 @@ afterSidecars:
 		srv := newScopedMCPServer(engine, router)
 		srv.SetAuthStore(st) // authenticate logs in against the store serve opened
 		srv.SetRecorder(rec) // plan v4.15 DS-04: capture tools/call and identity
+		// The session waits for its calls in flight, so a stop ends their runs.
+		defer context.AfterFunc(ctx, runs.end)()
 		log.Printf("leankg serve (stdio) project=%s engine=%s", dir, st.Engine())
 		if err := srv.RunStdio(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			return fmt.Errorf("stdio: %w", err)
