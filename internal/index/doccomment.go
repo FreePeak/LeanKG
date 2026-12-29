@@ -7,7 +7,7 @@ import "strings"
 // natural-language text in a codebase — belonged to no element: neither the
 // keyword rung nor the embeddings could see it (a paraphrase of a function's
 // own doc comment ranked it 225th of 698). boundContent now starts the
-// element's Content at that block (docCommentStart is the one mechanism for
+// element's Content at that block (docCommentStarts is the one mechanism for
 // it); line_start stays the declaration line, so navigation and LSP
 // enrichment are unaffected.
 
