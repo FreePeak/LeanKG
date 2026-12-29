@@ -52,7 +52,8 @@ export function projectGroups(projects: Project[], hide: boolean) {
 }
 
 /** How current a project's index is. */
-export function stateText({ state, files_changed: changed }: Project['index']): string {
+export function stateText({ state, files_changed: changed, reason }: Project['index']): string {
+  if (reason && state === 'stale') return reason;
   if (state === 'stale') return changed ? `behind by ${plural(changed, 'file')}` : 'changed since the index';
   return state === 'fresh' ? 'up to date' : state.replace('_', ' ');
 }

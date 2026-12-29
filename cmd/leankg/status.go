@@ -38,7 +38,7 @@ func cmdStatus(ctx context.Context, args []string) error {
 	// A parent folder of repositories answers for itself, not for a project
 	// above it, as query does.
 	if below, ok := belowFolder(ctx, dir); ok {
-		printJSON(below.Status(ctx))
+		printJSON(below.Status(ctx, core.CompactStyle{CLI: true}))
 		return nil
 	}
 	dir = projectcfg.FindProjectRoot(dir)

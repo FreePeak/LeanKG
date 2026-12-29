@@ -80,6 +80,36 @@ func TestQueryAndStatusFromTheParentFolderOfRepositories(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An index of another LeanKG version is named with the command that
+	// rebuilds it from the parent folder.
+	version := func(set func(string) string) {
+		t.Helper()
+		st, err := openStore(ctx, filepath.Join(parent, "b"), "", store.RW)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		cur, _, err := st.KVGet(ctx, "index", "extractor_version")
+		if err == nil {
+			err = st.KVSet(ctx, "index", "extractor_version", set(cur))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var built string
+	version(func(cur string) string { built = cur; return "0" })
+	const rebuild = "index built by another LeanKG version, run: leankg index b"
+	out = ask("Target", "--action", "callers", "--compress")
+	has(out, rebuild, "-- 3 repositories below: not verified\n")
+	has(ask("Nothing", "--action", "callers", "--compress"), "-- no result in: a, c\n", "-- no result in: b; "+rebuild+"\n")
+	out, err = printed(t, func() error { return cmdStatus(ctx, []string{"--project", parent}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(out, rebuild)
+	version(func(string) string { return built })
+
 	// An uncommitted change leaves the answer open.
 	gittest.WriteFile(t, a, "src/x.go", uses+"\nfunc Later() { Target() }\n")
 	has(ask("Target", "--action", "callers", "--compress"), "-- 3 repositories below: not verified\n")

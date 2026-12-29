@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -68,6 +69,10 @@ var supersededTools = map[string]string{
 
 // Engine is the core service over one project's store.
 type Engine struct {
+	// currentAt is 1 plus the watermark at which the store was last found to be
+	// of this build's extractor version (outdated).
+	currentAt atomic.Int64
+
 	st         store.Backend
 	mem        *memory.Memory
 	agentMem   *ccmemory.Handle // central memory for agent_recall; nil when not configured
@@ -297,7 +302,11 @@ func ResolveEnvelope(tool string) (string, error) {
 // freshness derives the status/query freshness label; the derivation itself is
 // the store's, shared with `doctor --deep`'s fleet probe.
 func (e *Engine) freshness(ctx context.Context, totalElements int) string {
-	return store.Freshness(ctx, e.st, totalElements)
+	fresh := store.Freshness(ctx, e.st, totalElements)
+	if fresh == store.FreshnessFresh && e.outdated(ctx) {
+		return store.FreshnessPossiblyStale
+	}
+	return fresh
 }
 
 // stampFreshness sets the freshness of a query answer over an index of els
@@ -307,6 +316,9 @@ func (e *Engine) freshness(ctx context.Context, totalElements int) string {
 // gets its freshness here, once per request.
 func (e *Engine) stampFreshness(ctx context.Context, resp map[string]any, els int) {
 	resp["freshness"] = e.freshness(ctx, els)
+	if e.outdated(ctx) {
+		resp[outdatedField] = OutdatedReason
+	}
 	if _, at, err := e.st.Watermark(ctx); err == nil && at > 0 {
 		resp["indexed_at"] = at
 	}
@@ -617,7 +629,7 @@ func (e *Engine) refreshInventory(ctx context.Context) (store.Inventory, error) 
 //     last_embed_run): they publish no substitute value, so they falsify nothing.
 func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 	if b, ok := e.parentOf(ctx); ok {
-		return b.Status(ctx), nil
+		return b.Status(ctx, CompactStyle{}), nil
 	}
 	els, err := e.st.ElementCount(ctx)
 	if err != nil {
@@ -666,6 +678,9 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 		"head_sync":  store.HeadSync(ctx, e.st),
 		"tools":      []string{ToolImport, ToolQuery, ToolStatus, ToolAuthenticate},
 		"embeddings": emb,
+	}
+	if e.outdated(ctx) {
+		out[outdatedField] = OutdatedReason
 	}
 	if partial, err := index.PartialFiles(ctx, e.st); err != nil {
 		return nil, err

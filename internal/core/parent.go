@@ -207,11 +207,12 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 	ask := func(child *Engine, rel string, maxBytes int) (blockAnswer, error) {
 		part, a := req, blockAnswer{}
 		part.Style.open, part.Style.leftOut, part.Style.maxBytes = &a.open, &a.leftOut, maxBytes
+		part.Style.rebuild = b.indexCommand([]string{rel}, req.Style)
 		text, raw, err := child.Compact(ctx, part)
 		a.text, a.raw, a.dir = text, raw, child.projectDir
 		return a, err
 	}
-	var rels, empty []string
+	var rels, empty, unsure []string
 	blocks := map[string]blockAnswer{}
 	asked, stale := 0, false
 	open := false
@@ -225,7 +226,13 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 		open = open || a.open || missing
 		if strings.HasPrefix(a.text, "-- not found: ") {
 			stale = stale || a.open || missing
-			empty = append(empty, rel)
+			// A miss of an index that may not hold the name says why.
+			line, _, _ := strings.Cut(a.text, "\n")
+			if at := strings.LastIndex(line, "; index "); at >= 0 {
+				unsure = append(unsure, rel+line[at:])
+			} else {
+				empty = append(empty, rel)
+			}
 			return nil
 		}
 		stale = stale || answerIndex(a.raw) != indexFresh || missing
@@ -288,6 +295,9 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 	if len(empty) > 0 {
 		out.line("-- no result in: %s", strings.Join(empty, ", "))
 	}
+	for _, why := range unsure {
+		out.line("-- no result in: %s", why)
+	}
 	if len(unindexed) > 0 {
 		out.line("-- not indexed: %s (%s)", strings.Join(unindexed, ", "), b.indexCommand(unindexed, req.Style))
 	}
@@ -346,7 +356,7 @@ func (b *Below) total(open bool) string {
 }
 
 // Status lists the repositories below with their state.
-func (b *Below) Status(ctx context.Context) map[string]any {
+func (b *Below) Status(ctx context.Context, style CompactStyle) map[string]any {
 	list := []map[string]any{}
 	open := false
 	unindexed, failed, beyond, _ := b.each(ctx, func(rel string, child *Engine) error {
@@ -358,7 +368,12 @@ func (b *Below) Status(ctx context.Context) map[string]any {
 		if s["head_sync"] == store.HeadSyncStale || s["freshness"] != store.FreshnessFresh {
 			state, open = "stale", true
 		}
-		list = append(list, map[string]any{"repository": rel, "state": state, "elements": s["elements"], "files": s["files"]})
+		entry := map[string]any{"repository": rel, "elements": s["elements"], "files": s["files"]}
+		if s[outdatedField] != nil {
+			state, open = "index "+indexOutdated+", "+b.indexCommand([]string{rel}, style), true
+		}
+		entry["state"] = state
+		list = append(list, entry)
 		return nil
 	})
 	for _, group := range []struct {
@@ -374,7 +389,7 @@ func (b *Below) Status(ctx context.Context) map[string]any {
 		"note":         "this folder is no indexed project; queries answer from the repositories below it",
 		"repositories": list, "state": b.total(open || len(b.limits) > 0)}
 	if len(unindexed) > 0 {
-		out["index_command"] = b.indexCommand(unindexed, CompactStyle{})
+		out["index_command"] = b.indexCommand(unindexed, style)
 	}
 	return out
 }

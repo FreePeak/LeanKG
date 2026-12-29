@@ -52,9 +52,10 @@ type CompactStyle struct {
 	// SnippetOnly leaves a hit's source line out unless the hit's own snippet
 	// covers it, so that no element is read again.
 	SnippetOnly bool
-	maxBytes    int   // the token budget; 0 is uncut
-	leftOut     *int  // where a renderer adds the bytes the budget left out
-	open        *bool // set when a state line does not say complete
+	maxBytes    int    // the token budget; 0 is uncut
+	leftOut     *int   // where a renderer adds the bytes the budget left out
+	open        *bool  // set when a state line does not say complete
+	rebuild     string // how to index, when "this folder" is not the one to
 	deep        deepWords
 }
 
@@ -78,6 +79,9 @@ func (s CompactStyle) tokenBudget(bytes int) string {
 }
 
 func (s CompactStyle) reindex() string {
+	if s.rebuild != "" {
+		return s.rebuild
+	}
 	if s.CLI {
 		return "run: leankg index ."
 	}
@@ -205,8 +209,10 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	text := fitRelations(req.Action, req.Query, req.Style, res)
 	freshness, unchecked := store.FreshnessFresh, ""
 	var hits []any
+	old := false
 	for _, g := range append([]Relations{res}, res.Groups...) {
-		if g.Head == store.HeadSyncStale || g.Head == store.FreshnessPossiblyStale || g.Dirty > 0 {
+		old = old || g.Head == headOutdated
+		if g.Head == headOutdated || g.Head == store.HeadSyncStale || g.Head == store.FreshnessPossiblyStale || g.Dirty > 0 {
 			freshness = store.FreshnessPossiblyStale
 		}
 		unchecked = cmp.Or(unchecked, g.Unchecked)
@@ -217,6 +223,9 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	raw := map[string]any{"freshness": freshness,
 		"retrieval": map[string]any{"rung": "graph", "reason": req.Action + " from seed " + res.Seed}}
 	stampUnchecked(raw, unchecked)
+	if old {
+		raw[outdatedField] = OutdatedReason
+	}
 	// No row of a known or ambiguous name is no miss: as the JSON answer, say
 	// nothing about hits rather than none.
 	if len(hits) > 0 {
@@ -756,8 +765,12 @@ func uncheckedIndex(why string) string { return indexUnchecked + ", " + why }
 
 // state ends the state line: what the answer lists (complete, cut, possible=N,
 // not verified), detail, and the index (fresh, behind, dirty, unchecked).
-// complete is said only of a whole answer from a fresh index.
+// complete is said only of a whole answer from a fresh index, and an index of
+// another version verifies nothing.
 func state(words []string, detail, index string, style CompactStyle) string {
+	if index == indexOutdated && !slices.Contains(words, stateUnverified) {
+		words = append(words, stateUnverified)
+	}
 	switch {
 	case len(words) > 0:
 	case index == indexFresh:
@@ -768,7 +781,7 @@ func state(words []string, detail, index string, style CompactStyle) string {
 	if style.open != nil && (len(words) != 1 || words[0] != stateComplete) {
 		*style.open = true
 	}
-	if index == indexBehind {
+	if index == indexBehind || index == indexOutdated {
 		index += ", " + style.reindex()
 	}
 	return strings.Join(words, ", ") + detail + "; index " + index
@@ -776,6 +789,9 @@ func state(words []string, detail, index string, style CompactStyle) string {
 
 // answerIndex is the state of the index behind a structured answer.
 func answerIndex(resp map[string]any) string {
+	if _, ok := resp[outdatedField]; ok {
+		return indexOutdated
+	}
 	if resp["head_sync"] == store.HeadSyncStale {
 		return indexBehind
 	}
@@ -797,6 +813,9 @@ func answerIndex(resp map[string]any) string {
 // nothing is indexed. resp is the structured answer, when there is one.
 func (e *Engine) Miss(ctx context.Context, what string, suggestions []string, resp map[string]any, style CompactStyle) (string, error) {
 	index := answerIndex(resp)
+	if e.outdated(ctx) {
+		index = indexOutdated
+	}
 	if index == indexFresh {
 		// Any uncommitted file or commit may hold the name.
 		if store.HeadSync(ctx, e.st) == store.HeadSyncStale {
@@ -811,7 +830,7 @@ func (e *Engine) Miss(ctx context.Context, what string, suggestions []string, re
 	}
 	switch index {
 	case indexFresh: // unsaid, as for a whole search answer
-	case indexBehind:
+	case indexBehind, indexOutdated:
 		line += "; index " + index + ", " + style.reindex()
 	default:
 		line += "; index " + index
@@ -907,6 +926,8 @@ func (c CompactStyle) fullScan() string {
 // indexState is the state of the index behind the answer.
 func (res Relations) indexState() string {
 	switch {
+	case res.Head == headOutdated:
+		return indexOutdated
 	case res.Head == store.HeadSyncStale || res.Head == store.FreshnessPossiblyStale:
 		return indexBehind
 	case res.UncommittedTotal > 0 || res.Stale > 0 || res.Dirty > 0 || res.Added:
@@ -930,7 +951,7 @@ func (t treeState) indexState() string {
 
 // worstIndex is the most out of date of the states.
 func worstIndex(states ...string) string {
-	for _, worst := range []string{indexBehind, indexDirty, indexUnchecked} {
+	for _, worst := range []string{indexOutdated, indexBehind, indexDirty, indexUnchecked} {
 		if i := slices.IndexFunc(states, func(s string) bool { return strings.HasPrefix(s, worst) }); i >= 0 {
 			return states[i]
 		}

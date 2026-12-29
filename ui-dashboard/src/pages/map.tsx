@@ -27,6 +27,9 @@ function IndexNote({ view }: { view: View }) {
   const p = view.project;
   if (!p) return null;
   const { state, indexed_at, files_changed } = p.index;
+  if (state === 'stale' && p.index.reason) {
+    return <><p>The {p.index.reason.split(',')[0]}.</p><Command text="leankg index" /></>;
+  }
   if (state === 'stale' || state === 'not_indexed' || state === 'incomplete') {
     return <><p>{state === 'stale' ? `${plural(files_changed ?? 0, 'file')} changed since the index, so lines may have moved.` : 'The index of this project is not complete.'}</p><Command text="leankg index" /></>;
   }

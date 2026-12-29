@@ -40,6 +40,8 @@ type projectIndex struct {
 	State        string     `json:"state"` // fresh | stale | incomplete | not_indexed | unknown
 	IndexedAt    *time.Time `json:"indexed_at"`
 	FilesChanged *int       `json:"files_changed"`
+	// Reason says why a stale index is stale when no changed file does.
+	Reason string `json:"reason,omitempty"`
 }
 
 type project struct {
@@ -193,6 +195,9 @@ func indexOf(status map[string]any, incomplete bool) projectIndex {
 	out.State = "stale"
 	if status["freshness"] == "fresh" {
 		out.State = "fresh"
+	}
+	if why, ok := status["index_outdated"].(string); ok {
+		out.State, out.Reason = "stale", why
 	}
 	if incomplete {
 		out.State = "incomplete"

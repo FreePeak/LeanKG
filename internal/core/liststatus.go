@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -12,6 +13,7 @@ type ListStore interface {
 	store.ElementReader
 	store.KV
 	store.Inventories
+	Files(context.Context) ([]store.FileRecord, error)
 }
 
 // ListStatus is the part of Status that a list of projects shows, read without
@@ -30,11 +32,22 @@ func ListStatus(ctx context.Context, st ListStore) (status map[string]any, root 
 	if err != nil {
 		return nil, "", err
 	}
+	old, err := index.Outdated(ctx, st)
+	if err != nil {
+		return nil, "", err
+	}
 	fresh := store.Freshness(ctx, st, 1)
+	if old {
+		fresh = store.FreshnessPossiblyStale
+	}
 	if fresh == store.FreshnessFresh {
 		_, root, _ = store.GitSource(ctx, st)
 	}
-	return map[string]any{"elements": 1, "incomplete": incomplete, "freshness": fresh, "watermark": map[string]any{"at": at}}, root, nil
+	status = map[string]any{"elements": 1, "incomplete": incomplete, "freshness": fresh, "watermark": map[string]any{"at": at}}
+	if old {
+		status[outdatedField] = OutdatedReason
+	}
+	return status, root, nil
 }
 
 // Trees remembers the working-tree checks of projects that have no engine.
