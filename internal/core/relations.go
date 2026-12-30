@@ -121,6 +121,7 @@ type Relation struct {
 	// answer lists the row under.
 	holder string
 	added  []int // the indexes of Source that unheldLines filled
+	uncut  []int // the lines before limitLines cut them, nil when it did not
 }
 
 // UnknownSymbolError reports a symbol that names no indexed element.
@@ -724,6 +725,7 @@ func limitLines(rows []Relation, limit int) (kept []Relation, total int, cut boo
 			n = i
 			if room := limit - total; room > 0 {
 				n = i + 1
+				rows[i].uncut = rows[i].Lines
 				rows[i].Lines = rows[i].Lines[:room]
 				rows[i].Source = rows[i].Source[:min(len(rows[i].Source), room)]
 			}

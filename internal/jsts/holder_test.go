@@ -23,6 +23,9 @@ func TestHolderNamesOnlyWhatADeclarationContains(t *testing.T) {
 		{"const a = 1, b = [K]", 1, ""},
 		{"const { a } = use(K)", 1, ""},
 		{"const a = [K];\n/* open", 1, ""},
+		{"const a = x\rrun(K)", 1, ""},
+		{"const a = x\u2028run(K)", 1, ""},
+		{"const a = [\r\n  K,\r\n]\r\nrun(2)", 2, "a"},
 	} {
 		if got := Parse([]byte(c.src), false, true).Holder([]int{c.line}); got != c.want {
 			t.Errorf("%q line %d: holder %q, want %q", c.src, c.line, got, c.want)

@@ -1,5 +1,7 @@
 package jsts
 
+import "bytes"
+
 // Variable is a variable of the module and the lines its declaration has to
 // itself: every token of them is one of the declaration.
 type Variable struct {
@@ -34,7 +36,7 @@ func (p *parser) holds(name string, from, at, end int) {
 	if p.is(end+1, ";") || p.is(end+1, ",") {
 		end++
 	}
-	if from < 0 || end >= len(p.t) {
+	if from < 0 || end >= len(p.t) || p.oddBreaks {
 		return
 	}
 	v := Variable{name, int(p.t[from].line), int(p.t[end].line)}
@@ -47,6 +49,12 @@ func (p *parser) holds(name string, from, at, end int) {
 	if v.Start <= v.End && p.certainEnd(at, end) {
 		p.f.Variables = append(p.f.Variables, v)
 	}
+}
+
+// oddBreaks reports a line break of the language that the lexer does not count,
+// which may end a declaration unseen.
+func oddBreaks(src []byte) bool {
+	return bytes.Count(src, []byte("\r")) != bytes.Count(src, []byte("\r\n")) || bytes.ContainsAny(src, "\u2028\u2029")
 }
 
 // certainEnd reports that the tokens from from to to are one statement: each

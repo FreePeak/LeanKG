@@ -25,6 +25,11 @@ func TestCallersNameTheVariableAroundAModuleRow(t *testing.T) {
 			t.Errorf("answer lacks %q:\n%s", want, got)
 		}
 	}
+	// A limit that cuts the row's lines leaves its name.
+	got = compactText(t, e, core.QueryRequest{Action: "callers", Query: "d1", Limit: 2})
+	if want := "c.ts:4 (module) calls"; !strings.Contains(got, want) {
+		t.Errorf("cut answer lacks %q:\n%s", want, got)
+	}
 }
 
 // A row no element's text holds gets its line from the file, in text and JSON,

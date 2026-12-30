@@ -133,7 +133,11 @@ func (e *Engine) nameHolders(ctx context.Context, res *Relations) error {
 			parsed[r.File] = f
 		}
 		if f != nil {
-			r.holder = f.Holder(r.Lines)
+			lines := r.Lines
+			if r.uncut != nil {
+				lines = r.uncut
+			}
+			r.holder = f.Holder(lines)
 		}
 	}
 	return nil
