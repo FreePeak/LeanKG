@@ -95,17 +95,20 @@ func sitesFirst(out map[string]any, action string, override int, body any, st bu
 		i   int
 	}
 	var texts []at
-	bare, sites := maps.Clone(out), map[string]bool{}
+	bare, sites := maps.Clone(out), map[string]map[string]bool{} // by key with texts
 	for _, key := range slices.Sorted(maps.Keys(out)) {
 		lines, _ := out[key].([]string)
 		cut := slices.Clone(lines)
 		for i, l := range lines {
 			if site, _, ok := strings.Cut(l, " | "); ok {
 				cut[i], bare[key], texts = site, cut, append(texts, at{key, i})
+				sites[key] = map[string]bool{}
 			}
 		}
-		for _, l := range cut {
-			sites[l] = true
+		if set := sites[key]; set != nil {
+			for _, l := range cut {
+				set[l] = true
+			}
 		}
 	}
 	if len(texts) == 0 {
@@ -124,7 +127,7 @@ func sitesFirst(out map[string]any, action string, override int, body any, st bu
 	// listed counts the sites an answer holds whole.
 	listed := func(v any) (n int) {
 		m, _ := v.(map[string]any)
-		for key := range m {
+		for key, set := range sites {
 			// An answer that was not cut still holds the engine's own type.
 			lines, _ := m[key].([]string)
 			if cut, ok := m[key].([]any); ok {
@@ -134,7 +137,7 @@ func sitesFirst(out map[string]any, action string, override int, body any, st bu
 				}
 			}
 			for _, s := range lines {
-				if site, _, _ := strings.Cut(s, " | "); sites[site] {
+				if site, _, _ := strings.Cut(s, " | "); set[site] {
 					n++
 				}
 			}
