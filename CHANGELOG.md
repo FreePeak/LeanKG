@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.45.0](https://github.com/FreePeak/LeanKG/compare/v0.44.0...v0.45.0) (2026-12-30)
+
+
+### Features
+
+* **callers:** show the line and the variable of a row in a module's own text ([#673](https://github.com/FreePeak/LeanKG/issues/673)) ([6038f48](https://github.com/FreePeak/LeanKG/commit/6038f482b791e27c511569505b3652d50fbdf57f))
+
+
+### Bug Fixes
+
+* **callers:** show the file's own line beside file:line ([#675](https://github.com/FreePeak/LeanKG/issues/675)) ([399042c](https://github.com/FreePeak/LeanKG/commit/399042cf95856c703315fc882ebfc7318d87f06d))
+* **federation:** name the remote without its credentials in what push and pull print ([#672](https://github.com/FreePeak/LeanKG/issues/672)) ([1ae4ff0](https://github.com/FreePeak/LeanKG/commit/1ae4ff01443438de6da2788c1911f4003ba5f3fd))
+
 ## [0.44.0](https://github.com/FreePeak/LeanKG/compare/v0.43.0...v0.44.0) (2026-12-30)
 
 
