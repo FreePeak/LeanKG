@@ -118,22 +118,23 @@ leankg index --all    # every registered project that has an index
 
 ### Measured against plain search
 
-A/B round 7 (168 runs, commit ef211817, 2026-12-29): an agent with LeanKG
+A/B round 8 (168 runs, commit 8756ec9f, 2026-12-30): an agent with LeanKG
 against the same agent with plain `rg`, on two repositories not used before.
 The goal, set beforehand, was -20% tokens on relation questions with no loss of
-correctness, and it was **met**. Round 6 had missed it with -19.0%.
+correctness, and at most +5% on the others. It was **missed**: relations saved
+more than asked, but the answers to one of 20 questions named a place too many, and the other
+questions cost more. Round 7 had met it with -25.1% and -3.9%.
 
 | Questions | Tokens (95% interval) | Correctness, LeanKG / `rg` |
 | --- | --- | --- |
-| Relations | -25.1% (-36.7 to -12.5) | equal |
-| Other | -3.9% (-36.3 to +35.3) | equal |
-| All | -16.4% (-32.1 to +3.2) | equal |
+| Relations | -37.8% (-46.6 to -26.3) | 0.993 / 1.000 |
+| Other | +20.3% (-9.8 to +49.9) | equal |
+| All | -18.6% (-35.8 to +1.1) | 0.995 / 1.000 |
 
-The gain on relations was larger in the Go repository (-31.5%) than in the
-TypeScript one (-15.7%). For other questions no saving is shown: the interval is
-too wide.
+LeanKG pays off for questions about relations: who calls, what is called, what
+implements, what breaks. To find or explain one function, no saving is shown.
 
-Details: [item 32 of the improvement loop](docs/improvement-loop.md#queue) and
+Details: [item 35 of the improvement loop](docs/improvement-loop.md#queue) and
 the [benchmark rules](benchmark/README.md).
 
 ## The problem
