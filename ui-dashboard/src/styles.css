@@ -82,6 +82,8 @@ main{padding:24px 36px 56px;max-width:1320px;width:100%;display:grid;grid-templa
 .kpi button:first-child{border:0}
 .kpi .v{font-size:32px;line-height:1.15;letter-spacing:-.03em;display:block}
 .kpi .k{display:flex;gap:9px;align-items:center;font-size:13px;color:var(--dim)}
+.kpi button{display:flex;flex-direction:column;align-items:flex-start;text-align:left}
+.kpi .why{display:block}
 .kpi button:hover .k,.kpi button[aria-pressed=true] .k{color:var(--fg);text-decoration:underline;text-underline-offset:4px}
 .sq{width:10px;height:10px;flex:none;display:inline-block}
 .sq.full,.lst i.full,.wf i.full{background:var(--full)}

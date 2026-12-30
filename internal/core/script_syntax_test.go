@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/FreePeak/LeanKG/internal/core"
 	"time"
 
 	"github.com/FreePeak/LeanKG/internal/jsts"
@@ -40,17 +42,21 @@ func usesOf(t *testing.T, files map[string]string, symbol string) (sites []strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range got.Rows {
-		for _, line := range r.Lines {
-			sites = append(sites, fmt.Sprintf("%s:%d", r.File, line))
+	for _, a := range append([]core.Relations{got}, got.Groups...) {
+		for _, r := range a.Rows {
+			for _, line := range r.Lines {
+				sites = append(sites, fmt.Sprintf("%s:%d", r.File, line))
+			}
 		}
-	}
-	for _, s := range got.Possible {
-		site, _, _ := strings.Cut(s, " | ")
-		sites = append(sites, site)
+		for _, s := range a.Possible {
+			site, _, _ := strings.Cut(s, " | ")
+			sites = append(sites, site)
+		}
+		unverified = unverified || a.Unverified
+		note += a.Note
 	}
 	slices.Sort(sites)
-	return slices.Compact(sites), got.Unverified, got.Note
+	return slices.Compact(sites), unverified, note
 }
 
 // A word that is not reserved is a name like any other: only its use as syntax

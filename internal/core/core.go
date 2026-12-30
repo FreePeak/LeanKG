@@ -685,6 +685,11 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 	if why := e.unlisted(ctx); why != nil {
 		out["registry_unreadable"] = why.Error()
 	}
+	if why := store.StoppedReason(e.st); why != "" {
+		out["last_index_run"] = map[string]any{"state": "incomplete", "why": why,
+			"do": "set LEANKG_INDEX_MAX_MB higher (MB; 0 removes the limit) and run `leankg index " + ShellQuote(e.projectDir) + "`"}
+		demoteFreshness(out)
+	}
 	if partial, err := index.PartialFiles(ctx, e.st); err != nil {
 		return nil, err
 	} else if len(partial) > 0 {
@@ -890,6 +895,9 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 	if werr != nil {
 		return nil, werr
 	}
+	if err := e.oneProject(ctx, req.Action); err != nil {
+		return nil, err
+	}
 	demoteTest := demotesTests(req.Action) && !mentionsTests(req.Query)
 	demoteDoc := demotesTests(req.Action) && !mentionsDocs(req.Query)
 	ranked := demotesTests(req.Action)
@@ -919,6 +927,11 @@ func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, e
 		}
 	}
 	out, err := e.query(ctx, req)
+	if err == nil && out != nil && readsIndex(req.Action) && !isSearchAction(req.Action) {
+		if err := e.markLiteral(ctx, req, out); err != nil {
+			return nil, err
+		}
+	}
 	if req.Format != FormatCompact {
 		delete(out, weakLeftOut)
 	}
@@ -1482,14 +1495,19 @@ func (e *Engine) allGraphSeeds(ctx context.Context, seed string) (seeds []string
 	if seed == "" {
 		return []string{seed}, false, nil
 	}
+	// "name (1)" is the first of the declarations of one name, alone.
+	if first, ok := strings.CutSuffix(seed, " (1)"); ok {
+		return []string{first}, false, nil
+	}
 	els, err := e.st.FindNamed(ctx, seed)
 	if err != nil {
 		return nil, false, err
 	}
 	// Go identifiers are case-sensitive: callables whose name is exactly the seed
 	// answer alone; the case-folded ones (parse for Parse) are the fallback.
-	if _, ok := graph.ExactQN(els, seed); ok {
-		return []string{seed}, false, nil
+	if el, ok := graph.ExactQN(els, seed); ok {
+		seeds, err = e.withRepeats(ctx, []store.Element{el})
+		return seeds, false, err
 	}
 	var exact, folded []string
 	spelled := "" // an element of another kind that is named exactly the seed
@@ -1536,6 +1554,34 @@ func (e *Engine) allGraphSeeds(ctx context.Context, seed string) (seeds []string
 	return []string{seed}, false, nil
 }
 
+// withRepeats is the qualified names of els, each followed by those its file
+// declares under the same name, "name (2)" and on: the name as written means any
+// of them, whatever its kind.
+func (e *Engine) withRepeats(ctx context.Context, els []store.Element) (out []string, err error) {
+	reads := e.graphReads()
+	read := reads.ElementsInFile
+	if heads, ok := reads.ElementReader.(headReader); ok {
+		read = heads.ElementHeadsInFile
+	}
+	for _, el := range els {
+		out = append(out, el.QualifiedName)
+		if !strings.Contains(el.QualifiedName, "::") {
+			continue
+		}
+		all, err := inFile(ctx, reads.heads, el.FilePath, read)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range all {
+			n, repeat := strings.CutPrefix(o.QualifiedName, el.QualifiedName+" (")
+			if repeat && strings.HasSuffix(n, ")") && !slices.Contains(out, o.QualifiedName) {
+				out = append(out, o.QualifiedName)
+			}
+		}
+	}
+	return out, nil
+}
+
 // aliasElementTypes are the element kinds a package or path seed may name: the
 // callables, types, constants and variables an agent writes as seeds.
 var aliasElementTypes = map[string]bool{
@@ -1575,6 +1621,7 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, er
 	if err != nil {
 		return nil, err
 	}
+	var named []store.Element
 	for _, el := range els {
 		if !aliasElementTypes[el.ElementType] {
 			continue
@@ -1590,11 +1637,12 @@ func (e *Engine) seedAliases(ctx context.Context, seed string) (out []string, er
 					(el.Name == tail || strings.HasSuffix(el.QualifiedName, "::"+tail))
 		}
 		if ok {
-			out = append(out, el.QualifiedName)
+			named = append(named, el)
 		}
 	}
+	out, err = e.withRepeats(ctx, named)
 	sort.Strings(out)
-	return out, nil
+	return slices.Compact(out), err
 }
 
 // didYouMeanLimit caps the candidate names an unknown seed is offered.

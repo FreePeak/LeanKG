@@ -390,7 +390,7 @@ func graphQuery(verb graphVerb) actionHandler[QueryRequest] {
 		}
 		var notes []string
 		if len(seeds) > 1 {
-			notes = append(notes, fmt.Sprintf("The name %q resolves to %d callables; this answer is for %s only. Ignored: %s. Pass a qualified name to answer for another.", req.Query, len(seeds), seeds[0], strings.Join(seeds[1:], ", ")))
+			notes = append(notes, fmt.Sprintf("The name %q resolves to %d symbols; this answer is for %s only. Ignored: %s. Pass a qualified name to answer for another.", req.Query, len(seeds), seeds[0], strings.Join(seeds[1:], ", ")))
 		}
 		withGuidance(out, notes)
 		if _, ok := out["scope_applied"]; !ok {

@@ -46,6 +46,15 @@ func scriptTargets(targets []string) bool {
 	return len(targets) > 0 && !slices.ContainsFunc(targets, func(qn string) bool { return !index.IsScriptPath(fileOfQN(qn)) })
 }
 
+// scriptPlace is what a row about callers lists: a line in the element that
+// holds it. Every use there is listed with the row, one of another element on
+// the same line is not.
+type scriptPlace struct {
+	file string
+	line int
+	in   string
+}
+
 // scriptAsk is what one set of targets looks for in the script files, and what
 // the files hold of it.
 type scriptAsk struct {
@@ -59,7 +68,9 @@ type scriptAsk struct {
 	// data says that every target is a constant: a value that is stored is
 	// followed by its calls, as each read of the property that holds it is no
 	// use of its name. own is the names the targets have themselves.
-	data    bool
+	data bool
+	// literal: a target is a constant of index.LiteralKey.
+	literal bool
 	own     map[string]bool
 	targets []string
 	decls   []declared
@@ -77,7 +88,7 @@ type scriptAsk struct {
 	bases   map[string]map[string]bool
 	anyBase map[string]bool
 	// A use bound by an import may spell no name: "import f from './a'".
-	attributed map[useKey]bool
+	attributed map[scriptPlace]bool
 	bound      map[string]bool
 
 	search    map[string]bool // names the current round looks for
@@ -103,7 +114,7 @@ type declared struct {
 
 func newScriptAsk(targets []string) *scriptAsk {
 	return &scriptAsk{targets: targets, wanted: map[string]bool{}, names: map[string]bool{}, methods: map[string]bool{},
-		bases: map[string]map[string]bool{}, anyBase: map[string]bool{}, attributed: map[useKey]bool{}, bound: map[string]bool{},
+		bases: map[string]map[string]bool{}, anyBase: map[string]bool{}, attributed: map[scriptPlace]bool{}, bound: map[string]bool{},
 		read: map[string]bool{}, uses: map[string][]index.TSUse{}, templates: map[string][]index.TSUse{},
 		stored: map[string]bool{}, later: newLateSites(), looked: map[string]bool{}}
 }
@@ -203,12 +214,13 @@ func (e *Engine) scriptAsk(ctx context.Context, reads qnReads, targets []string)
 		a.types = a.types || el.ElementType == "type" || el.ElementType == "class"
 		a.values = a.values || el.ElementType != "type"
 		a.data = a.data && el.ElementType == "constant"
+		a.literal = a.literal || el.Metadata[index.LiteralKey] == true
 	}
 	if len(a.wanted) == 0 {
 		return nil, nil
 	}
 	if err := eachSite(ctx, reads, targets, true, func(s graph.Site) {
-		a.attributed[useKey{file: s.File, line: s.Line}], a.bound[s.File] = true, true
+		a.attributed[scriptPlace{s.File, s.Line, s.QN}], a.bound[s.File] = true, true
 	}); err != nil {
 		return nil, err
 	}
@@ -362,7 +374,7 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 			open := u.Open && a.names[u.Name] && a.may(u) && (!u.Member || u.Call || u.Type || a.methods[u.Name] || a.stored[u.Name] && !u.Write && (!a.data || a.own[u.Name]) || u.Under != "")
 			virtual := u.Member && u.On != "" && (a.bases[u.Name][u.On] || a.anyBase[u.Name])
 			hit := a.wanted[u.Target] && u.Source != u.Target || open || virtual
-			if hit && !a.attributed[useKey{file: file, line: u.Line}] {
+			if hit && !a.attributed[scriptPlace{file, u.Line, u.Source}] {
 				sites = append(sites, u.Line)
 			}
 			if a.wanted[u.Target] && u.Into != "" {
@@ -375,7 +387,6 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 		addSites(found, file, sites)
 	}
 	for file, lines := range a.rest {
-		lines = slices.DeleteFunc(slices.Clone(lines), func(n int) bool { return a.attributed[useKey{file: file, line: n}] })
 		addSites(found, file, lines)
 	}
 	if err := e.handedCalls(ctx, scan, given, keep, a.attributed, found); err != nil {
@@ -395,6 +406,10 @@ func (e *Engine) scriptSites(ctx context.Context, scan *index.TSScan, keep func(
 				break
 			}
 		}
+	}
+	if a.literal {
+		out.Unverified = true
+		out.Unsearched = strings.TrimPrefix(out.Unsearched+"\n"+literalNote, "\n")
 	}
 	if positional != "" {
 		out.Unverified = true
@@ -426,7 +441,7 @@ const handedLimit = 32
 // attribute the uses of its name, the calls before the reads. A value handed on
 // from there is followed too.
 func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[handedTo]bool,
-	keep func(string) bool, attributed map[useKey]bool, found map[string]string,
+	keep func(string) bool, attributed map[scriptPlace]bool, found map[string]string,
 ) error {
 	reads := e.graphReads()
 	queue := slices.SortedFunc(maps.Keys(given), func(a, b handedTo) int {
@@ -464,7 +479,7 @@ func (e *Engine) handedCalls(ctx context.Context, scan *index.TSScan, given map[
 				}
 			}
 			switch {
-			case attributed[useKey{file: el.FilePath, line: u.Line}]:
+			case attributed[scriptPlace{el.FilePath, u.Line, u.Source}]:
 			// "saved.current()" runs what a ref was last given, "this.worker()"
 			// what a constructor was.
 			case to.prop == "" && u.Call && (u.Value || u.Open && (u.Name == "current" || u.On == to.into)):
@@ -860,28 +875,12 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 		out.Unverified = true
 		return out, err
 	}
-	attributed := map[int]bool{}
 	edged := map[string]bool{}
 	reads := e.graphReads()
-	var named []graph.Site
 	if err := eachSite(ctx, reads, []string{seed.QualifiedName}, false, func(s graph.Site) {
-		named, edged[s.QN] = append(named, s), true
+		edged[s.QN] = true
 	}); err != nil {
 		return out, err
-	}
-	for _, s := range named {
-		// A type or a constant that is only named runs nothing, so it explains
-		// no call of its line.
-		if s.RelType != "calls" {
-			el, ok, err := elementByQN(ctx, reads, s.QN)
-			if err != nil {
-				return out, err
-			}
-			if ok && (el.ElementType == "type" || el.ElementType == "constant") {
-				continue
-			}
-		}
-		attributed[s.Line] = true
 	}
 	uses, ok := scan.Uses(seed.FilePath)
 	if !ok || scan.Partial(seed.FilePath) {
@@ -925,7 +924,8 @@ func (e *Engine) scriptCallees(ctx context.Context, seed store.Element) (unresol
 		}
 		missing := u.Target != "" && u.Target != seed.QualifiedName && !edged[u.Target] &&
 			(u.Source == seed.QualifiedName || u.Call)
-		open := u.Open && !attributed[u.Line] && (u.Call || u.Member && isMethod.of(u.Name)) && callable.of(u.Name)
+		// An open use is no row's: one that an edge holds resolved to its target.
+		open := u.Open && !edged[u.Target] && (u.Call || u.Member && isMethod.of(u.Name)) && callable.of(u.Name)
 		// Built: a constant holds it, so no name lookup and no edge can.
 		if missing || open || u.Built {
 			sites = append(sites, u.Line)

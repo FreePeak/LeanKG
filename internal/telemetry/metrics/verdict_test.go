@@ -14,7 +14,7 @@ func TestVerdictComesFromTheRecord(t *testing.T) {
 	const clean = `{"resolved":true,"seeds":["a.go::F"],"callers":["b.go::g"],"sites":["b.go:3 b.go::g 0.9"],"total_sites":1,"freshness":"fresh"}`
 	with := func(extra string) string { return strings.TrimSuffix(clean, "}") + "," + extra + "}" }
 	call := func(action, body string) telemetry.CallEvent {
-		return telemetry.CallEvent{Action: action, Outcome: telemetry.OutcomeOK, BodyRedacted: body}
+		return telemetry.CallEvent{Action: action, Outcome: telemetry.OutcomeOK, BodyRedacted: body, AnswerMark: telemetry.MarkUnrecorded}
 	}
 	stale := call("callers", clean)
 	stale.Outcome, stale.Freshness = telemetry.OutcomeStale, "possibly_stale"

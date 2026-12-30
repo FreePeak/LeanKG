@@ -92,7 +92,7 @@ test('"r" and the reload button renew the figures in place; a failed reload keep
   const stands = async () => Math.round((await table.boundingBox())!.y);
   const stood = await stands();
   const overview = contract('overview');
-  await serve(page, { overview: { ...overview, totals: { ...overview.totals, first_time: 40, lookups: 44 } } });
+  await serve(page, { overview: { ...overview, judgement: { ...overview.judgement, full: 40, judged: 42 } } });
   await page.keyboard.press('r');
   await expect(h1(page)).not.toHaveText(before);
   await expect(page.getByText(/^Loading/)).toHaveCount(0);
@@ -205,4 +205,19 @@ test('a session shows what the agent did between look-ups', async ({ page }) => 
   await expect(steps.filter({ hasText: 'Bash go test ./orders' })).toContainText('Failed');
   await expect(steps.locator('i.agent')).toHaveCount(3);
   await shot(page, 'state-agent-actions');
+});
+
+test('the switch of who asked works with the keyboard, keeps the choice after a reload and fits 390 px', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const path of ['/#/overview', '/#/sessions', '/#/failures']) {
+    await page.goto(path);
+    const scripts = page.getByRole('group', { name: 'Asked by' }).getByRole('button', { name: 'Scripts' });
+    await scripts.focus();
+    await page.keyboard.press('Enter');
+    await expect(scripts).toHaveAttribute('aria-pressed', 'true');
+    await page.reload();
+    await expect(scripts).toHaveAttribute('aria-pressed', 'true');
+    for (const button of await page.getByRole('group', { name: 'Asked by' }).getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  }
 });

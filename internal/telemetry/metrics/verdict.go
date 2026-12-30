@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FreePeak/LeanKG/internal/core"
 	"github.com/FreePeak/LeanKG/internal/sessionlink"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"github.com/FreePeak/LeanKG/internal/telemetry/report"
@@ -87,35 +88,9 @@ func readAnswer(c telemetry.CallEvent) answer {
 		return readCompact(a, c.Action, text)
 	}
 	a.known = true
-	if v, ok := m["resolved"].(bool); ok && !v {
-		a.unresolved = true
-	}
-	a.stale = m["head_sync"] == "stale" || m["freshness"] == "possibly_stale"
+	said := core.ReadState(m)
+	a.unresolved, a.stale, a.open, a.incomplete = said.Unresolved, said.Stale, said.Open, said.Incomplete
 	a.relation = m["sites"] != nil || m["impact"] != nil
-	// Files that hold the name and were not searched may hold more.
-	a.open = m["not_searched"] != nil && m["not_searched"] != ""
-	for k, v := range m {
-		switch {
-		case strings.HasPrefix(k, "possible"):
-			switch x := v.(type) {
-			case float64:
-				a.open = a.open || x > 0
-			case []any:
-				a.open = a.open || len(x) > 0
-			}
-		case k == "truncated" || strings.HasSuffix(k, "_truncated"):
-			if b, ok := v.(bool); ok && b {
-				a.incomplete = true
-			}
-		case strings.HasPrefix(k, "unresolved"):
-			switch x := v.(type) {
-			case float64:
-				a.incomplete = a.incomplete || x > 0
-			case []any:
-				a.incomplete = a.incomplete || len(x) > 0
-			}
-		}
-	}
 	found := false
 	for _, k := range []string{"callers", "callees", "hits", "results", "nodes"} {
 		list, ok := m[k].([]any)
@@ -243,7 +218,9 @@ func cause(c telemetry.CallEvent, a answer) string {
 	case c.Outcome == telemetry.OutcomeCold:
 		return "not_indexed"
 	// A compact list of candidates is classified as holding no hit.
-	case c.Outcome == telemetry.OutcomeZeroHit && !a.ambiguous || a.empty():
+	// A complete answer that lists nothing says there is nothing: that is found.
+	case c.Outcome == telemetry.OutcomeZeroHit && !a.ambiguous || a.unresolved ||
+		a.empty() && c.AnswerMark != telemetry.MarkComplete:
 		return "not_found"
 	}
 	return ""
@@ -262,6 +239,32 @@ func (a answer) complete(action string) bool {
 	return a.relation && len(a.files) > 0 && !slices.ContainsFunc(a.files, func(f string) bool { return path.Ext(f) != ".go" })
 }
 
+// count adds one look-up to j and reports whether it is judged. Without the mark or a body no row can be full,
+// so none of its outcomes counts among the judged.
+func count(j *report.Judgement, l judged) bool {
+	c, v := l.call, l.lookup.Verdict
+	unmarked := c.AnswerMark == telemetry.MarkUnrecorded
+	switch {
+	case !core.ClaimsCompleteness(l.lookup.Action):
+		j.CannotJudge.NoClaim++
+		return false
+	case unmarked && (c.BodyRedacted == "" || v == report.VerdictUnknown):
+		j.CannotJudge.BeforeMark++
+		return false
+	case v == report.VerdictFull:
+		j.Full++
+	case v == report.VerdictPartial:
+		j.Partial++
+	case v == report.VerdictNone:
+		j.Failed++
+	default:
+		j.CannotJudge.NoClaim++
+		return false
+	}
+	j.Judged++
+	return true
+}
+
 // verdict rests on what the look-up recorded when it ran and on a repeated
 // search after it, on nothing else.
 func verdict(c telemetry.CallEvent, a answer, next report.NextStep) (string, string) {
@@ -269,11 +272,15 @@ func verdict(c telemetry.CallEvent, a answer, next report.NextStep) (string, str
 	case cause(c, a) != "":
 		return report.VerdictNone, report.BasisAnswer
 	case a.incomplete || a.open || a.stale || c.BudgetTrimmedTokens > 0 ||
+		c.AnswerMark == telemetry.MarkPartial || c.AnswerMark == telemetry.MarkNotVerified ||
 		c.Outcome == telemetry.OutcomeDegraded || c.Outcome == telemetry.OutcomeStale:
 		return report.VerdictPartial, report.BasisAnswer
 	case next.Kind == report.NextSearchedAgain:
 		return report.VerdictPartial, report.BasisNextStep
-	case c.Outcome == telemetry.OutcomeOK && a.complete(c.Action):
+	// The engine's own mark counts for every language; only a row from before
+	// the mark is judged by its body.
+	case c.Outcome == telemetry.OutcomeOK && (c.AnswerMark == telemetry.MarkComplete ||
+		c.AnswerMark == telemetry.MarkUnrecorded && a.complete(c.Action)):
 		return report.VerdictFull, report.BasisAnswer
 	}
 	return report.VerdictUnknown, report.BasisNone

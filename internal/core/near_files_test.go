@@ -35,7 +35,7 @@ func TestCallersReadTheNearFilesOfACommonName(t *testing.T) {
 	}
 	core.NearFiles(e, 3)
 	got := askCallers(t, e, "lib/pot.ts::Pot.pour", "")
-	for _, want := range []string{"lib/side.ts:2 possible", "app/user.ts:4 possible",
+	for _, want := range []string{"lib/side.ts:2 side possible", "app/user.ts:4 user possible",
 		"possible=2 near, pour also in up to 4 other files, not read (mode=full reads them); index fresh"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want %q in:\n%s", want, got)

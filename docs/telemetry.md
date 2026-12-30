@@ -39,6 +39,7 @@ succeeded or not: only the labels that say which memory it was are kept.
 - tokens before and after the budget, the baseline estimate and tokens saved
 - client name and version, and client session id
 - argument keys and a SHA-256 hash of the arguments
+- the answer mark: what a callers, callees, impact, implementers, context, path or entrypoints answer says of its own completeness, as one word, `complete`, `partial` or `not_verified`, taken from the state the answer prints; empty when the answer claims nothing. An entry point list that says `complete for known forms` makes no claim about other forms, so its mark is empty. It holds no part of the question or the answer. An answer asked with `format=json` states no verdict of its own: its mark is `not_verified` when a field says that it was cut, stale or open (possible or unresolved sites, files not searched), else empty; it is never `complete`
 
 Redaction runs before anything is queued. It masks:
 - bearer tokens and JWTs
@@ -132,7 +133,14 @@ A purge keeps the list of stores with accounts on; see [the usage ledger is one 
 - tokens saved: whole-file tokens of the files a hit named, minus what LeanKG returned (`file_read`), or a lines-of-code rule when a file is unreadable (`sloc`)
 - the observational with/without comparison of task segments, which is confounded and not causal
 
-A look-up's verdict comes from what it recorded when it ran and from a repeated search after it, nothing else. **Failed**: it was refused, timed out, errored, ran on no index or found nothing. **Partial**: the answer was cut, listed unresolved call sites or files it did not search, was stale or degraded, or the same thing was searched again. **Answered in full**: a callers, callees or impact answer over Go files that records none of that. **Not checked**: everything else, including text searches and calls recorded without response bodies.
+A look-up's verdict comes from what it recorded when it ran and from a repeated search after it, nothing else.
+
+- **Failed**: it was refused, timed out, errored, ran on no index or found nothing.
+- **Partial**: the mark is `partial` or `not_verified`, or the answer was cut, listed unresolved call sites or files it did not search, was stale or degraded, or the same thing was searched again.
+- **Answered in full**: the mark is `complete` and nothing above holds, for any language: the engine says `complete` only of what it checked. A row from before the mark but with a recorded body is full when it is a callers, callees or impact answer over Go files.
+- **Cannot be judged**: the row could never have been full, so it is outside the judged total (`judgement` in `GET /overview`). `before_mark`: recorded before the answer mark, without a body to read. `no_claim`: the answer makes no such claim: a search, a `format=json` answer with nothing open, a list that is complete for known forms. Each day look-up carries `judged`, so the overview tiles, chart and table add up to the headline; their failures stay on the failures page.
+
+`GET /overview` and `GET /sessions` take `kind=agents`, `scripts` or `all` (the default). The overview, sessions and failures pages have a switch for it: they show agents first, keep the choice in the URL and say how many look-ups it hides.
 
 The same rules read a compact answer, the default of the MCP `query` tool: its rows and state line (`cut`, `possible=N`, `not verified`, `index behind` or `dirty`, `not found`) are read by one reader, `internal/telemetry/metrics/compactanswer.go`. A list of candidates for an ambiguous name counts as **Partial**. The plain-search comparison shows the tokens recorded for the answer the agent received; only a call with no recorded count is estimated from a new answer in the same form.
 

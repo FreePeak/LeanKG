@@ -47,7 +47,7 @@ func TestGoFieldConversions(t *testing.T) {
 		"use/u.go":  "package use\n\nimport (\n\t\"x/lib\"\n\t\"x/wire\"\n)\n\nvar V = lib.K(wire.Get())\n",
 		"rev/r.go":  "package rev\n\nimport (\n\t\"x/lib\"\n\t\"x/wire\"\n)\n\nfunc R(k lib.K) { _ = wire.W(k) }\n",
 	}
-	fieldAsk(t, typedFields(indexed(t, files)), "K.Field", []string{"use/u.go:8 possible", "rev/r.go:8 possible", "possible=2"}, []string{", complete;"})
+	fieldAsk(t, typedFields(indexed(t, files)), "K.Field", []string{"use/u.go:8 possible", "rev/r.go:8 R possible", "possible=2"}, []string{", complete;"})
 }
 
 // A literal of a struct with no name, given where the type is wanted.
@@ -57,7 +57,7 @@ func TestGoFieldUnnamedStructLiterals(t *testing.T) {
 		"lib/k.go": "package lib\n\ntype K struct{ Field int }\n\nfunc Take(K) {}\n",
 		"use/u.go": "package use\n\nimport \"x/lib\"\n\nvar V lib.K = struct{ Field int }{Field: 1}\n\nfunc F() {\n\tlib.Take(struct{ Field int }{2})\n}\n\nfunc G() lib.K {\n\treturn struct{ Field int }{Field: 3}\n}\n",
 	}))
-	fieldAsk(t, e, "K.Field", []string{"use/u.go:5 possible", ":8 possible", ":12 possible", "possible=3"}, []string{", complete;"})
+	fieldAsk(t, e, "K.Field", []string{"use/u.go:5 possible", ":8 F possible", ":12 G possible", "possible=3"}, []string{", complete;"})
 }
 
 // A link out of the project is not read, and a file that cannot be read leaves

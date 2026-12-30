@@ -1,6 +1,7 @@
 package index
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/parser"
@@ -45,6 +46,7 @@ type indexedElem struct {
 	seeds  []goSeed
 	seeded bool
 	spec   bool   // a Go interface method spec (indexDef.Spec)
+	data   bool   // a literal constant (jsts.Symbol.Data)
 	pkg    string // Go package clause of the element's file ("" outside Go)
 }
 
@@ -226,6 +228,7 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 	}
 
 	ends := make([]int, len(ms))
+	docStart := docCommentStarts(lines)
 	switch lang {
 	case "py":
 		for i, m := range ms {
@@ -243,7 +246,7 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 			if i+1 < len(ms) {
 				// Stop before the next declaration's doc block, so that block
 				// is not absorbed into this element.
-				ends[i] = docCommentStart(lines, ms[i+1].line, lang) - 1
+				ends[i] = docStart(ms[i+1].line, lang) - 1
 				for ends[i] > ms[i].line && strings.TrimSpace(lines[ends[i]-1]) == "" {
 					ends[i]--
 				}
@@ -395,6 +398,10 @@ func finishDefinitions(ctx context.Context, rel string, src []byte, lines []stri
 	return fe, nil
 }
 
+// LiteralKey marks, in its metadata, a constant that is an array or one
+// literal: not every read of it is walked.
+const LiteralKey = "literal_value"
+
 // toStore converts extracted elements to store rows.
 func (fe fileElements) toStore() []store.Element {
 	out := make([]store.Element, len(fe.elements))
@@ -409,6 +416,9 @@ func (fe fileElements) toStore() []store.Element {
 		}
 		if e.spec {
 			out[i].Metadata = map[string]any{"interface_spec": true}
+		}
+		if e.data {
+			out[i].Metadata = map[string]any{LiteralKey: true}
 		}
 		if e.parent >= 0 {
 			out[i].ParentQualified = fe.elements[e.parent].qn
@@ -808,19 +818,31 @@ func dartKeyword(name string) bool {
 }
 
 // assignParents sets parent to the innermost enclosing element by line
-// containment (strictly earlier start, range covering the child start).
+// containment (strictly earlier start, range covering the child start); of
+// equal starts, the first listed.
 func assignParents(els []indexedElem) {
-	for i := range els {
-		best := -1
-		for j := range els {
-			if j == i || els[j].start >= els[i].start || els[j].end < els[i].start {
-				continue
+	order := make([]int, len(els))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(els[a].start, els[b].start) })
+	// open holds the elements that start before the current line, the best
+	// parent on top. Starts only grow, so one that ended is never needed again.
+	var open []int
+	for from, to := 0, 0; from < len(order); from = to {
+		start := els[order[from]].start
+		for to = from; to < len(order) && els[order[to]].start == start; to++ {
+			for len(open) > 0 && els[open[len(open)-1]].end < start {
+				open = open[:len(open)-1]
 			}
-			if best == -1 || els[j].start > els[best].start {
-				best = j
+			els[order[to]].parent = -1
+			if len(open) > 0 {
+				els[order[to]].parent = open[len(open)-1]
 			}
 		}
-		els[i].parent = best
+		for i := to - 1; i >= from; i-- {
+			open = append(open, order[i])
+		}
 	}
 }
 
@@ -997,6 +1019,7 @@ func trimTrailingComments(lines []string, start, end int) int {
 // The slice GROWS (lines[docStart-1:e]), so a body is never shortened to make
 // room, and an element with no comment is byte-identical to what it was.
 func boundContent(els []indexedElem, lines []string) {
+	docStart := docCommentStarts(lines)
 	for i := range els {
 		s, e := els[i].start, els[i].end
 		if s < 1 {
@@ -1006,7 +1029,7 @@ func boundContent(els []indexedElem, lines []string) {
 			e = len(lines)
 		}
 		body := lines[s-1 : e]
-		if doc := docCommentStart(lines, s, els[i].lang); doc < s {
+		if doc := docStart(s, els[i].lang); doc < s {
 			block := thinDoc(lines[doc-1 : s-1])
 			body = append(slices.Clip(block), body...)
 			// The doc block is the content's leading bytes; relationships()
@@ -1067,30 +1090,66 @@ func clipLines(lines []string) string {
 	return store.ClipUTF8(b.String(), maxContent)
 }
 
-// docCommentStart walks back from line `start` over a CONTIGUOUS comment block
-// directly above it and returns that block's first line (start itself when there
-// is none). Attribute or annotation lines for lang (`@Override`, `#[inline]`)
+// docCommentStarts is, over the lines of one file, a function that walks back
+// from line `start` over a CONTIGUOUS comment block directly above it and
+// returns that block's first line (start itself when there is none). It
+// remembers what it walked: the declarations of one run of annotation lines
+// would otherwise each walk all of it again. Attribute or annotation lines for
+// lang (`@Override`, `#[inline]`)
 // may sit between the block and the declaration; they are passed over and belong
 // to the block. Contiguity is the rule: a blank line or a second declaration ends
 // the block, so a comment belonging to the PREVIOUS element is never stolen.
 //
 // Recognised forms are the ones the indexed languages use: `//`, `///`, `//!`,
 // `#`, and a `/* … */` block. Anything else stops the walk.
-func docCommentStart(lines []string, start int, lang string) int {
-	if start < 2 || start > len(lines) {
-		return start
+func docCommentStarts(lines []string) func(start int, lang string) int {
+	type at struct {
+		i    int
+		lang string
 	}
-	style := commentStyles[lang]
-	// `start` is 1-based, so the line above it is index start-2 in the 0-based
-	// slice below.
-	i := start - 2
-	for i >= 0 && isAttrLine(strings.TrimSpace(lines[i]), style) {
-		i--
+	// over is the line above the annotation run that ends on a line, block the
+	// first line of the comment that ends on a line.
+	over, block := map[at]int{}, map[at]int{}
+	return func(start int, lang string) int {
+		if start < 2 || start > len(lines) {
+			return start
+		}
+		style := commentStyles[lang]
+		// `start` is 1-based, so the line above it is index start-2 in the
+		// 0-based slice below.
+		i := start - 2
+		for i >= 0 && isAttrLine(strings.TrimSpace(lines[i]), style) {
+			if to, ok := over[at{i, lang}]; ok {
+				i = to
+				break
+			}
+			i--
+		}
+		for k := start - 2; k > i; k-- {
+			if _, ok := over[at{k, lang}]; ok {
+				break
+			}
+			over[at{k, lang}] = i
+		}
+		if i < 0 {
+			return start
+		}
+		first, ok := block[at{i, lang}]
+		if !ok {
+			first = commentAbove(lines, i)
+			block[at{i, lang}] = first
+		}
+		if first < 0 {
+			return start
+		}
+		return first + 1
 	}
-	if i < 0 {
-		return start
-	}
-	// A /* … */ block that ends on the line above. Having SEEN the terminator we
+}
+
+// commentAbove is the index of the first line of the comment block that ends on
+// line i of lines, -1 when none does.
+func commentAbove(lines []string, i int) int {
+	// A /* … */ block that ends on line i. Having SEEN the terminator we
 	// know a block is open, and everything up to its `/*` is that block's body —
 	// a block comment cannot contain code, so no per-line filtering is needed or
 	// correct here (interior lines are conventionally " * …" but may be
@@ -1100,12 +1159,12 @@ func docCommentStart(lines []string, start int, lang string) int {
 	if strings.HasSuffix(strings.TrimSpace(lines[i]), "*/") {
 		for k := i; k >= 0; k-- {
 			if strings.Contains(lines[k], "/*") {
-				return k + 1
+				return k
 			}
 		}
 		// Malformed — no opening delimiter above. Take nothing rather than
 		// guess and swallow unrelated lines.
-		return start
+		return -1
 	}
 	// Otherwise a run of single-line comment lines.
 	j := i
@@ -1113,9 +1172,9 @@ func docCommentStart(lines []string, start int, lang string) int {
 		j--
 	}
 	if j == i {
-		return start
+		return -1
 	}
-	return j + 2
+	return j + 1
 }
 
 // isDocCommentLine reports whether one source line is a single-line doc comment

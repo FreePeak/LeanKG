@@ -44,6 +44,14 @@ var (
 	builtinType = words("Array AsyncIterable Awaited Boolean Capitalize ConstructorParameters Date Error Exclude Extract Function InstanceType Iterable Iterator Lowercase Map NonNullable Number Object Omit Parameters Partial Pick Promise PromiseLike ReadonlyArray Readonly Record RegExp Required ReturnType Set String Symbol Uncapitalize Uppercase WeakMap WeakSet")
 )
 
+// passesOn are the language's types that may give the members of a type
+// argument.
+var passesOn = words("Awaited Exclude Extract NonNullable Omit Partial Pick Readonly Required")
+
+// PassesOn reports that what the language's own name<T> stands for may be T.
+// Other generics are not asked: most take T and have none of its members.
+func PassesOn(name string) bool { return passesOn[name] }
+
 // typeAt reads the type that starts at i and returns the token after it.
 func (p *parser) typeAt(i int) int {
 	if p.is(i, "|") || p.is(i, "&") {

@@ -28,11 +28,13 @@ func farEngine(t *testing.T) *core.Engine {
 	return indexed(t, files)
 }
 
-// possibleAt is the "file:line" column of the possible sites of an answer.
+// possibleAt is the "file:line" of the possible sites of an answer.
 func possibleAt(text string) string {
 	var out []string
 	for _, l := range strings.Split(text, "\n") {
 		if at, _, ok := strings.Cut(l, " possible | "); ok {
+			// The row may name the declaration after the position.
+			at, _, _ = strings.Cut(at, " ")
 			out = append(out, at)
 		} else if at, ok := strings.CutSuffix(l, " possible"); ok {
 			// An impact row names the lines of one file: "file:5,6".

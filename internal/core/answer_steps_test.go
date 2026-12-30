@@ -128,7 +128,7 @@ func TestCompleteSaysWhatItCovered(t *testing.T) {
 	for req, want := range map[*core.QueryRequest]string{
 		{Action: "callers", Query: "Target"}:                                        "; index fresh; every indexed file naming it checked, tests included\n",
 		{Action: "impact", Query: "Target"}:                                         "; index fresh; every indexed file naming these checked, tests included\n",
-		{Action: "implementers", Query: "Store"}:                                    "; index fresh; embedded method sets counted, tests included\n",
+		{Action: "implementers", Query: "Store"}:                                    "; index fresh; embedded method sets counted in indexed files, tests included\n",
 		{Action: "callers", Query: "Target", Args: map[string]any{"scope": "prod"}}: "; index fresh; every indexed non-test file naming it checked\n",
 	} {
 		if text := compactText(t, e, *req); !strings.HasSuffix(text, want) {

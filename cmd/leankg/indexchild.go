@@ -178,6 +178,7 @@ func indexWorker(ctx context.Context, version, wait, storeDir, dir string) error
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	noteStopsOn(st)
 	reg := langs.DefaultRegistry()
 	if _, err := reg.Activate(ctx, dir); err != nil {
 		return fmt.Errorf("language detection: %w", err)

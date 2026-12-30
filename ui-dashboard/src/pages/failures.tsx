@@ -9,7 +9,8 @@ import { clientName, fmtInt, fmtWhen, plural } from '@/lib/format';
 import { repoNames } from '@/lib/projects';
 import { failuresHeadline } from '@/lib/verdict';
 import { questionWords } from '@/lib/words';
-import { scopeOf, windowKey, windowParams, type View } from '@/view';
+import { HiddenNote, KindSwitch } from '@/components/kind';
+import { askedKey, askedParams, scopeOf, type View } from '@/view';
 
 function Cause({ view, group, dates }: { view: View; group: Group; dates: string[] }) {
   const safe = (t: string) => safePaths(t, !!view.url.hide);
@@ -37,11 +38,11 @@ function Cause({ view, group, dates }: { view: View; group: Group; dates: string
 }
 
 export function FailuresPage({ view }: { view: View }) {
-  const state = useLoad(`failures ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', windowParams(view), signal));
-  const overview = useLoad(`days ${windowKey(view)}`, scopeOf(view), (signal) => apiGet<Overview>('overview', windowParams(view), signal));
+  const state = useLoad(`failures ${askedKey(view)}`, scopeOf(view), (signal) => apiGet<Failures>('failures', askedParams(view), signal));
+  const overview = useLoad(`days ${askedKey(view)}`, scopeOf(view), (signal) => apiGet<Overview>('overview', askedParams(view), signal));
   const dates = overview.data?.daily.map((d) => d.date) ?? [];
   const groups = state.data ? groupFailures(state.data, !!view.url.hide) : [];
-  const first = useKept(`${windowKey(view)} ${scopeOf(view)}`, groups[0]?.key, groups.map((g) => g.key));
+  const first = useKept(`${askedKey(view)} ${scopeOf(view)}`, groups[0]?.key, groups.map((g) => g.key));
   return (
     <Loading state={state} what="the failures">
       {(data) => {
@@ -50,7 +51,7 @@ export function FailuresPage({ view }: { view: View }) {
         return (
           <>
             <Head {...failuresHeadline(data.total, groups)} />
-            <div><Period view={view} /></div>
+            <div><Period view={view} /> <KindSwitch view={view} drop={{ cause: undefined }} />{overview.data ? <HiddenNote view={view} shown={overview.data.totals.lookups} /> : null}</div>
             {current ? (
               <div className="split causes">
                 <Box title="Causes">

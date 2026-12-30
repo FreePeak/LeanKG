@@ -12,9 +12,12 @@ import (
 )
 
 func (s *Server) stateMetrics(ctx context.Context, rc reqCtx, level telemetry.Level, out *report.Usage) error {
-	projects, err := s.projects(ctx, rc.st)
-	if err != nil {
-		return err
+	projects := rc.projects
+	if projects == nil {
+		var err error
+		if projects, err = s.projects(ctx, rc.st); err != nil {
+			return err
+		}
 	}
 	stats, err := rc.st.Stats(ctx)
 	if err != nil {

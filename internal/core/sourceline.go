@@ -25,17 +25,30 @@ func storedLine(el store.Element, n int) string {
 	if el.Content == "" {
 		return ""
 	}
-	lines := strings.Split(el.Content, "\n")
-	// Content ends at the element's last line and may start above LineStart
-	// with its doc comment.
-	first := el.LineEnd - len(lines) + 1
-	if len(el.Content) >= clippedContent {
-		first = el.LineStart - docLines(lines)
-	}
+	lines, first := storedLines(el)
 	if n < first || n-first >= len(lines) {
 		return ""
 	}
 	return lines[n-first]
+}
+
+// storedLines is the lines of el's content and the file line of the first one.
+func storedLines(el store.Element) ([]string, int) {
+	lines := strings.Split(el.Content, "\n")
+	// Content ends at the element's last line and may start above LineStart
+	// with its doc comment.
+	if len(el.Content) >= clippedContent {
+		// Nothing is above line 1 to be a doc comment: "# Title" and
+		// "#include" there are the element's own lines.
+		first := el.LineStart - min(docLines(lines), max(el.LineStart-1, 0))
+		// The bound may have cut the last line, and a short half line would
+		// pass for a whole one; a long one is printed as cut.
+		if last := len(lines) - 1; last > 0 && len(strings.TrimSpace(lines[last])) <= sourceWidth {
+			lines = lines[:last]
+		}
+		return lines, first
+	}
+	return lines, el.LineEnd - len(lines) + 1
 }
 
 // wholeLine is lineAt uncut: the smallest element covering the line holds it.

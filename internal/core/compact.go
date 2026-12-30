@@ -19,6 +19,7 @@ import (
 	"github.com/FreePeak/LeanKG/internal/budget"
 	"github.com/FreePeak/LeanKG/internal/errs"
 	"github.com/FreePeak/LeanKG/internal/store"
+	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
 
 // ContractVersion is the version of the input and output contract, stated by
@@ -52,10 +53,12 @@ type CompactStyle struct {
 	// SnippetOnly leaves a hit's source line out unless the hit's own snippet
 	// covers it, so that no element is read again.
 	SnippetOnly bool
-	maxBytes    int    // the token budget; 0 is uncut
-	leftOut     *int   // where a renderer adds the bytes the budget left out
-	open        *bool  // set when a state line does not say complete
-	rebuild     string // how to index, when "this folder" is not the one to
+	maxBytes    int     // the token budget; 0 is uncut
+	leftOut     *int    // where a renderer adds the bytes the budget left out
+	open        *bool   // set when a state line does not say complete
+	mark        *string // the worst state line, as an answer mark
+	literal     bool    // a literal constant is asked about, or on the path
+	rebuild     string  // how to index, when "this folder" is not the one to
 	deep        deepWords
 }
 
@@ -132,6 +135,7 @@ func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, ra
 	text, raw, err = e.compact(ctx, req)
 	if why := sourceMissed(misses); why != "" && err == nil {
 		text += "-- source not available: " + why + "\n"
+		req.Style.note(telemetry.MarkNotVerified)
 	}
 	return text, raw, err
 }
@@ -158,6 +162,12 @@ func (e *Engine) compact(ctx context.Context, req QueryRequest) (text string, ra
 	}
 	if err := e.unlisted(ctx); err != nil {
 		return "", nil, err
+	}
+	if !isSearchAction(req.Action) {
+		to, _ := req.Args["to"].(string)
+		if req.Style.literal, err = e.namesLiteral(ctx, req.Query, to); err != nil {
+			return "", nil, e.scrubPaths(err)
+		}
 	}
 	switch {
 	case IsRelationVerb(req.Action):
@@ -205,6 +215,9 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 	}
 	if err == nil {
 		err = e.nameRows(ctx, req.Action, &res)
+	}
+	if err == nil {
+		e.markBuilds(&res, map[string]string{})
 	}
 	if err != nil {
 		return "", nil, err
@@ -458,6 +471,10 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 	if low, _ := resp["retrieval"].(map[string]any); low["confidence"] == "low" {
 		tail = "-- low confidence: may not be about this codebase\n"
 	}
+	extras, err := e.rowExtras(ctx, req, hits, els, lines)
+	if err != nil {
+		return "", resp, err
+	}
 	// The budget is taken from the hits first, then said.
 	reserved := len(tail) + stateRoom
 	kept, dropped := fitLines(lines, reserved, req.Style.maxBytes)
@@ -476,7 +493,7 @@ func (e *Engine) compactSearch(ctx context.Context, req QueryRequest) (string, m
 		advice = " (" + req.Style.tokenBudget(full) + " for " + of + ")"
 		resp["truncated"] = true
 	}
-	return strings.Join(kept, "") + tail + searchState(resp, req.Style, advice), resp, nil
+	return withExtras(kept, extras, reserved, req.Style.maxBytes) + tail + searchState(resp, req.Style, advice), resp, nil
 }
 
 // stateRoom is what a state line needs of the budget.
@@ -757,6 +774,8 @@ func compactBudget(action string, override int) int {
 const (
 	stateComplete   = "complete"
 	stateUnverified = "not verified"
+	stateKnownForms = stateComplete + " for known forms"
+	unresolvedWord  = "unresolved="
 	indexFresh      = "fresh"
 	indexBehind     = "behind"
 	indexDirty      = "dirty"
@@ -771,7 +790,7 @@ func uncheckedIndex(why string) string { return indexUnchecked + ", " + why }
 // complete is said only of a whole answer from a fresh index, and an index of
 // another version verifies nothing.
 func state(words []string, detail, index string, style CompactStyle) string {
-	if index == indexOutdated && !slices.Contains(words, stateUnverified) {
+	if (index == indexOutdated || style.literal) && !slices.Contains(words, stateUnverified) {
 		words = append(words, stateUnverified)
 	}
 	switch {
@@ -781,13 +800,48 @@ func state(words []string, detail, index string, style CompactStyle) string {
 	default:
 		words = []string{stateUnverified}
 	}
-	if style.open != nil && (len(words) != 1 || words[0] != stateComplete) {
-		*style.open = true
-	}
+	style.say(words)
 	if index == indexBehind || index == indexOutdated {
 		index += ", " + style.reindex()
 	}
 	return strings.Join(words, ", ") + detail + "; index " + index
+}
+
+// say records what a state made of words promises: the one decision behind the
+// printed state line, the total of a parent folder and the answer mark.
+func (s CompactStyle) say(words []string) {
+	has := func(start string) bool {
+		return slices.ContainsFunc(words, func(w string) bool { return strings.HasPrefix(w, start) })
+	}
+	whole := len(words) == 1 && words[0] == stateComplete
+	if s.open != nil && !whole {
+		*s.open = true
+	}
+	switch {
+	case has(stateUnverified):
+		s.note(telemetry.MarkNotVerified)
+	case whole:
+		s.note(telemetry.MarkComplete)
+	case slices.Contains(words, stateKnownForms) && !has(unresolvedWord):
+		// Whole for the forms that are read only: no claim either way.
+	default:
+		s.note(telemetry.MarkPartial)
+	}
+}
+
+// note keeps the worst of the marks of an answer's state lines.
+func (s CompactStyle) note(mark string) {
+	rank := []string{"", telemetry.MarkComplete, telemetry.MarkPartial, telemetry.MarkNotVerified}
+	if s.mark != nil && slices.Index(rank, mark) > slices.Index(rank, *s.mark) {
+		*s.mark = mark
+	}
+}
+
+// ClaimsCompleteness reports whether an answer of action says whether it is
+// whole. A search lists its best hits and claims nothing.
+func ClaimsCompleteness(action string) bool {
+	action = CanonicalAction(action)
+	return !isSearchAction(action) && Compactable(action)
 }
 
 // answerIndex is the state of the index behind a structured answer.
@@ -1029,6 +1083,9 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		if !short || r.Depth != 1 {
 			row.WriteString(" d" + strconv.Itoa(r.Depth))
 		}
+		if r.build != "" {
+			row.WriteString(" [" + r.build + "]")
+		}
 		row.WriteString(style.deep.rows[rowKey{res.Seed, r.File, symbol}])
 		if r.Doubt != "" {
 			row.WriteString(" ?" + r.Doubt)
@@ -1069,10 +1126,14 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			break
 		}
 		at, src, _ := strings.Cut(site, " | ")
+		name := res.possibleIn[at]
 		if file, line := splitSite(at); file == previous {
 			at, pathLeftOut = ":"+strconv.Itoa(line), true
 		} else {
 			previous = file
+		}
+		if name != "" {
+			at += " " + name
 		}
 		b.line("%s possible | %s", at, src)
 	}
@@ -1185,7 +1246,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 		uncertain = recursion + uncertain
 	}
 	end := state(words, uncertain, index, style)
-	whole := len(words) == 0 && index == indexFresh
+	whole := len(words) == 0 && index == indexFresh && !style.literal
 	if level := style.deep.level(res, whole); level != "" {
 		end += "; " + level
 	}
@@ -1202,17 +1263,24 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 func covered(verb string, res Relations) string {
 	said := ""
 	switch {
-	case res.Every || res.Note != "":
+	// The structural note says what is no implementer, not what was left out.
+	case res.Every || res.Note != "" && res.Note != structuralNote:
 		return ""
 	case verb == "callers" && res.Depth < 2:
 		said = "every indexed file naming it checked"
 	case verb == "callers", verb == "impact":
 		said = "every indexed file naming these checked"
+	case verb == verbImplementers && res.heirs:
+		said = "direct and indirect subclasses, implementers and sub-interfaces"
 	case verb == verbImplementers:
-		// Only those of a Go interface are ever whole.
+		// The others that are ever whole are those of a Go interface.
 		said = "embedded method sets counted"
 	default:
 		return ""
+	}
+	// Folders such as vendor and build are not indexed, and may hold more.
+	if verb == verbImplementers {
+		said += " in indexed files"
 	}
 	switch {
 	case !res.ProdOnly:

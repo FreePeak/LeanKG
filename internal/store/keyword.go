@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // The keyword rung for a query of several words, without embeddings. The caller
@@ -52,6 +53,45 @@ func keywordTerms(query string) []keywordTerm {
 		return all
 	}
 	return out
+}
+
+// HeldWords says which of query's words a text holds, one bit each: the words
+// the keyword rung searches, matched as whole FTS5 tokens (a starred one as a
+// prefix), with identifiers also read as the words they spell.
+func HeldWords(query string) func(text string) uint64 {
+	tokens := func(s string) []string {
+		return strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	}
+	phrase := func(words []string) string { return " " + strings.ToLower(strings.Join(words, " ")) + " " }
+	var want [][]string
+	for _, t := range keywordTerms(query) {
+		forms := []string{phrase(tokens(t.word))}
+		if split := SplitIdentifier(t.word); split != "" {
+			forms = append(forms, " "+split+" ")
+		}
+		if strings.HasSuffix(t.expr, "*") {
+			for i := range forms {
+				forms[i] = strings.TrimSuffix(forms[i], " ")
+			}
+		}
+		want = append(want, forms)
+	}
+	return func(text string) (held uint64) {
+		raw := tokens(text)
+		spelled := slices.Clone(raw)
+		for i, w := range spelled {
+			if split := SplitIdentifier(w); split != "" {
+				spelled[i] = split
+			}
+		}
+		whole, split := phrase(raw), phrase(spelled)
+		for i, forms := range want[:min(len(want), 64)] {
+			if slices.ContainsFunc(forms, func(f string) bool { return strings.Contains(whole, f) || strings.Contains(split, f) }) {
+				held |= 1 << i
+			}
+		}
+		return held
+	}
 }
 
 func functionWord(low string) bool { return functionWords[low] || nameStopWords[low] }

@@ -832,11 +832,11 @@ const elementCols = `ce.qualified_name, ce.element_type, ce.name, ce.file_path, 
 var findExactHeadsSQL = findNamedSQL + " LIMIT " + strconv.Itoa(FindExactCap)
 
 // elementBareCols are elementCols without the content; elementHeadCols keep the
-// metadata of an interface method only, too.
+// metadata of an interface method and of a literal constant only, too.
 var elementBareCols = strings.Replace(elementCols, "ce.content", "''", 1)
 
 var elementHeadCols = strings.Replace(elementBareCols,
-	"COALESCE(ce.metadata,'{}')", `CASE WHEN instr(ce.metadata,'interface_spec') > 0 THEN ce.metadata ELSE '{}' END`, 1)
+	"COALESCE(ce.metadata,'{}')", `CASE WHEN instr(ce.metadata,'interface_spec') > 0 OR instr(ce.metadata,'literal_value') > 0 THEN ce.metadata ELSE '{}' END`, 1)
 
 // fileSpansSQL is the elements of one file without content, each with where its
 // text lies in the text of the file.

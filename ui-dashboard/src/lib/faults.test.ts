@@ -10,7 +10,7 @@ const project = (name: string, lookups: number, state = 'unknown') => ({ id: nam
 
 describe('real shaped data', () => {
   it('never counts a look-up that was not checked as answered', () => {
-    expect(overviewHeadline({ lookups: 52, first_time: 0, second_search: 2, failed: 14, unknown: 36 }))
+    expect(overviewHeadline({ judged: 16, full: 0, partial: 2, failed: 14, cannot_judge: { before_mark: 36, no_claim: 0 } }))
       .toEqual({ lead: '0 of 16 judged look-ups were answered in full,', rest: '2 in part, 14 failed.' });
   });
 

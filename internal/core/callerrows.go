@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/store"
 )
 
 // enclosingName is the name of the outermost function or method that qn is
@@ -48,6 +49,81 @@ func (e *Engine) enclosingNames(ctx context.Context, qns []string) (map[string]s
 	return out, nil
 }
 
+// outerName is the name a row lists el under: its own, after "outer > " when a
+// function declares it.
+func outerName(ctx context.Context, reads qnReads, file, qn string) (string, error) {
+	outer, err := enclosingName(ctx, reads, qn)
+	name := strings.TrimPrefix(qn, file+"::")
+	if outer != "" {
+		name = outer + " > " + name
+	}
+	return name, err
+}
+
+// declaredAround is the name of the innermost function or method of file around
+// line, "" when no one is: two of one range do not say which the line is in.
+func declaredAround(ctx context.Context, reads qnReads, file string, line int) (string, error) {
+	els, err := inFile(ctx, reads.heads, file, reads.ElementsInFile)
+	if err != nil {
+		return "", err
+	}
+	qn, size, tied := "", 0, false
+	for _, o := range els {
+		if o.ElementType != "function" && o.ElementType != "method" && o.ElementType != "constructor" ||
+			o.LineStart > line || line > o.LineEnd {
+			continue
+		}
+		switch n := o.LineEnd - o.LineStart; {
+		case qn == "" || n < size:
+			qn, size, tied = o.QualifiedName, n, false
+		case n == size && o.QualifiedName != qn:
+			tied = true
+		}
+	}
+	if qn == "" || tied {
+		return "", nil
+	}
+	return outerName(ctx, reads, file, qn)
+}
+
+// namePossible names the declaration of each possible site of res.
+func (e *Engine) namePossible(ctx context.Context, res *Relations) error {
+	if len(res.Possible) == 0 {
+		return nil
+	}
+	// A name is found by line numbers, which a changed file no longer shares
+	// with the index.
+	records, err := e.st.Files(ctx)
+	if err != nil {
+		return err
+	}
+	unchanged, asIndexed := e.unchanged(ctx), map[string]store.FileRecord{}
+	for _, f := range records {
+		asIndexed[f.Path] = f
+	}
+	reads := e.graphReads()
+	for _, site := range res.Possible {
+		at, _, _ := strings.Cut(site, " | ")
+		file, line := splitSite(at)
+		if f, ok := asIndexed[file]; !ok || !unchanged(f) {
+			continue
+		}
+		name, err := declaredAround(ctx, reads, file, line)
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			continue
+		}
+		if res.possibleIn == nil {
+			res.possibleIn = map[string]string{}
+		}
+		res.possibleIn[at] = name
+		res.possibleBytes += len(" " + name)
+	}
+	return nil
+}
+
 // nameRows gives the rows of a callers or impact answer the names they are
 // listed under: "outer > inner" for a function declared inside another.
 func (e *Engine) nameRows(ctx context.Context, verb string, res *Relations) error {
@@ -55,6 +131,9 @@ func (e *Engine) nameRows(ctx context.Context, verb string, res *Relations) erro
 		if err := e.nameRows(ctx, verb, &res.Groups[i]); err != nil {
 			return err
 		}
+	}
+	if err := e.namePossible(ctx, res); err != nil {
+		return err
 	}
 	if verb == "callees" {
 		return e.markConstructed(ctx, res)
@@ -65,15 +144,47 @@ func (e *Engine) nameRows(ctx context.Context, verb string, res *Relations) erro
 	reads := e.graphReads()
 	for i := range res.Rows {
 		r := &res.Rows[i]
-		outer, err := enclosingName(ctx, reads, r.Symbol)
+		name, err := outerName(ctx, reads, r.File, r.Symbol)
 		if err != nil {
 			return err
 		}
-		if outer != "" {
-			r.Symbol = r.File + "::" + outer + " > " + strings.TrimPrefix(r.Symbol, r.File+"::")
+		if name != strings.TrimPrefix(r.Symbol, r.File+"::") {
+			r.Symbol = r.File + "::" + name
 		}
 	}
 	return nil
+}
+
+// markBuilds gives the rows of a Go file that not every build takes its
+// constraint. read holds, by file, what this answer has read already, so no
+// file is read twice. A file that cannot be read is not marked.
+func (e *Engine) markBuilds(res *Relations, read map[string]string) {
+	for i := range res.Groups {
+		e.markBuilds(&res.Groups[i], read)
+	}
+	if e.projectDir == "" {
+		return
+	}
+	// A row whose source came from its file says it already.
+	for _, r := range res.Rows {
+		if r.built {
+			read[r.File] = r.build
+		}
+	}
+	for i := range res.Rows {
+		r := &res.Rows[i]
+		if !strings.HasSuffix(r.File, ".go") {
+			continue
+		}
+		build, ok := read[r.File]
+		if !ok {
+			if src, err := e.readFile(r.File); err == nil {
+				build = index.Constraint(r.File, src)
+			}
+			read[r.File] = build
+		}
+		r.build = build
+	}
 }
 
 // calledAmong is, for each function that calls or uses one of targets, those it
@@ -193,13 +304,9 @@ func (e *Engine) deepWords(ctx context.Context, verb, scope, relType string, lim
 		// The names as the rows print them, told apart by file where two agree.
 		short := map[string]string{}
 		for _, r := range a.Rows {
-			name := strings.TrimPrefix(r.Symbol, r.File+"::")
-			outer, err := enclosingName(ctx, reads, r.Symbol)
+			name, err := outerName(ctx, reads, r.File, r.Symbol)
 			if err != nil {
 				return out, err
-			}
-			if outer != "" {
-				name = outer + " > " + name
 			}
 			short[r.Symbol], names[r.Symbol] = name, name
 			count[name]++

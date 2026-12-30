@@ -489,6 +489,7 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	noteStopsOn(st)
 	reg := langs.DefaultRegistry()
 	if _, aerr := reg.Activate(ctx, indexTarget); aerr != nil {
 		return fmt.Errorf("language detection: %w", aerr)

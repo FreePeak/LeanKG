@@ -14,6 +14,9 @@ func TestQueryHelpCommandsRun(t *testing.T) {
 	if code != 0 || !strings.Contains(help, core.ReadRule) || !strings.Contains(help, core.BehaviourRule) {
 		t.Fatalf("query -h exit %d:\n%s", code, help)
 	}
+	if !strings.Contains(help, "leankg query X --action callers --depth 2 --compress") {
+		t.Errorf("no command for two levels of callers:\n%s", help)
+	}
 	dir := answerFixture(t)
 	if _, stderr, code := runCLI(t, "index", dir, "--no-embed"); code != 0 {
 		t.Fatalf("index exit %d: %s", code, stderr)

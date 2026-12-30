@@ -59,7 +59,12 @@ type parser struct {
 	heritages   []heritage
 	symbolSpans []symbolSpan
 	namespaces  map[int]bool // by the "{" of their body
-	infers      []string
+	funcBodies  map[int]bool // the "{" of each function body (returned.go)
+	// outer is the scopes around the block of the "var" that is being declared,
+	// and hidden what add has noted of them, for hide.
+	outer  []span
+	hidden []hiding
+	infers []string
 	// effects is set once a name of the "effect" library is bound.
 	effects bool
 	// writes is, by name, where it is written (writes.go); nil until asked.
@@ -179,7 +184,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	p.brackets()
 	p.scopes, p.declared = map[span]map[string]Binding{}, map[string]bool{}
 	p.under, p.loaded = map[int]string{}, map[int]*Binding{}
-	p.namespaces = map[int]bool{}
+	p.namespaces, p.funcBodies = map[int]bool{}, map[int]bool{}
 	p.passed = map[int]handed{}
 	if want != nil {
 		p.sites.want, p.sites.anywhere = want, want("")
@@ -190,6 +195,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	for i := 0; i < n; i++ {
 		p.declare(i)
 	}
+	p.hide()
 	sc.inScope = sized(sc.inScope, n+1)
 	p.inScope = sc.inScope
 	p.shapes()
@@ -528,6 +534,9 @@ func (p *parser) add(s span, name string, b Binding) {
 		p.scopes[s] = map[string]Binding{}
 	}
 	p.scopes[s][name] = b
+	for _, o := range p.outer {
+		p.hidden = append(p.hidden, hiding{o, name})
+	}
 	p.effects = p.effects || effectImport(b)
 	if contextual[name] {
 		p.declared[name] = true
@@ -1411,6 +1420,14 @@ func (p *parser) variables(i int) {
 	if loop, ok := p.loop(i); ok && !p.is(i, "var") {
 		scope = loop
 	}
+	// A "var" is a name of its whole function: the blocks around its own, up to
+	// it, know the name and not the value.
+	var outer []span
+	for s := scope; p.is(i, "var") && s != p.module() && p.statementBlock(s.from); {
+		p.spend(1)
+		s = p.block(s.from)
+		outer = append(outer, s)
+	}
 	p.skip[i] = true
 	for j := i + 1; j < len(p.t); {
 		var name string
@@ -1487,6 +1504,7 @@ func (p *parser) variables(i int) {
 				}
 			}
 		}
+		p.outer = outer
 		switch {
 		case pattern >= 0:
 			p.pattern(pattern, scope, value, made)
@@ -1495,10 +1513,11 @@ func (p *parser) variables(i int) {
 		default:
 			p.add(scope, name, Binding{Kind: Local, Type: typ, Made: int32(made)})
 		}
+		p.outer = nil
 		if value == nil && scope == p.module() && !p.is(i-1, "declare") {
 			first := len(p.unheld)
 			names := p.declaredUnheld(pattern, name, start, end, p.t[i].text == "const")
-			p.constants(first, pattern, name, from, start, end)
+			p.constants(first, pattern, name, from, start, end, exported && pattern < 0 && p.t[i].text == "const")
 			if exported && pattern >= 0 {
 				for _, n := range names {
 					p.pend = append(p.pend, pending{at: j - 1, ref: -1, export: n, name: n})
@@ -1514,6 +1533,56 @@ func (p *parser) variables(i int) {
 		}
 		j = end + 2
 	}
+}
+
+// hiding is a name that a "var" declares in a block inside scope.
+type hiding struct {
+	scope span
+	name  string
+}
+
+// hide makes a name that is seen from outside the block of its "var" one of
+// unknown value: a use there is possible, and certain of nothing. So a brace
+// that statementBlock takes wrongly costs certainty only. Binding.Spec keeps
+// the name it may still be, that of what was imported under another one.
+func (p *parser) hide() {
+	for _, h := range p.hidden {
+		was, ok := p.scopes[h.scope][h.name]
+		if !ok {
+			was = p.scopes[p.module()][h.name]
+		}
+		name := h.name
+		switch {
+		case was.Kind == Imported && was.Name != "default" && was.Name != "*":
+			name = was.Name
+		case was.Kind == Unbound:
+			name = cmp.Or(was.Spec, was.Name, name)
+		}
+		p.add(h.scope, h.name, Binding{Spec: name})
+	}
+}
+
+// statementBlock reports that the "{" at open looks like that of a statement
+// block, which holds no "var" of its own, and not like a function body.
+func (p *parser) statementBlock(open int) bool {
+	k := open - 1
+	switch {
+	case p.funcBodies[open]:
+		return false
+	case k < 0 || p.is(k, ";") || p.is(k, "{") || p.is(k, ":") || p.is(k, "else") || p.is(k, "do") || p.is(k, "try") || p.is(k, "finally") || p.is(k, "catch"):
+		return true
+	case p.is(k, "}"):
+		// Not the "}" of a return type written as an object.
+		return !p.is(p.match[k]-1, ":")
+	case p.is(k, ")") && p.match[k] > 0:
+		w := p.match[k] - 1
+		if p.is(w, "await") {
+			w--
+		}
+		// Else "o.go()" and a block on the next line, not a method and its body.
+		return p.is(w, "if") || p.is(w, "for") || p.is(w, "while") || p.is(w, "switch") || p.is(w, "catch") || p.is(w, "with") || p.t[open].nl && p.ident(p.match[k]-1)
+	}
+	return false
 }
 
 // declaredIn is where a write can reach what the keyword at i declares in scope:
@@ -2342,7 +2411,7 @@ func (p *parser) bind() {
 			// any name: no answer over this file is complete. It wraps a function
 			// or class of this file, or the one name that it is given.
 			b := p.lookup(q.at, q.name)
-			if b.Kind == Defined && p.f.Defs[b.Def].Kind != "constant" || b.Kind == Imported && p.is(q.at+1, ")") {
+			if b.Kind == Defined && p.f.Defs[b.Def].Kind != "constant" || (b.Kind == Imported || b.Spec != "") && p.is(q.at+1, ")") {
 				p.f.Incomplete = true
 			}
 		default: // base class

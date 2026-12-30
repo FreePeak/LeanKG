@@ -10,9 +10,10 @@ function full() {
     const d = new Date(Date.UTC(2025, 11, 17 + i)), we = [0, 6].includes(d.getUTCDay());
     const n = (we ? 9 : 40) + ((i * 7) % 13), failed = i === 17 ? 17 : 1 + (i % 4), again = 2 + (i % 5);
     return { date: d.toISOString().slice(0, 10), first_time: Math.max(0, n - failed - again), second_search: again, failed, unknown: 0, by_client: {},
-      lookups: Array.from({ length: Math.max(0, n) }, (_, k) => ({ id: `q${i}-${k}`, session_id: 's', question: 'Find X', verdict: 'full', action: k % 3 ? 'search' : 'callers', latency_ms: 5 + ((i * 31 + k * 17) % 90) * (k % 11 ? 1 : 40) })) };
+      lookups: Array.from({ length: Math.max(0, n) }, (_, k) => ({ id: `q${i}-${k}`, session_id: 's', question: 'Find X', verdict: k < failed ? 'none' : k < failed + again ? 'partial' : 'full', judged: true, action: k % 3 ? 'search' : 'callers', latency_ms: 5 + ((i * 31 + k * 17) % 90) * (k % 11 ? 1 : 40) })) };
   });
   o.totals = { lookups: 968, first_time: 745, second_search: 135, failed: 88, unknown: 0 };
+  o.judgement = { judged: 968, full: 745, partial: 135, failed: 88, cannot_judge: { before_mark: 0, no_claim: 0 } };
   o.causes = [['stale', 37], ['not_found', 25], ['no_project', 16], ['truncated', 10]].map(([key, count]) => ({ key, count }));
   o.clients = [{ client: 'claude-code', lookups: 600 }, { client: 'opencode', lookups: 261 }, { client: 'agy', lookups: 107 }];
   o.daily_metrics = o.daily.map((d: { date: string }, i: number) => ({ date: d.date, p50_ms: i % 9 ? 30 + (i % 7) * 4 : null, p95_ms: i % 9 ? 90 + (i % 5) * 20 : null, out_tokens: 900 + i * 40, tokens_saved: 4000 + i * 90, sessions: 1 + (i % 6) }));
@@ -45,7 +46,7 @@ for (const [mode, m] of Object.entries(MODES)) {
     await page.emulateMedia({ colorScheme: m.colorScheme, reducedMotion: 'reduce' });
     for (const [name, hash] of Object.entries(PAGES)) {
       await page.unrouteAll();
-      await serve(page, name === 'empty' ? { capabilities: { ...contract('capabilities'), recording: 'off' }, overview: { ...contract('overview'), daily: contract('overview').daily.map((d: { date: string }) => ({ date: d.date, first_time: 0, second_search: 0, failed: 0, unknown: 0, by_client: {}, lookups: [] })), clients: [], totals: { lookups: 0, first_time: 0, second_search: 0, failed: 0, unknown: 0 } }, failures: { total: 0, causes: [] } } : full());
+      await serve(page, name === 'empty' ? { capabilities: { ...contract('capabilities'), recording: 'off' }, overview: { ...contract('overview'), daily: contract('overview').daily.map((d: { date: string }) => ({ date: d.date, first_time: 0, second_search: 0, failed: 0, unknown: 0, by_client: {}, lookups: [] })), clients: [], totals: { lookups: 0, first_time: 0, second_search: 0, failed: 0, unknown: 0 }, judgement: { judged: 0, full: 0, partial: 0, failed: 0, cannot_judge: { before_mark: 0, no_claim: 0 } } }, failures: { total: 0, causes: [] } } : full());
       await page.goto('about:blank');
       await page.goto(`/#/${hash}`);
       await page.waitForLoadState('networkidle');

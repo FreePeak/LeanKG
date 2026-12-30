@@ -140,8 +140,24 @@ func readBoth(c telemetry.CallEvent) (answer, string) {
 	return a, v
 }
 
+func TestAPossibleRowIsNoCallerWithOrWithoutADeclarationName(t *testing.T) {
+	for _, row := range []string{"a.ts:3", "a.ts:3 outer > inner"} {
+		body := row + " possible | x.m()\n-- callers of a.ts::C.m: 0, possible=1; index fresh\n"
+		got := readCompact(answer{}, "callers", body)
+		if !got.open || len(got.sites) != 0 {
+			t.Errorf("%q: open=%v sites=%v", row, got.open, got.sites)
+		}
+	}
+}
+
 func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 	dir, ask := agent(t, shop())
+	// What each answer says of its own completeness; "" claims nothing.
+	marks := map[string]string{
+		"complete callers": "complete", "cut callers": "partial", "possible sites": "partial",
+		"no caller": "complete", "complete callees": "complete", "callees called twice": "complete",
+		"grouped callees": "complete", "uncommitted": "not_verified",
+	}
 	check := func(name string, args map[string]any) {
 		t.Helper()
 		compact := ask(args)
@@ -154,6 +170,11 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 			t.Fatalf("%s: forms %q / %q", name, compact.BodyRedacted, full.BodyRedacted)
 		}
 		got, gv := readBoth(compact)
+		// The structured form carries no state: it may claim less, never more.
+		weaker := full.AnswerMark == "" || full.AnswerMark == telemetry.MarkNotVerified
+		if compact.AnswerMark != marks[name] || !weaker {
+			t.Errorf("%s: mark %q, JSON %q, want %q\n%s", name, compact.AnswerMark, full.AnswerMark, marks[name], compact.BodyRedacted)
+		}
 		// REST, RPC and the web API wrap the same text.
 		wrapped := compact
 		raw, err := json.Marshal(map[string]any{"text": compact.BodyRedacted})
@@ -171,7 +192,14 @@ func TestCompactAnswerIsJudgedAsTheJSONAnswer(t *testing.T) {
 			t.Errorf("%s capped: %+v", name, a)
 		}
 		want, wv := readBoth(full)
-		if gv != wv || got.unresolved != want.unresolved || got.incomplete != want.incomplete || got.open != want.open || got.stale != want.stale {
+		// The same question at level metadata, both forms.
+		metaC, metaJ := compact, full
+		metaC.BodyRedacted, metaJ.BodyRedacted = "", ""
+		_, mc := readBoth(metaC)
+		if _, mj := readBoth(metaJ); mj == report.VerdictFull && mc != mj {
+			t.Errorf("%s at metadata: %s, JSON %s", name, mc, mj)
+		}
+		if wv == report.VerdictFull && gv != wv || got.unresolved != want.unresolved || got.incomplete != want.incomplete || got.open != want.open || got.stale != want.stale {
 			t.Errorf("%s: verdict %s unresolved=%v incomplete=%v open=%v stale=%v, JSON %s %v %v %v %v\n%s", name,
 				gv, got.unresolved, got.incomplete, got.open, got.stale, wv, want.unresolved, want.incomplete, want.open, want.stale, compact.BodyRedacted)
 		}
@@ -289,5 +317,22 @@ func TestReadCompactPathFooter(t *testing.T) {
 	a := readCompact(answer{}, "path", "a/a.go:3 one -> two | two()\n-- path of a/a.go::one to a/a.go::two: 1 hop, complete; index dirty\n")
 	if !a.stale {
 		t.Errorf("a path footer over a changed tree is stale: %+v", a)
+	}
+}
+
+// The lines under the rows of a search are no rows of their own.
+func TestReadCompactSkipsTheLinesUnderASearchRow(t *testing.T) {
+	a := readCompact(answer{}, "search", "a/a.go:3 one | func one() {\n  :5 | two()\n  calls: two, T.three +2 more\nb/b.go:1 two | func two() {}\n")
+	if !a.known || a.count != 2 || !slices.Equal(a.files, []string{"a/a.go", "b/b.go"}) {
+		t.Errorf("known %v count %d files %v", a.known, a.count, a.files)
+	}
+}
+
+// Over HTTP an agent says its name at initialize: the User-Agent of its HTTP
+// library must not turn it into a script.
+func TestHTTPClientIsNamedByWhatItSaidAtInitialize(t *testing.T) {
+	_, ask := agent(t, map[string]string{"go.mod": "module demo/x\n\ngo 1.22\n", "a/a.go": "package a\n\nfunc A() {}\n"})
+	if c := ask(map[string]any{"action": "callers", "query": "A"}); c.ClientName != "claude-code" {
+		t.Errorf("client %q over %s, want claude-code", c.ClientName, c.Transport)
 	}
 }

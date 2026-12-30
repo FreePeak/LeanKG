@@ -180,10 +180,12 @@ func IndexDirWith(ctx context.Context, st Store, dir string, reg *langs.Registry
 			return string(l), ok
 		}
 	}
+	store.ClearStopped(st)
 	res, err := indexDir(ctx, st, dir, owner)
 	if err != nil {
 		return res, err
 	}
+	store.ClearStopped(st) // the run ended well, whatever was recorded during it
 	// Post-index LSP enrichment (Rust lsp/bridge parity): merge server symbols
 	// into the stored elements and upgrade typed call edges. Absent servers are
 	// recorded as reasons on the result, never errors — a codebase with no LSP
@@ -459,8 +461,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // declaration under it is stored.
 // 42: a Go import is linked inside the module of the importing file; of two
 // modules of one path, stores linked it to the first one.
+// 43: an exported constant that is an array or a literal is a symbol, and a
+// "var" of a TypeScript or JavaScript block belongs to its function.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "42" + extractorTier
+const extractorVersion = "43" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

@@ -157,7 +157,7 @@ func addSymbols(rel, lang string, symbols []jsts.Symbol, fe *fileElements, lines
 	fe.syms = make([]string, len(symbols))
 	for k, qn := range uniqueQNs(used, names) {
 		s := symbols[order[k]]
-		added[k] = indexedElem{qn: qn, name: s.Name, etype: s.Kind, lang: lang, start: s.Start, end: max(s.Start, s.End), parent: -1}
+		added[k] = indexedElem{qn: qn, name: s.Name, etype: s.Kind, lang: lang, start: s.Start, end: max(s.Start, s.End), parent: -1, data: s.Data}
 		fe.syms[order[k]] = qn
 	}
 	for i, s := range symbols {
@@ -239,6 +239,7 @@ type tsProject struct {
 	// named is what an import specifier of a directory names: a run asks once
 	// per use, and every use of a file spells the same few.
 	named       map[tsSpec]tsNamed
+	stars       map[*tsModule]*tsStars  // barrel -> its `export *` by name
 	configFiles map[string]tsConfigFile // configuration file -> what it says
 	probed      map[string]string       // configuration file -> hash of what was read
 	// ofTags is the objects whose "X.of" chains the lookup now running has
@@ -494,6 +495,10 @@ func (p *tsProject) value(m *tsModule, b jsts.Binding, depth int) tsValue {
 		return tsOpen
 	}
 	switch b.Kind {
+	case jsts.Unbound:
+		if b.Spec != "" { // hidden by a block "var": anything
+			return tsOpen
+		}
 	case jsts.Defined:
 		if b.Def < len(m.qns) {
 			return tsValue{mod: m, def: b.Def}
@@ -631,8 +636,10 @@ func (p *tsProject) exportOf(m *tsModule, name string, depth int) tsValue {
 	// A module that was not read to its end may export anything.
 	out := tsValue{def: -1, open: m.file.Incomplete}
 	if bare != "default" {
-		for _, spec := range m.file.Stars {
-			target, internal := p.resolve(m.rel, spec)
+		ask, open := p.starsToAsk(m, bare, depth)
+		out.open = out.open || open
+		for _, i := range ask {
+			target, internal := p.resolve(m.rel, m.file.Stars[i])
 			if target == nil {
 				out.open = out.open || internal
 				continue
@@ -809,7 +816,7 @@ func (p *tsProject) lineage(v tsValue, classes map[string]bool) (unknown bool) {
 				classes[to.qn()] = true
 				unknown = p.lineage(to, classes) || unknown
 			}
-		case !extends || b.Kind == jsts.Unbound:
+		case !extends || b.Kind == jsts.Unbound && b.Spec == "":
 			// An interface, or a global.
 		case b.Kind == jsts.Imported && p.external(m.rel, b.Spec) != "":
 		default: // a mixin, a parameter, a namespace member
@@ -1154,7 +1161,7 @@ func (s *TSScan) Uses(rel string) (uses []TSUse, ok bool) {
 			case jsts.Loose:
 				u.Name, u.Member = r.Bind.Name, true
 			case jsts.Unbound:
-				u.Open = true
+				u.Name, u.Open = cmp.Or(r.Bind.Spec, u.Name), true
 			case jsts.Imported:
 				if r.Bind.Name != "default" && r.Bind.Name != "*" {
 					u.Name = r.Bind.Name
@@ -1350,8 +1357,15 @@ func (p *tsProject) readJSON(rel string, into any) bool {
 }
 
 func (p *tsProject) config(rel string, seen map[string]bool) []tsConfig {
+	return p.appendConfig(nil, rel, seen)
+}
+
+// appendConfig adds to out what rel and the files behind it say. One list is
+// filled: a list made at every step of a chain of "extends" is copied again at
+// each step above it.
+func (p *tsProject) appendConfig(out []tsConfig, rel string, seen map[string]bool) []tsConfig {
 	if seen[rel] {
-		return nil
+		return out
 	}
 	seen[rel] = true
 	c, ok := p.configFiles[rel]
@@ -1359,9 +1373,9 @@ func (p *tsProject) config(rel string, seen map[string]bool) []tsConfig {
 		c = p.configFile(rel)
 		p.configFiles[rel] = c
 	}
-	out := slices.Clone(c.own)
+	out = append(out, c.own...)
 	for _, f := range c.next {
-		out = append(out, p.config(f, seen)...)
+		out = p.appendConfig(out, f, seen)
 	}
 	return out
 }

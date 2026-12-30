@@ -44,7 +44,7 @@ func (h *apiH) relationQuestion(ctx context.Context, question string, budget int
 		}
 		resp, err := h.engine.Query(ctx, req)
 		if err != nil {
-			return nil, true, err
+			return nil, true, webRefusal(err)
 		}
 		snap, err := loadSnapshot(ctx, h.engine)
 		if err != nil {

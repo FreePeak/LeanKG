@@ -10,7 +10,8 @@ import { clientName, fmtDay, fmtInt, fmtMs, fmtWhen, plural } from '@/lib/format
 import { actionsBySession, foldSessions, localDay, sessionLine, sessionName } from '@/lib/sessions';
 import { timeline } from '@/lib/timeline';
 import { basisText, sessionSummary, verdictKind, verdictLabel } from '@/lib/verdict';
-import { scopeOf, windowKey, windowParams, type View } from '@/view';
+import { HiddenNote, KindSwitch } from '@/components/kind';
+import { askedKey, askedParams, scopeOf, type View } from '@/view';
 
 const PAGE = 50;
 
@@ -169,12 +170,12 @@ export function SessionsPage({ view }: { view: View }) {
   const scope = scopeOf(view);
   const [pages, setPages] = useState(1);
   const limit = day || verdict || again ? 200 : PAGE * pages;
-  const list = useLoad(`sessions ${windowKey(view)} ${limit}`, scope, (signal) => apiGet<SessionRow[]>('sessions', { ...windowParams(view), limit }, signal));
+  const list = useLoad(`sessions ${askedKey(view)} ${limit}`, scope, (signal) => apiGet<SessionRow[]>('sessions', { ...askedParams(view), limit }, signal));
   const shown = (list.data ?? []).filter((s) => (!day || localDay(s.started_at) === day) && (!verdict || s.lookups.includes(verdict)) && (!again || s.searched_again > 0));
-  const first = useKept(`${windowKey(view)} ${scope} ${verdict} ${again} ${day}`, shown[0]?.id, shown.map((s) => s.id));
+  const first = useKept(`${askedKey(view)} ${scope} ${verdict} ${again} ${day}`, shown[0]?.id, shown.map((s) => s.id));
   const id = view.url.session ?? first;
   const detail = useLoad(id ? `session ${id}` : null, scope, (signal) => apiGet<SessionDetail>(`sessions/${encodeURIComponent(id!)}`, { project: view.url.project }, signal));
-  const overview = useLoad(`day lookups ${windowKey(view)}`, scope, (signal) => apiGet<Overview>('overview', windowParams(view), signal));
+  const overview = useLoad(`day lookups ${askedKey(view)}`, scope, (signal) => apiGet<Overview>('overview', askedParams(view), signal));
   const actions = actionsBySession(overview.data?.daily ?? []);
   const filtered = verdict || again || day;
   const picked = view.url.session;
@@ -187,6 +188,7 @@ export function SessionsPage({ view }: { view: View }) {
   return (
     <>
       <Head lead="Sessions." rest="What was asked, what came back, and what the agent did next." />
+      {overview.data ? <HiddenNote view={view} shown={overview.data.totals.lookups} /> : null}
       <Loading state={list} what="the sessions">
         {() => (
           <>
@@ -198,7 +200,7 @@ export function SessionsPage({ view }: { view: View }) {
             {!shown.length && !id ? <p>No sessions in this period. Ask your agent about this code, or choose a longer period.</p> : null}
             <div className={picked ? 'split sessions open' : 'split sessions'}>
               <div className="lst">
-                <div><Seg label="Period" value={view.url.days} options={[[7, '7 days'], [30, '30 days'], [90, '90 days']]} onPick={(days) => view.go({ days, session: undefined })} /></div>
+                <div><Seg label="Period" value={view.url.days} options={[[7, '7 days'], [30, '30 days'], [90, '90 days']]} onPick={(days) => view.go({ days, session: undefined })} /> <KindSwitch view={view} drop={{ session: undefined, lookup: undefined }} /></div>
                 {foldSessions(shown, actions).map((d) => (
                   <section key={d.day}>
                     <h2>{fmtDay(d.day)}</h2>

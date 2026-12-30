@@ -53,8 +53,8 @@ func TestScriptTypeAnswers(t *testing.T) {
 		want, not []string
 		state     string
 	}{
-		{"m.ts::Inner", []string{"ns.ts:2 possible", ":3 possible", ":5 possible"}, nil, "possible=3"},
-		{"m.ts::Opt", []string{"ns.ts:4 possible"}, nil, "possible=1"},
+		{"m.ts::Inner", []string{"ns.ts:2 a possible", ":3 possible", ":5 d possible"}, nil, "possible=3"},
+		{"m.ts::Opt", []string{"ns.ts:4 b possible"}, nil, "possible=1"},
 		{"m.ts::T1", []string{"pos.ts:2 h references", "pos.ts:3 i references", "pos.ts:4 j references", "pos.ts:6,7 k references", "jsx.tsx:3 l references"}, []string{"arrow.ts"}, "complete"},
 		{"m.ts::Item", []string{"infer.ts:4 keep references"}, []string{"infer.ts:2", "infer.ts:3"}, "complete"},
 		{"lib6c.ts::Deep", []string{"deep.ts:2 r references"}, nil, "complete"},
@@ -63,7 +63,7 @@ func TestScriptTypeAnswers(t *testing.T) {
 		{"m.ts::Ctx", nil, []string{"amb.ts"}, "complete"},
 		{"m.ts::Event", nil, []string{"platform.ts"}, "complete"},
 		{"m.ts::Element", nil, []string{"platform.ts"}, "complete"},
-		{"global.ts::Everywhere", []string{"usesglobal.ts:1 possible"}, nil, "possible=1"},
+		{"global.ts::Everywhere", []string{"usesglobal.ts:1 w possible"}, nil, "possible=1"},
 		{"m.ts::Shape", []string{"box.ts:2 Box implements", "box.ts:3 Pin implements", ": 2, complete"}, []string{"references"}, "complete"},
 	} {
 		text := compactText(t, e, core.QueryRequest{Action: "callers", Query: c.symbol})

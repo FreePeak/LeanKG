@@ -188,6 +188,10 @@ type CallEvent struct {
 	TokensSaved         int64  `json:"tokens_saved"`
 
 	BodyRedacted string `json:"body_redacted"` // Bodies only
+
+	// AnswerMark is what the answer says of its own completeness, one of the
+	// Mark words or "" when it claims nothing. It holds no content.
+	AnswerMark string `json:"answer_mark"`
 }
 
 // MemoryEvent is one agent-memory operation (DS-09).
@@ -382,6 +386,40 @@ type callerCtx struct {
 }
 
 type projectKey struct{}
+
+// The words of the answer mark, worst last.
+const (
+	MarkComplete    = "complete"
+	MarkPartial     = "partial" // possible or unresolved sites, cut
+	MarkNotVerified = "not_verified"
+	// MarkUnrecorded is read, never written: a row from before the mark.
+	MarkUnrecorded = "unrecorded"
+)
+
+type markKey struct{}
+
+// WithMarkSlot returns ctx with room for the answer mark of a request, and the
+// reader of it. A capture layer installs it, so that only a recorded request
+// pays for working the mark out.
+func WithMarkSlot(ctx context.Context) (context.Context, func() string) {
+	mark := new(string)
+	return context.WithValue(ctx, markKey{}, mark), func() string { return *mark }
+}
+
+// MarkWanted reports whether ctx belongs to a recorded request.
+func MarkWanted(ctx context.Context) bool {
+	_, ok := ctx.Value(markKey{}).(*string)
+	return ok
+}
+
+// NoteMark records the mark of the request's answer. Nothing but the fixed
+// words is kept.
+func NoteMark(ctx context.Context, mark string) {
+	slot, ok := ctx.Value(markKey{}).(*string)
+	if ok && (mark == MarkComplete || mark == MarkPartial || mark == MarkNotVerified) {
+		*slot = mark
+	}
+}
 
 // WithProjectSlot returns ctx with room for the project a request resolves to,
 // and the reader of it. The capture layers record only what is noted there: a

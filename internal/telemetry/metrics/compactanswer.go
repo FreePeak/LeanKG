@@ -21,8 +21,13 @@ var (
 	// then the relation and the depth, each left out of an impact row when it is
 	// calls and 1.
 	compactUnlined = regexp.MustCompile(`^([^ :]+\.\w+) (?:.+ d\d+|[^ ]+(?: [a-z_\-]+)?(?: \?\w+)?(?: \(file changed\))?$)`)
+	// What a search says under a row: a body line of it, or what it calls.
+	compactUnder = regexp.MustCompile(`^  (?::\d+ \| |calls: )`)
 	// The lines of the asked symbol that call a callee, at the end of its row.
-	compactCalls  = regexp.MustCompile(` @(\d+(?:,\d+)*)$`)
+	compactCalls = regexp.MustCompile(` @(\d+(?:,\d+)*)$`)
+	// What follows the lines of a possible site, with the declaration they are
+	// in or without it.
+	compactSite   = regexp.MustCompile(`^(?:[^|]* )?possible \| `)
 	compactFooter = regexp.MustCompile(`^-- (callers|callees|impact|implementers|context|path) of (.*?): (.*)$`)
 	compactTotal  = regexp.MustCompile(`^(?:at least )?(\d+)`)
 	compactForAll = regexp.MustCompile(`(?:limit=|--limit )(\d+) for all`)
@@ -111,11 +116,12 @@ func readCompact(a answer, action, body string) answer {
 			strings.HasPrefix(line, "-- nothing is indexed"):
 		case strings.HasPrefix(line, "-- ") && strings.Contains(line, "; index "):
 			out.state(line[len("-- "):])
+		case compactUnder.MatchString(line): // a line under a search row is no row
 		case strings.HasPrefix(line, "uncommitted: "):
 			other = true
 		default:
 			if m := compactRow.FindStringSubmatch(line); m != nil {
-				if strings.HasPrefix(m[3], "possible | ") {
+				if compactSite.MatchString(m[3]) {
 					out.open = true
 					continue
 				}

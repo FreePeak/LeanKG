@@ -52,6 +52,7 @@ type Relations struct {
 	// same of Total.
 	PossibleAtLeast bool
 	Every           bool // every type implements the seed, so none is listed
+	heirs           bool // the implementers are of a TypeScript head (scriptHeirs)
 	// Of Implementers, those the index cannot tell.
 	ImplementersUnsure int
 	Note               string // calls that leave the repository, or callers outside it
@@ -84,6 +85,10 @@ type Relations struct {
 	// rows, listed or not.
 	doubt   map[string]string
 	relType string // args.rel_type, the sites asked for
+
+	// possibleIn is, by "<file>:<line>" of a possible site, the declaration its
+	// line is in.
+	possibleIn map[string]string
 }
 
 // UnreadFiles is how many other files may hold the name and were not read, 0
@@ -108,6 +113,10 @@ type Relation struct {
 	Depth   int
 	Doubt   string // why the row is not certain, "" when it is
 	Changed bool   // File has uncommitted changes, so the lines may be off
+	// build is what File asks of a Go build (index.Constraint); built says it
+	// is set, so File is not read for it.
+	build string
+	built bool
 }
 
 // UnknownSymbolError reports a symbol that names no indexed element.
@@ -507,7 +516,7 @@ func (e *Engine) walkSeed(ctx context.Context, reads qnReads, ask question, out 
 	}
 	switch verb {
 	case verbImplementers:
-		if e.isScriptHead(seed) {
+		if out.heirs = e.isScriptHead(seed); out.heirs {
 			if w.rows, w.missed, err = e.scriptHeirs(ctx, reads, seed, ask.dirty(), keep); err == nil && seed.ElementType != "class" {
 				w.missed.Note = strings.Trim(structuralNote+"\n"+w.missed.Note, "\n")
 			}

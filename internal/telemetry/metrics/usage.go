@@ -20,6 +20,7 @@ type View struct {
 	Until   time.Time // zero = now
 	Level   telemetry.Level
 	Client  string
+	Kind    string // KindAgents or KindScripts; "" is all
 	Project string
 	Now     time.Time
 	Granted func(client string) bool // transcript grant; nil grants nobody
@@ -65,7 +66,7 @@ func (v View) sessions(ctx context.Context, st telemetry.Store, id string) ([]ju
 	by := map[string][]telemetry.CallEvent{}
 	for _, c := range calls {
 		c.ClientName = ClientGroup(c.ClientName)
-		if IsLookup(c) && (v.Client == "" || c.ClientName == v.Client) {
+		if IsLookup(c) && v.shows(c.ClientName) {
 			by[c.SessionID] = append(by[c.SessionID], c)
 		}
 	}
@@ -141,6 +142,16 @@ func (v View) judge(c telemetry.CallEvent, w *sessionlink.Window, later []teleme
 
 const titleRunes = 80
 
+// shown is the look-up as the sessions pages show it. What the overview does
+// not count as judged cannot be judged here either: count decides for both.
+func (l judged) shown() report.Lookup {
+	look := l.lookup
+	if !count(&report.Judgement{}, l) {
+		look.Verdict, look.VerdictBasis = report.VerdictUnknown, report.BasisNone
+	}
+	return look
+}
+
 func (js judgedSession) card() report.SessionCard {
 	first, last := js.lookups[0].call.TS, js.lookups[len(js.lookups)-1].call.TS
 	card := report.SessionCard{
@@ -148,7 +159,7 @@ func (js judgedSession) card() report.SessionCard {
 		DurationS: last.Sub(first).Seconds(), Lookups: make([]string, 0, len(js.lookups)),
 	}
 	for _, l := range js.lookups {
-		card.Lookups = append(card.Lookups, l.lookup.Verdict)
+		card.Lookups = append(card.Lookups, l.shown().Verdict)
 		if l.lookup.NextStep.Kind == report.NextSearchedAgain {
 			card.SearchedAgain++
 		}
@@ -204,7 +215,7 @@ func Page(ctx context.Context, st telemetry.Store, v View, id string) (report.Se
 		if v.NoCompare != nil {
 			l.lookup.NoCompare = v.NoCompare(l.call)
 		}
-		p.Lookups = append(p.Lookups, l.lookup)
+		p.Lookups = append(p.Lookups, l.shown())
 	}
 	seen := map[string]bool{}
 	for _, w := range js.windows {
@@ -311,6 +322,7 @@ func Totals(ctx context.Context, st telemetry.Store, v View) (report.Usage, erro
 	sort.SliceStable(asked, func(i, j int) bool { return asked[i].call.TS.Before(asked[j].call.TS) })
 	for _, l := range asked {
 		out.Totals.Lookups++
+		isJudged := count(&out.Judgement, l)
 		clients = append(clients, l.call.ClientName)
 		var day report.UsageDay
 		i, ok := index[dayKey(l.call.TS)]
@@ -318,7 +330,7 @@ func Totals(ctx context.Context, st telemetry.Store, v View) (report.Usage, erro
 			day = out.Daily[i]
 			day.ByClient[l.call.ClientName]++
 			day.Lookups = append(day.Lookups, report.DayLookup{ID: l.call.ID, SessionID: l.call.SessionID, Question: l.lookup.Question, Verdict: l.lookup.Verdict,
-				Action: l.lookup.Action, LatencyMS: l.lookup.LatencyMS})
+				Action: l.lookup.Action, LatencyMS: l.lookup.LatencyMS, Judged: isJudged})
 		}
 		switch l.lookup.Verdict {
 		case report.VerdictNone:

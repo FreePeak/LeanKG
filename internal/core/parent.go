@@ -117,6 +117,46 @@ func (e *Engine) parentOf(ctx context.Context) (*Below, bool) {
 	return FindBelow(ctx, e.projectDir, e.st.Engine(), Options{Embedder: e.embedder, Langs: e.langsReg, Fields: e.fields})
 }
 
+// oneProject refuses a JSON question about the code in a parent folder of
+// repositories: it answers from one store, and the folder's own holds no index,
+// so it would read as "nothing found". Only the compact form asks every
+// repository below.
+func (e *Engine) oneProject(ctx context.Context, action string) error {
+	if !Compactable(action) && action != "explain" {
+		return nil
+	}
+	b, ok := e.parentOf(ctx)
+	if !ok {
+		return e.unlisted(ctx)
+	}
+	rels := make([]string, len(b.indexed))
+	for i, p := range b.indexed {
+		rels[i] = b.rel(p)
+	}
+	hint := "ask one repository by itself: a server or MCP session started with `leankg serve --project <folder>/<repository>`, or --project <folder>/<repository> on the command line"
+	if Compactable(action) {
+		hint = "send format=compact to ask every repository below, or " + hint
+	}
+	if len(rels) > 3 {
+		rels = append(rels[:3], "...")
+	}
+	below := strings.Join(rels, ", ")
+	return &ParentFolderError{Indexed: below, coded: errs.NewError(errs.InvalidParam,
+		"this folder is no indexed project itself and format=json answers one project only; indexed below: "+below, hint)}
+}
+
+// ParentFolderError refuses a question that one project answers, asked in a
+// folder of repositories. A surface with its own words for the remedy reads
+// Indexed; every other one gets the catalog error it wraps.
+type ParentFolderError struct {
+	Indexed string // some repositories below, for a message
+	coded   *errs.Error
+}
+
+func (e *ParentFolderError) Error() string { return e.coded.Error() }
+
+func (e *ParentFolderError) Unwrap() error { return e.coded }
+
 // unlisted says why a folder with no index of its own cannot be asked about the
 // repositories below it: the registry is one only a run that writes can read.
 func (e *Engine) unlisted(ctx context.Context) error {
@@ -260,9 +300,15 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 		return nil
 	})
 	// The blocks share the budget; the whole answer is what it takes uncut.
+	// The lines under the rows of a search are not counted: they only take what
+	// the rows of every repository leave.
+	size := func(text string) int { return len(text) }
+	if isSearchAction(req.Action) {
+		size = rowBytes
+	}
 	need, sizes := belowRoom, make([]int, len(rels))
 	for i, rel := range rels {
-		sizes[i] = len(blocks[rel].text)
+		sizes[i] = size(blocks[rel].text)
 		need += sizes[i]
 	}
 	if need > room {
@@ -272,7 +318,7 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 		}
 		b.each(ctx, func(rel string, child *Engine) error {
 			whole, ok := blocks[rel]
-			if !ok || share[rel] >= len(whole.text) {
+			if !ok || share[rel] >= size(whole.text) {
 				return nil
 			}
 			// A repository with results shows a row, whatever its share.
@@ -281,7 +327,7 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 				if err != nil {
 					return err
 				}
-				if answerRow.MatchString(a.text) || maxBytes >= len(whole.text) {
+				if answerRow.MatchString(a.text) || maxBytes >= size(whole.text) {
 					// The budget that holds the answer is the whole answer's,
 					// and the command line has none to raise.
 					advice := req.Style.tokenBudget(need)
@@ -294,6 +340,17 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 				}
 			}
 		})
+	}
+	if isSearchAction(req.Action) {
+		left := room - belowRoom
+		for _, rel := range rels {
+			left -= rowBytes(blocks[rel].text)
+		}
+		for _, rel := range rels {
+			a := blocks[rel]
+			a.text = keepUnder(a.text, &left)
+			blocks[rel] = a
+		}
 	}
 	var out answerText
 	var hits []any
@@ -344,7 +401,7 @@ func (b *Below) Compact(ctx context.Context, req QueryRequest) (string, map[stri
 		}
 		out.line("-- %s below; %s", repositories(total), index)
 	} else {
-		out.line("-- %s below: %s", repositories(total), b.total(open))
+		out.line("-- %s below: %s", repositories(total), b.total(open, req.Style))
 	}
 	raw := map[string]any{"freshness": store.FreshnessFresh, "retrieval": map[string]any{"rung": "parent", "reason": repositories(total) + " below"}}
 	if open {
@@ -365,14 +422,16 @@ func repositories(n int) string {
 
 // total is the state of the whole answer. A caller limited to some projects is
 // never told complete: that would speak for repositories it may not know of.
-func (b *Below) total(open bool) string {
+func (b *Below) total(open bool, style CompactStyle) string {
+	word, why := stateComplete, ""
 	switch {
 	case b.limited:
-		return stateUnverified + " (only the projects this token reads)"
+		word, why = stateUnverified, " (only the projects this token reads)"
 	case open:
-		return stateUnverified
+		word = stateUnverified
 	}
-	return stateComplete
+	style.say([]string{word})
+	return word + why
 }
 
 // Status lists the repositories below with their state.
@@ -407,7 +466,7 @@ func (b *Below) Status(ctx context.Context, style CompactStyle) map[string]any {
 	}
 	out := map[string]any{"contract": ContractVersion, "healthy": len(failed) == 0,
 		"note":         "this folder is no indexed project; queries answer from the repositories below it",
-		"repositories": list, "state": b.total(open || len(b.limits) > 0)}
+		"repositories": list, "state": b.total(open || len(b.limits) > 0, style)}
 	if len(unindexed) > 0 {
 		out["index_command"] = b.indexCommand(unindexed, style)
 	}
@@ -419,6 +478,9 @@ func (b *Below) Status(ctx context.Context, style CompactStyle) map[string]any {
 func underRepo(text, rel, dir string) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
+		if strings.HasPrefix(line, callsPrefix) {
+			continue
+		}
 		head, source, hasSource := strings.Cut(line, " | ")
 		words := strings.Split(head, " ")
 		for j, word := range words {

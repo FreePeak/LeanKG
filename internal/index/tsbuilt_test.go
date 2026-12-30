@@ -25,6 +25,7 @@ func TestScriptBuiltConstants(t *testing.T) {
 			"const cache = new LRU()\n" +
 			"const hidden = build()\n" +
 			"const quiet = wrap(function () { helper() })\n" +
+			"const bare = 10\n" +
 			"export const limit = 10, names = ['a'], label = `x-${limit}`, port = Number.MAX_VALUE\n" +
 			"export let current = wrap(helper)\ncurrent = null\n" +
 			"export const Status = Object.freeze({ on: 1 })\n" +
@@ -34,12 +35,12 @@ func TestScriptBuiltConstants(t *testing.T) {
 			"export function run() { load(); db.query(); api.list(); c.load() }\n",
 	})
 	indexTree(t, st, dir)
-	for _, name := range []string{"load", "api", "db", "Box", "Card", "options", "useList", "useSave", "session", "cache", "Status"} {
+	for _, name := range []string{"load", "api", "db", "Box", "Card", "options", "useList", "useSave", "session", "cache", "Status", "limit", "names"} {
 		if el := mustFind(t, st, "c.ts::"+name); el.ElementType != "constant" {
 			t.Errorf("%s is a %s", name, el.ElementType)
 		}
 	}
-	for _, name := range []string{"hidden", "quiet", "limit", "names", "label", "port", "current", "join", "local"} {
+	for _, name := range []string{"hidden", "quiet", "bare", "label", "port", "current", "join", "local"} {
 		if els, err := st.FindExact(t.Context(), "c.ts::"+name); err != nil || len(els) != 0 {
 			t.Errorf("%s: %d elements, %v", name, len(els), err)
 		}

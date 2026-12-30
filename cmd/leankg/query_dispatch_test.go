@@ -25,7 +25,7 @@ func TestCallersFollowDispatchThroughAnotherPackagesInterface(t *testing.T) {
 		t.Fatalf("Show calls Name through Info: %q", out)
 	}
 	// One method is too little to tell who satisfies it: listed, not claimed.
-	if !strings.Contains(out, "use/use.go:7 possible") || strings.Contains(out, "complete") {
+	if !strings.Contains(out, "use/use.go:7 Label possible") || strings.Contains(out, "complete") {
 		t.Fatalf("Label stays open: %q", out)
 	}
 	// Tag has no Size, so it is no Info.

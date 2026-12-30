@@ -52,7 +52,7 @@ func queryOK(t *testing.T, dir string, args ...string) string {
 
 func TestCompactSearchPrintsOneLinePerHit(t *testing.T) {
 	dir := answerFixture(t)
-	const want = "cart/cart.go:4 Total | func Total(prices []int) int {\n"
+	const want = "cart/cart.go:4 Total | func Total(prices []int) int {\n  calls: round\n"
 	for _, args := range [][]string{
 		{"basket prices", "--action", "search", "--compress"},
 		{"Total", "--action", "exact", "--compress"},
@@ -251,7 +251,7 @@ func TestCompactCallersListsCallsOfARenamedPackage(t *testing.T) {
 		t.Fatalf("index exit %d: %s", code, stderr)
 	}
 	out := queryOK(t, dir, "Ping", "--action", "callers", "--compress")
-	if !strings.Contains(out, "app/app.go:5 possible | func Use() { tools.Ping() }") || strings.Contains(out, "complete") {
+	if !strings.Contains(out, "app/app.go:5 Use possible | func Use() { tools.Ping() }") || strings.Contains(out, "complete") {
 		t.Fatalf("output = %q", out)
 	}
 }

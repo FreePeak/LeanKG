@@ -57,6 +57,7 @@ type DayLookup struct {
 	Verdict   string `json:"verdict"`
 	Action    string `json:"action"`
 	LatencyMS int64  `json:"latency_ms"`
+	Judged    bool   `json:"judged"` // counted in Judgement; else it cannot be judged
 }
 
 // ClientLookups is one client's share of the window.
@@ -154,9 +155,26 @@ type PassRule struct {
 	Met            bool     `json:"met"`
 }
 
+// Judgement is the honest total of the look-ups: the judged are those that
+// could have been answered in full, the rest cannot be judged.
+type Judgement struct {
+	Judged      int         `json:"judged"`
+	Full        int         `json:"full"`
+	Partial     int         `json:"partial"`
+	Failed      int         `json:"failed"`
+	CannotJudge CannotJudge `json:"cannot_judge"`
+}
+
+// CannotJudge keeps the two reasons apart.
+type CannotJudge struct {
+	BeforeMark int `json:"before_mark"` // recorded without a mark or a body
+	NoClaim    int `json:"no_claim"`    // the answer claims no completeness
+}
+
 // Usage is GET /overview.
 type Usage struct {
 	Totals    UsageTotals     `json:"totals"`
+	Judgement Judgement       `json:"judgement"`
 	Daily     []UsageDay      `json:"daily"`
 	Clients   []ClientLookups `json:"clients"`
 	Causes    []Count         `json:"causes"`

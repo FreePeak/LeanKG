@@ -12,7 +12,7 @@ leankg index . --embed                  # index + incremental embed
 leankg index <dir> --hook               # session-start mode with a time budget
 leankg writer --project <dir>           # index once, then re-index on each new commit
 leankg query "parseConfig"              # the search ladder, JSON list of elements, 10 (--limit)
-leankg query "parseConfig" --compress   # path:line name | source line
+leankg query "parseConfig" --compress   # path:line name | source line; top 3: "  :line | body line" for query words the row lacks; first hit, a function or method: "  calls:" (resolved calls, not every one). Both are printed only while the file on disk holds the lines of that element as indexed, at the same numbers (of a body over 8000 bytes, the indexed part and the calls in it); an import has no body line
 leankg query Engine.IndexDir --action callers --compress   # or callees, impact
 leankg impact src/main.go --depth 3     # blast radius of a file or element
 leankg status                           # health, inventory, freshness, embed state, uncommitted changes
@@ -47,9 +47,13 @@ form) answers from those projects and no others:
   least one row, and the `token_budget` a cut line names holds the whole answer.
 
 The CLI prints this compact form there with or without `--compress`, and
-`--kind impact` answers as `--action impact`; `format=json` still asks the folder
-itself. `serve` and `index --hook` started there do not index the folder and
-write nothing into it (with `--memory` the memory root is then the global one). A caller whose
+`--kind impact` answers as `--action impact`; `format=json` (and a REST request
+that names no format) is refused there with a message that names what to send,
+because it answers one project only; the web search and its "who calls" question say to serve one repository instead. `serve` and `index --hook` started there do not index the folder
+(with `--memory` the memory root is then the global one). With
+`LEANKG_STORE_LAYOUT=project`, `serve` still keeps the folder's own store in its
+`.leankg`, which holds no index: it is the store `auth ... --project <folder>`
+writes, so tokens and accounts close the gate at once and are kept. A caller whose
 token is limited to some projects needs a grant for the parent folder, is told
 only of the repositories it may read, and is never told `complete`. `status`
 there lists the repositories below with their state. Relations between
@@ -61,6 +65,7 @@ repositories are not followed.
 | --- | --- |
 | find by words | `leankg query "words" --compress` |
 | who calls X | `leankg query X --action callers --compress` |
+| their callers | `leankg query X --action callers --depth 2 --compress` |
 | who implements X | `leankg query X --action implementers --compress` |
 | what X calls | `leankg query X --action callees --compress` |
 | what breaks if X or a file changes | `leankg query X --action impact --compress` |
@@ -77,7 +82,11 @@ per result, then one state line. Do not open a file for a line it shows. A
 callers line is a call site. A callees line is where the callee is declared,
 and `@60,72` after it are the lines of the asked symbol that call it (JSON
 `sites`). Callers and callees list 50 lines,
-impact 200; `--limit` changes that.
+impact 200; `--limit` changes that. A row of a Go file that not every build
+takes says its constraint, from its `//go:build` line and its `_GOOS`/`_GOARCH`
+name: `[windows]`, `[!linux]`; `[ignore]` for a file whose name starts with `_`.
+An old `// +build` line alone counts for nothing, as in Go. `path` rows,
+search rows, `possible` lines and JSON answers carry no mark.
 
 ```
 internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
@@ -87,6 +96,11 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 
 - `<symbol>`: a bare name works, as do `Type.Method`, `pkg.Name` and a qualified
   name. Two or three matches are all answered; more are listed.
+  A qualified name that several declarations of one file share (`a.ts::g` and
+  `a.ts::g (2)`), whatever their kind, is as ambiguous as the short name.
+  `a.ts::g (2)` names one of them and `a.ts::g (1)` the first alone. `context`
+  and `path` answer for the first and name the others; `path`'s `args.to` takes
+  the first and does not name them.
 - `--depth N` (up to 5): transitive callers, level `dN`. `impact` is transitive
   (default 2) and also takes a file. `--scope prod` leaves tests out.
 - `implementers` (alias `implements`) lists what implements a Go interface or
@@ -98,7 +112,7 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   and `any` is said to be implemented by every type. `?name` marks a type the
   index cannot tell (a type parameter, a name it cannot resolve, an embedded
   interface it does not hold), and then the answer is `not verified`, as it is
-  in any language but Go. It is also `not verified` when a type that is not
+  in any language but Go, TypeScript and JavaScript (below). It is also `not verified` when a type that is not
   listed could implement through a type that is not indexed, embedded directly
   or through other types: the reason names each as `dir::Name (path.Type)`.
   Such a type cannot give a method whose signature names a type of the indexed
@@ -114,9 +128,23 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   call that builds a constant is the constant's. `implementers` of a type or
   class lists the classes that say they implement it, through other interfaces
   or base classes too. It is `complete` when every indexed file that names the
-  type was checked for such a class. TypeScript is structural: a class or object
-  that only matches the type is not found. Not symbols: locals,
-  plain literals, `declare` blocks, default exports without a name.
+  type was checked for such a class, and the end line then says what was walked:
+  direct and indirect subclasses, implementers and sub-interfaces. The end line
+  says "in indexed files": folders such as `vendor` and `build` are not indexed.
+  A type clause that takes the type only as a type argument of a utility type
+  of the language (`Readonly`, `Partial`, `Pick`) or of a project alias is
+  `possible`; other generics are not read as passing its members on. TypeScript
+  is structural: a class or object
+  that only matches the type is not found. An `export const` whose
+  value is written as an array, one string, template, number or
+  boolean, with or without `as` or `satisfies`, is a literal constant: an answer
+  with one as its subject, its target or a step of its path is `not verified`,
+  as reads by a computed key, by destructuring or of its whole module are not
+  all listed. An answer about another symbol that only lists one as a row is not
+  affected. A value that a call, `new` or an object builds (`new Map()`,
+  `Object.freeze(...)`, `{ a: helper }`) is a symbol, not a literal constant. Not symbols: locals,
+  other plain values (`<const>[1]`, `([1])`, `1 + 2`, `null`), `declare` blocks,
+  default exports without a name.
   A type name that a file neither declares nor imports counts only for a type
   declared in a file with no `import` or `export` (ambient). A member of a
   namespace written with its name (`NS.T`) is `possible`. Only the first 5,000
@@ -151,7 +179,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   that import it; only Go imports are indexed, so for every other language near
   is the directory alone and the line says how many more are in other files.
   JSON `possible_callers` lists the first that fit, near ones first.
-  A site of the file above is `:line possible | source`.
+  A compact row is `path:line name possible | source`, where `name` is the
+  function or method the line is in (`outer > inner`); a line in none has no
+  name. A site of the file above starts with `:line`. JSON sites and the
+  per-file rows of `impact` carry no name.
 - A name that no symbol spells is answered for the one that differs in case:
   the first line says `no symbol is spelled X: answered for ...`, and the answer
   is `not verified`. When the project declares exactly that name and no symbol
@@ -195,6 +226,9 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
 - TypeScript and JavaScript: no Node or type checker. Uses resolve through
   scopes, imports (relative, tsconfig `paths`, workspace packages, re-exports,
   CommonJS), `this`, objects of functions and receivers whose class is written.
+  A `var` in a block can only take certainty away from a use outside that
+  block: in the rest of its function the name is one of unknown value, so a use
+  there is `possible`, and inside the block it is what the block gave it.
   A function written in an object that a function returns, or that an `effect`
   service tag is given, is an element (`file.ts::makePush.register`,
   `file.ts::Service.get`). It resolves through a variable, field or
@@ -965,7 +999,7 @@ leankg harness search <query...> [--kind K] [--harness H] [--limit N]
 | --- | --- |
 | `LEANKG_DB_ENGINE` | `sqlite` (default) or `postgres` |
 | `LEANKG_PG_URL` | PostgreSQL URL when `LEANKG_DB_ENGINE=postgres` |
-| `LEANKG_INDEX_MAX_MB` | Memory an index run may use, default 2048; above it the run ends and the index is marked incomplete; `0` turns the limit off |
+| `LEANKG_INDEX_MAX_MB` | Memory an index run may use, default 2048; above it the run ends and `status` says so under `last_index_run` until the next run starts (SQLite store only); `0` turns the limit off |
 | `LEANKG_PROJECT_DIRS` | Comma-separated repositories served by one process |
 | `LEANKG_TRUST_REPO` | `1` lets a server that others can reach trust the repository's own settings and links again, and a listening serve start on a store or root the repository names; ignored with a webhook secret ([deployment](deployment.md#updating-a-hub-from-git-webhook)) |
 | `LEANKG_PROJECT` | Default project for `query` and `impact` |

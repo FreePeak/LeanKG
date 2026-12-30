@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"github.com/FreePeak/LeanKG/internal/telemetry"
 	"math"
 	"strconv"
 
@@ -31,6 +32,12 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 	if err != nil {
 		return Answer{}, err
 	}
+	var mark string
+	wanted := telemetry.MarkWanted(ctx) && ClaimsCompleteness(req.Action)
+	if wanted {
+		req.Style.mark = &mark
+		defer func() { telemetry.NoteMark(ctx, mark) }()
+	}
 	if req.Format == FormatCompact {
 		var leftOut int
 		req.Style.maxBytes, req.Style.leftOut = compactBudget(req.Action, override), &leftOut
@@ -51,6 +58,15 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 		return Answer{Raw: out}, err
 	}
 	body, st := EnforceBudget(out, req.Action, override)
+	if wanted {
+		// Read from the answer in hand. Its fields cannot show that every use
+		// was checked, so a structured answer is never marked complete: it is
+		// not verified when a field says so, else it makes no claim.
+		mark = ""
+		if state := ReadState(out); st.Truncated || state.Stale || state.Open || state.Incomplete {
+			mark = telemetry.MarkNotVerified
+		}
+	}
 	return Answer{Body: body, Raw: out, Stats: st}, nil
 }
 
