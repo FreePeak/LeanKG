@@ -923,7 +923,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		if err != nil {
 			return nil, err
 		}
-		lines, err := transitiveLines(ctx, reads, more)
+		lines, err := transitiveLines(ctx, reads, e.unheldLines(ctx), more)
 		for _, r := range more {
 			further = append(further, r.Symbol)
 		}
@@ -993,10 +993,15 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 		}
 	}
 	rendered, reads := siteLines(shown, siteSeeds(walk, bySeed), len(walk) > 1), e.graphReads()
+	unheld := e.unheldLines(ctx)
 	for i, s := range shown {
 		src, ok := moved[s.File+":"+strconv.Itoa(s.Line)]
 		if !ok {
-			if src, err = reads.lineAt(ctx, s.File, s.Line); err != nil {
+			src, err = reads.lineAt(ctx, s.File, s.Line)
+			if err == nil && src == "" && incoming && s.QN == s.File+moduleText {
+				src, err = unheld(s.File, s.Line)
+			}
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -1057,7 +1062,7 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 
 // transitiveLines renders the callers past the first level, production first,
 // as "<file>:<line> <qn> d<level> | <source>".
-func transitiveLines(ctx context.Context, reads qnReads, rows []Relation) ([]string, error) {
+func transitiveLines(ctx context.Context, reads qnReads, unheld func(string, int) (string, error), rows []Relation) ([]string, error) {
 	slices.SortStableFunc(rows, func(a, b Relation) int {
 		return cmp.Or(boolCompare(isTestPath(a.File), isTestPath(b.File)), cmp.Compare(a.Depth, b.Depth), cmp.Compare(a.Symbol, b.Symbol))
 	})
@@ -1068,6 +1073,9 @@ func transitiveLines(ctx context.Context, reads qnReads, rows []Relation) ([]str
 		}
 		line := fmt.Sprintf("%s:%d %s d%d", r.File, r.Lines[0], r.Symbol, r.Depth)
 		src, err := reads.lineAt(ctx, r.File, r.Lines[0])
+		if err == nil && src == "" {
+			src, err = unheld(r.File, r.Lines[0])
+		}
 		if err != nil {
 			return nil, err
 		}

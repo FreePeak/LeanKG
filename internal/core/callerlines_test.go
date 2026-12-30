@@ -1,6 +1,9 @@
 package core_test
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -21,5 +24,35 @@ func TestCallersNameTheVariableAroundAModuleRow(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("answer lacks %q:\n%s", want, got)
 		}
+	}
+}
+
+// A row no element's text holds gets its line from the file, in text and JSON,
+// and a size limit takes those lines back before it takes a row.
+func TestCallersShowTheLineOfAModuleRow(t *testing.T) {
+	files := map[string]string{"a.ts": "export function makers() {\n  return 1\n}\n" +
+		"export function d1() {\n  return makers()\n}\n"}
+	for i := range 12 {
+		files[fmt.Sprintf("m%02d.ts", i)] = "import { d1 } from './a'\n\nconst loaders = [\n  () => d1(), // " +
+			strings.Repeat("x", 200) + "\n]\n"
+	}
+	e := indexed(t, files)
+	ask := core.QueryRequest{Action: "callers", Query: "makers", Args: map[string]any{"depth": 2}}
+	full := compactText(t, e, ask)
+	if want := "m11.ts:4 loaders calls d2 via d1 | () => d1(), // " + strings.Repeat("x", 85) + "...\n"; !strings.Contains(full, want) {
+		t.Fatalf("answer lacks %q:\n%s", want, full)
+	}
+	ask.Args["token_budget"] = 250
+	cut := compactText(t, e, ask)
+	if strings.Count(cut, ".ts:4 ") != 12 || !strings.Contains(cut, ", complete;") || !strings.Contains(cut, "m00.ts:4 loaders calls d2 via d1 |") {
+		t.Errorf("a budget that holds the rows bare lost one, or every line:\n%s", cut)
+	}
+	ask.Format, ask.Args = core.FormatJSON, map[string]any{"depth": 2}
+	ans, err := e.QueryAnswer(context.Background(), ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := json.Marshal(ans.Raw); !strings.Contains(string(raw), "m11.ts::(module) d2 | () =\\u003e d1()") {
+		t.Errorf("JSON lacks the line: %s", raw)
 	}
 }

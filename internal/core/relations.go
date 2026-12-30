@@ -120,6 +120,7 @@ type Relation struct {
 	// holder is the module's variable around a "(module)" row, which the text
 	// answer lists the row under.
 	holder string
+	added  []int // the indexes of Source that unheldLines filled
 }
 
 // UnknownSymbolError reports a symbol that names no indexed element.
@@ -672,6 +673,7 @@ func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w 
 	}
 	out.Unverified = missed.Unverified || p.notRead() != ""
 	if verb == "callers" || verb == verbImplementers {
+		unheld := e.unheldLines(ctx)
 		for i, r := range out.Rows {
 			if r.Source != nil {
 				continue // already read from the working folder
@@ -680,6 +682,14 @@ func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w 
 				src, err := reads.lineAt(ctx, r.File, line)
 				if err != nil {
 					return err
+				}
+				if src == "" && verb == "callers" && (r.Depth > 1 || r.Symbol == r.File+moduleText) {
+					if src, err = unheld(r.File, line); err != nil {
+						return err
+					}
+					if src != "" {
+						out.Rows[i].added = append(out.Rows[i].added, len(out.Rows[i].Source))
+					}
 				}
 				out.Rows[i].Source = append(out.Rows[i].Source, src)
 			}
