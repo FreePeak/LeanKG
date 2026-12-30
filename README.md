@@ -118,23 +118,24 @@ leankg index --all    # every registered project that has an index
 
 ### Measured against plain search
 
-A/B round 8 (168 runs, commit 8756ec9f, 2026-12-30): an agent with LeanKG
-against the same agent with plain `rg`, on two repositories not used before.
-The goal, set beforehand, was -20% tokens on relation questions with no loss of
-correctness, and at most +5% on the others. It was **missed**: relations saved
-more than asked, but the answers to one of 20 questions named a place too many, and the other
-questions cost more. Round 7 had met it with -25.1% and -3.9%.
+A/B round 9 (168 runs, commit 5e0b47a2 = v0.45.0, 2026-12-31): an agent with
+LeanKG against the same agent with plain `rg`, on two repositories not used
+before. The goal, set beforehand, was -20% tokens on relation questions with no
+loss of correctness, and at most +5% on the others. It was **met**, as in round
+7; round 8 missed it (one answer with a place too many, the other questions
++20.3%).
 
 | Questions | Tokens (95% interval) | Correctness, LeanKG / `rg` |
 | --- | --- | --- |
-| Relations | -37.8% (-46.6 to -26.3) | 0.993 / 1.000 |
-| Other | +20.3% (-9.8 to +49.9) | equal |
-| All | -18.6% (-35.8 to +1.1) | 0.995 / 1.000 |
+| Relations (20) | -36.4% (-46.6 to -23.9) | 0.986 / 0.986 |
+| Other (8) | -13.0% (-27.0 to +4.7) | equal |
+| All | -27.6% (-38.0 to -16.4) | 0.990 / 0.990 |
 
 LeanKG pays off for questions about relations: who calls, what is called, what
-implements, what breaks. To find or explain one function, no saving is shown.
+implements, what breaks. To find or explain one function, no reliable saving is
+shown: the interval includes zero, and one of the two repositories cost +6.8%.
 
-Details: [item 35 of the improvement loop](docs/improvement-loop.md#queue) and
+Details: [item 36 of the improvement loop](docs/improvement-loop.md#queue) and
 the [benchmark rules](benchmark/README.md).
 
 ## The problem
