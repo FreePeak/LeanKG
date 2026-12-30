@@ -617,11 +617,17 @@ func mdKeepLines(i int, ms []match, ends []int) []int {
 	return keep
 }
 
-// MarkdownOwnLines is the lines of a section's stored text that stand where the
-// file has them: those above the first title under it (mdKeepLines).
+// MarkdownOwnLines is the lines of a markdown element's stored text that stand
+// where the file has them. A section that skipped the bodies under it holds
+// only titles after the first one (mdKeepLines), so it places no line past
+// that; a text with a body after it is the whole document's.
 func MarkdownOwnLines(lines []string) []string {
 	if ms := matchMarkdown(lines); len(ms) > 1 {
-		return lines[:ms[1].line-1]
+		at := ms[1].line
+		// The last line may be half a title.
+		if rest := lines[at-1 : max(at, len(lines)-1)]; len(matchMarkdown(rest)) == len(rest) {
+			return lines[:at]
+		}
 	}
 	return lines
 }

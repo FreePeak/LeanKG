@@ -541,11 +541,6 @@ func (e *Engine) HitElements(ctx context.Context, hits []map[string]any, full bo
 		if h[index.DeclarationKey] == true {
 			el.Metadata = map[string]any{index.DeclarationKey: true}
 		}
-		// A cut snippet does not end where the element does, so its lines have
-		// no number; a whole read below replaces it.
-		if len(el.Content) >= hitSnippetBytes && strings.HasSuffix(el.Content, "…") {
-			el.Content = ""
-		}
 		if full {
 			els, err := inFile(ctx, files, el.FilePath, e.st.ElementsInFile)
 			if err != nil {
