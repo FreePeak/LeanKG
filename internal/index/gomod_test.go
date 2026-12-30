@@ -1,7 +1,9 @@
 package index
 
 import (
+	"path"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
@@ -157,5 +159,110 @@ func TestGoModReadFromHEADInGitSnapshot(t *testing.T) {
 	gitIndexRun(t, st, root)
 	if _, ok := importEdge(t, st, "app", "http"); ok {
 		t.Fatalf("git snapshot: net/http linked to the repo's http/ directory")
+	}
+}
+
+// dirsOf is what ImportDirs gives for imp written in a file of from, over the Go
+// directories of files.
+func dirsOf(t *testing.T, files map[string]string, imp, from string) []string {
+	t.Helper()
+	root, dirs := t.TempDir(), map[string]bool{}
+	putFiles(t, root, files)
+	for f := range files {
+		if strings.HasSuffix(f, ".go") {
+			dirs[path.Dir(f)] = true
+		}
+	}
+	resolve, err := ImportDirs(root, dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolve(imp, from)
+}
+
+// TestGoModReplaceTargetIsNoModuleBoundary: a testdata go.mod replaces sdk by
+// sdk/go, a directory of sdk; sdk/go stays of sdk for every other file.
+func TestGoModReplaceTargetIsNoModuleBoundary(t *testing.T) {
+	st := precisionTree(t, map[string]string{
+		"sdk/go.mod":          "module example.com/sdk\n",
+		"sdk/go/base/base.go": "package base\n\nfunc Open() {}\n",
+		"app/go.mod":          "module example.com/app\n",
+		"app/main.go":         "package main\n\nimport \"example.com/sdk/go/base\"\n\nfunc main() { base.Open() }\n",
+		"other/go.mod":        "module example.com/other\n\nreplace example.com/sdk => ../sdk/go\n",
+		"other/main.go":       "package main\n\nimport \"example.com/sdk/base\"\n\nfunc main() { base.Open() }\n",
+	})
+	for _, src := range []string{"app/main.go::main", "other/main.go::main"} {
+		if _, ok := edgeTo(t, st, src, "sdk/go/base/base.go::Open", "calls"); !ok {
+			t.Errorf("%s has no calls edge to base.Open", src)
+		}
+	}
+}
+
+// TestGoModCandidates: what an import may name, by the go.mod files around.
+func TestGoModCandidates(t *testing.T) {
+	const lib = "example.com/lib"
+	mainReplaces := map[string]string{
+		"go.mod":                     "module example.com/app\n\nreplace (\n\texample.com/b => ./bee\n\texample.com/lib => ./third_party/lib\n)\n",
+		"main.go":                    "package main\n",
+		"bee/go.mod":                 "module example.com/b\n",
+		"bee/b.go":                   "package b\n",
+		"third_party/lib/a.go":       "package lib\n",
+		"third_party/lib/go.mod":     "module example.com/fork\n",
+		"third_party/lib/cmd/go.mod": "module example.com/cmd\n\nreplace example.com/lib => ../\n",
+		"third_party/lib/cmd/m.go":   "package main\n",
+		"one/go.mod":                 "module example.com/one\n\nreplace example.com/lib => ./\n",
+		"one/o.go":                   "package lib\n",
+	}
+	// A testdata replace takes a real path, and one gives the only candidate of
+	// its path. A module line there stays a candidate: a workspace may use it.
+	testdata := map[string]string{
+		"sdk/go.mod":                     "module example.com/sdk\n",
+		"sdk/go/base/base.go":            "package base\n",
+		"tools/go.mod":                   "module example.com/tools\n",
+		"tools/t.go":                     "package tools\n",
+		"sdk/testdata/x/go.mod":          "module example.com/x\n\nreplace example.com/sdk => ../..\n\nreplace example.com/y => ../../go\n",
+		"sdk/testdata/x/x.go":            "package x\n",
+		"sdk/testdata/copy/go.mod":       "module example.com/sdk\n",
+		"sdk/testdata/copy/go/base/b.go": "package base\n",
+		"_tools/go.mod":                  "module example.com/helper\n",
+		"_tools/h.go":                    "package helper\n",
+		// go.work is not read: a replace of a version nobody requires stays without effect.
+		"go.work": "use ./tools\n\nreplace example.com/sdk v0.0.1 => ./sdk/testdata/copy\n",
+	}
+	workspace := map[string]string{
+		"go.work":    "use (\n\t./app\n\t./_lib\n)\n",
+		"app/go.mod": "module example.com/app\n", "app/m.go": "package main\n",
+		"_lib/go.mod": "module example.com/lib\n\nreplace example.com/dep => ./fork\n", "_lib/fork/f.go": "package dep\n",
+		"dep/go.mod": "module example.com/dep\n", "dep/d.go": "package dep\n", "_lib/l.go": "package lib\n",
+		"oldlib/go.mod": "module example.com/lib\n", "oldlib/l.go": "package lib\n",
+	}
+	// Only ex builds the outside module from this repository.
+	upstream := map[string]string{
+		"go.mod": "module example.com/fork\n", "semver/s.go": "package semver\n",
+		"ex/go.mod": "module example.com/ex\n\nreplace example.org/mod => ..\n", "ex/e.go": "package ex\n",
+		"bench/go.mod": "module example.com/bench\n", "bench/b.go": "package bench\n",
+	}
+	for _, c := range []struct {
+		files     map[string]string
+		imp, from string
+		want      []string
+	}{
+		{mainReplaces, lib, "bee", []string{"third_party/lib", "one"}},
+		{mainReplaces, lib, "third_party/lib/cmd", []string{"third_party/lib"}},
+		{mainReplaces, lib, "one", []string{"one"}},
+		{testdata, "example.com/sdk/go/base", "tools", []string{"sdk/go/base", "sdk/testdata/copy/go/base"}},
+		{testdata, "example.com/sdk/go/base", "sdk/go/base", []string{"sdk/go/base"}},
+		{testdata, "example.com/y/base", "tools", []string{"sdk/go/base"}},
+		{testdata, "example.com/helper", "tools", []string{"_tools"}},
+		{workspace, lib, "app", []string{"_lib", "oldlib"}},
+		{workspace, "example.com/dep", "app", []string{"_lib/fork", "dep"}},
+		{upstream, "example.org/mod/semver", "bench", nil},
+	} {
+		got := dirsOf(t, c.files, c.imp, c.from)
+		slices.Sort(got)
+		slices.Sort(c.want)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s from %s = %v, want %v", c.imp, c.from, got, c.want)
+		}
 	}
 }

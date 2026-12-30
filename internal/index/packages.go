@@ -304,7 +304,7 @@ func ImportDirs(root string, dirs map[string]bool) (func(imp, from string) []str
 	if err != nil {
 		return nil, err
 	}
-	return cx.lookupDirs, nil
+	return remembered(cx.lookupDirs), nil
 }
 
 // OtherImports reports, for the repository at root holding Go files in dirs,

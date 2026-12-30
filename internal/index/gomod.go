@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj"
 	"github.com/FreePeak/LeanKG/internal/pathguard"
@@ -20,8 +21,10 @@ import (
 // path is a directory under the module's directory, and it is linked only when
 // that directory is an indexed package the same module owns (a nested module's
 // tree is not the parent's). A local replace maps its module path to the
-// replaced directory. Where two modules of the run have one path, the importing
-// file decides (resolveFrom).
+// replaced directory and makes no module boundary. Where two modules of the run
+// have one path, the importing file decides (resolveFrom). A replace of a go.mod
+// in a testdata folder gives a file outside such folders a candidate only when
+// nothing else gives one.
 //
 // The table comes from the go.mod files that cover the run's Go package
 // directories: each directory's own go.mod and its ancestors' up to the root.
@@ -42,6 +45,7 @@ type goModule struct {
 	in        string
 	replaced  bool
 	unread    bool // the go.mod or go.work of dir is there and was not read
+	ignored   bool // a replace of a go.mod in a testdata folder
 }
 
 // goModules is the module table of a run. nil means no go.mod covers a Go
@@ -234,7 +238,7 @@ func localReplace(args []string, modDir string) (goModule, bool) {
 	if dir == ".." || strings.HasPrefix(dir, "../") {
 		return goModule{}, false
 	}
-	return goModule{path: args[0], dir: dir, in: modDir, replaced: true}, true
+	return goModule{path: args[0], dir: dir, in: modDir, replaced: true, ignored: inTestdata(modDir)}, true
 }
 
 // resolve maps an import path to the directory of a package of the run that the
@@ -244,7 +248,7 @@ func (ms goModules) resolve(imp string, known map[string]bool) string {
 	var best *goModule
 	for i := range ms {
 		m := &ms[i]
-		if (imp == m.path || strings.HasPrefix(imp, m.path+"/")) && (best == nil || len(m.path) > len(best.path)) {
+		if (imp == m.path || under(imp, m.path)) && (best == nil || len(m.path) > len(best.path)) {
 			best = m
 		}
 	}
@@ -261,24 +265,52 @@ func (ms goModules) resolve(imp string, known map[string]bool) string {
 		best, rest = &ms[i], imp
 	}
 	dir := path.Join(best.dir, rest)
-	if !known[dir] || ms.owner(dir) != best.dir {
+	if !known[dir] || !ms.holds(*best, dir) {
 		return ""
 	}
 	return dir
+}
+
+// remembered answers each import of a folder once: the table and the package
+// directories of a query do not change.
+func remembered(resolve func(imp, from string) []string) func(imp, from string) []string {
+	var seen sync.Map // imp + "\n" + from to its directories
+	return func(imp, from string) []string {
+		key := imp + "\n" + from
+		dirs, ok := seen.Load(key)
+		if !ok {
+			dirs, _ = seen.LoadOrStore(key, resolve(imp, from))
+		}
+		return slices.Clone(dirs.([]string))
+	}
 }
 
 // resolveFrom is resolve for an import written in a file of the directory from,
 // as the go.mod above that file reads it: its replace of the path decides, else
 // of two modules of one path the module of from has it. From outside both, the
 // path names the package of each, and all of them are returned.
-func (ms goModules) resolveFrom(imp, from string, known map[string]bool) (dirs []string) {
+func (ms goModules) resolveFrom(imp, from string, known map[string]bool) []string {
+	if !inTestdata(from) {
+		if dirs := ms.among(imp, from, known, false); len(dirs) > 0 {
+			return dirs
+		}
+	}
+	return ms.among(imp, from, known, true)
+}
+
+// among is resolveFrom over the whole table when all is set, else without the
+// replaces of the testdata folders.
+func (ms goModules) among(imp, from string, known map[string]bool, all bool) (dirs []string) {
 	best := ""
 	for _, m := range ms {
-		if (imp == m.path || strings.HasPrefix(imp, m.path+"/")) && len(m.path) > len(best) {
+		if (all || !m.ignored) && len(m.path) > len(best) && (imp == m.path || under(imp, m.path)) {
 			best = m.path
 		}
 	}
 	if best == "" { // the standard library, or not of the project
+		if !all {
+			return nil
+		}
 		if dir := ms.resolve(imp, known); dir != "" {
 			return []string{dir}
 		}
@@ -290,11 +322,11 @@ func (ms goModules) resolveFrom(imp, from string, known map[string]bool) (dirs [
 		mine = func(m goModule) bool { return m.dir == own }
 	}
 	for _, m := range ms {
-		if m.path != best {
+		if m.path != best || !all && m.ignored {
 			continue
 		}
 		dir := path.Join(m.dir, rest)
-		found := known[dir] && ms.owner(dir) == m.dir
+		found := known[dir] && ms.holds(m, dir)
 		switch {
 		case mine(m) && found:
 			return []string{dir}
@@ -324,19 +356,31 @@ func (ms goModules) other(imp, from, dir string, known map[string]bool) bool {
 }
 
 // owner is the directory of the module that owns dir: the longest module
-// directory that holds it.
+// directory that holds it. The target of a replace is none.
 func (ms goModules) owner(dir string) string {
 	owner := ""
 	for _, m := range ms {
-		if holdsDir(m.dir, dir) && len(m.dir) > len(owner) {
+		if !m.replaced && holdsDir(m.dir, dir) && len(m.dir) > len(owner) {
 			owner = m.dir
 		}
 	}
 	return owner
 }
 
+// holds reports whether the package of dir, at or below m's directory, is of m:
+// no nested module has it. The target of a replace needs no go.mod for that.
+func (ms goModules) holds(m goModule, dir string) bool {
+	o := ms.owner(dir)
+	return o == m.dir || m.replaced && (o == "" || holdsDir(o, m.dir))
+}
+
 // holdsDir reports whether dir is root or sits below it, with "." holding every
 // directory.
 func holdsDir(root, dir string) bool {
-	return root == "." || dir == root || strings.HasPrefix(dir, root+"/")
+	return root == "." || dir == root || under(dir, root)
+}
+
+// under reports whether p starts with prefix and "/", without building that.
+func under(p, prefix string) bool {
+	return len(p) > len(prefix) && p[len(prefix)] == '/' && p[:len(prefix)] == prefix
 }
