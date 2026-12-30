@@ -98,3 +98,35 @@ func TestCutTextWithoutItsFirstLine(t *testing.T) {
 		t.Errorf("line 10 = %q", got)
 	}
 }
+
+// The cap takes the text of a site before it takes the site.
+func TestSitesOutlastTheirText(t *testing.T) {
+	dir := t.TempDir()
+	src := "package main\n\nfunc probe() {}\n\nfunc run() {\n" +
+		strings.Repeat("\tprobe() // "+strings.Repeat("a long remark ", 6)+"\n", 40) + "}\n"
+	gittest.WriteFile(t, dir, "main.go", src)
+	e := indexedEngine(t, dir)
+	for _, tokens := range []int{700, 900, 1100} {
+		ans, err := e.QueryAnswer(context.Background(), QueryRequest{Action: "callers",
+			Query: "probe", Args: map[string]any{"token_budget": tokens}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(ans.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct{ Sites []string }
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(body.Sites, "\n") + "\n"
+		// Each site whole, and no text cut to nothing.
+		if len(body.Sites) != 40 || strings.Count(all, "main.go::run ") != 40 || strings.Contains(all, "| …\n") {
+			t.Errorf("budget %d: sites %d: %s", tokens, len(body.Sites), raw)
+		}
+		if tokens == 1100 && !strings.Contains(all, " | ") {
+			t.Errorf("budget %d leaves no text: %s", tokens, raw)
+		}
+	}
+}

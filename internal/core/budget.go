@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
+	"maps"
 	"math"
+	"slices"
+	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/budget"
 )
@@ -68,6 +72,9 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 		}
 		body, st = EnforceBudget(out, req.Action, override)
 	}
+	if st.Truncated {
+		body, st = sitesFirst(out, req.Action, override, body, st)
+	}
 	if wanted {
 		// Read from the answer in hand. Its fields cannot show that every use
 		// was checked, so a structured answer is never marked complete: it is
@@ -78,6 +85,67 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 		}
 	}
 	return Answer{Body: body, Raw: out, Stats: st}, nil
+}
+
+// sitesFirst gives up the source text of site lines, from the last one on,
+// before the cap takes a site. body and st are the answer cut as it is.
+func sitesFirst(out map[string]any, action string, override int, body any, st budget.Stats) (any, budget.Stats) {
+	type at struct {
+		key string
+		i   int
+	}
+	var texts []at
+	bare, sites := maps.Clone(out), map[string]bool{}
+	for _, key := range slices.Sorted(maps.Keys(out)) {
+		lines, _ := out[key].([]string)
+		cut := slices.Clone(lines)
+		for i, l := range lines {
+			if site, _, ok := strings.Cut(l, " | "); ok {
+				cut[i], bare[key], texts = site, cut, append(texts, at{key, i})
+			}
+		}
+		for _, l := range cut {
+			sites[l] = true
+		}
+	}
+	if len(texts) == 0 {
+		return body, st
+	}
+	// with is the answer holding the first n texts.
+	with := func(n int) (any, budget.Stats) {
+		m := maps.Clone(bare)
+		for _, t := range texts[:n] {
+			lines := slices.Clone(m[t.key].([]string))
+			lines[t.i] = out[t.key].([]string)[t.i]
+			m[t.key] = lines
+		}
+		return EnforceBudget(m, action, override)
+	}
+	least, leastSt := with(0)
+	if !leastSt.Truncated { // every site fits: now as many texts as do
+		n := sort.Search(len(texts), func(n int) bool { _, s := with(n + 1); return s.Truncated })
+		body, leastSt = with(n)
+		st.Actual = leastSt.Actual
+		return body, st
+	}
+	// listed counts the sites an answer holds whole.
+	listed := func(v any) (n int) {
+		m, _ := v.(map[string]any)
+		for key := range m {
+			lines, _ := m[key].([]any)
+			for _, l := range lines {
+				s, _ := l.(string)
+				if site, _, _ := strings.Cut(s, " | "); sites[site] {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if listed(least) > listed(body) {
+		return least, leastSt
+	}
+	return body, st
 }
 
 // EnforceBudget caps an answer at override tokens, or at the table's cap for

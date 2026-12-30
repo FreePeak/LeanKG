@@ -492,7 +492,16 @@ func cutRunes(s string, n int) string {
 	if len(r) <= n {
 		return s
 	}
-	return string(r[:n]) + truncMark
+	return markCut(string(r[:n]))
+}
+
+// markCut ends kept with the mark of a cut. A source line of which nothing is
+// left is not printed as a lone mark.
+func markCut(kept string) string {
+	if i := strings.LastIndex(kept, " |"); i >= 0 && strings.TrimSpace(kept[i+2:]) == "" {
+		kept = kept[:i]
+	}
+	return kept + truncMark
 }
 
 // cutString cuts s so its JSON encoding fits budget bytes (escapes counted).
@@ -507,10 +516,5 @@ func cutString(s string, budget int) string {
 			hi = mid - 1
 		}
 	}
-	kept := string(r[:lo])
-	// A source line of which nothing is left is not printed as a lone mark.
-	if i := strings.LastIndex(kept, " |"); i >= 0 && strings.TrimSpace(kept[i+2:]) == "" {
-		kept = kept[:i]
-	}
-	return kept + truncMark
+	return markCut(string(r[:lo]))
 }
