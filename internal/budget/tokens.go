@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // TokenBudget caps a JSON response by tool name, ported from
@@ -506,5 +507,10 @@ func cutString(s string, budget int) string {
 			hi = mid - 1
 		}
 	}
-	return string(r[:lo]) + truncMark
+	kept := string(r[:lo])
+	// A source line of which nothing is left is not printed as a lone mark.
+	if i := strings.LastIndex(kept, " |"); i >= 0 && strings.TrimSpace(kept[i+2:]) == "" {
+		kept = kept[:i]
+	}
+	return kept + truncMark
 }
