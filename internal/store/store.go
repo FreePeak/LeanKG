@@ -154,9 +154,9 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 	return s, nil
 }
 
-// refuseUnreadable is why a read-only open cannot serve the store: it has the
-// older layout, which only a writer can rebuild and no query reads, or a run
-// was ended before it made the tables. A recorded reason is part of the answer.
+// refuseUnreadable is why a read-only open cannot serve the store: it has no
+// table yet, or the older layout, which only a writer can rebuild and no query
+// reads. A recorded reason is part of the answer.
 func (s *Store) refuseUnreadable(ctx context.Context) error {
 	var tables, old int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN name IN ('code_elements', 'edge') THEN 1 END)
@@ -166,7 +166,7 @@ func (s *Store) refuseUnreadable(ctx context.Context) error {
 	why := StoppedReason(s)
 	var err error
 	switch {
-	case tables == 0 && why != "":
+	case tables == 0:
 		err = missingStore{coded: errs.NewError(errs.ProjectNotInitialized, "the index store at "+s.path+" has no tables yet: nothing has been indexed there",
 			"run `leankg index <dir>` on the project")}
 	case old > 0:

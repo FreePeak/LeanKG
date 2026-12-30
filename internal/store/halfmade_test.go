@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,6 +77,31 @@ func TestAStoreLeftByAStoppedRunSaysWhyAndIsRepaired(t *testing.T) {
 			t.Errorf("%d migrations: refused after the repair: %v", k, err)
 		} else {
 			st.Close()
+		}
+	}
+}
+
+// A run killed outright while it makes a new store leaves no table and no
+// reason: a reader is still told to index, not that a table is missing.
+func TestAStoreWithoutTablesIsRefusedReadOnly(t *testing.T) {
+	ctx := context.Background()
+	for _, ddl := range []string{"", schemaMigrationsDDL} {
+		path := filepath.Join(t.TempDir(), "s.db")
+		st, err := openSQLiteProject(ctx, path, RW, "p")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = st.db.ExecContext(ctx, ddl)
+		if err := errors.Join(err, st.Close()); err != nil {
+			t.Fatal(err)
+		}
+		ro, err := openSQLiteProject(ctx, path, RO, "p")
+		if err == nil {
+			ro.Close()
+			t.Fatalf("ledger %v: opened", ddl != "")
+		}
+		if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "has no tables yet") || !strings.Contains(err.Error(), "leankg index <dir>") {
+			t.Errorf("ledger %v: %v", ddl != "", err)
 		}
 	}
 }
