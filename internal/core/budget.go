@@ -124,7 +124,7 @@ func sitesFirst(out map[string]any, action string, override int, body any, st bu
 		}
 		return EnforceBudget(m, action, override)
 	}
-	// listed counts the sites an answer holds whole.
+	// listed ranks an answer by the rows it holds, then by those held whole.
 	listed := func(v any) (n int) {
 		m, _ := v.(map[string]any)
 		for key, set := range sites {
@@ -137,6 +137,7 @@ func sitesFirst(out map[string]any, action string, override int, body any, st bu
 				}
 			}
 			for _, s := range lines {
+				n += 1 << 20
 				if site, _, _ := strings.Cut(s, " | "); set[site] {
 					n++
 				}
@@ -146,9 +147,9 @@ func sitesFirst(out map[string]any, action string, override int, body any, st bu
 	}
 	least, _ := with(0)
 	if listed(least) <= listed(body) {
-		return body, st // it already holds as many sites, with its texts
+		return body, st // it already holds as much, with its texts
 	}
-	// As many texts as fit without costing one of those sites.
+	// As many texts as fit without costing one of those rows.
 	n := sort.Search(len(texts), func(n int) bool { b, _ := with(n + 1); return listed(b) < listed(least) })
 	body, leastSt := with(n)
 	st.Actual = leastSt.Actual
