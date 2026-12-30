@@ -121,20 +121,19 @@ func sitesFirst(out map[string]any, action string, override int, body any, st bu
 		}
 		return EnforceBudget(m, action, override)
 	}
-	least, leastSt := with(0)
-	if !leastSt.Truncated { // every site fits: now as many texts as do
-		n := sort.Search(len(texts), func(n int) bool { _, s := with(n + 1); return s.Truncated })
-		body, leastSt = with(n)
-		st.Actual = leastSt.Actual
-		return body, st
-	}
 	// listed counts the sites an answer holds whole.
 	listed := func(v any) (n int) {
 		m, _ := v.(map[string]any)
 		for key := range m {
-			lines, _ := m[key].([]any)
-			for _, l := range lines {
-				s, _ := l.(string)
+			// An answer that was not cut still holds the engine's own type.
+			lines, _ := m[key].([]string)
+			if cut, ok := m[key].([]any); ok {
+				for _, l := range cut {
+					s, _ := l.(string)
+					lines = append(lines, s)
+				}
+			}
+			for _, s := range lines {
 				if site, _, _ := strings.Cut(s, " | "); sites[site] {
 					n++
 				}
@@ -142,9 +141,14 @@ func sitesFirst(out map[string]any, action string, override int, body any, st bu
 		}
 		return n
 	}
-	if listed(least) > listed(body) {
-		return least, leastSt
+	least, _ := with(0)
+	if listed(least) <= listed(body) {
+		return body, st // it already holds as many sites, with its texts
 	}
+	// As many texts as fit without costing one of those sites.
+	n := sort.Search(len(texts), func(n int) bool { b, _ := with(n + 1); return listed(b) < listed(least) })
+	body, leastSt := with(n)
+	st.Actual = leastSt.Actual
 	return body, st
 }
 
