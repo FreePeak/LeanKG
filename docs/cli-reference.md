@@ -71,7 +71,7 @@ repositories are not followed.
 | what breaks if X or a file changes | `leankg query X --action impact --compress` |
 | how A reaches B | `leankg query A --action path --to B --compress` |
 
-A shown line needs no reopening, `complete` no check.
+A shown line needs no reopening, `complete` no check. Quote file globs.
 
 A search lists a TypeScript or JavaScript type, alias, enum or built constant
 after the other matches, unless its name is the query.
