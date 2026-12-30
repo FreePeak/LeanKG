@@ -1076,7 +1076,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			sep = ","
 		}
 		symbol := strings.TrimPrefix(r.Symbol, r.File+"::")
-		row.WriteString(" " + symbol)
+		row.WriteString(" " + cmp.Or(r.holder, symbol))
 		if !short || r.Rel != "calls" {
 			row.WriteString(" " + r.Rel)
 		}

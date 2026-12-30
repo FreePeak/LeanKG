@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/index"
+	"github.com/FreePeak/LeanKG/internal/jsts"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -86,26 +87,72 @@ func declaredAround(ctx context.Context, reads qnReads, file string, line int) (
 	return outerName(ctx, reads, file, qn)
 }
 
+// asIndexed reports whether a file still has the lines the index read: what is
+// found by line number holds only then.
+func (e *Engine) asIndexed(ctx context.Context) (func(file string) bool, error) {
+	records, err := e.st.Files(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unchanged, byPath := e.unchanged(ctx), map[string]store.FileRecord{}
+	for _, f := range records {
+		byPath[f.Path] = f
+	}
+	return func(file string) bool {
+		f, ok := byPath[file]
+		return ok && unchanged(f)
+	}, nil
+}
+
+// moduleText ends the name of a row whose use is in a script module's own text.
+const moduleText = "::(module)"
+
+// nameHolders gives each such row the module's variable around its lines, where
+// the parsed file is certain of one. The row keeps its symbol, which the rest
+// of the answer knows it by.
+func (e *Engine) nameHolders(ctx context.Context, res *Relations) error {
+	var asIndexed func(string) bool
+	parsed := map[string]*jsts.File{}
+	for i := range res.Rows {
+		r := &res.Rows[i]
+		if r.Symbol != r.File+moduleText || !index.IsScriptPath(r.File) {
+			continue
+		}
+		if asIndexed == nil {
+			var err error
+			if asIndexed, err = e.asIndexed(ctx); err != nil {
+				return err
+			}
+		}
+		f, ok := parsed[r.File]
+		if !ok && asIndexed(r.File) {
+			if src, err := e.readFile(r.File); err == nil {
+				jsx, typed := index.ScriptFlags(r.File)
+				f = jsts.Parse(src, jsx, typed)
+			}
+			parsed[r.File] = f
+		}
+		if f != nil {
+			r.holder = f.Holder(r.Lines)
+		}
+	}
+	return nil
+}
+
 // namePossible names the declaration of each possible site of res.
 func (e *Engine) namePossible(ctx context.Context, res *Relations) error {
 	if len(res.Possible) == 0 {
 		return nil
 	}
-	// A name is found by line numbers, which a changed file no longer shares
-	// with the index.
-	records, err := e.st.Files(ctx)
+	asIndexed, err := e.asIndexed(ctx)
 	if err != nil {
 		return err
-	}
-	unchanged, asIndexed := e.unchanged(ctx), map[string]store.FileRecord{}
-	for _, f := range records {
-		asIndexed[f.Path] = f
 	}
 	reads := e.graphReads()
 	for _, site := range res.Possible {
 		at, _, _ := strings.Cut(site, " | ")
 		file, line := splitSite(at)
-		if f, ok := asIndexed[file]; !ok || !unchanged(f) {
+		if !asIndexed(file) {
 			continue
 		}
 		name, err := declaredAround(ctx, reads, file, line)
@@ -140,6 +187,11 @@ func (e *Engine) nameRows(ctx context.Context, verb string, res *Relations) erro
 	}
 	if verb != "callers" && verb != "impact" {
 		return nil
+	}
+	if verb == "callers" {
+		if err := e.nameHolders(ctx, res); err != nil {
+			return err
+		}
 	}
 	reads := e.graphReads()
 	for i := range res.Rows {

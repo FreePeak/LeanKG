@@ -117,6 +117,9 @@ type Relation struct {
 	// is set, so File is not read for it.
 	build string
 	built bool
+	// holder is the module's variable around a "(module)" row, which the text
+	// answer lists the row under.
+	holder string
 }
 
 // UnknownSymbolError reports a symbol that names no indexed element.
