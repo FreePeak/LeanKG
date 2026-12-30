@@ -495,11 +495,12 @@ func cutRunes(s string, n int) string {
 	return markCut(string(r[:n]))
 }
 
-// markCut ends kept with the mark of a cut. A source line of which nothing is
-// left is not printed as a lone mark.
+// markCut ends kept with the mark of a cut. A row of which only the source line
+// was cut, to nothing, is whole without it: a mark behind "a.go:12" would read
+// as a line number cut short.
 func markCut(kept string) string {
 	if i := strings.LastIndex(kept, " |"); i >= 0 && strings.TrimSpace(kept[i+2:]) == "" {
-		kept = kept[:i]
+		return kept[:i]
 	}
 	return kept + truncMark
 }

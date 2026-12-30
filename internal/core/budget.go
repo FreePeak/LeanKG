@@ -4,12 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
-	"maps"
 	"math"
-	"slices"
-	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/FreePeak/LeanKG/internal/budget"
 )
@@ -57,23 +53,16 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 		}
 		return ans, nil
 	}
-	added := &addedLines{}
-	ctx = context.WithValue(ctx, addedKey{}, added)
-	out, err := e.Query(ctx, req)
+	added := addedLines{}
+	out, err := e.Query(context.WithValue(ctx, addedKey{}, added), req)
 	if err != nil {
 		return Answer{Raw: out}, err
 	}
 	body, st := EnforceBudget(out, req.Action, override)
-	if st.Truncated && added.used {
+	if st.Truncated && len(added) > 0 {
 		// Without the added lines, so that the cap takes no row for them.
-		added.bare = true
-		if out, err = e.Query(ctx, req); err != nil {
-			return Answer{Raw: out}, err
-		}
+		out = added.without(out)
 		body, st = EnforceBudget(out, req.Action, override)
-	}
-	if st.Truncated {
-		body, st = sitesFirst(out, req.Action, override, body, st)
 	}
 	if wanted {
 		// Read from the answer in hand. Its fields cannot show that every use
@@ -85,52 +74,6 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 		}
 	}
 	return Answer{Body: body, Raw: out, Stats: st}, nil
-}
-
-// sitesFirst gives up the source text of the answer's sites, from the last one
-// on, before the cap takes a site. body and st are the answer cut as it is.
-func sitesFirst(out map[string]any, action string, override int, body any, st budget.Stats) (any, budget.Stats) {
-	lines, _ := out["sites"].([]string)
-	bare, texts, whole := slices.Clone(lines), []int{}, map[string]bool{}
-	for i, l := range lines {
-		site, _, ok := strings.Cut(l, " | ")
-		bare[i], whole[site] = site, true
-		if ok {
-			texts = append(texts, i)
-		}
-	}
-	if len(texts) == 0 {
-		return body, st
-	}
-	// with is the answer holding the first n texts.
-	with := func(n int) (any, budget.Stats) {
-		m, sites := maps.Clone(out), slices.Clone(bare)
-		for _, i := range texts[:n] {
-			sites[i] = lines[i]
-		}
-		m["sites"] = sites
-		return EnforceBudget(m, action, override)
-	}
-	// listed ranks an answer by the sites it holds, then by those held whole.
-	listed := func(v any) (n int) {
-		m, _ := v.(map[string]any)
-		sites := Strings(m["sites"])
-		for _, l := range sites {
-			if site, _, _ := strings.Cut(l, " | "); whole[site] {
-				n++
-			}
-		}
-		return n + len(sites)*(len(lines)+1)
-	}
-	least, _ := with(0)
-	most := listed(least)
-	if most <= listed(body) {
-		return body, st // it already holds as much, with its texts
-	}
-	// As many texts as fit without costing one of those sites.
-	body, cut := with(sort.Search(len(texts), func(n int) bool { b, _ := with(n + 1); return listed(b) < most }))
-	st.Actual = cut.Actual
-	return body, st
 }
 
 // EnforceBudget caps an answer at override tokens, or at the table's cap for

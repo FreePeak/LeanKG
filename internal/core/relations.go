@@ -216,7 +216,7 @@ func (r qnReads) FindExact(ctx context.Context, name string) ([]store.Element, e
 
 // lineAt is the source at file:line, from the smallest element that holds it.
 func (r qnReads) lineAt(ctx context.Context, file string, line int) (string, error) {
-	best, err := r.holder(ctx, file, line)
+	best, _, err := r.holder(ctx, file, line)
 	return SourceLine(best, line), err
 }
 

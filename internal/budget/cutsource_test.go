@@ -13,4 +13,8 @@ func TestCutLeavesNoLoneMarkForASourceLine(t *testing.T) {
 			t.Errorf("budget %d: %q", n, got)
 		}
 	}
+	// Nor a mark that would make its line number look cut short.
+	if got := cutRunes("a.go:110 | probe()", len("a.go:110 | ")); got != "a.go:110" {
+		t.Errorf("a site without its text = %q", got)
+	}
 }

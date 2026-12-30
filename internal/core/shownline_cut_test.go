@@ -3,12 +3,13 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
 	"github.com/FreePeak/LeanKG/internal/graph"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -101,88 +102,65 @@ func TestCutTextWithoutItsFirstLine(t *testing.T) {
 	}
 }
 
-// The cap takes the text of a site before it takes the site.
-func TestSitesOutlastTheirText(t *testing.T) {
+// A line that only a larger element holds is added text.
+func TestLineOfALargerElementIsAdded(t *testing.T) {
+	member := store.Element{Name: "m", Language: "ts", LineStart: 3, LineEnd: 5, Content: "  m() {",
+		Metadata: map[string]any{index.TextLineKey: 3}}
+	outer := store.Element{Name: "make", Language: "ts", LineStart: 1, LineEnd: 7,
+		Content: "function make() {\n  return {\n  m() {\n    probe()\n  },\n  }\n}"}
 	dir := t.TempDir()
-	src := "package main\n\nfunc probe() {}\n\nfunc run() {\n" +
-		strings.Repeat("\tprobe() // "+strings.Repeat("a long remark ", 6)+"\n", 40) + "}\n"
-	gittest.WriteFile(t, dir, "main.go", src)
-	e := indexedEngine(t, dir)
-	for _, tokens := range []int{700, 900, 1100} {
-		ans, err := e.QueryAnswer(context.Background(), QueryRequest{Action: "callers",
-			Query: "probe", Args: map[string]any{"token_budget": tokens}})
-		if err != nil {
-			t.Fatal(err)
+	gittest.WriteFile(t, dir, "a.ts", outer.Content)
+	reads, rows := indexedEngine(t, dir).graphReads(), addedLines{}
+	reads.texts["a.ts"] = []store.Element{outer, member}
+	ctx := context.WithValue(context.Background(), addedKey{}, rows)
+	for line, want := range map[int]string{1: "row | function make() {", 3: "row | m() {", 4: "row | probe()"} {
+		if got, err := reads.withLine(ctx, "row", "a.ts", line, nil); err != nil || got != want {
+			t.Errorf("line %d = %q, %v", line, got, err)
 		}
-		raw, err := json.Marshal(ans.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var body struct{ Sites []string }
-		if err := json.Unmarshal(raw, &body); err != nil {
-			t.Fatal(err)
-		}
-		all := strings.Join(body.Sites, "\n") + "\n"
-		// Each site whole, and no text cut to nothing.
-		if len(body.Sites) != 40 || strings.Count(all, "main.go::run ") != 40 || strings.Contains(all, "| …\n") {
-			t.Errorf("budget %d: sites %d: %s", tokens, len(body.Sites), raw)
-		}
-		if tokens == 1100 && !strings.Contains(all, " | ") {
-			t.Errorf("budget %d leaves no text: %s", tokens, raw)
-		}
+	}
+	if len(rows) != 1 || rows["row | probe()"] != "row" {
+		t.Errorf("added rows %v, want line 4 alone", rows)
 	}
 }
 
-// Beside other long lists, too, the cap alone never lists more sites, and the
-// text of a list that is not of sites stays as the cap cuts it.
-func TestSitesFirstAgainstTheCapAlone(t *testing.T) {
-	list := func(format string, n int) (out []string) {
-		for i := range n {
-			out = append(out, fmt.Sprintf(format, i))
-		}
-		return out
+// An answer over its cap is cut as if no line had been added, and the engine is
+// asked once.
+func TestCutAnswerGivesUpAddedLines(t *testing.T) {
+	dir := t.TempDir()
+	long := strings.Repeat("a long remark ", 6)
+	gittest.WriteFile(t, dir, "a.js", "export function probe() {}\n")
+	gittest.WriteFile(t, dir, "b.js", "import { probe } from './a.js'\n"+strings.Repeat("probe() // "+long+"\n", 40)+
+		"export function run() {\n"+strings.Repeat("  probe() // "+long+"\n", 5)+"}\n")
+	e := indexedEngine(t, dir)
+	ctx, added := context.Background(), addedLines{}
+	req := QueryRequest{Action: "callers", Query: "probe", Limit: 45}
+	out, err := e.Query(context.WithValue(ctx, addedKey{}, added), req)
+	if err != nil || len(added) == 0 {
+		t.Fatalf("no line was added: %v", err)
 	}
-	text := " | " + strings.Repeat("some words of a line ", 4)
-	rows := func(body any, key string) (n, texts int) {
-		var m map[string]any
-		raw, _ := json.Marshal(body)
-		if err := json.Unmarshal(raw, &m); err != nil {
+	for _, tokens := range []int{700, 900, 1200, 100000} {
+		req.Args = map[string]any{"token_budget": tokens}
+		ans, err := e.QueryAnswer(ctx, req)
+		if err != nil {
 			t.Fatal(err)
 		}
-		lines, _ := m[key].([]any)
-		for _, l := range lines {
-			if strings.Contains(l.(string), " | ") {
-				texts++
-			}
+		body, st := EnforceBudget(out, "callers", tokens)
+		if st.Truncated != (tokens < 100000) {
+			t.Fatalf("budget %d: truncated %v", tokens, st.Truncated)
 		}
-		return len(lines), texts
-	}
-	fewer := 0
-	for tokens := 300; tokens <= 6000; tokens += 100 {
-		out := map[string]any{"sites": list("a/long/path/of/a/file.go:%d a/long/path/of/a/file.go::run via=calls"+text, 50),
-			"callees": list("a/long/path/of/a/file.go::callee%d", 200)}
-		alone, st := EnforceBudget(out, "callees", tokens)
 		if st.Truncated {
-			got, _ := sitesFirst(out, "callees", tokens, alone, st)
-			had, _ := rows(alone, "sites")
-			has, _ := rows(got, "sites")
-			if has < had {
-				t.Errorf("budget %d: %d sites, the cap alone lists %d", tokens, has, had)
-			}
-			if has > had {
-				fewer++
+			body, _ = EnforceBudget(added.without(out), "callers", tokens)
+		}
+		var got, want struct{ Sites []string }
+		for v, into := range map[*struct{ Sites []string }]any{&got: ans.Body, &want: body} {
+			raw, _ := json.Marshal(into)
+			if err := json.Unmarshal(raw, v); err != nil {
+				t.Fatal(err)
 			}
 		}
-		out = map[string]any{"possible_callers": list("a/file.go:%d"+text, 197)}
-		alone, st = EnforceBudget(out, "impact", tokens)
-		got, _ := sitesFirst(out, "impact", tokens, alone, st)
-		n, texts := rows(alone, "possible_callers")
-		if gotN, gotTexts := rows(got, "possible_callers"); gotN != n || gotTexts != texts {
-			t.Errorf("budget %d: possible callers %d with %d texts, the cap alone %d with %d", tokens, gotN, gotTexts, n, texts)
+		if len(want.Sites) == 0 || !slices.Equal(got.Sites, want.Sites) {
+			t.Errorf("budget %d: sites %q, want %q", tokens, got.Sites, want.Sites)
 		}
-	}
-	if fewer == 0 {
-		t.Error("no budget here makes the cap take a site for a text")
 	}
 }
 

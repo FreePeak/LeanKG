@@ -86,7 +86,7 @@ impact 200; `--limit` changes that. A row of a Go file that not every build
 takes says its constraint, from its `//go:build` line and its `_GOOS`/`_GOARCH`
 name: `[windows]`, `[!linux]`; `[ignore]` for a file whose name starts with `_`.
 An old `// +build` line alone counts for nothing, as in Go. `path` rows,
-search rows, `possible` lines and JSON answers carry no mark. A JSON answer over its token budget leaves out the source text of its last site lines before it leaves out a site.
+search rows, `possible` lines and JSON answers carry no mark.
 
 ```
 internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)

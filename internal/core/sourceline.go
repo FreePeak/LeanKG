@@ -96,24 +96,34 @@ func holdsLine(el store.Element, n int) bool {
 	return n >= first && n-first < len(lines)
 }
 
-// holder is the smallest element of file whose stored text has line.
-func (r qnReads) holder(ctx context.Context, file string, line int) (store.Element, error) {
-	var best store.Element
+// holder is the smallest element of file whose stored text has line; around
+// says that a smaller one covers the line and does not hold it.
+func (r qnReads) holder(ctx context.Context, file string, line int) (best store.Element, around bool, err error) {
 	els, err := r.withText(ctx, file)
 	if err != nil {
-		return best, err
+		return best, false, err
+	}
+	var near store.Element
+	smaller := func(el, than store.Element) bool {
+		return than.Content == "" || el.LineEnd-el.LineStart < than.LineEnd-than.LineStart
 	}
 	for _, el := range els {
-		if (best.Content == "" || el.LineEnd-el.LineStart < best.LineEnd-best.LineStart) && holdsLine(el, line) {
+		if el.Content == "" || line < el.LineStart || line > el.LineEnd {
+			continue
+		}
+		if smaller(el, near) {
+			near = el
+		}
+		if smaller(el, best) && holdsLine(el, line) {
 			best = el
 		}
 	}
-	return best, nil
+	return best, best.Content != "" && smaller(near, best), nil
 }
 
 // wholeLine is lineAt uncut.
 func (r qnReads) wholeLine(ctx context.Context, file string, line int) (string, error) {
-	best, err := r.holder(ctx, file, line)
+	best, _, err := r.holder(ctx, file, line)
 	return storedLine(best, line), err
 }
 
