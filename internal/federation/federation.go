@@ -73,6 +73,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -143,6 +144,9 @@ type Options struct {
 	// reqwest::blocking::Client::new() applies no timeout (a large graph
 	// transfer must not be cut off mid-flight).
 	Client *http.Client
+
+	// shown is Remote as output names it; Push and Pull set it.
+	shown string
 }
 
 // PushResult is one push attempt.
@@ -297,6 +301,10 @@ func Pull(ctx context.Context, st graphStore, opts Options) (PullResult, error) 
 	if st == nil {
 		return PullResult{}, errors.New("federation: pull needs a store to apply into")
 	}
+	var err error
+	if opts.shown, err = shownRemote(opts.Remote); err != nil {
+		return PullResult{}, err
+	}
 
 	text, status, err := fetchGraph(ctx, opts)
 	if err != nil {
@@ -316,12 +324,12 @@ func Pull(ctx context.Context, st graphStore, opts Options) (PullResult, error) 
 	case !isGraphEnvelope(text):
 		// 2xx without a graph is a broken remote, not an old one — an old one
 		// 404s here. Reporting connectivity instead would hide the damage.
-		return PullResult{}, fmt.Errorf("federation: %s answered %s with no graph document", opts.Remote, status.Status)
+		return PullResult{}, fmt.Errorf("federation: %s answered %s with no graph document", opts.shown, status.Status)
 	}
 
 	var payload pushPayload
 	if err := json.Unmarshal(text, &payload); err != nil {
-		return PullResult{}, fmt.Errorf("federation: decode graph from %s: %w", opts.Remote, err)
+		return PullResult{}, fmt.Errorf("federation: decode graph from %s: %w", opts.shown, err)
 	}
 	if opts.Lock != nil {
 		unlock, err := opts.Lock(ctx)
@@ -351,13 +359,13 @@ func Pull(ctx context.Context, st graphStore, opts Options) (PullResult, error) 
 func fetchGraph(ctx context.Context, opts Options) ([]byte, PullResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint(opts.Remote, GraphPath), nil)
 	if err != nil {
-		return nil, PullResult{}, fmt.Errorf("federation: build pull request: %w", err)
+		return nil, PullResult{}, fmt.Errorf("federation: build pull request: %w", withoutURL(err))
 	}
 	authHeaders(req, opts)
 
 	resp, err := client(opts.Client).Do(req)
 	if err != nil {
-		return nil, PullResult{}, fmt.Errorf("federation: pull from %s: %w", opts.Remote, err)
+		return nil, PullResult{}, fmt.Errorf("federation: pull from %s: %w", opts.shown, withoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -365,7 +373,7 @@ func fetchGraph(ctx context.Context, opts Options) ([]byte, PullResult, error) {
 	res := PullResult{
 		StatusCode: resp.StatusCode,
 		Status:     resp.Status,
-		remote:     opts.Remote,
+		remote:     opts.shown,
 		env:        opts.Env,
 	}
 	if rerr != nil {
@@ -380,13 +388,13 @@ func fetchGraph(ctx context.Context, opts Options) ([]byte, PullResult, error) {
 func probeStatus(ctx context.Context, opts Options) (PullResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint(opts.Remote, StatusPath), nil)
 	if err != nil {
-		return PullResult{}, fmt.Errorf("federation: build pull request: %w", err)
+		return PullResult{}, fmt.Errorf("federation: build pull request: %w", withoutURL(err))
 	}
 	authHeaders(req, opts)
 
 	resp, err := client(opts.Client).Do(req)
 	if err != nil {
-		return PullResult{}, fmt.Errorf("federation: pull from %s: %w", opts.Remote, err)
+		return PullResult{}, fmt.Errorf("federation: pull from %s: %w", opts.shown, withoutURL(err))
 	}
 	defer resp.Body.Close()
 
@@ -395,7 +403,7 @@ func probeStatus(ctx context.Context, opts Options) (PullResult, error) {
 		StatusCode: resp.StatusCode,
 		Status:     resp.Status,
 		Body:       string(text),
-		remote:     opts.Remote,
+		remote:     opts.shown,
 		env:        opts.Env,
 	}
 	if rerr != nil && res.Failed() {
@@ -583,6 +591,27 @@ func endpoint(remote, path string) string {
 		out += "?" + query
 	}
 	return out
+}
+
+// shownRemote is remote as output names it: without the userinfo and the query,
+// which can each carry a credential. An address that is no HTTP URL is refused
+// unnamed, since where its credential ends is not known.
+func shownRemote(remote string) (string, error) {
+	u, err := url.Parse(remote)
+	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return "", errors.New("federation: the remote is not a valid http:// or https:// address")
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String(), nil
+}
+
+// withoutURL is the cause of a net/http error, which names the whole URL.
+func withoutURL(err error) error {
+	var named *url.Error
+	if errors.As(err, &named) {
+		return named.Err
+	}
+	return err
 }
 
 func client(c *http.Client) *http.Client {

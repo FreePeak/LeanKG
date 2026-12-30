@@ -188,6 +188,10 @@ func (f *fileRows) digest(env func(map[string]any) string) (string, error) {
 // returned as an error; a rejected request comes back as a PushResult with
 // Failed() set.
 func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
+	var err error
+	if opts.shown, err = shownRemote(opts.Remote); err != nil {
+		return PushResult{}, err
+	}
 	els, err := st.Elements(ctx)
 	if err != nil {
 		return PushResult{}, fmt.Errorf("federation: read local elements: %w", err)
@@ -211,7 +215,7 @@ func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 		return PushResult{}, errors.New("federation: not pushing: the last index of this store did not finish, " +
 			"so the server would lose the rows that are missing here; run `leankg index` again")
 	}
-	res := PushResult{Service: firstNonEmpty(strings.TrimSpace(opts.Name), serviceName(opts.ProjectDir)), remote: opts.Remote, env: opts.Env}
+	res := PushResult{Service: firstNonEmpty(strings.TrimSpace(opts.Name), serviceName(opts.ProjectDir)), remote: opts.shown, env: opts.Env}
 	local := groupByFile(wireElements(els), wireRelationships(rels))
 
 	manifestURL := endpoint(opts.Remote, ManifestPath)
@@ -318,7 +322,7 @@ func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 		}
 		var done commitResult
 		if err := json.Unmarshal(text, &done); err != nil {
-			return PushResult{}, fmt.Errorf("federation: decode commit answer from %s: %w", opts.Remote, err)
+			return PushResult{}, fmt.Errorf("federation: decode commit answer from %s: %w", opts.shown, err)
 		}
 		res.Removed += done.RemovedElements + done.RemovedRelationships
 	}
@@ -329,7 +333,7 @@ func Push(ctx context.Context, st pushStore, opts Options) (PushResult, error) {
 func (r *PushResult) call(ctx context.Context, opts Options, method, target string, body []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("federation: build push request: %w", err)
+		return nil, fmt.Errorf("federation: build push request: %w", withoutURL(err))
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -338,7 +342,7 @@ func (r *PushResult) call(ctx context.Context, opts Options, method, target stri
 	req.Header.Set(HeaderEngineer, engineer(opts.Engineer))
 	resp, err := client(opts.Client).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("federation: push to %s: %w", opts.Remote, err)
+		return nil, fmt.Errorf("federation: push to %s: %w", opts.shown, withoutURL(err))
 	}
 	defer resp.Body.Close()
 	text, err := io.ReadAll(resp.Body)
