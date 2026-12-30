@@ -214,20 +214,10 @@ func (r qnReads) FindExact(ctx context.Context, name string) ([]store.Element, e
 	return named(ctx, name)
 }
 
-// lineAt is the source at file:line, from the smallest element covering it.
+// lineAt is the source at file:line, from the smallest element that holds it.
 func (r qnReads) lineAt(ctx context.Context, file string, line int) (string, error) {
-	els, err := r.withText(ctx, file)
-	if err != nil {
-		return "", err
-	}
-	var best store.Element
-	for _, el := range els {
-		if el.LineStart <= line && line <= el.LineEnd && el.Content != "" &&
-			(best.Content == "" || el.LineEnd-el.LineStart < best.LineEnd-best.LineStart) {
-			best = el
-		}
-	}
-	return SourceLine(best, line), nil
+	best, err := r.holder(ctx, file, line)
+	return SourceLine(best, line), err
 }
 
 // otherSpelling reports that none of qns holds asked in its own spelling: the

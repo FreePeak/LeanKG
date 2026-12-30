@@ -34,8 +34,9 @@ type indexedElem struct {
 	start   int // 1-based
 	end     int
 	content string
-	docLen  int // bytes of content that are the prepended leading doc block (RS-10)
-	parent  int // index into the same slice, -1 = none
+	docLen  int  // bytes of content that are the prepended leading doc block (RS-10)
+	head    bool // content ends at the first line (DeclarationKey)
+	parent  int  // index into the same slice, -1 = none
 	qn      string
 	recv    string     // Go method receiver type
 	calls   []elemCall // the names the grammar tier read as called inside it
@@ -402,6 +403,10 @@ func finishDefinitions(ctx context.Context, rel string, src []byte, lines []stri
 // literal: not every read of it is walked.
 const LiteralKey = "literal_value"
 
+// DeclarationKey marks, in its metadata, an element whose text ends at its
+// first line, after its comment, and not at its last line.
+const DeclarationKey = "declaration_only"
+
 // toStore converts extracted elements to store rows.
 func (fe fileElements) toStore() []store.Element {
 	out := make([]store.Element, len(fe.elements))
@@ -419,6 +424,12 @@ func (fe fileElements) toStore() []store.Element {
 		}
 		if e.data {
 			out[i].Metadata = map[string]any{LiteralKey: true}
+		}
+		if e.head {
+			if out[i].Metadata == nil {
+				out[i].Metadata = map[string]any{}
+			}
+			out[i].Metadata[DeclarationKey] = true
 		}
 		if e.parent >= 0 {
 			out[i].ParentQualified = fe.elements[e.parent].qn
@@ -604,6 +615,15 @@ func mdKeepLines(i int, ms []match, ends []int) []int {
 		}
 	}
 	return keep
+}
+
+// MarkdownOwnLines is the lines of a section's stored text that stand where the
+// file has them: those above the first title under it (mdKeepLines).
+func MarkdownOwnLines(lines []string) []string {
+	if ms := matchMarkdown(lines); len(ms) > 1 {
+		return lines[:ms[1].line-1]
+	}
+	return lines
 }
 
 // mdInDescendantBody reports whether the line falls inside the BODY of one of

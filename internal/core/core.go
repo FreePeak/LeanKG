@@ -1386,6 +1386,10 @@ func shapeElement(el store.Element) map[string]any {
 	if graph.IsInterfaceSpec(el) {
 		m["interface_spec"] = true
 	}
+	// Says where the content below ends, so its lines can be numbered.
+	if el.Metadata[index.DeclarationKey] == true {
+		m[index.DeclarationKey] = true
+	}
 	content := el.Content
 	if len(content) > hitSnippetBytes {
 		content = store.ClipUTF8(content, hitSnippetBytes) + "…"

@@ -464,7 +464,7 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // 43: an exported constant that is an array or a literal is a symbol, and a
 // "var" of a TypeScript or JavaScript block belongs to its function.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "43" + extractorTier
+const extractorVersion = "44" + extractorTier
 
 const extractorKVKey = "extractor_version"
 

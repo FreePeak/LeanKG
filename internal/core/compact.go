@@ -18,6 +18,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/budget"
 	"github.com/FreePeak/LeanKG/internal/errs"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
@@ -536,6 +537,14 @@ func (e *Engine) HitElements(ctx context.Context, hits []map[string]any, full bo
 		el.Content, _ = h["content"].(string)
 		if h["interface_spec"] == true {
 			el.Metadata = map[string]any{"interface_spec": true}
+		}
+		if h[index.DeclarationKey] == true {
+			el.Metadata = map[string]any{index.DeclarationKey: true}
+		}
+		// A cut snippet does not end where the element does, so its lines have
+		// no number; a whole read below replaces it.
+		if len(el.Content) >= hitSnippetBytes && strings.HasSuffix(el.Content, "…") {
+			el.Content = ""
 		}
 		if full {
 			els, err := inFile(ctx, files, el.FilePath, e.st.ElementsInFile)

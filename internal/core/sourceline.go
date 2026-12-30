@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -33,38 +34,69 @@ func storedLine(el store.Element, n int) string {
 }
 
 // storedLines is the lines of el's content and the file line of the first one.
+// Only the lines that stand where the file has them are returned.
 func storedLines(el store.Element) ([]string, int) {
 	lines := strings.Split(el.Content, "\n")
-	// Content ends at the element's last line and may start above LineStart
-	// with its doc comment.
-	if len(el.Content) >= clippedContent {
+	bounded := len(el.Content) >= clippedContent
+	var first int
+	switch {
+	case el.Language == "md":
+		// A section's text starts at its title and skips the bodies under it;
+		// the document's own, at line 1, is the file.
+		first = el.LineStart
+		if len(lines) <= el.LineEnd-el.LineStart && !(bounded && el.LineStart == 1) {
+			lines = index.MarkdownOwnLines(lines)
+		}
+	case el.Metadata[index.DeclarationKey] == true:
+		return lines, el.LineStart - len(lines) + 1
+	case bounded:
 		// Nothing is above line 1 to be a doc comment: "# Title" and
 		// "#include" there are the element's own lines.
-		first := el.LineStart - min(docLines(lines), max(el.LineStart-1, 0))
-		// The bound may have cut the last line, and a short half line would
-		// pass for a whole one; a long one is printed as cut.
-		if last := len(lines) - 1; last > 0 && len(strings.TrimSpace(lines[last])) <= sourceWidth {
-			lines = lines[:last]
-		}
-		return lines, first
+		first = el.LineStart - min(docLines(lines), max(el.LineStart-1, 0))
+	default:
+		// Content ends at the element's last line and may start above
+		// LineStart with its doc comment.
+		return lines, el.LineEnd - len(lines) + 1
 	}
-	return lines, el.LineEnd - len(lines) + 1
+	// The bound may have cut the last line, and a short half line would pass
+	// for a whole one; a long one is printed as cut.
+	if last := len(lines) - 1; bounded && last > 0 && len(strings.TrimSpace(lines[last])) <= sourceWidth {
+		lines = lines[:last]
+	}
+	return lines, first
 }
 
-// wholeLine is lineAt uncut: the smallest element covering the line holds it.
-func (r qnReads) wholeLine(ctx context.Context, file string, line int) (string, error) {
+// holdsLine reports that el's stored text has line n of its file.
+func holdsLine(el store.Element, n int) bool {
+	if el.Content == "" || n < el.LineStart || n > el.LineEnd {
+		return false
+	}
+	if store.SourceMissing(el.Content) {
+		return true
+	}
+	lines, first := storedLines(el)
+	return n >= first && n-first < len(lines)
+}
+
+// holder is the smallest element of file whose stored text has line.
+func (r qnReads) holder(ctx context.Context, file string, line int) (store.Element, error) {
+	var best store.Element
 	els, err := r.withText(ctx, file)
 	if err != nil {
-		return "", err
+		return best, err
 	}
-	var best store.Element
 	for _, el := range els {
-		if el.LineStart <= line && line <= el.LineEnd && el.Content != "" &&
-			(best.Content == "" || el.LineEnd-el.LineStart < best.LineEnd-best.LineStart) {
+		if (best.Content == "" || el.LineEnd-el.LineStart < best.LineEnd-best.LineStart) && holdsLine(el, line) {
 			best = el
 		}
 	}
-	return storedLine(best, line), nil
+	return best, nil
+}
+
+// wholeLine is lineAt uncut.
+func (r qnReads) wholeLine(ctx context.Context, file string, line int) (string, error) {
+	best, err := r.holder(ctx, file, line)
+	return storedLine(best, line), err
 }
 
 // cutSource trims one source line and cuts it to sourceWidth.
