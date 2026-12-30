@@ -995,18 +995,18 @@ func (e *Engine) graphCallSites(ctx context.Context, req QueryRequest, a graphAr
 	rendered, reads := siteLines(shown, siteSeeds(walk, bySeed), len(walk) > 1), e.graphReads()
 	unheld := e.unheldLines(ctx)
 	for i, s := range shown {
-		src, ok := moved[s.File+":"+strconv.Itoa(s.Line)]
-		if !ok {
-			src, err = reads.lineAt(ctx, s.File, s.Line)
-			if err == nil && src == "" && incoming && s.QN == s.File+moduleText {
-				src, err = unheld(s.File, s.Line)
+		if src, ok := moved[s.File+":"+strconv.Itoa(s.Line)]; ok {
+			if src != "" {
+				rendered[i] += " | " + src
 			}
-			if err != nil {
-				return nil, err
-			}
+			continue
 		}
-		if src != "" {
-			rendered[i] += " | " + src
+		read := unheld
+		if !incoming || s.QN != s.File+moduleText {
+			read = nil
+		}
+		if rendered[i], err = reads.withLine(ctx, rendered[i], s.File, s.Line, read); err != nil {
+			return nil, err
 		}
 	}
 	resp["sites"] = rendered
@@ -1072,15 +1072,9 @@ func transitiveLines(ctx context.Context, reads qnReads, unheld func(string, int
 			continue
 		}
 		line := fmt.Sprintf("%s:%d %s d%d", r.File, r.Lines[0], r.Symbol, r.Depth)
-		src, err := reads.lineAt(ctx, r.File, r.Lines[0])
-		if err == nil && src == "" {
-			src, err = unheld(r.File, r.Lines[0])
-		}
+		line, err := reads.withLine(ctx, line, r.File, r.Lines[0], unheld)
 		if err != nil {
 			return nil, err
-		}
-		if src != "" {
-			line += " | " + src
 		}
 		out = append(out, line)
 	}

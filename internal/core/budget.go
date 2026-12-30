@@ -53,19 +53,16 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 		}
 		return ans, nil
 	}
-	added := &addedLines{}
+	added := addedLines{}
 	ctx = context.WithValue(ctx, addedKey{}, added)
 	out, err := e.Query(ctx, req)
 	if err != nil {
 		return Answer{Raw: out}, err
 	}
 	body, st := EnforceBudget(out, req.Action, override)
-	if st.Truncated && added.used {
+	if st.Truncated && len(added) > 0 {
 		// Without the added lines, so that the cap takes no row for them.
-		added.bare = true
-		if out, err = e.Query(ctx, req); err != nil {
-			return Answer{Raw: out}, err
-		}
+		out = added.without(out)
 		body, st = EnforceBudget(out, req.Action, override)
 	}
 	if wanted {

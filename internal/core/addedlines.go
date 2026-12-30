@@ -2,28 +2,63 @@ package core
 
 import (
 	"context"
+	"maps"
 	"slices"
 )
 
-// A callers row on a line that no element's text holds gets that line from the
-// file. It is added text: a size limit takes it back before it takes a row.
+// A row whose line the smallest element around it does not hold gets that line
+// from a larger element, or from the file, and a row on a member whose text
+// stops at its declaration gets the declaration. It is added text: a size limit
+// takes it back before it takes a row.
 
-// addedLines is what one request knows of the lines it added: used says some
-// were, bare asks for none.
-type addedLines struct{ used, bare bool }
+// addedLines is the rows of one structured answer that hold an added line, each
+// with the row as it is without.
+type addedLines map[string]string
 
 type addedKey struct{}
+
+// without is out with none of the added lines.
+func (a addedLines) without(out map[string]any) map[string]any {
+	out = maps.Clone(out)
+	for key, v := range out {
+		if rows, ok := v.([]string); ok {
+			rows = slices.Clone(rows)
+			for i, row := range rows {
+				if bare, ok := a[row]; ok {
+					rows[i] = bare
+				}
+			}
+			out[key] = rows
+		}
+	}
+	return out
+}
+
+// withLine is row with the source at file:line behind it. unheld, when given,
+// reads a line that no element's text holds.
+func (r qnReads) withLine(ctx context.Context, row, file string, line int, unheld func(string, int) (string, error)) (string, error) {
+	el, added, err := r.holder(ctx, file, line)
+	src := SourceLine(el, line)
+	if err == nil && src == "" && unheld != nil {
+		src, err = unheld(file, line)
+		added = true
+	}
+	if err != nil || src == "" {
+		return row, err
+	}
+	full := row + " | " + src
+	if rows, ok := ctx.Value(addedKey{}).(addedLines); ok && added {
+		rows[full] = row
+	}
+	return full, nil
+}
 
 // unheldLines is line n of file for such a row, "" where the file no longer has
 // the lines the index read or cannot be read.
 func (e *Engine) unheldLines(ctx context.Context) func(file string, n int) (string, error) {
 	var indexed func(string) bool
 	read := e.sourceLines()
-	added, _ := ctx.Value(addedKey{}).(*addedLines)
 	return func(file string, n int) (string, error) {
-		if added != nil && added.bare {
-			return "", nil
-		}
 		if indexed == nil {
 			var err error
 			if indexed, err = e.asIndexed(ctx); err != nil {
@@ -36,9 +71,6 @@ func (e *Engine) unheldLines(ctx context.Context) func(file string, n int) (stri
 		text, err := read(file, n)
 		if err != nil {
 			return "", nil
-		}
-		if added != nil && text != "" {
-			added.used = true
 		}
 		return text, nil
 	}

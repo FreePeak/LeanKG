@@ -18,6 +18,7 @@ import (
 
 	"github.com/FreePeak/LeanKG/internal/budget"
 	"github.com/FreePeak/LeanKG/internal/errs"
+	"github.com/FreePeak/LeanKG/internal/index"
 	"github.com/FreePeak/LeanKG/internal/store"
 	"github.com/FreePeak/LeanKG/internal/telemetry"
 )
@@ -131,7 +132,7 @@ func (a *answerText) line(format string, args ...any) {
 // Compact answers req in the compact form. raw is the structured answer behind
 // the text, for accounting.
 func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, raw map[string]any, err error) {
-	ctx, misses := store.CollectMisses(ctx)
+	ctx, misses := store.CollectMisses(context.WithValue(ctx, textLineCtx{}, true))
 	text, raw, err = e.compact(ctx, req)
 	if why := sourceMissed(misses); why != "" && err == nil {
 		text += "-- source not available: " + why + "\n"
@@ -536,6 +537,12 @@ func (e *Engine) HitElements(ctx context.Context, hits []map[string]any, full bo
 		el.Content, _ = h["content"].(string)
 		if h["interface_spec"] == true {
 			el.Metadata = map[string]any{"interface_spec": true}
+		}
+		if n, ok := h[index.TextLineKey].(int); ok {
+			if el.Metadata == nil {
+				el.Metadata = map[string]any{}
+			}
+			el.Metadata[index.TextLineKey] = n
 		}
 		if full {
 			els, err := inFile(ctx, files, el.FilePath, e.st.ElementsInFile)

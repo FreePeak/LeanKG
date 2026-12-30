@@ -865,6 +865,20 @@ type QueryRequest struct {
 // Every answer, whatever its shape, carries access (see stampAccess): who the
 // caller is allowed as and which project the answer came from.
 func (e *Engine) Query(ctx context.Context, req QueryRequest) (map[string]any, error) {
+	resp, err := e.ladder(ctx, req)
+	if ctx.Value(textLineCtx{}) == nil {
+		hits, _ := resp["hits"].([]map[string]any)
+		for _, h := range hits {
+			delete(h, index.TextLineKey)
+		}
+	}
+	return resp, err
+}
+
+// textLineCtx marks a compact answer, which numbers the lines of its hits.
+type textLineCtx struct{}
+
+func (e *Engine) ladder(ctx context.Context, req QueryRequest) (map[string]any, error) {
 	req.Action = CanonicalAction(req.Action)
 	// Resolve the scope ONCE, before the ladder, so an unknown value is refused
 	// even when the ladder answers at L1/L2 — otherwise a caller asking for
@@ -1387,8 +1401,15 @@ func shapeElement(el store.Element) map[string]any {
 		m["interface_spec"] = true
 	}
 	content := el.Content
+	// Where the snippet's first line is, which the snippet no longer says
+	// once it is cut; Query keeps it for the compact renderers only.
+	if _, said := textLine(el); said || len(content) > hitSnippetBytes {
+		if _, first := storedLines(el); first > 0 {
+			m[index.TextLineKey] = first
+		}
+	}
 	if len(content) > hitSnippetBytes {
-		content = store.ClipUTF8(content, hitSnippetBytes) + "…"
+		content = strings.TrimSuffix(store.ClipUTF8(content, hitSnippetBytes), "\r") + "…"
 	}
 	m["content"] = content
 	return m
