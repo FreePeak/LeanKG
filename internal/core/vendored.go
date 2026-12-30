@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -33,6 +34,7 @@ type vendorTree struct {
 	project map[string]bool                   // of every package of the project
 	unknown bool                              // go.mod does not say all of them
 	lost    *notRead                          // what could not be searched
+	goDirs  map[string]bool                   // of the project
 }
 
 // vendorTree is empty, and costs a stat per directory, where nothing is vendored.
@@ -46,6 +48,7 @@ func (e *Engine) vendorTree(ctx context.Context, keep func(string) bool) (vendor
 		return out, err
 	}
 	goDirs := goDirsOf(records)
+	out.goDirs = goDirs
 	at := func(rel string) string { return filepath.Join(e.projectDir, filepath.FromSlash(rel)) }
 	seen := map[string]bool{}
 	for _, dir := range slices.Collect(maps.Keys(goDirs)) {
@@ -241,6 +244,14 @@ func (e *Engine) vendoredImplementers(ctx context.Context, iface store.Element, 
 	names := slices.Concat(methods, slices.Collect(maps.Keys(embeddable)))
 	// An unexported method can be had from another package only by embedding.
 	structural := !slices.ContainsFunc(methods, func(m string) bool { return !token.IsExported(m) })
+	// Such a method that iface declares itself is had only from its package, so
+	// by vendored code that imports the project or is a copy of it.
+	modules, said := e.modulePaths(tree)
+	_, known := tree.paths(path.Dir(iface.FilePath))
+	sealed := !structural && known && said && e.declaresUnexported(iface)
+	reaches := slices.ContainsFunc(tree.files, func(file string) bool {
+		return within(modules, path.Dir(file[strings.LastIndex("/"+file, "/vendor/")+len("vendor/"):]))
+	})
 	var mu sync.Mutex
 	var hit []string
 	projects := false
@@ -270,6 +281,7 @@ func (e *Engine) vendoredImplementers(ctx context.Context, iface store.Element, 
 		mu.Lock()
 		defer mu.Unlock()
 		projects = projects || ofProject
+		reaches = reaches || slices.ContainsFunc(specs, func(s string) bool { return within(modules, s) })
 		if found {
 			hit = append(hit, file)
 		}
@@ -290,6 +302,65 @@ func (e *Engine) vendoredImplementers(ctx context.Context, iface store.Element, 
 			}
 		}
 	}
+	if sealed && !reaches {
+		hit = nil
+	}
 	slices.Sort(hit)
 	return joinLines([]string{someFiles("vendored code is not indexed and may implement it: ", slices.Compact(hit)), tree.note()}), err
+}
+
+// modulePaths is the import paths of the project's packages and of the
+// directories above them, so of its modules. said is false where a go.mod gives
+// none for its directory: it was not read, names nothing or is replaced.
+func (e *Engine) modulePaths(tree vendorTree) (paths map[string]bool, said bool) {
+	paths, said = map[string]bool{}, true
+	for dir := range tree.goDirs {
+		for ; ; dir = path.Dir(dir) {
+			of, known := tree.paths(dir)
+			for _, p := range of {
+				paths[p] = true
+			}
+			if !known {
+				_, err := os.Lstat(filepath.Join(e.projectDir, filepath.FromSlash(dir), "go.mod"))
+				said = said && errors.Is(err, fs.ErrNotExist)
+			}
+			if dir == "." {
+				break
+			}
+		}
+	}
+	return paths, said
+}
+
+// within reports that spec is one of paths or below one.
+func within(paths map[string]bool, spec string) bool {
+	for ; spec != "." && spec != "/"; spec = path.Dir(spec) {
+		if paths[spec] {
+			return true
+		}
+	}
+	return false
+}
+
+// declaresUnexported reports that iface's own declaration holds a method that no
+// other package can declare.
+func (e *Engine) declaresUnexported(iface store.Element) (found bool) {
+	src, err := e.readFile(iface.FilePath)
+	if err != nil {
+		return false
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), iface.FilePath, src, parser.SkipObjectResolution)
+	if err != nil {
+		return false
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if t, ok := n.(*ast.TypeSpec); ok && t.Name.Name == iface.Name {
+			if i, ok := t.Type.(*ast.InterfaceType); ok {
+				found = slices.ContainsFunc(i.Methods.List, func(m *ast.Field) bool { return len(m.Names) > 0 && !m.Names[0].IsExported() })
+			}
+		}
+		_, local := n.(*ast.FuncDecl)
+		return !local
+	})
+	return found
 }
