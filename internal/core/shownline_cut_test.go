@@ -102,7 +102,8 @@ func TestCutTextWithoutItsFirstLine(t *testing.T) {
 	}
 }
 
-// A line that only a larger element holds is added text.
+// A line that only a larger element holds is added text, and so is the line of
+// an element whose text stops at its declaration.
 func TestLineOfALargerElementIsAdded(t *testing.T) {
 	member := store.Element{Name: "m", Language: "ts", LineStart: 3, LineEnd: 5, Content: "  m() {",
 		Metadata: map[string]any{index.TextLineKey: 3}}
@@ -118,8 +119,8 @@ func TestLineOfALargerElementIsAdded(t *testing.T) {
 			t.Errorf("line %d = %q, %v", line, got, err)
 		}
 	}
-	if len(rows) != 1 || rows["row | probe()"] != "row" {
-		t.Errorf("added rows %v, want line 4 alone", rows)
+	if len(rows) != 2 || rows["row | probe()"] != "row" || rows["row | m() {"] != "row" {
+		t.Errorf("added rows %v, want lines 3 and 4", rows)
 	}
 }
 

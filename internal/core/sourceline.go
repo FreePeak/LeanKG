@@ -96,9 +96,10 @@ func holdsLine(el store.Element, n int) bool {
 	return n >= first && n-first < len(lines)
 }
 
-// holder is the smallest element of file whose stored text has line; around
-// says that a smaller one covers the line and does not hold it.
-func (r qnReads) holder(ctx context.Context, file string, line int) (best store.Element, around bool, err error) {
+// holder is the smallest element of file whose stored text has line. added says
+// that a smaller one covers the line without holding it, or that the text stops
+// at the declaration.
+func (r qnReads) holder(ctx context.Context, file string, line int) (best store.Element, added bool, err error) {
 	els, err := r.withText(ctx, file)
 	if err != nil {
 		return best, false, err
@@ -118,7 +119,9 @@ func (r qnReads) holder(ctx context.Context, file string, line int) (best store.
 			best = el
 		}
 	}
-	return best, best.Content != "" && smaller(near, best), nil
+	_, short := textLine(best)
+	short = short && len(best.Content) < clippedContent
+	return best, best.Content != "" && (short || smaller(near, best)), nil
 }
 
 // wholeLine is lineAt uncut.

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
-	"strings"
 )
 
 // TokenBudget caps a JSON response by tool name, ported from
@@ -492,17 +491,7 @@ func cutRunes(s string, n int) string {
 	if len(r) <= n {
 		return s
 	}
-	return markCut(string(r[:n]))
-}
-
-// markCut ends kept with the mark of a cut. A row of which only the source line
-// was cut, to nothing, is whole without it: a mark behind "a.go:12" would read
-// as a line number cut short.
-func markCut(kept string) string {
-	if i := strings.LastIndex(kept, " |"); i >= 0 && strings.TrimSpace(kept[i+2:]) == "" {
-		return kept[:i]
-	}
-	return kept + truncMark
+	return string(r[:n]) + truncMark
 }
 
 // cutString cuts s so its JSON encoding fits budget bytes (escapes counted).
@@ -517,5 +506,5 @@ func cutString(s string, budget int) string {
 			hi = mid - 1
 		}
 	}
-	return markCut(string(r[:lo]))
+	return string(r[:lo]) + truncMark
 }

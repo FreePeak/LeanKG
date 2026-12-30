@@ -7,8 +7,9 @@ import (
 )
 
 // A row whose line the smallest element around it does not hold gets that line
-// from a larger element, or from the file. It is added text: a size limit takes
-// it back before it takes a row.
+// from a larger element, or from the file, and a row on a member whose text
+// stops at its declaration gets the declaration. It is added text: a size limit
+// takes it back before it takes a row.
 
 // addedLines is the rows of one structured answer that hold an added line, each
 // with the row as it is without.
