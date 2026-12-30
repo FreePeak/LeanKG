@@ -496,3 +496,63 @@ func TestPushSkipsRowsThatBelongToOthers(t *testing.T) {
 		}
 	}
 }
+
+// The address given to --remote can carry a credential in its userinfo or its
+// query: what a push or a pull prints names the server and repeats neither.
+func TestOutputNamesTheRemoteWithoutItsCredentials(t *testing.T) {
+	clearTokenEnv(t)
+	st := openStore(t)
+	seedGraph(t, st)
+	graph := graphBody(t, st, "local", "svc")
+	answer := func(byPath map[string]string) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, ok := byPath[r.URL.Path]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = io.WriteString(w, body)
+		}))
+		t.Cleanup(srv.Close)
+		return strings.TrimPrefix(srv.URL, "http://")
+	}
+	const login = "http://agentname:hunter2x@"
+	for name, c := range map[string]struct{ host, remote, push, pull string }{
+		"works":          {host: answer(map[string]string{GraphPath: graph, PushPath: "{}"}), push: "Pushed", pull: "Pulled"},
+		"older server":   {host: answer(map[string]string{StatusPath: "{}", PushPath: "{}"}), push: "Pushed", pull: "Successfully connected to"},
+		"no graph":       {host: answer(map[string]string{GraphPath: "{}", PushPath: "{}"}), push: "Pushed", pull: "with no graph document"},
+		"broken answers": {host: answer(map[string]string{GraphPath: `{"elements":[1],"relationships":[]}`, PushPath: "{}", CommitPath: "no", ManifestPath: `{"files":{"gone.go":"1"},"push_id":"p"}`}), push: "decode commit answer from", pull: "decode graph from"},
+		"nothing there":  {host: strings.TrimPrefix(deadRemote(t), "http://"), push: "push to", pull: "pull from"},
+		"wrong port":     {remote: login + "127.0.0.1:port", push: "http://", pull: "http://"},
+		"slash in it":    {remote: "http://agentname:hunter2x/more@127.0.0.1:1", push: "http://", pull: "http://"},
+		"no scheme":      {remote: "agentname:hunter2x@127.0.0.1:1", push: "http://", pull: "http://"},
+		"other scheme":   {remote: "agentname://hunter2x@127.0.0.1:1", push: "http://", pull: "http://"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if c.host != "" {
+				c.remote = login + strings.TrimSuffix(c.host, "/") + "/?key=s3cretq"
+			}
+			opts := Options{Remote: c.remote, Token: "t", Env: "local", ProjectDir: "/x/svc"}
+			pushed, err := Push(context.Background(), st, opts)
+			push := pushed.Message()
+			if err != nil {
+				push = err.Error()
+			}
+			pulled, err := Pull(context.Background(), openStore(t), opts)
+			pull := pulled.Message()
+			if err != nil {
+				pull = err.Error()
+			}
+			for _, got := range []struct{ text, want string }{{push, c.push}, {pull, c.pull}} {
+				if !strings.Contains(got.text, got.want) || !strings.Contains(got.text, strings.TrimSuffix(c.host, "/")) {
+					t.Errorf("%q does not say %q of %q", got.text, got.want, c.host)
+				}
+				for _, secret := range []string{"agentname", "hunter2x", "s3cretq"} {
+					if strings.Contains(got.text, secret) {
+						t.Errorf("%q repeats %q", got.text, secret)
+					}
+				}
+			}
+		})
+	}
+}
