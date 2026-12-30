@@ -58,6 +58,15 @@ func isScriptLang(lang string) bool {
 	return lang == "ts" || lang == "tsx" || lang == "js" || lang == "jsx"
 }
 
+// ScriptFlags is how jsts reads the script file p.
+func ScriptFlags(p string) (jsx, typed bool) {
+	ext := strings.TrimPrefix(path.Ext(p), ".")
+	if ext == "mts" || ext == "cts" {
+		ext = "ts"
+	}
+	return scriptFlags(ext)
+}
+
 // scriptFlags is how jsts reads a file of the script language lang.
 func scriptFlags(lang string) (jsx, typed bool) { return lang != "ts", lang == "ts" || lang == "tsx" }
 

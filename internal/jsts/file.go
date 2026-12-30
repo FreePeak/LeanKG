@@ -150,7 +150,9 @@ type File struct {
 	// Implements is what a class names after "implements".
 	Implements map[string][]Binding
 	Symbols    []Symbol
-	Types      map[string]Binding // exported name -> the type it is
+	// Variables is the module's variables whose lines Holder can name.
+	Variables []Variable
+	Types     map[string]Binding // exported name -> the type it is
 	// Sites and Made are filled by ParseSites only (site.go). Made is what gave
 	// each exported variable its value.
 	Sites []Site

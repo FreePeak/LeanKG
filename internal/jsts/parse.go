@@ -1524,6 +1524,9 @@ func (p *parser) variables(i int) {
 				}
 			}
 		}
+		if name != "" && scope == p.module() && !p.is(i-1, "declare") && p.is(j, "=") {
+			p.holds(name, from, nameAt, end)
+		}
 		if exported && name != "" {
 			p.pend = append(p.pend, pending{at: j - 1, ref: -1, export: name, name: name})
 		}
