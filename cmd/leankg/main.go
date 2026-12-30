@@ -1290,6 +1290,7 @@ func cmdIndex(ctx context.Context, args []string) error {
 	if os.Getenv("GOGC") == "" {
 		defer debug.SetGCPercent(debug.SetGCPercent(indexGCPercent))
 	}
+	noteStopsAt(storeOptions(storeDir, "", ""))
 	defer guardIndexRun()()
 	mode := indexMode{rebaseRoot: *rebase, rebuild: *rebuild}
 	if *stopOnEOF {

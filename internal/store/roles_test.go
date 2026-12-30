@@ -93,6 +93,10 @@ func TestBackendModeReportsOpenMode(t *testing.T) {
 	if got := b.Mode(); got != RW {
 		t.Errorf("Mode() on RW store = %v, want RW", got)
 	}
+	// A store without tables is refused read-only.
+	if err := rw.Migrate(context.Background()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
 	if err := rw.Close(); err != nil {
 		t.Fatalf("Close RW: %v", err)
 	}

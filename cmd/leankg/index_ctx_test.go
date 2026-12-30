@@ -65,19 +65,17 @@ func TestRunIndexStopsOnDoneContext(t *testing.T) {
 				return
 			}
 			st, err := openStore(context.Background(), dir, "", store.RO)
+			// A run that stopped before the migration left a store without
+			// tables: a read-only open refuses it as not indexed.
 			if err != nil {
-				t.Fatalf("store does not open after a stopped run: %v", err)
+				if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "has no tables yet") {
+					t.Fatalf("store does not open after a stopped run: %v", err)
+				}
+				return
 			}
 			defer st.Close()
-			// A run cancelled after the open but before its first store call
-			// stops at the migration (CX-19 ctx-aware Migrate), so the store may
-			// have no schema yet. Nothing was indexed either way.
-			n, err := st.ElementCount(context.Background())
-			if err != nil && !strings.Contains(err.Error(), "no such table") {
-				t.Fatalf("element count after a stopped run: %v", err)
-			}
-			if err == nil && n != 0 {
-				t.Fatalf("elements after a run stopped before its first file = %d, want 0", n)
+			if n, err := st.ElementCount(context.Background()); err != nil || n != 0 {
+				t.Fatalf("elements after a run stopped before its first file = %d (%v), want 0", n, err)
 			}
 		})
 	}

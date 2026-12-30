@@ -999,7 +999,7 @@ leankg harness search <query...> [--kind K] [--harness H] [--limit N]
 | --- | --- |
 | `LEANKG_DB_ENGINE` | `sqlite` (default) or `postgres` |
 | `LEANKG_PG_URL` | PostgreSQL URL when `LEANKG_DB_ENGINE=postgres` |
-| `LEANKG_INDEX_MAX_MB` | Memory an index run may use, default 2048; above it the run ends and `status` says so under `last_index_run` until the next run starts (SQLite store only); `0` turns the limit off |
+| `LEANKG_INDEX_MAX_MB` | Memory an index run may use, default 2048; above it the run ends and `status` says so under `last_index_run` until the next run starts (SQLite store only; if the run ended while it made a new store, `status` fails and gives the reason); `0` turns the limit off |
 | `LEANKG_PROJECT_DIRS` | Comma-separated repositories served by one process |
 | `LEANKG_TRUST_REPO` | `1` lets a server that others can reach trust the repository's own settings and links again, and a listening serve start on a store or root the repository names; ignored with a webhook secret ([deployment](deployment.md#updating-a-hub-from-git-webhook)) |
 | `LEANKG_PROJECT` | Default project for `query` and `impact` |
