@@ -29,7 +29,8 @@ func TestARunThatEndsWellLeavesNoStopReason(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n\nfunc A() {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenBackend(ctx, store.OpenOptions{DBPath: filepath.Join(t.TempDir(), "s.db"), Mode: store.RW})
+	at := store.OpenOptions{DBPath: filepath.Join(t.TempDir(), "s.db"), Mode: store.RW}
+	st, err := store.OpenBackend(ctx, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +39,7 @@ func TestARunThatEndsWellLeavesNoStopReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	noted := false
-	note := store.StopNoter(st)
+	note := store.StopNoterAt(at)
 	run := stopsMidRun{ctx, new(sync.Once), func(why string) { note(why); noted = store.StoppedReason(st) != "" }}
 	if _, err := IndexDir(run, st, dir); err != nil {
 		t.Fatal(err)
