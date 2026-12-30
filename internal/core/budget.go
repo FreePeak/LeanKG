@@ -87,28 +87,16 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 	return Answer{Body: body, Raw: out, Stats: st}, nil
 }
 
-// sitesFirst gives up the source text of site lines, from the last one on,
-// before the cap takes a site. body and st are the answer cut as it is.
+// sitesFirst gives up the source text of the answer's sites, from the last one
+// on, before the cap takes a site. body and st are the answer cut as it is.
 func sitesFirst(out map[string]any, action string, override int, body any, st budget.Stats) (any, budget.Stats) {
-	type at struct {
-		key string
-		i   int
-	}
-	var texts []at
-	bare, sites := maps.Clone(out), map[string]map[string]bool{} // by key with texts
-	for _, key := range slices.Sorted(maps.Keys(out)) {
-		lines, _ := out[key].([]string)
-		cut := slices.Clone(lines)
-		for i, l := range lines {
-			if site, _, ok := strings.Cut(l, " | "); ok {
-				cut[i], bare[key], texts = site, cut, append(texts, at{key, i})
-				sites[key] = map[string]bool{}
-			}
-		}
-		if set := sites[key]; set != nil {
-			for _, l := range cut {
-				set[l] = true
-			}
+	lines, _ := out["sites"].([]string)
+	bare, texts, whole := slices.Clone(lines), []int{}, map[string]bool{}
+	for i, l := range lines {
+		site, _, ok := strings.Cut(l, " | ")
+		bare[i], whole[site] = site, true
+		if ok {
+			texts = append(texts, i)
 		}
 	}
 	if len(texts) == 0 {
@@ -116,43 +104,32 @@ func sitesFirst(out map[string]any, action string, override int, body any, st bu
 	}
 	// with is the answer holding the first n texts.
 	with := func(n int) (any, budget.Stats) {
-		m := maps.Clone(bare)
-		for _, t := range texts[:n] {
-			lines := slices.Clone(m[t.key].([]string))
-			lines[t.i] = out[t.key].([]string)[t.i]
-			m[t.key] = lines
+		m, sites := maps.Clone(out), slices.Clone(bare)
+		for _, i := range texts[:n] {
+			sites[i] = lines[i]
 		}
+		m["sites"] = sites
 		return EnforceBudget(m, action, override)
 	}
-	// listed ranks an answer by the rows it holds, then by those held whole.
+	// listed ranks an answer by the sites it holds, then by those held whole.
 	listed := func(v any) (n int) {
 		m, _ := v.(map[string]any)
-		for key, set := range sites {
-			// An answer that was not cut still holds the engine's own type.
-			lines, _ := m[key].([]string)
-			if cut, ok := m[key].([]any); ok {
-				for _, l := range cut {
-					s, _ := l.(string)
-					lines = append(lines, s)
-				}
-			}
-			for _, s := range lines {
-				n += 1 << 20
-				if site, _, _ := strings.Cut(s, " | "); set[site] {
-					n++
-				}
+		sites := Strings(m["sites"])
+		for _, l := range sites {
+			if site, _, _ := strings.Cut(l, " | "); whole[site] {
+				n++
 			}
 		}
-		return n
+		return n + len(sites)*(len(lines)+1)
 	}
 	least, _ := with(0)
-	if listed(least) <= listed(body) {
+	most := listed(least)
+	if most <= listed(body) {
 		return body, st // it already holds as much, with its texts
 	}
-	// As many texts as fit without costing one of those rows.
-	n := sort.Search(len(texts), func(n int) bool { b, _ := with(n + 1); return listed(b) < listed(least) })
-	body, leastSt := with(n)
-	st.Actual = leastSt.Actual
+	// As many texts as fit without costing one of those sites.
+	body, cut := with(sort.Search(len(texts), func(n int) bool { b, _ := with(n + 1); return listed(b) < most }))
+	st.Actual = cut.Actual
 	return body, st
 }
 

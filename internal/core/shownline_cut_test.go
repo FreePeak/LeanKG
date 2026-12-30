@@ -3,10 +3,12 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/FreePeak/LeanKG/internal/gitobj/gittest"
+	"github.com/FreePeak/LeanKG/internal/graph"
 	"github.com/FreePeak/LeanKG/internal/store"
 )
 
@@ -128,5 +130,72 @@ func TestSitesOutlastTheirText(t *testing.T) {
 		if tokens == 1100 && !strings.Contains(all, " | ") {
 			t.Errorf("budget %d leaves no text: %s", tokens, raw)
 		}
+	}
+}
+
+// Beside other long lists, too, the cap alone never lists more sites, and the
+// text of a list that is not of sites stays as the cap cuts it.
+func TestSitesFirstAgainstTheCapAlone(t *testing.T) {
+	list := func(format string, n int) (out []string) {
+		for i := range n {
+			out = append(out, fmt.Sprintf(format, i))
+		}
+		return out
+	}
+	text := " | " + strings.Repeat("some words of a line ", 4)
+	rows := func(body any, key string) (n, texts int) {
+		var m map[string]any
+		raw, _ := json.Marshal(body)
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		lines, _ := m[key].([]any)
+		for _, l := range lines {
+			if strings.Contains(l.(string), " | ") {
+				texts++
+			}
+		}
+		return len(lines), texts
+	}
+	fewer := 0
+	for tokens := 300; tokens <= 6000; tokens += 100 {
+		out := map[string]any{"sites": list("a/long/path/of/a/file.go:%d a/long/path/of/a/file.go::run via=calls"+text, 50),
+			"callees": list("a/long/path/of/a/file.go::callee%d", 200)}
+		alone, st := EnforceBudget(out, "callees", tokens)
+		if st.Truncated {
+			got, _ := sitesFirst(out, "callees", tokens, alone, st)
+			had, _ := rows(alone, "sites")
+			has, _ := rows(got, "sites")
+			if has < had {
+				t.Errorf("budget %d: %d sites, the cap alone lists %d", tokens, has, had)
+			}
+			if has > had {
+				fewer++
+			}
+		}
+		out = map[string]any{"possible_callers": list("a/file.go:%d"+text, 197)}
+		alone, st = EnforceBudget(out, "impact", tokens)
+		got, _ := sitesFirst(out, "impact", tokens, alone, st)
+		n, texts := rows(alone, "possible_callers")
+		if gotN, gotTexts := rows(got, "possible_callers"); gotN != n || gotTexts != texts {
+			t.Errorf("budget %d: possible callers %d with %d texts, the cap alone %d with %d", tokens, gotN, gotTexts, n, texts)
+		}
+	}
+	if fewer == 0 {
+		t.Error("no budget here makes the cap take a site for a text")
+	}
+}
+
+// A hit of a long interface method is still a declaration only.
+func TestCutHitStaysAnInterfaceSpec(t *testing.T) {
+	el := store.Element{Name: "Put", ElementType: "method", Language: "go", LineStart: 30, LineEnd: 30,
+		Content:  strings.Repeat("// words of the comment\n", 20) + "Put()",
+		Metadata: map[string]any{"interface_spec": true}}
+	hits, err := (&Engine{}).HitElements(context.Background(), []map[string]any{shapeElement(el)}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, said := textLine(hits[0]); !said || !graph.IsInterfaceSpec(hits[0]) {
+		t.Errorf("metadata %v, want both marks", hits[0].Metadata)
 	}
 }

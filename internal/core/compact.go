@@ -539,7 +539,10 @@ func (e *Engine) HitElements(ctx context.Context, hits []map[string]any, full bo
 			el.Metadata = map[string]any{"interface_spec": true}
 		}
 		if n, ok := h[index.TextLineKey].(int); ok {
-			el.Metadata = map[string]any{index.TextLineKey: n}
+			if el.Metadata == nil {
+				el.Metadata = map[string]any{}
+			}
+			el.Metadata[index.TextLineKey] = n
 		}
 		if full {
 			els, err := inFile(ctx, files, el.FilePath, e.st.ElementsInFile)
