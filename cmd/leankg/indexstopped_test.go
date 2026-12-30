@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -25,28 +26,36 @@ func TestStatusSaysThatTheLastIndexRunStoppedForMemory(t *testing.T) {
 	if err == nil || !strings.Contains(string(out), "more than 1 MB of memory") {
 		t.Fatalf("the run was not ended for memory: %v\n%s", err, out)
 	}
-	status := func() string {
-		t.Helper()
-		out, err := printed(t, func() error { return cmdStatus(ctx, []string{"--project", dir}) })
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
+	status := func() (string, error) {
+		out, err := exec.CommandContext(ctx, cliBin, "status", "--project", dir).CombinedOutput()
+		return string(out), err
 	}
-	got := status()
-	for _, want := range []string{`"last_index_run"`, "more than 1 MB of memory", "LEANKG_INDEX_MAX_MB", "leankg index"} {
+	// The ceiling ends the run at any moment. Before the store has its tables,
+	// status refuses it and says why; later it answers and says why.
+	got, err := status()
+	want := []string{"more than 1 MB of memory", "LEANKG_INDEX_MAX_MB", "leankg index"}
+	var refused *exec.ExitError
+	switch {
+	case err == nil:
+		want = append(want, `"last_index_run"`)
+	case errors.As(err, &refused) && refused.ExitCode() == 1:
+		want = append(want, "has no tables yet")
+	default:
+		t.Fatalf("status: %v\n%s", err, got)
+	}
+	for _, want := range want {
 		if !strings.Contains(got, want) {
 			t.Errorf("status misses %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, `"freshness": "fresh"`) {
-		t.Errorf("status calls a stopped run fresh:\n%s", got)
+	if strings.Contains(got, `"freshness": "fresh"`) || strings.Contains(got, "older leankg") {
+		t.Errorf("status calls a stopped run fresh or its store older:\n%s", got)
 	}
 	if err := cmdIndex(ctx, []string{"--no-embed", dir}); err != nil {
 		t.Fatal(err)
 	}
-	if got := status(); strings.Contains(got, `"last_index_run"`) {
-		t.Errorf("a finished run left the reason:\n%s", got)
+	if got, err := status(); err != nil || strings.Contains(got, `"last_index_run"`) {
+		t.Errorf("a finished run left the reason: %v\n%s", err, got)
 	}
 }
 

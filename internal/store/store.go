@@ -146,14 +146,38 @@ func openSQLiteProject(ctx context.Context, path string, mode Mode, project stri
 	}
 	s := &Store{db: db, mode: mode, path: path, project: project}
 	if mode == RO {
-		// Only a writer can rebuild the older layout, and no query reads it.
-		var old int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('code_elements', 'edge')`).Scan(&old); err == nil && old > 0 {
+		if err := s.refuseUnreadable(ctx); err != nil {
 			db.Close()
-			return nil, fmt.Errorf("store: %s %w: run `leankg index <dir>` on a repository to rebuild it", path, ErrOlderLayout)
+			return nil, err
 		}
 	}
 	return s, nil
+}
+
+// refuseUnreadable is why a read-only open cannot serve the store: it has the
+// older layout, which only a writer can rebuild and no query reads, or a run
+// was ended before it made the tables. A recorded reason is part of the answer.
+func (s *Store) refuseUnreadable(ctx context.Context) error {
+	var tables, old int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(CASE WHEN name IN ('code_elements', 'edge') THEN 1 END)
+		FROM sqlite_master WHERE type = 'table' AND name != 'schema_migrations'`).Scan(&tables, &old); err != nil {
+		return nil // the first read of the caller reports it
+	}
+	why := StoppedReason(s)
+	var err error
+	switch {
+	case tables == 0 && why != "":
+		err = missingStore{coded: errs.NewError(errs.ProjectNotInitialized, "the index store at "+s.path+" has no tables yet: nothing has been indexed there",
+			"run `leankg index <dir>` on the project")}
+	case old > 0:
+		err = fmt.Errorf("store: %s %w: run `leankg index <dir>` on a repository to rebuild it", s.path, ErrOlderLayout)
+	default:
+		return nil
+	}
+	if why != "" {
+		err = fmt.Errorf("%w; the last index run did not finish (%s)", err, why)
+	}
+	return err
 }
 
 // Close closes the underlying database and the git process, if one started.
@@ -199,6 +223,17 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	if _, err := s.db.ExecContext(ctx, schemaMigrationsDDL); err != nil {
 		return fmt.Errorf("store: ensure schema_migrations: %w", err)
+	}
+	// A new store is made in one transaction: a run ended on the way leaves no
+	// tables, not part of them, which would read as an older layout.
+	var recorded int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&recorded); err != nil {
+		return fmt.Errorf("store: read schema_migrations: %w", err)
+	}
+	if recorded == 0 {
+		if err := s.applyMigration(ctx, migrations...); err != nil {
+			return err
+		}
 	}
 	for _, m := range migrations {
 		if err := s.applyMigration(ctx, m); err != nil {
@@ -246,20 +281,43 @@ func migrationApplied(ctx context.Context, q migrationConn, version int) (bool, 
 	return n == 1, err
 }
 
-// applyMigration applies m unless the ledger records it. The migration and its
-// ledger row commit or roll back together.
-func (s *Store) applyMigration(ctx context.Context, m migration) error {
-	if done, err := migrationApplied(ctx, s.db, m.version); err != nil || done {
-		return err
+// applyMigration applies those of ms the ledger does not record, in one
+// transaction: the migrations and their ledger rows commit or roll back
+// together.
+func (s *Store) applyMigration(ctx context.Context, ms ...migration) error {
+	pending := false
+	for _, m := range ms {
+		done, err := migrationApplied(ctx, s.db, m.version)
+		if err != nil {
+			return err
+		}
+		pending = pending || !done
+	}
+	if !pending {
+		return nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	for _, m := range ms {
+		if err := migrateIn(ctx, tx, m); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: commit migrations: %w", err)
+	}
+	return nil
+}
+
+// migrateIn applies m and records it, unless it is recorded.
+func migrateIn(ctx context.Context, tx migrationConn, m migration) error {
 	if done, err := migrationApplied(ctx, tx, m.version); err != nil || done {
 		return err
 	}
+	var err error
 	if apply := migrationAppliers[m.version]; apply != nil {
 		err = apply(ctx, tx)
 	} else {
@@ -269,9 +327,6 @@ func (s *Store) applyMigration(ctx context.Context, m migration) error {
 		return fmt.Errorf("store: migration %03d %s: %w", m.version, m.name, err)
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, m.version, m.name)
-	if err == nil {
-		err = tx.Commit()
-	}
 	if err != nil {
 		return fmt.Errorf("store: record migration %03d: %w", m.version, err)
 	}

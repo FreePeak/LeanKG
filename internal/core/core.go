@@ -633,11 +633,6 @@ func (e *Engine) Status(ctx context.Context) (map[string]any, error) {
 	}
 	els, err := e.st.ElementCount(ctx)
 	if err != nil {
-		// A run ended before it made the tables leaves a store that cannot
-		// be counted: the reason says more than the failed count.
-		if why := store.StoppedReason(e.st); why != "" {
-			return nil, fmt.Errorf("the last index run did not finish (%s): %w", why, err)
-		}
 		return nil, err
 	}
 	rels, err := e.st.RelationshipCount(ctx)
