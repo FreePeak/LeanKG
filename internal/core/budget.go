@@ -54,7 +54,8 @@ func (e *Engine) QueryAnswer(ctx context.Context, req QueryRequest) (Answer, err
 		return ans, nil
 	}
 	added := addedLines{}
-	out, err := e.Query(context.WithValue(ctx, addedKey{}, added), req)
+	ctx = context.WithValue(ctx, addedKey{}, added)
+	out, err := e.Query(ctx, req)
 	if err != nil {
 		return Answer{Raw: out}, err
 	}
