@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.44.0](https://github.com/FreePeak/LeanKG/compare/v0.43.0...v0.44.0) (2026-12-30)
+
+
+### Features
+
+* lightweight code map and agent hub ([#666](https://github.com/FreePeak/LeanKG/issues/666)) ([2a23277](https://github.com/FreePeak/LeanKG/commit/2a23277902aa2657c5cfda3cb50f90f282be9210))
+* put the next step into the first answer and judge answers on the dashboard ([#668](https://github.com/FreePeak/LeanKG/issues/668)) ([8756ec9](https://github.com/FreePeak/LeanKG/commit/8756ec9f9f2778d128512dde315bb596fd6387e8))
+
+
+### Bug Fixes
+
+* **index:** keep the reason when the memory ceiling ends a run early ([#669](https://github.com/FreePeak/LeanKG/issues/669)) ([a1c31be](https://github.com/FreePeak/LeanKG/commit/a1c31be3232a9ae528e003a73f073a21d59b1ef2))
+* **store:** make a new store whole or not at all and say why a run stopped ([#671](https://github.com/FreePeak/LeanKG/issues/671)) ([1a3530e](https://github.com/FreePeak/LeanKG/commit/1a3530e80ccca7a68e1e1b812d2b8e6ef9b2ee28))
+
 ## [0.43.0](https://github.com/FreePeak/LeanKG/compare/v0.42.0...v0.43.0) (2026-12-22)
 
 
