@@ -33,21 +33,33 @@ func openStore(ctx context.Context, dir, dbPath string, mode store.Mode) (store.
 // different calls: the writer ignored LEANKG_DB_PATH, the leankg.yaml anchor
 // and the PostgreSQL engine, and gc and vacuum read --engine and then dropped it.
 func openStoreWith(ctx context.Context, dir, engine, dbPath string, mode store.Mode) (store.Backend, error) {
+	o := storeOptions(dir, engine, dbPath)
+	o.Mode = mode
+	return store.OpenBackend(ctx, o)
+}
+
+// storeOptions is the store openStoreWith opens, without its mode.
+func storeOptions(dir, engine, dbPath string) store.OpenOptions {
 	if engine == "" {
 		engine = envOr("LEANKG_DB_ENGINE", "sqlite")
 	}
 	if dbPath == "" {
 		dbPath = projectcfg.StandaloneDBPath(dir)
 	}
-	return store.OpenBackend(ctx, store.OpenOptions{ProjectDir: dir, Engine: engine, PGURL: projectcfg.PGURL(dir), DBPath: dbPath, Mode: mode})
+	return store.OpenOptions{ProjectDir: dir, Engine: engine, PGURL: projectcfg.PGURL(dir), DBPath: dbPath}
 }
 
-// openAt opens the store at names, in mode; nil is the one openStore gives dir.
-func openAt(ctx context.Context, at *store.OpenOptions, dir string, mode store.Mode) (store.Backend, error) {
+// optionsAt is the store at names; nil is the one openStore gives dir.
+func optionsAt(at *store.OpenOptions, dir string) store.OpenOptions {
 	if at == nil {
-		return openStore(ctx, dir, "", mode)
+		return storeOptions(dir, "", "")
 	}
-	o := *at
+	return *at
+}
+
+// openAt opens the store of optionsAt in mode.
+func openAt(ctx context.Context, at *store.OpenOptions, dir string, mode store.Mode) (store.Backend, error) {
+	o := optionsAt(at, dir)
 	o.Mode = mode
 	return store.OpenBackend(ctx, o)
 }
@@ -55,8 +67,15 @@ func openAt(ctx context.Context, at *store.OpenOptions, dir string, mode store.M
 // openStoreOfParent opens, in `index --worker`, the store the parent process
 // named (workerEnv): not openStore, whose location the repository can choose.
 func openStoreOfParent(ctx context.Context, dir string) (store.Backend, error) {
-	return store.OpenBackend(ctx, store.OpenOptions{ProjectDir: dir, Engine: os.Getenv("LEANKG_DB_ENGINE"),
-		PGURL: os.Getenv("LEANKG_PG_URL"), DBPath: os.Getenv(store.StandalonePathEnv), Mode: store.RW})
+	o := parentStore(dir)
+	o.Mode = store.RW
+	return store.OpenBackend(ctx, o)
+}
+
+// parentStore is the store openStoreOfParent opens, without its mode.
+func parentStore(dir string) store.OpenOptions {
+	return store.OpenOptions{ProjectDir: dir, Engine: os.Getenv("LEANKG_DB_ENGINE"),
+		PGURL: os.Getenv("LEANKG_PG_URL"), DBPath: os.Getenv(store.StandalonePathEnv)}
 }
 
 // anchorProjectDir applies the leankg.yaml project.project_path / project.root

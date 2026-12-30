@@ -71,13 +71,19 @@ var guardIndexRun = func() (stop func()) { return guardIndexMemory(indexMemoryLi
 // noteStopped records on the store being indexed why the process ends.
 var noteStopped atomic.Pointer[func(string)]
 
-// noteStopsOn makes st the store that records why this process was ended.
-func noteStopsOn(st any) {
-	note := store.StopNoter(st)
+// noteStopsAt makes the store o names the one that records why this process was
+// ended. It comes before the store is opened: the ceiling can end a run at any
+// moment. A project directory that does not exist is left alone.
+func noteStopsAt(o store.OpenOptions) {
+	if info, err := os.Stat(o.ProjectDir); err != nil || !info.IsDir() {
+		return
+	}
+	note := store.StopNoterAt(o)
 	noteStopped.Store(&note)
 }
 
 func endIndex(reason string) {
+	store.KeepStopNotes() // never released: the run must not clear the reason
 	fmt.Fprintln(os.Stderr, reason)
 	if note := noteStopped.Load(); note != nil {
 		(*note)(reason)

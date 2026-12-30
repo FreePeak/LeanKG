@@ -280,19 +280,23 @@ func (o OpenOptions) Pinned(st Backend) OpenOptions {
 	return o
 }
 
+// sqliteFile is the file a SQLite open of o uses.
+func (o OpenOptions) sqliteFile() string {
+	if o.DBPath != "" {
+		return o.DBPath
+	}
+	if p := StandaloneDBPath(o.ProjectDir); p != "" {
+		return p
+	}
+	return DefaultStorePath(o.ProjectDir)
+}
+
 // OpenBackend opens the storage that opts selects. It is the one exported
 // constructor of both engines.
 func OpenBackend(ctx context.Context, opts OpenOptions) (Backend, error) {
 	switch opts.Engine {
 	case "", EngineSQLite:
-		dbPath := opts.DBPath
-		if dbPath == "" {
-			dbPath = StandaloneDBPath(opts.ProjectDir)
-		}
-		if dbPath == "" {
-			dbPath = DefaultStorePath(opts.ProjectDir)
-		}
-		return openSQLiteProject(ctx, dbPath, opts.Mode, ProjectID(opts.ProjectDir))
+		return openSQLiteProject(ctx, opts.sqliteFile(), opts.Mode, ProjectID(opts.ProjectDir))
 	case EnginePostgres:
 		if opts.PGURL == "" {
 			return nil, fmt.Errorf("store: postgres engine requires LEANKG_PG_URL")

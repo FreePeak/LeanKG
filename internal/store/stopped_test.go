@@ -19,7 +19,7 @@ func TestStoppedReasonReadsOnlyTheStartOfARegularFile(t *testing.T) {
 	}
 	defer st.Close()
 	path := st.(stopNoted).stopNotePath()
-	StopNoter(st)("why")
+	noteStop(st, "why")
 	if got := StoppedReason(st); got != "why" {
 		t.Errorf("a regular file: %q", got)
 	}
@@ -73,10 +73,51 @@ func TestStopNoterDoesNotWriteThroughALink(t *testing.T) {
 	if err := os.Symlink(victim, st.(stopNoted).stopNotePath()); err != nil {
 		t.Skipf("no symlinks: %v", err)
 	}
-	StopNoter(st)("why")
+	noteStop(st, "why")
 	if got, err := os.ReadFile(victim); err != nil || string(got) != "keep\n" {
 		t.Errorf("the link's target was written: %q %v", got, err)
 	}
+	if got := StoppedReason(st); got != "why" {
+		t.Errorf("the reason: %q", got)
+	}
+}
+
+func noteStop(st Backend, reason string) {
+	s := st.(*Store)
+	stopNoter(s.path, s.stopNotePath())(reason)
+}
+
+// The run goes on while a process that is ending writes its reason, and must
+// not clear it.
+func TestClearStoppedWaitsWhileTheReasonIsKept(t *testing.T) {
+	st, err := OpenBackend(context.Background(), OpenOptions{DBPath: filepath.Join(t.TempDir(), "s.db"), Mode: RW})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	release := KeepStopNotes()
+	noteStop(st, "why")
+	cleared := make(chan struct{})
+	go func() { ClearStopped(st); close(cleared) }()
+	select {
+	case <-cleared:
+		t.Error("the reason was cleared while it was kept")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	<-cleared
+}
+
+// A run ended before it opened its store leaves the reason where the store
+// opened later looks for it.
+func TestStopNoterAtWritesBeforeTheStoreExists(t *testing.T) {
+	o := OpenOptions{ProjectDir: t.TempDir(), DBPath: filepath.Join(t.TempDir(), "new", "s.db"), Mode: RW}
+	StopNoterAt(o)("why")
+	st, err := OpenBackend(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
 	if got := StoppedReason(st); got != "why" {
 		t.Errorf("the reason: %q", got)
 	}

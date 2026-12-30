@@ -441,6 +441,7 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 		mode = modes[0]
 	}
 	dir := indexStoreDir(project, target)
+	noteStopsAt(optionsAt(mode.at, dir))
 	indexTarget := target
 	if source != "" {
 		synced, err := sources.Resolve(ctx, dir, source, auth, refName, sources.CLIProgress{})
@@ -489,7 +490,6 @@ func runIndex(ctx context.Context, out io.Writer, project, target, source, refNa
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
-	noteStopsOn(st)
 	reg := langs.DefaultRegistry()
 	if _, aerr := reg.Activate(ctx, indexTarget); aerr != nil {
 		return fmt.Errorf("language detection: %w", aerr)

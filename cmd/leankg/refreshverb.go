@@ -32,6 +32,7 @@ func cmdRefresh(ctx context.Context, args []string) error {
 	if len(positional) == 1 {
 		path = positional[0]
 	}
+	noteStopsAt(storeOptions(*project, "", ""))
 	defer guardIndexRun()()
 	start, policy := embedFromEnv(*embed)
 	res, err := refresh.Run(ctx, refresh.Options{
