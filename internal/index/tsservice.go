@@ -513,7 +513,8 @@ func declarationsOnly(read []jsts.Def, fe fileElements) {
 		}
 		e := &fe.elements[i]
 		if k := strings.IndexByte(e.content[min(e.docLen, len(e.content)):], '\n'); k >= 0 {
-			e.content, e.head = e.content[:e.docLen+k], true
+			e.textAt = e.start - strings.Count(e.content[:e.docLen], "\n")
+			e.content = e.content[:e.docLen+k]
 		}
 	}
 }

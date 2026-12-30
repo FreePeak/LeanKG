@@ -34,9 +34,9 @@ type indexedElem struct {
 	start   int // 1-based
 	end     int
 	content string
-	docLen  int  // bytes of content that are the prepended leading doc block (RS-10)
-	head    bool // content ends at the first line (DeclarationKey)
-	parent  int  // index into the same slice, -1 = none
+	docLen  int // bytes of content that are the prepended leading doc block (RS-10)
+	textAt  int // the file line of content's first line where it stops short of end (TextLineKey); else 0
+	parent  int // index into the same slice, -1 = none
 	qn      string
 	recv    string     // Go method receiver type
 	calls   []elemCall // the names the grammar tier read as called inside it
@@ -403,9 +403,10 @@ func finishDefinitions(ctx context.Context, rel string, src []byte, lines []stri
 // literal: not every read of it is walked.
 const LiteralKey = "literal_value"
 
-// DeclarationKey marks, in its metadata, an element whose text ends at its
-// first line, after its comment, and not at its last line.
-const DeclarationKey = "declaration_only"
+// TextLineKey holds, in the metadata of an element whose text does not end at
+// its last line (cut at the bound, or to its declaration), the file line of the
+// text's first line. Any other text is numbered from its last line.
+const TextLineKey = "text_line"
 
 // toStore converts extracted elements to store rows.
 func (fe fileElements) toStore() []store.Element {
@@ -425,11 +426,11 @@ func (fe fileElements) toStore() []store.Element {
 		if e.data {
 			out[i].Metadata = map[string]any{LiteralKey: true}
 		}
-		if e.head {
+		if e.textAt > 0 {
 			if out[i].Metadata == nil {
 				out[i].Metadata = map[string]any{}
 			}
-			out[i].Metadata[DeclarationKey] = true
+			out[i].Metadata[TextLineKey] = e.textAt
 		}
 		if e.parent >= 0 {
 			out[i].ParentQualified = fe.elements[e.parent].qn
@@ -1054,10 +1055,10 @@ func boundContent(els []indexedElem, lines []string) {
 		if e > len(lines) {
 			e = len(lines)
 		}
-		body := lines[s-1 : e]
+		body, first := lines[s-1:e], s
 		if doc := docStart(s, els[i].lang); doc < s {
 			block := thinDoc(lines[doc-1 : s-1])
-			body = append(slices.Clip(block), body...)
+			body, first = append(slices.Clip(block), body...), doc
 			// The doc block is the content's leading bytes; relationships()
 			// scans past them, so prose in it never becomes an edge.
 			if els[i].etype != "doc" {
@@ -1067,6 +1068,13 @@ func boundContent(els []indexedElem, lines []string) {
 			}
 		}
 		els[i].content = clipLines(body)
+		whole := len(body) - 1 // its bytes joined
+		for _, l := range body {
+			whole += len(l)
+		}
+		if len(els[i].content) < whole {
+			els[i].textAt = first
+		}
 	}
 }
 

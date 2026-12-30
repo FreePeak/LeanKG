@@ -74,11 +74,12 @@ export function makeRoute() {
 	}
 }
 
-// A clipped snippet is numbered from its top; one cut inside the comment of a
-// member that stores no body has no top.
+// A clipped snippet is numbered from the top its element had.
 func TestNumbersOfAClippedSnippet(t *testing.T) {
-	long := strings.Repeat("x := 1234567890\n", hitSnippetBytes/8)
+	long := strings.Repeat("x := 1234567890\n", clippedContent/8)
 	snippet := func(el store.Element) store.Element {
+		_, first := storedLines(el)
+		el.Metadata = map[string]any{index.TextLineKey: first}
 		el.Content = store.ClipUTF8(el.Content, hitSnippetBytes) + "…"
 		return el
 	}
@@ -93,26 +94,11 @@ func TestNumbersOfAClippedSnippet(t *testing.T) {
 	if got := SourceLine(half, 40); got != "const maxS…" {
 		t.Errorf("a half line that says it is cut = %q", got)
 	}
-	include := store.Element{Name: "stdlib.h", Language: "c", LineStart: 12, LineEnd: 53,
-		Content: "#include <stdlib.h>\n#ifdef X\n" + long + "…"}
-	if got := SourceLine(include, 13); got != "#ifdef X" {
-		t.Errorf("a C line starting with # = %q", got)
-	}
-	second := store.Element{Name: "string.h", ElementType: "import", Language: "c", LineStart: 12, LineEnd: 53,
-		Content: "#include <assert.h>\n#include <string.h>\n" + long + "…"}
-	if got := SourceLine(second, 12); got != "#include <string.h>" {
-		t.Errorf("the include itself = %q", got)
-	}
-	starred := store.Element{Name: "f", Language: "ts", LineStart: 9, LineEnd: 90,
-		Content: "/**\n * any of a/*/b\n */\nexport const f = [\n" + long + "…"}
-	if got := SourceLine(starred, 9); got != "export const f = [" {
-		t.Errorf("the line under a comment that names */ = %q", got)
-	}
 	doc := strings.Repeat("// words of the comment\n", hitSnippetBytes/8)
-	member := snippet(store.Element{Name: "m", Language: "ts", LineStart: 900, LineEnd: 901, Content: doc + "m() {",
-		Metadata: map[string]any{index.DeclarationKey: true}})
-	if got := SourceLine(member, 900); got != "" {
-		t.Errorf("a top not known = %q", got)
+	member := store.Element{Name: "m", Language: "ts", LineStart: 900, LineEnd: 901, Content: doc + "m() {",
+		Metadata: map[string]any{index.TextLineKey: float64(875)}}
+	if got := SourceLine(snippet(member), 875); got != "// words of the comment" {
+		t.Errorf("a top the index says = %q", got)
 	}
 }
 

@@ -132,7 +132,7 @@ func (a *answerText) line(format string, args ...any) {
 // Compact answers req in the compact form. raw is the structured answer behind
 // the text, for accounting.
 func (e *Engine) Compact(ctx context.Context, req QueryRequest) (text string, raw map[string]any, err error) {
-	ctx, misses := store.CollectMisses(ctx)
+	ctx, misses := store.CollectMisses(context.WithValue(ctx, textLineCtx{}, true))
 	text, raw, err = e.compact(ctx, req)
 	if why := sourceMissed(misses); why != "" && err == nil {
 		text += "-- source not available: " + why + "\n"
@@ -538,8 +538,8 @@ func (e *Engine) HitElements(ctx context.Context, hits []map[string]any, full bo
 		if h["interface_spec"] == true {
 			el.Metadata = map[string]any{"interface_spec": true}
 		}
-		if h[index.DeclarationKey] == true {
-			el.Metadata = map[string]any{index.DeclarationKey: true}
+		if n, ok := h[index.TextLineKey].(int); ok {
+			el.Metadata = map[string]any{index.TextLineKey: n}
 		}
 		if full {
 			els, err := inFile(ctx, files, el.FilePath, e.st.ElementsInFile)
