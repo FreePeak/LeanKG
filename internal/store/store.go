@@ -164,20 +164,18 @@ func (s *Store) refuseUnreadable(ctx context.Context) error {
 		return nil // the first read of the caller reports it
 	}
 	why := StoppedReason(s)
-	var err error
+	if why != "" {
+		why = "; the last index run did not finish (" + why + ")"
+	}
 	switch {
 	case tables == 0:
-		err = missingStore{coded: errs.NewError(errs.ProjectNotInitialized, "the index store at "+s.path+" has no tables yet: nothing has been indexed there",
+		// The reason is in the coded error: a reader may take only that.
+		return missingStore{coded: errs.NewError(errs.ProjectNotInitialized, "the index store at "+s.path+" has no tables yet: nothing has been indexed there"+why,
 			"run `leankg index <dir>` on the project")}
 	case old > 0:
-		err = fmt.Errorf("store: %s %w: run `leankg index <dir>` on a repository to rebuild it", s.path, ErrOlderLayout)
-	default:
-		return nil
+		return fmt.Errorf("store: %s %w: run `leankg index <dir>` on a repository to rebuild it%s", s.path, ErrOlderLayout, why)
 	}
-	if why != "" {
-		err = fmt.Errorf("%w; the last index run did not finish (%s)", err, why)
-	}
-	return err
+	return nil
 }
 
 // Close closes the underlying database and the git process, if one started.
