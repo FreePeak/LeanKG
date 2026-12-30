@@ -70,6 +70,8 @@ type parser struct {
 	// writes is, by name, where it is written (writes.go); nil until asked.
 	writes map[string][]int
 	budget
+
+	oddBreaks bool // see holder.go
 }
 
 type field struct{ class, name, typ string }
@@ -168,7 +170,7 @@ func ParseSites(src []byte, jsx, typed bool, want Want) (f *File) {
 	sc.toks = toks
 	n := len(toks)
 	p := &parser{t: toks, plain: plain, typed: typed, f: empty(), budget: budget{baseSteps + parseStepsPerWord*n}}
-	p.f.Incomplete = lost
+	p.f.Incomplete, p.oddBreaks = lost, oddBreaks(src)
 	sc.match, sc.skip, sc.blocks, sc.at = sized(sc.match, n), sized(sc.skip, n), sized(sc.blocks, n), sized(sc.at, n+1)
 	clear(sc.skip)
 	p.match, p.skip, p.blocks = sc.match, sc.skip, sc.blocks
@@ -1523,6 +1525,9 @@ func (p *parser) variables(i int) {
 					p.pend = append(p.pend, pending{at: j - 1, ref: -1, export: n, name: n})
 				}
 			}
+		}
+		if name != "" && scope == p.module() && !p.is(i-1, "declare") && p.is(j, "=") {
+			p.holds(name, from, nameAt, end)
 		}
 		if exported && name != "" {
 			p.pend = append(p.pend, pending{at: j - 1, ref: -1, export: name, name: name})

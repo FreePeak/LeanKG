@@ -71,7 +71,7 @@ repositories are not followed.
 | what breaks if X or a file changes | `leankg query X --action impact --compress` |
 | how A reaches B | `leankg query A --action path --to B --compress` |
 
-A shown line needs no reopening, `complete` no check.
+A shown line needs no reopening, `complete` no check. Quote file globs.
 
 A search lists a TypeScript or JavaScript type, alias, enum or built constant
 after the other matches, unless its name is the query.
@@ -168,6 +168,11 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   row before it, no relation means `calls` and no `dN` means depth 1.
   `internal/x/a.go:12 Engine.run` then `:40 Engine.stop references d2`. Search,
   callers and callees rows are whole.
+  A `callers` row in a script module's own text is listed under the module
+  variable whose declaration holds its lines (`src/a.ts:9 loaders references d2 | return makers;`),
+  and keeps `(module)` where no one declaration is certain to. A row on a line
+  no indexed element holds gets it from the file; a size limit drops those
+  lines before it drops a row.
 - `?iface`, `?name`: the call may reach something else. `implements` rows are
   implementers the index cannot tell; `calls-impl` calls one directly.
 - Possible sites are listed after the certain rows, in the lines of `--limit`

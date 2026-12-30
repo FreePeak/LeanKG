@@ -117,6 +117,11 @@ type Relation struct {
 	// is set, so File is not read for it.
 	build string
 	built bool
+	// holder is the module's variable around a "(module)" row, which the text
+	// answer lists the row under.
+	holder string
+	added  []int // the indexes of Source that unheldLines filled
+	uncut  []int // the lines before limitLines cut them, nil when it did not
 }
 
 // UnknownSymbolError reports a symbol that names no indexed element.
@@ -669,6 +674,7 @@ func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w 
 	}
 	out.Unverified = missed.Unverified || p.notRead() != ""
 	if verb == "callers" || verb == verbImplementers {
+		unheld := e.unheldLines(ctx)
 		for i, r := range out.Rows {
 			if r.Source != nil {
 				continue // already read from the working folder
@@ -677,6 +683,14 @@ func (e *Engine) finishWalk(ctx context.Context, reads qnReads, ask question, w 
 				src, err := reads.lineAt(ctx, r.File, line)
 				if err != nil {
 					return err
+				}
+				if src == "" && verb == "callers" && (r.Depth > 1 || r.Symbol == r.File+moduleText) {
+					if src, err = unheld(r.File, line); err != nil {
+						return err
+					}
+					if src != "" {
+						out.Rows[i].added = append(out.Rows[i].added, len(out.Rows[i].Source))
+					}
 				}
 				out.Rows[i].Source = append(out.Rows[i].Source, src)
 			}
@@ -711,6 +725,7 @@ func limitLines(rows []Relation, limit int) (kept []Relation, total int, cut boo
 			n = i
 			if room := limit - total; room > 0 {
 				n = i + 1
+				rows[i].uncut = rows[i].Lines
 				rows[i].Lines = rows[i].Lines[:room]
 				rows[i].Source = rows[i].Source[:min(len(rows[i].Source), room)]
 			}

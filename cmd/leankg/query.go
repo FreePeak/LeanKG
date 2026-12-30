@@ -302,7 +302,7 @@ func queryUsage(fs *flag.FlagSet) {
 		}
 		fmt.Fprintf(out, "  %-35s leankg query %s --compress\n", q.Ask, command)
 	}
-	fmt.Fprintf(out, "X is a name, Type.Method or a qualified name. %s\n%s\n\nFlags:\n", core.ReadRule, core.BehaviourRule)
+	fmt.Fprintf(out, "X is a name, Type.Method or a qualified name. %s %s\n%s\n\nFlags:\n", core.ReadRule, core.GlobRule, core.BehaviourRule)
 	fs.PrintDefaults()
 }
 

@@ -255,7 +255,7 @@ func (e *Engine) compactRelations(ctx context.Context, req QueryRequest) (string
 // end, the symbols of one name share the budget, and a cut names the budget that
 // holds the whole answer.
 func fitRelations(verb, symbol string, style CompactStyle, res Relations) string {
-	text := renderRelations(verb, symbol, style, res)
+	text, asked := renderRelations(verb, symbol, style, res), res
 	if style.maxBytes <= 0 {
 		return text
 	}
@@ -274,6 +274,9 @@ func fitRelations(verb, symbol string, style CompactStyle, res Relations) string
 	}
 	if len(text) <= style.maxBytes {
 		return text
+	}
+	if bare, took := unadded(asked, len(text)-style.maxBytes); took {
+		return fitRelations(verb, symbol, style, bare)
 	}
 	full := len(text)
 	if len(res.Groups) == 0 {
@@ -1076,7 +1079,7 @@ func renderRelations(verb, symbol string, style CompactStyle, res Relations) str
 			sep = ","
 		}
 		symbol := strings.TrimPrefix(r.Symbol, r.File+"::")
-		row.WriteString(" " + symbol)
+		row.WriteString(" " + cmp.Or(r.holder, symbol))
 		if !short || r.Rel != "calls" {
 			row.WriteString(" " + r.Rel)
 		}
