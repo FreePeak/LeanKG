@@ -497,6 +497,9 @@ type goSig struct {
 	// local names a type of the indexed code, which no outside type does. An
 	// outside package that imports the project can, and is not looked for.
 	local bool
+	// generic is the name of a generic alias: its text is what every instance
+	// of it stands for.
+	generic bool
 }
 
 var outsideQualifier = regexp.MustCompile(`\{[^}]*\}`)
@@ -521,7 +524,8 @@ type typeWriter struct {
 	tparams       map[string]bool
 	b             strings.Builder
 	opaque, local bool
-	depth         int // aliases followed
+	depth         int  // aliases followed
+	generic       bool // the last declared name written is a generic alias
 }
 
 func (g *goSet) signature(ft *ast.FuncType, file string, tparams map[string]bool) goSig {
@@ -563,7 +567,7 @@ func (w *typeWriter) declared(unit, name string) {
 		if ts, ok := w.g.spec(el); ok && ts.Assign.IsValid() && w.depth < maxAliases {
 			inner := &typeWriter{g: w.g, file: el.FilePath, tparams: tparamNames(ts.TypeParams), depth: w.depth + 1}
 			inner.write(ts.Type)
-			sig = goSig{text: inner.b.String(), opaque: inner.opaque, local: inner.local}
+			sig = goSig{text: inner.b.String(), opaque: inner.opaque, local: inner.local, generic: ts.TypeParams != nil}
 		} else if ok && ts.Assign.IsValid() {
 			// The chain is longer than is followed: what it ends in is not known.
 			sig.opaque, sig.local = true, false
@@ -574,8 +578,17 @@ func (w *typeWriter) declared(unit, name string) {
 		}
 		w.g.aliases[key] = sig
 	}
-	w.opaque, w.local = w.opaque || sig.opaque, w.local || sig.local
+	w.opaque, w.local, w.generic = w.opaque || sig.opaque, w.local || sig.local, sig.generic
 	w.b.WriteString(sig.text)
+}
+
+// instanceOf writes x, the type of an instance, and reports a generic alias: its
+// type arguments then add nothing, and where what it stands for names one of its
+// parameters the signature is opaque already.
+func (w *typeWriter) instanceOf(x ast.Expr) bool {
+	w.generic = false
+	w.write(x)
+	return w.generic
 }
 
 // aliasAmongTwo reports that the package of el declares its name more than once,
@@ -667,12 +680,16 @@ func (w *typeWriter) write(x ast.Expr) {
 		w.b.WriteString("func")
 		w.signature(t)
 	case *ast.IndexExpr:
-		w.write(t.X)
+		if w.instanceOf(t.X) {
+			return
+		}
 		w.b.WriteByte('[')
 		w.write(t.Index)
 		w.b.WriteByte(']')
 	case *ast.IndexListExpr:
-		w.write(t.X)
+		if w.instanceOf(t.X) {
+			return
+		}
 		w.b.WriteByte('[')
 		for _, i := range t.Indices {
 			w.write(i)

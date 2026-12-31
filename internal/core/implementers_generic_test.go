@@ -53,3 +53,25 @@ func TestImplementersFollowDefinitionsFromGenericInstances(t *testing.T) {
 			"S V", ": 2, complete;"},
 	})
 }
+
+// A generic alias stands for what it writes, whatever its arguments.
+func TestImplementersApplyGenericAliasesInSignatures(t *testing.T) {
+	one := func(iface, body string) map[string]string {
+		return map[string]string{"i/i.go": "package i\n\n" + iface + "\n\n" + body}
+	}
+	const ints = "type I interface{ M(int) }"
+	genericCases(t, map[string]genericCase{
+		"arguments not used": {one(ints, "type X[T any] = int\n\ntype Y[K, V any] = int\n\ntype S struct{}\n\nfunc (S) M(X[string]) {}\n\n"+
+			"type T struct{}\n\nfunc (T) M(Y[int, string]) {}\n\ntype H[P any] struct{}\n\nfunc (H[P]) M(X[P]) {}\n"), "H S T", ": 3, complete;"},
+		"a chain": {one(ints, "type X[T any] = int\n\ntype Y = X[string]\n\ntype Z = Y\n\ntype W[T any] = X[T]\n\ntype S struct{}\n\n"+
+			"func (S) M(Z) {}\n\ntype T struct{}\n\nfunc (T) M(W[bool]) {}\n\ntype U struct{}\n\nfunc (U) M([]Z) {}\n"), "S T", ": 2, complete;"},
+		"of a generic type": {one("type H[T any] struct{}\n\ntype I interface{ M(H[string]) }", "type X[T any] = H[string]\n\ntype S struct{}\n\n"+
+			"func (S) M(X[int]) {}\n\ntype U struct{}\n\nfunc (U) M(H[int]) {}\n"), "S", ": 1, complete;"},
+		"another package": {map[string]string{
+			"p/p.go": "package p\n\ntype X[T any] = int\n",
+			"i/i.go": "package i\n\nimport \"ex/p\"\n\n" + ints + "\n\ntype S struct{}\n\nfunc (S) M(p.X[bool]) {}\n",
+		}, "S", ": 1, complete;"},
+		"arguments used": {one("type I interface{ M([]int) }", "type X[T any] = []T\n\ntype S struct{}\n\nfunc (S) M(X[int]) {}\n"),
+			"S?", ": 1, not verified"},
+	})
+}
