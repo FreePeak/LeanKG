@@ -13,7 +13,7 @@ var (
 	// annotated stands before the name whose ":" starts a type.
 	annotated = words("const let var using declare export ( , { ;")
 	// indexable are the words before a "[" that opens no member of them.
-	indexable = words("const let var using else of in do return yield await")
+	indexable = words("const let var using else of in do return yield await throw void case")
 )
 
 func (h *Heritage) assigned(i int) bool {
@@ -69,7 +69,13 @@ func (h *Heritage) parameterAt(i int) int {
 		case h.is(i, "@"):
 			for i++; h.is(i+1, "."); i += 2 {
 			}
-			if i++; h.is(i, "(") {
+			if !h.is(i, "(") { // "@(expression)"
+				i++
+			}
+			if h.is(i, "<") {
+				i = h.angle(i) + 1
+			}
+			if h.is(i, "(") {
 				i = h.end(i) + 1
 			}
 		case h.is(i, "..."), modifiers[h.name(i)] && (h.ident(i+1) || h.is(i+1, "{") || h.is(i+1, "[") || h.is(i+1, "...")):

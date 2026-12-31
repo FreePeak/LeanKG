@@ -93,6 +93,9 @@ var boundForms = []string{
 	"ts: const f = ({ a: Error }: { a: any }): { b: number } | void => { @@ }; f({ a: Base })",
 	"ts: function f(cb: (x: number) => void, { Error }: any) { @@ } f(0, { Error: Base })",
 	"ts: class C { s: string\n m(a = new Map<string, number>(), [Error] = [Base]) { @@ } } new C().m()",
+	"ts: class C { m(@(dec()) Error: any) { @@ } } new C().m(Base)",
+	"ts: class C { m(@dec<T>() Error: any) { @@ } } new C().m(Base)",
+	"void [Error] = [Base]; @@",
 	// JSX files.
 	"jsx: function V({ Error }) { @@ return <div title='a'>x</div> } V({ Error: Base })",
 	"jsx: const V = ({ a: Error }) => { @@ return <b>{1}</b> }; V({ a: Base })",
