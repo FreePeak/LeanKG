@@ -35,7 +35,12 @@ type goSet struct {
 	named    map[string][]store.Element
 	texts    map[string][]store.Element
 	imports  map[string]map[string]string
-	aliases  map[string]string // "unit name" to what the name stands for
+	aliases  map[string]goSig             // "unit name" to what the name stands for
+	sources  map[string][]string          // the Go files of a directory, tests left out
+	clauses  map[string][]string          // the package names of a directory
+	guessed  map[string]map[string]string // imports by the end of their path
+	dots     map[string][]string          // the directories a file dot-imports
+	dirsOf   map[[2]string][]string       // by the directory of a file and what it imports
 
 	stored    store.GoUseStore           // nil unless it holds the uses of every Go file
 	aliasedAs map[string][]store.Element // alias declarations, by the name they stand for
@@ -60,10 +65,15 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 	if err != nil {
 		return nil, err
 	}
-	dirs := map[string]bool{}
+	dirs, sources := map[string]bool{}, map[string][]string{}
 	for _, f := range records {
-		if path.Ext(f.Path) == ".go" {
-			dirs[path.Dir(f.Path)] = true
+		if path.Ext(f.Path) != ".go" {
+			continue
+		}
+		dir := path.Dir(f.Path)
+		dirs[dir] = true
+		if !strings.HasSuffix(f.Path, "_test.go") {
+			sources[dir] = append(sources[dir], f.Path)
 		}
 	}
 	dirOf, err := index.ImportDirs(e.projectDir, dirs)
@@ -72,7 +82,8 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 	}
 	g := &goSet{e: e, ctx: ctx, programs: index.ProgramsOf(ctx, e.st), dirOf: dirOf,
 		named: map[string][]store.Element{}, texts: map[string][]store.Element{},
-		imports: map[string]map[string]string{}, aliases: map[string]string{},
+		imports: map[string]map[string]string{}, aliases: map[string]goSig{},
+		sources: sources, clauses: map[string][]string{}, guessed: map[string]map[string]string{}, dots: map[string][]string{}, dirsOf: map[[2]string][]string{},
 		byQN: map[string]store.Element{}, users: map[string][]goType{},
 		specs: map[string]*ast.TypeSpec{}, embeds: map[string][]goType{}, bareBy: map[string][]string{},
 		embeddedBy: map[goEmbedder][]goEmbedder{}, reads: e.graphReads(), fields: map[string]map[string]bool{},
@@ -237,7 +248,13 @@ func (g *goSet) importDirs(file, p string) []string {
 	if strings.HasPrefix(p, "./") || strings.HasPrefix(p, "../") {
 		return []string{path.Join(path.Dir(file), p)}
 	}
-	return g.dirOf(p, path.Dir(file))
+	key := [2]string{path.Dir(file), p}
+	dirs, ok := g.dirsOf[key]
+	if !ok {
+		dirs = g.dirOf(p, key[0])
+		g.dirsOf[key] = dirs
+	}
+	return dirs
 }
 
 // importDir is the one directory of importDirs.
@@ -248,37 +265,160 @@ func (g *goSet) importDir(file, p string) (string, bool) {
 	return "", false
 }
 
-// importPath is the path file imports under the name pkg.
+// importPath is the path file imports under the name pkg, false when no import
+// has that name for certain.
 func (g *goSet) importPath(file, pkg string) (string, bool) {
-	names, ok := g.imports[file]
-	if !ok {
-		names = map[string]string{}
-		if g.e.projectDir != "" {
-			src, err := g.e.readFile(file)
-			g.lost.add(file, err)
-			var f *ast.File
-			if err == nil {
-				f, err = parser.ParseFile(token.NewFileSet(), file, src, parser.ImportsOnly)
+	p := g.importsOf(file)[pkg]
+	return p, p != ""
+}
+
+// followPath is importPath for what is followed to a declaration: where the
+// name is not certain it is the import whose path ends in it, so that no type
+// is lost. The answer must then stay open.
+func (g *goSet) followPath(file, pkg string) (p string, certain bool) {
+	if p, certain = g.importPath(file, pkg); certain {
+		return p, true
+	}
+	return g.guessed[file][pkg], false
+}
+
+// importsOf is the imports of file by the name each has, "" for a name that is
+// not certain. An import has, in this order: the name the file writes; for a
+// package of the project that of its package clauses; else the guess from the
+// end of its path, which holds only where nothing else may have it.
+func (g *goSet) importsOf(file string) map[string]string {
+	if names, ok := g.imports[file]; ok {
+		return names
+	}
+	names, guessed := map[string]string{}, map[string]string{}
+	g.imports[file], g.guessed[file] = names, guessed
+	if g.e.projectDir == "" {
+		return names
+	}
+	src, err := g.e.readFile(file)
+	g.lost.add(file, err)
+	if err != nil {
+		return names
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.ImportsOnly)
+	if err != nil {
+		return names
+	}
+	bind := func(to map[string]string, name, p string) {
+		if old, ok := to[name]; ok && old != p {
+			p = ""
+		}
+		to[name] = p
+	}
+	written, clauses, outside := map[string]string{}, map[string]string{}, map[string]string{}
+	doubt := map[string]bool{} // names that a package of unknown name may have
+	anyName := false           // one of which not one name is read
+	for _, spec := range f.Imports {
+		p, _ := strconv.Unquote(spec.Path.Value)
+		switch {
+		case spec.Name != nil && spec.Name.Name == ".":
+			if dir, ok := g.importDir(file, p); ok {
+				g.dots[file] = append(g.dots[file], dir)
 			}
-			if err == nil {
-				for _, spec := range f.Imports {
-					p, _ := strconv.Unquote(spec.Path.Value)
-					name := path.Base(p)
-					if versionElement.MatchString(name) && strings.Contains(p, "/") {
-						name = path.Base(path.Dir(p))
-					}
-					name, _, _ = strings.Cut(name, ".")
-					if spec.Name != nil {
-						name = spec.Name.Name
-					}
-					names[name] = p
-				}
+		case spec.Name != nil:
+			written[spec.Name.Name] = p
+		default:
+			guess := guessName(p)
+			guessed[guess] = p
+			dirs := g.importDirs(file, p)
+			if len(dirs) == 0 {
+				bind(outside, guess, p)
+				continue
+			}
+			found := g.packageNames(dirs)
+			if len(found) == 1 {
+				bind(clauses, found[0], p)
+				continue
+			}
+			anyName = anyName || len(found) == 0
+			doubt[guess] = true
+			for _, name := range found {
+				doubt[name] = true
 			}
 		}
-		g.imports[file] = names
 	}
-	p, ok := names[pkg]
-	return p, ok
+	for name := range doubt {
+		names[name] = ""
+	}
+	for name, p := range outside {
+		if anyName || doubt[name] {
+			p = ""
+		}
+		names[name] = p
+	}
+	// A file that imports two packages of one name builds nowhere, so a known
+	// clause stands.
+	maps.Copy(names, clauses)
+	maps.Copy(names, written)
+	maps.Copy(guessed, written)
+	return names
+}
+
+// guessName is the package name that the end of the path p suggests.
+func guessName(p string) string {
+	name := path.Base(p)
+	if versionElement.MatchString(name) && strings.Contains(p, "/") {
+		name = path.Base(path.Dir(p))
+	}
+	name, _, _ = strings.Cut(name, ".")
+	return name
+}
+
+// packageNames is the package names that the directories dirs give.
+func (g *goSet) packageNames(dirs []string) []string {
+	var names []string
+	for _, dir := range dirs {
+		names = append(names, g.clausesOf(dir)...)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// clausesOf is the names in the package clauses of the files of dir that can be
+// imported, on whatever system: tests, files no build takes, commands and
+// documentation are left out. What this machine builds does not matter.
+func (g *goSet) clausesOf(dir string) []string {
+	names, seen := g.clauses[dir]
+	if seen {
+		return names
+	}
+	for _, file := range g.sources[dir] {
+		src, err := g.e.readFile(file)
+		g.lost.add(file, err)
+		if err != nil || index.NoBuildTakes(file, src) {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.PackageClauseOnly)
+		if err != nil {
+			continue
+		}
+		if name := f.Name.Name; name != "main" && name != "documentation" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	g.clauses[dir] = names
+	return names
+}
+
+// unitOf is the package that declares the bare name written in file: its own,
+// else the dot-imported package of the project that does.
+func (g *goSet) unitOf(file, name string) string {
+	own := g.unit(file)
+	if _, ok := g.lookup(own, name); ok || !token.IsExported(name) {
+		return own
+	}
+	g.importsOf(file)
+	for _, dir := range g.dots[file] {
+		if _, ok := g.lookup(dir, name); ok {
+			return dir
+		}
+	}
+	return own
 }
 
 var versionElement = regexp.MustCompile(`^v\d+$`)
@@ -289,7 +429,8 @@ type goSig struct {
 	text string
 	// opaque holds a type parameter or a name that could not be resolved.
 	opaque bool
-	// local names a type of the indexed code, which no outside type can do.
+	// local names a type of the indexed code, which no outside type does. An
+	// outside package that imports the project can, and is not looked for.
 	local bool
 }
 
@@ -343,30 +484,59 @@ func (w *typeWriter) signature(ft *ast.FuncType) {
 func (w *typeWriter) declared(unit, name string) {
 	el, ok := w.g.lookup(unit, name)
 	if !ok {
-		// A dot import, or a file the index does not hold.
+		// A dot import, or a file the index does not hold: it may be a type
+		// that an outside one names too, so it is not local.
 		w.opaque = true
 		w.b.WriteString(unit + "." + name)
-		w.local = true
 		return
 	}
 	key := w.g.unit(el.FilePath) + " " + name
-	text, seen := w.g.aliases[key]
+	sig, seen := w.g.aliases[key]
 	if !seen {
-		text = w.g.unit(el.FilePath) + "." + name
+		sig = goSig{text: w.g.unit(el.FilePath) + "." + name, local: true}
+		// An alias is local only when what it stands for names a local type.
 		if ts, ok := w.g.spec(el); ok && ts.Assign.IsValid() && w.depth < maxAliases {
-			inner := &typeWriter{g: w.g, file: el.FilePath, depth: w.depth + 1}
+			inner := &typeWriter{g: w.g, file: el.FilePath, tparams: tparamNames(ts.TypeParams), depth: w.depth + 1}
 			inner.write(ts.Type)
-			text, w.opaque = inner.b.String(), w.opaque || inner.opaque
+			sig = goSig{text: inner.b.String(), opaque: inner.opaque, local: inner.local}
 		}
-		w.g.aliases[key] = text
+		// Which of two declarations a build reads is not known here.
+		if w.g.aliasAmongTwo(el) {
+			sig.opaque, sig.local = true, false
+		}
+		w.g.aliases[key] = sig
 	}
-	w.local = w.local || !strings.HasPrefix(text, "{")
-	w.b.WriteString(text)
+	w.opaque, w.local = w.opaque || sig.opaque, w.local || sig.local
+	w.b.WriteString(sig.text)
+}
+
+// aliasAmongTwo reports that the package of el declares its name more than once,
+// by one build or another, and at least once as an alias.
+func (g *goSet) aliasAmongTwo(el store.Element) bool {
+	declarations, alias := 0, false
+	for _, c := range g.find(el.Name) {
+		if c.Name == el.Name && c.Language == "go" && c.ElementType == "type" &&
+			c.ParentQualified == el.ParentQualified && g.unit(c.FilePath) == g.unit(el.FilePath) {
+			declarations++
+			ts, ok := g.spec(c)
+			alias = alias || ok && ts.Assign.IsValid()
+		}
+	}
+	return declarations > 1 && alias
 }
 
 const maxAliases = 16
 
 var predeclaredAliases = map[string]string{"byte": "uint8", "rune": "int32", "any": "interface{}"}
+
+// member is the name of a field or method of an unnamed type: an unexported one
+// is another in each package.
+func (w *typeWriter) member(name string) string {
+	if token.IsExported(name) {
+		return name
+	}
+	return path.Dir(w.file) + "." + name
+}
 
 func (w *typeWriter) write(x ast.Expr) {
 	switch t := x.(type) {
@@ -382,7 +552,7 @@ func (w *typeWriter) write(x ast.Expr) {
 				w.b.WriteString(t.Name)
 			}
 		default:
-			w.declared(w.g.unit(w.file), t.Name)
+			w.declared(w.g.unitOf(w.file, t.Name), t.Name)
 		}
 	case *ast.SelectorExpr:
 		pkg, _ := t.X.(*ast.Ident)
@@ -446,7 +616,7 @@ func (w *typeWriter) write(x ast.Expr) {
 		w.b.WriteString("struct{")
 		for _, f := range t.Fields.List {
 			for _, n := range f.Names {
-				w.b.WriteString(n.Name + " ")
+				w.b.WriteString(w.member(n.Name) + " ")
 				w.write(f.Type)
 				w.b.WriteByte(';')
 			}
@@ -462,7 +632,7 @@ func (w *typeWriter) write(x ast.Expr) {
 		for _, f := range t.Methods.List {
 			inner := &typeWriter{g: w.g, file: w.file, tparams: w.tparams, depth: w.depth}
 			if ft, ok := f.Type.(*ast.FuncType); ok && len(f.Names) > 0 {
-				inner.b.WriteString(f.Names[0].Name)
+				inner.b.WriteString(w.member(f.Names[0].Name))
 				inner.signature(ft)
 			} else {
 				inner.write(f.Type)
@@ -553,7 +723,7 @@ func (g *goSet) exprSet(x ast.Expr, file string, tparams map[string]bool, set *g
 		case types.Universe.Lookup(t.Name) != nil:
 			return false
 		}
-		if el, ok := g.lookup(g.unit(file), t.Name); ok {
+		if el, ok := g.lookup(g.unitOf(file, t.Name), t.Name); ok {
 			return g.typeSet(el, set, seen)
 		}
 		return notIndexed(t.Name)
@@ -562,10 +732,12 @@ func (g *goSet) exprSet(x ast.Expr, file string, tparams map[string]bool, set *g
 		if pkg == nil {
 			return false
 		}
-		p, ok := g.importPath(file, pkg.Name)
-		if ok {
+		if p, certain := g.followPath(file, pkg.Name); p != "" {
 			if dir, in := g.importDir(file, p); in {
 				if el, found := g.lookup(dir, t.Sel.Name); found {
+					if !certain {
+						set.open = append(set.open, "which package "+pkg.Name+" is, is not known")
+					}
 					return g.typeSet(el, set, seen)
 				}
 			}
@@ -709,20 +881,24 @@ func (g *goSet) aliasTarget(x ast.Expr, file string, depth int) string {
 		if t.Name == "error" {
 			return builtinError
 		}
-		unit, name = g.unit(file), t.Name
+		unit, name = g.unitOf(file, t.Name), t.Name
 	case *ast.SelectorExpr:
 		pkg, _ := t.X.(*ast.Ident)
 		if pkg == nil {
 			return ""
 		}
-		p, ok := g.importPath(file, pkg.Name)
-		if !ok {
+		p, certain := g.followPath(file, pkg.Name)
+		if p == "" {
 			return ""
 		}
+		var ok bool
 		if unit, ok = g.importDir(file, p); !ok {
 			return ""
 		}
 		name = t.Sel.Name
+		if !certain {
+			g.unread = "an embedded " + name + " could not be resolved"
+		}
 	}
 	el, ok := g.lookup(unit, name)
 	if !ok {
@@ -918,8 +1094,9 @@ func (g *goSet) definedFrom(key string) []string {
 	return out
 }
 
-// aliasDecl is a line that may declare an alias, and names what it stands for.
-var aliasDecl = regexp.MustCompile(`(?m)^(?:type[ \t]+)?[\pL_][\pL\pN_]*[ \t]*=[ \t]*\*?(?:[\pL_][\pL\pN_]*\.)?([\pL_][\pL\pN_]*)`)
+// aliasDecl is a line that may declare an alias, alone or in a type group, and
+// names what it stands for.
+var aliasDecl = regexp.MustCompile(`(?m)^[ \t]*(?:type[ \t]+)?[\pL_][\pL\pN_]*[ \t]*=[ \t]*\*?(?:[\pL_][\pL\pN_]*\.)?([\pL_][\pL\pN_]*)`)
 
 // readTypes reads every Go type once: an alias is embedded under its own name,
 // and no reference names a struct that embeds a type from outside the index.

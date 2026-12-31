@@ -182,9 +182,10 @@ func TestImplementersFieldsAliasesAndUnresolvedNames(t *testing.T) {
 		"b/b.go": "package b\n\ntype Base struct{}\n\nfunc (Base) String() string { return \"\" }\n\ntype Alias = Base\n\ntype Through struct{ Alias }\n\n" +
 			"type Hidden struct {\n\tBase\n\tString string\n}\n",
 		"c/c.go": "package c\n\nimport . \"ex/a\"\n\ntype Dot struct{}\n\nfunc (Dot) Put(Token) {}\n",
+		"d/d.go": "package d\n\nimport . \"example.com/dep\"\n\ntype Far struct{}\n\nfunc (Far) Put(Token) {}\n",
 	})
 	wantImplementers(t, e, "a/a.go::S", "Base Through", ": 2, complete;")
-	wantImplementers(t, e, "a/a.go::P", "Dot?", "not verified")
+	wantImplementers(t, e, "a/a.go::P", "Dot Far?", "not verified")
 }
 
 // Aliases of two builds that name each other end somewhere.
@@ -265,4 +266,217 @@ func TestImplementersOfAStructOfTwoBuilds(t *testing.T) {
 		"a/a_windows.go": "package a\n\ntype native struct{ big }\n",
 	})
 	wantImplementers(t, e, "a/a.go::Order", "big little native", ": 3, complete;")
+}
+
+// A signature that only names what an outside type can name too does not rule
+// that type out: a local alias of a type that is not the project's, and a name
+// a dot import brings in.
+func TestImplementersKeepOutsideTypesBehindAliasesAndDotImports(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module ex\n\ngo 1.24\n",
+		"a/a.go": "package a\n\nimport \"example.com/dep\"\n\ntype ID = string\n\ntype Labels = map[string]ID\n\n" +
+			"type Ref = *dep.Thing\n\ntype Identified interface{ ID() ID }\n\ntype Labelled interface{ Labels() Labels }\n\n" +
+			"type Reffer interface{ Ref() Ref }\n\ntype Own struct{}\n\ntype Local interface{ Own() []Own }\n",
+		"a/dot.go": "package a\n\nimport . \"example.com/dep\"\n\ntype Owned interface{ Owner() Thing }\n",
+		"b/b.go":   "package b\n\nimport \"example.com/dep\"\n\ntype Pod struct{ dep.Meta }\n",
+	})
+	for _, iface := range []string{"a/a.go::Identified", "a/a.go::Labelled", "a/a.go::Reffer", "a/dot.go::Owned"} {
+		text := implementersOf(t, e, iface)
+		if !strings.Contains(text, "a type they embed is not indexed: b::Pod") || !strings.Contains(text, "not verified") {
+			t.Errorf("%s: a type from outside may give the method:\n%s", iface, text)
+		}
+	}
+	// No outside type names a type of the project.
+	wantImplementers(t, e, "a/a.go::Local", "", ": 0, complete;")
+}
+
+// A package of the project may be called otherwise than its import path ends.
+func TestImplementersThroughAPackageNamedOtherwiseThanItsPath(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"go.mod": "module example.com/store-go/v3\n\ngo 1.24\n",
+		"store.go": "package store\n\ntype Target interface {\n\tFetch()\n}\n\n" +
+			"type Tagger interface {\n\tTarget\n\tTag()\n}\n",
+		"u/u.go": "package u\n\nimport \"example.com/store-go/v3\"\n\ntype Bad struct{ store.Target }\n\nfunc (Bad) Tag() {}\n",
+	})
+	wantImplementers(t, e, "store.go::Tagger", "Bad", ": 1, complete;")
+}
+
+// The name a file writes before a type is the name an import gives it, or the
+// package clause of the project's package: never a guess between two.
+func TestImplementersReadTheNamesOfImports(t *testing.T) {
+	for _, c := range []struct {
+		name, rows, state string
+		files             map[string]string
+	}{
+		{"a path end that is another import's package name", "S", ": 1, complete;", map[string]string{
+			"a/util/t.go": "package other\n\ntype T struct{ A int }\n",
+			"b/t.go":      "package util\n\ntype T struct{ B int }\n",
+			"i/i.go":      "package i\n\nimport (\n\t\"ex/a/util\"\n\t\"ex/b\"\n)\n\nvar _ other.T\n\ntype I interface{ M(util.T) }\n",
+			"s/s.go":      "package s\n\nimport (\n\t\"ex/b\"\n)\n\ntype S struct{}\n\nfunc (S) M(util.T) {}\n",
+			"go.mod":      "module ex\n\ngo 1.24\n",
+		}},
+		{"the other type of that name", "", ": 0, complete;", map[string]string{
+			"a/util/t.go": "package other\n\ntype T struct{ A int }\n",
+			"b/t.go":      "package util\n\ntype T struct{ B int }\n",
+			"i/i.go":      "package i\n\nimport (\n\t\"ex/a/util\"\n\t\"ex/b\"\n)\n\nvar _ other.T\n\ntype I interface{ M(util.T) }\n",
+			"s/s.go":      "package s\n\nimport (\n\t\"ex/a/util\"\n)\n\ntype Wrong struct{}\n\nfunc (Wrong) M(other.T) {}\n",
+			"go.mod":      "module ex\n\ngo 1.24\n",
+		}},
+		{"an outside path end that is a package name of the project", "S", ": 1, complete;", map[string]string{
+			"b/t.go": "package util\n\ntype T struct{ B int }\n",
+			"i/i.go": "package i\n\nimport (\n\t\"example.com/dep/util\"\n\t\"ex/b\"\n)\n\nvar _ other.T\n\ntype I interface{ M(util.T) }\n",
+			"s/s.go": "package s\n\nimport (\n\t\"ex/b\"\n)\n\ntype S struct{}\n\nfunc (S) M(util.T) {}\n",
+			"go.mod": "module ex\n\ngo 1.24\n",
+		}},
+		{"a version path beside a package of the same end", "S S2", ": 2, complete;", map[string]string{
+			"api/meta/t.go":   "package meta\n\ntype T struct{ A int }\n",
+			"zz/meta/v1/t.go": "package v1\n\ntype T struct{ B int }\n",
+			"i/i.go":          "package i\n\nimport (\n\t\"ex/api/meta\"\n\t\"ex/zz/meta/v1\"\n)\n\ntype I interface{ M(meta.T, v1.T) }\n",
+			"s/s.go":          "package s\n\nimport (\n\t\"ex/api/meta\"\n\t\"ex/zz/meta/v1\"\n)\n\ntype S struct{}\n\nfunc (S) M(meta.T, v1.T) {}\n",
+			"s2/s.go":         "package s2\n\nimport (\n\t\"ex/api/meta\"\n\tw \"ex/zz/meta/v1\"\n)\n\ntype S2 struct{}\n\nfunc (S2) M(meta.T, w.T) {}\n",
+			"go.mod":          "module ex\n\ngo 1.24\n",
+		}},
+		{"an ignored file of another package", "Base S", ": 2, complete;", map[string]string{
+			"p/go-x/a_gen.go": "//go:build ignore\n\npackage other\n",
+			"p/go-x/x.go":     "package x\n\ntype T struct{ A int }\n\ntype Base struct{}\n",
+			"q/go-other/o.go": "package other\n\ntype T struct{ B int }\n\ntype Base struct{}\n\nfunc (Base) M(T) {}\n",
+			"i/i.go":          "package i\n\nimport (\n\t\"ex/p/go-x\"\n\t\"ex/q/go-other\"\n)\n\nvar _ x.T\n\ntype I interface{ M(other.T) }\n",
+			"s/s.go":          "package s\n\nimport (\n\t\"ex/q/go-other\"\n)\n\ntype S struct{}\n\nfunc (S) M(other.T) {}\n",
+			"go.mod":          "module ex\n\ngo 1.24\n",
+		}},
+		{"an ignored file of another package, embedding", "Base S", ": 2, complete;", map[string]string{
+			"p/go-x/a_gen.go": "//go:build ignore\n\npackage other\n",
+			"p/go-x/x.go":     "package x\n\ntype T struct{ A int }\n\ntype Base struct{}\n",
+			"q/go-other/o.go": "package other\n\ntype T struct{ B int }\n\ntype Base struct{}\n\nfunc (Base) M(T) {}\n",
+			"i/i.go":          "package i\n\nimport (\n\t\"ex/q/go-other\"\n)\n\ntype I interface{ M(other.T) }\n",
+			"s/s.go":          "package s\n\nimport (\n\t\"ex/p/go-x\"\n\t\"ex/q/go-other\"\n)\n\nvar _ x.T\n\ntype S struct{ other.Base }\n",
+			"go.mod":          "module ex\n\ngo 1.24\n",
+		}},
+		{"a package that only a build tag builds", "S", ": 1, complete;", map[string]string{
+			"p/go-x/x.go": "//go:build sometag\n\npackage x\n\ntype T struct{}\n",
+			"i/i.go":      "package i\n\nimport (\n\t\"ex/p/go-x\"\n)\n\ntype I interface{ M(x.T) }\n",
+			"s/s.go":      "package s\n\nimport (\n\t\"ex/p/go-x\"\n)\n\ntype S struct{}\n\nfunc (S) M(x.T) {}\n",
+			"go.mod":      "module ex\n\ngo 1.24\n",
+		}},
+		{"a dot-imported package of the project", "T", ": 1, complete;", map[string]string{
+			"types/t.go": "package types\n\ntype Foo struct{}\n",
+			"i/i.go":     "package i\n\nimport (\n\t. \"ex/types\"\n)\n\ntype I interface{ M(Foo) }\n",
+			"s/s.go":     "package s\n\nimport (\n\t\"example.com/dep\"\n\t\"ex/types\"\n)\n\ntype S struct{ dep.Base }\n\ntype T struct{}\n\nfunc (T) M(types.Foo) {}\n",
+			"go.mod":     "module ex\n\ngo 1.24\n",
+		}},
+		{"the parameters of a generic alias", "S?", "not verified", map[string]string{
+			"i/i.go": "package i\n\ntype L[X any] = []X\n\ntype X struct{}\n\ntype I interface{ M(L[int]) }\n\ntype S struct{}\n\nfunc (S) M([]int) {}\n",
+			"go.mod": "module ex\n\ngo 1.24\n",
+		}},
+		{"an alias that two builds declare", "S?", "not verified", map[string]string{
+			"i/a_windows.go": "package i\n\ntype Obj struct{}\n\ntype H = *Obj\n",
+			"i/i.go":         "package i\n\ntype I interface{ M(H) }\n\ntype S struct{}\n\nfunc (S) M(string) {}\n",
+			"i/h.go":         "//go:build !windows\n\npackage i\n\ntype H = string\n",
+			"go.mod":         "module ex\n\ngo 1.24\n",
+		}},
+		{"unexported members of unnamed types", "S?", "not verified", map[string]string{
+			"i/i.go": "package i\n\ntype I interface{ M(struct{ n int }, interface{ n() }) }\n",
+			"s/s.go": "package s\n\ntype S struct{}\n\nfunc (S) M(struct{ n int }, interface{ n() }) {}\n",
+			"go.mod": "module ex\n\ngo 1.24\n",
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wantImplementers(t, indexed(t, c.files), "i/i.go::I", c.rows, c.state)
+		})
+	}
+}
+
+// The name of a package is the one its files give on every system, not on the
+// one that reads them, and a name that stays unknown loses no row.
+func TestImplementersReadPackagesOfEverySystem(t *testing.T) {
+	for _, c := range []struct {
+		name, rows, state string
+		files             map[string]string
+	}{
+		{"linux files only", "Base S", ": 2, complete;", map[string]string{
+			"sys/sys.go": "//go:build linux\n\npackage sys\n\ntype T struct{}\n\ntype Base struct{}\n\nfunc (Base) M(T) {}\n\ntype R interface{ M(T) }\n",
+			"i/i.go":     "//go:build linux\n\npackage i\n\nimport \"ex/sys\"\n\ntype I interface{ M(sys.T) }\n",
+			"s/s.go":     "//go:build linux\n\npackage s\n\nimport \"ex/sys\"\n\ntype S struct{}\n\nfunc (S) M(sys.T) {}\n",
+			"i/doc.go":   "package i\n",
+			"s/doc.go":   "package s\n",
+			"go.mod":     "module ex\n\ngo 1.24\n",
+		}},
+		{"linux files only, the interface embeds", "Base S", ": 2, complete;", map[string]string{
+			"sys/sys.go": "//go:build linux\n\npackage sys\n\ntype T struct{}\n\ntype Base struct{}\n\nfunc (Base) M(T) {}\n\ntype R interface{ M(T) }\n",
+			"i/i.go":     "//go:build linux\n\npackage i\n\nimport \"ex/sys\"\n\ntype I interface{ sys.R }\n",
+			"s/s.go":     "//go:build linux\n\npackage s\n\nimport \"ex/sys\"\n\ntype S struct{}\n\nfunc (S) M(sys.T) {}\n",
+			"i/doc.go":   "package i\n",
+			"s/doc.go":   "package s\n",
+			"go.mod":     "module ex\n\ngo 1.24\n",
+		}},
+		{"linux files only, the struct embeds", "Base S", ": 2, complete;", map[string]string{
+			"sys/sys.go": "//go:build linux\n\npackage sys\n\ntype T struct{}\n\ntype Base struct{}\n\nfunc (Base) M(T) {}\n\ntype R interface{ M(T) }\n",
+			"i/i.go":     "//go:build linux\n\npackage i\n\nimport \"ex/sys\"\n\ntype I interface{ M(sys.T) }\n",
+			"s/s.go":     "//go:build linux\n\npackage s\n\nimport \"ex/sys\"\n\ntype S struct{ sys.Base }\n",
+			"i/doc.go":   "package i\n",
+			"s/doc.go":   "package s\n",
+			"go.mod":     "module ex\n\ngo 1.24\n",
+		}},
+		{"a documentation file beside the package", "S", ": 1, complete;", map[string]string{
+			"store/doc.go": "package documentation\n",
+			"store/s.go":   "package store\n\ntype T struct{}\n\ntype R interface{ M(T) }\n",
+			"i/i.go":       "package i\n\nimport \"ex/store\"\n\ntype I interface{ store.R }\n",
+			"s/s.go":       "package s\n\nimport \"ex/store\"\n\ntype S struct{}\n\nfunc (S) M(store.T) {}\n",
+			"go.mod":       "module ex\n\ngo 1.24\n",
+		}},
+		{"a name that differs by system", "S", ": 1, complete;", map[string]string{
+			"p/x/a_darwin.go": "package util\n\ntype T struct{ A int }\n",
+			"p/x/a_linux.go":  "package other\n\ntype T struct{ A int }\n",
+			"q/util/u.go":     "//go:build linux\n\npackage util\n\ntype T struct{ B int }\n",
+			"i/i.go":          "//go:build linux\n\npackage i\n\nimport (\n\t\"ex/p/x\"\n\t\"ex/q/util\"\n)\n\nvar _ other.T\n\ntype I interface{ M(util.T) }\n",
+			"i/doc.go":        "package i\n",
+			"s/doc.go":        "package s\n",
+			"w/doc.go":        "package w\n",
+			"s/s.go":          "//go:build linux\n\npackage s\n\nimport w \"ex/q/util\"\n\ntype S struct{}\n\nfunc (S) M(w.T) {}\n",
+			"w/w.go":          "//go:build linux\n\npackage w\n\nimport v \"ex/p/x\"\n\ntype Wrong struct{}\n\nfunc (Wrong) M(v.T) {}\n",
+			"go.mod":          "module ex\n\ngo 1.24\n",
+		}},
+		{"an embedded type that a dot import brings", "Base S", ": 2, complete;", map[string]string{
+			"types/t.go": "package types\n\ntype Foo struct{}\n\ntype Base struct{}\n\nfunc (Base) M(Foo) {}\n",
+			"i/i.go":     "package i\n\nimport . \"ex/types\"\n\ntype I interface{ M(Foo) }\n",
+			"s/s.go":     "package s\n\nimport . \"ex/types\"\n\ntype S struct{ Base }\n",
+			"go.mod":     "module ex\n\ngo 1.24\n",
+		}},
+		{"an interface that a dot import brings", "S", ": 1, complete;", map[string]string{
+			"types/t.go": "package types\n\ntype R interface{ M(int) }\n",
+			"i/i.go":     "package i\n\nimport . \"ex/types\"\n\ntype I interface{ R }\n",
+			"s/s.go":     "package s\n\ntype S struct{}\n\nfunc (S) M(int) {}\n",
+			"go.mod":     "module ex\n\ngo 1.24\n",
+		}},
+		{"a name not known keeps the rows of an embedded interface", "Base S?", "not verified", map[string]string{
+			"p/x/a.go": "//go:build linux\n\npackage x\n\ntype T struct{}\n\ntype Base struct{}\n\nfunc (Base) M(T) {}\n\ntype R interface{ M(T) }\n",
+			"p/x/b.go": "//go:build darwin\n\npackage other\n",
+			"i/i.go":   "package i\n\nimport \"ex/p/x\"\n\ntype I interface{ x.R }\n",
+			"s/s.go":   "package s\n\nimport w \"ex/p/x\"\n\ntype S struct{}\n\nfunc (S) M(w.T) {}\n",
+			"go.mod":   "module ex\n\ngo 1.24\n",
+		}},
+		{"a name not known keeps the rows of an embedded struct", "Base S", "not verified", map[string]string{
+			"p/x/a.go": "//go:build linux\n\npackage x\n\ntype T struct{}\n\ntype Base struct{}\n\nfunc (Base) M(T) {}\n\ntype R interface{ M(T) }\n",
+			"p/x/b.go": "//go:build darwin\n\npackage other\n",
+			"i/i.go":   "package i\n\nimport w \"ex/p/x\"\n\ntype I interface{ M(w.T) }\n",
+			"s/s.go":   "package s\n\nimport \"ex/p/x\"\n\ntype S struct{ x.Base }\n",
+			"go.mod":   "module ex\n\ngo 1.24\n",
+		}},
+		{"an embedded alias of a type group", "Base S", ": 2, complete;", map[string]string{
+			"i/i.go": "package i\n\ntype I interface{ M(int) }\n",
+			"s/s.go": "package s\n\ntype Base struct{}\n\nfunc (Base) M(int) {}\n\ntype (\n\tA = Base\n)\n\ntype S struct{ A }\n",
+			"go.mod": "module ex\n\ngo 1.24\n",
+		}},
+		{"a name not known keeps the rows behind an alias", "Base S", "not verified", map[string]string{
+			"p/x/a.go": "//go:build linux\n\npackage x\n\ntype T struct{}\n\ntype Base struct{}\n\nfunc (Base) M(T) {}\n\ntype R interface{ M(T) }\n",
+			"p/x/b.go": "//go:build darwin\n\npackage other\n",
+			"i/i.go":   "package i\n\nimport w \"ex/p/x\"\n\ntype I interface{ M(w.T) }\n",
+			"s/s.go":   "package s\n\nimport \"ex/p/x\"\n\ntype A = x.Base\n\ntype S struct{ A }\n",
+			"go.mod":   "module ex\n\ngo 1.24\n",
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wantImplementers(t, indexed(t, c.files), "i/i.go::I", c.rows, c.state)
+		})
+	}
 }

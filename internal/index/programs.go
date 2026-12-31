@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"go/build/constraint"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,22 @@ var (
 	// impliedOS maps an OS to the one whose tag it also satisfies.
 	impliedOS = map[string]string{"android": "linux", "illumos": "solaris", "ios": "darwin"}
 )
+
+// NoBuildTakes reports that no build takes the Go file with this text: its
+// name starts with "_" or ".", or its //go:build line asks for the tag
+// "ignore" whatever else is set.
+func NoBuildTakes(file string, src []byte) bool {
+	if base := path.Base(file); strings.HasPrefix(base, "_") || strings.HasPrefix(base, ".") {
+		return true
+	}
+	line := buildLine(src)
+	if line == "" {
+		return false
+	}
+	expr, err := constraint.Parse("//go:build " + line)
+	return err == nil && slices.Contains(freeTags(buildRule{expr: expr}), "ignore") &&
+		!expr.Eval(func(t string) bool { return t != "ignore" }) && !expr.Eval(func(string) bool { return false })
+}
 
 // buildLine is the expression of the //go:build line of src, "" without one.
 // As in go/build, the line counts only before the first code and outside a
