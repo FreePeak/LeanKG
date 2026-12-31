@@ -43,7 +43,8 @@ type goSet struct {
 	dirsOf   map[[2]string][]string       // by the directory of a file and what it imports
 
 	stored    store.GoUseStore           // nil unless it holds the uses of every Go file
-	aliasedAs map[string][]store.Element // alias declarations, by the name they stand for
+	aliasedAs map[string][]goType        // alias declarations, by the name they stand for
+	isAlias   map[string]bool            // the alias declarations, by "file name"
 	fields    map[string]map[string]bool // the field names of an embedding struct, by "unit name"
 	reads     qnReads                    // the elements of a file, read once
 	// Read once per query: many types share a name, and each method walks them.
@@ -87,7 +88,7 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 		byQN: map[string]store.Element{}, users: map[string][]goType{},
 		specs: map[string]*ast.TypeSpec{}, embeds: map[string][]goType{}, bareBy: map[string][]string{},
 		embeddedBy: map[goEmbedder][]goEmbedder{}, reads: e.graphReads(), fields: map[string]map[string]bool{},
-		aliasedAs: map[string][]store.Element{}}
+		aliasedAs: map[string][]goType{}, isAlias: map[string]bool{}}
 	if st, ok := e.st.(store.GoUseStore); ok {
 		all, err := e.allRecorded(ctx, st)
 		if err != nil {
@@ -204,14 +205,8 @@ func (g *goSet) spec(el store.Element) (*ast.TypeSpec, bool) {
 }
 
 func (g *goSet) parseSpec(el store.Element) *ast.TypeSpec {
-	src := g.content(el)
-	for _, form := range []string{"package p\n%s", "package p\ntype (\n%s\n)"} {
-		f, err := parser.ParseFile(token.NewFileSet(), "", fmt.Sprintf(form, src), parser.SkipObjectResolution)
-		if err == nil {
-			if ts := typeSpecNamed(f, el.Name); ts != nil {
-				return ts
-			}
-		}
+	if ts := declOf(g.content(el), el.Name); ts != nil {
+		return ts
 	}
 	// Content past the index's size cap is clipped: read the file itself.
 	if g.e.projectDir == "" {
@@ -227,6 +222,20 @@ func (g *goSet) parseSpec(el store.Element) *ast.TypeSpec {
 		return nil
 	}
 	return typeSpecNamed(f, el.Name)
+}
+
+// declOf is the type called name in src, the text of one declaration: alone, or
+// a line of a group.
+func declOf(src, name string) *ast.TypeSpec {
+	for _, form := range []string{"package p\n%s", "package p\ntype (\n%s\n)"} {
+		f, err := parser.ParseFile(token.NewFileSet(), "", fmt.Sprintf(form, src), parser.SkipObjectResolution)
+		if err == nil {
+			if ts := typeSpecNamed(f, name); ts != nil {
+				return ts
+			}
+		}
+	}
+	return nil
 }
 
 func typeSpecNamed(f *ast.File, name string) *ast.TypeSpec {
@@ -499,6 +508,9 @@ func (w *typeWriter) declared(unit, name string) {
 			inner := &typeWriter{g: w.g, file: el.FilePath, tparams: tparamNames(ts.TypeParams), depth: w.depth + 1}
 			inner.write(ts.Type)
 			sig = goSig{text: inner.b.String(), opaque: inner.opaque, local: inner.local}
+		} else if ok && ts.Assign.IsValid() {
+			// The chain is longer than is followed: what it ends in is not known.
+			sig.opaque, sig.local = true, false
 		}
 		// Which of two declarations a build reads is not known here.
 		if w.g.aliasAmongTwo(el) {
@@ -904,8 +916,12 @@ func (g *goSet) aliasTarget(x ast.Expr, file string, depth int) string {
 	if !ok {
 		return ""
 	}
-	if ts, ok := g.spec(el); ok && ts.Assign.IsValid() && depth < maxAliases {
-		if t := g.aliasTarget(ts.Type, el.FilePath, depth+1); t != "" {
+	// Two builds may declare the name, one as an alias and one not.
+	el = g.built(el)
+	if ts, ok := g.spec(el); ok && ts.Assign.IsValid() {
+		if depth >= maxAliases {
+			g.unread = "a chain of aliases is too long to follow"
+		} else if t := g.aliasTarget(ts.Type, el.FilePath, depth+1); t != "" {
 			return t
 		}
 	}
@@ -1019,30 +1035,34 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 	}
 	_, name, _ := strings.Cut(key, " ")
 	structs, bare, stored := g.storedEmbeds(name)
+	var types []goType
+	seen := map[string]bool{}
+	var out []goEmbedder
 	// The predeclared error has no element to be referred to.
 	if key == builtinError {
 		if !stored {
 			g.unread = "the structs that embed error are not all known"
 		}
-		var out []goEmbedder
 		for _, k := range slices.Compact(slices.Sorted(slices.Values(bare))) {
+			seen[k] = true
 			out = append(out, goEmbedder{key: k})
 		}
-		return out
-	}
-	types := slices.Clone(structs)
-	if iface || !stored {
-		types = append(types, g.namedBy(key)...)
-	}
-	// A struct may embed the type under the name of an alias of it.
-	for _, a := range g.aliasedAs[name] {
-		if ts, ok := g.spec(a); ok && g.target(ts.Type, a.FilePath) == key {
-			aliased, _, _ := g.storedEmbeds(a.Name)
-			types = append(types, aliased...)
+	} else {
+		types = slices.Clone(structs)
+		if iface || !stored {
+			types = append(types, g.namedBy(key)...)
 		}
 	}
-	seen := map[string]bool{}
-	var out []goEmbedder
+	// A type may be embedded under the name of an alias of it.
+	names := map[string]bool{name: true}
+	for _, a := range g.aliasesOf(key) {
+		names[a.Name] = true
+		aliased, _, _ := g.storedEmbeds(a.Name)
+		types = append(types, aliased...)
+		if iface || !stored {
+			types = append(types, g.namedBy(g.unit(a.FilePath)+" "+a.Name)...)
+		}
+	}
 	for _, t := range types {
 		var embedded []ast.Expr
 		from := goEmbedder{key: g.unit(t.el.FilePath) + " " + t.el.Name}
@@ -1064,8 +1084,8 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 		}
 		if !seen[from.key] && slices.ContainsFunc(embedded, func(x ast.Expr) bool {
 			to := g.target(x, t.el.FilePath)
-			if to == "" && embeddedName(x) == name && g.unknownPackage(x, t.el.FilePath) {
-				g.unread = "an embedded " + name + " could not be resolved"
+			if n := embeddedName(x); to == "" && names[n] && g.unknownPackage(x, t.el.FilePath) {
+				g.unread = "an embedded " + n + " could not be resolved"
 			}
 			return to == key
 		}) {
@@ -1079,11 +1099,35 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 	return out
 }
 
+// aliasesOf is the alias declarations that stand for the type of key, a "unit
+// name", directly or through other aliases.
+func (g *goSet) aliasesOf(key string) []store.Element {
+	_, name, _ := strings.Cut(key, " ")
+	names, asked := []string{name}, map[string]bool{name: true}
+	var out []store.Element
+	for i := 0; i < len(names); i++ {
+		for _, a := range g.aliasedAs[names[i]] {
+			if g.target(a.spec.Type, a.el.FilePath) == key {
+				out = append(out, a.el)
+				if !asked[a.el.Name] {
+					asked[a.el.Name] = true
+					names = append(names, a.el.Name)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // definedFrom is the types defined from the type of key. They have what its
 // underlying type gives, so what it embeds, and none of its declared methods.
 func (g *goSet) definedFrom(key string) []string {
+	users := g.namedBy(key)
+	for _, a := range g.aliasesOf(key) {
+		users = append(slices.Clip(users), g.namedBy(g.unit(a.FilePath)+" "+a.Name)...)
+	}
 	var out []string
-	for _, t := range g.namedBy(key) {
+	for _, t := range users {
 		switch t.spec.Type.(type) {
 		case *ast.Ident, *ast.SelectorExpr:
 			if !t.spec.Assign.IsValid() && g.target(t.spec.Type, t.el.FilePath) == key {
@@ -1093,10 +1137,6 @@ func (g *goSet) definedFrom(key string) []string {
 	}
 	return out
 }
-
-// aliasDecl is a line that may declare an alias, alone or in a type group, and
-// names what it stands for.
-var aliasDecl = regexp.MustCompile(`(?m)^[ \t]*(?:type[ \t]+)?[\pL_][\pL\pN_]*[ \t]*=[ \t]*\*?(?:[\pL_][\pL\pN_]*\.)?([\pL_][\pL\pN_]*)`)
 
 // readTypes reads every Go type once: an alias is embedded under its own name,
 // and no reference names a struct that embeds a type from outside the index.
@@ -1116,8 +1156,12 @@ func (g *goSet) readTypes() []store.Element {
 		if !strings.Contains(el.Content, "=") {
 			continue
 		}
-		for _, m := range aliasDecl.FindAllStringSubmatch(el.Content, -1) {
-			g.aliasedAs[m[1]] = append(g.aliasedAs[m[1]], el)
+		// These elements have no qualified name, which g.spec caches by.
+		if ts := declOf(el.Content, el.Name); ts != nil && ts.Assign.IsValid() {
+			g.isAlias[el.FilePath+" "+el.Name] = true
+			if name := embeddedName(ts.Type); name != "" {
+				g.aliasedAs[name] = append(g.aliasedAs[name], goType{el: el, spec: ts})
+			}
 		}
 	}
 	return types

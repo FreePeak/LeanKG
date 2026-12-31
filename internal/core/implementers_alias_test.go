@@ -1,0 +1,83 @@
+package core_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// A type is embedded or named under an alias of it, through any number of
+// aliases, however they are declared.
+func TestImplementersFollowChainsOfAliases(t *testing.T) {
+	const iface = "type I interface{ M() }\n\n"
+	const base = "type Base struct{}\n\nfunc (Base) M() {}\n\n"
+	one := func(body string) map[string]string {
+		return map[string]string{"i/i.go": "package i\n\n" + iface + base + body}
+	}
+	chain := func(n int) string {
+		out := "type A1 = Base\n"
+		for k := 2; k <= n; k++ {
+			out += fmt.Sprintf("type A%d = A%d\n", k, k-1)
+		}
+		return out
+	}
+	tags := map[string]string{
+		"i/i.go":         "package i\n\n" + iface + base + "type Other struct{}\n\ntype A2 = A\n\ntype S struct{ A2 }\n",
+		"i/a_windows.go": "package i\n\ntype A = Other\n",
+		"i/z_other.go":   "//go:build !windows\n\npackage i\n\ntype A = Base\n",
+	}
+	for name, tc := range map[string]struct {
+		files        map[string]string
+		names, state string
+	}{
+		"two links":     {one("type (\n\tA  = Base\n\tA2 = A\n)\n\ntype S struct{ A2 }\n"), "Base S", ": 2, complete;"},
+		"pointer embed": {one("type (\n\tA  = Base\n\tA2 = A\n)\n\ntype S struct{ *A2 }\n"), "Base S", ": 2, complete;"},
+		"one line":      {one("type ( A = Base; A2 = A )\n\ntype S struct{ A2 }\n"), "Base S", ": 2, complete;"},
+		"parenthesized": {one("type A = (Base)\n\ntype S struct{ A }\n"), "Base S", ": 2, complete;"},
+		"two aliases of one name": {map[string]string{
+			"q/q.go": "package q\n\ntype Base struct{}\n",
+			"i/i.go": "package i\n\nimport \"ex/q\"\n\n" + iface + base + "type X = q.Base\n\ntype A = Base\n\ntype S struct{ A }\n",
+		}, "Base S", ": 2, complete;"},
+		"files": {map[string]string{
+			"i/i.go": "package i\n\n" + iface + base + "type S struct{ A2 }\n",
+			"i/a.go": "package i\n\ntype A2 = A\n",
+			"i/b.go": "package i\n\ntype (\n\tA = Base\n)\n",
+		}, "Base S", ": 2, complete;"},
+		"packages": {map[string]string{
+			"p/p.go": "package p\n\n" + base,
+			"q/q.go": "package q\n\nimport \"ex/p\"\n\ntype (\n\tZ = p.Base\n)\n",
+			"r/r.go": "package r\n\nimport \"ex/q\"\n\ntype (\n\tY = q.Z\n)\n",
+			"i/i.go": "package i\n\nimport \"ex/r\"\n\n" + iface + "type S struct{ r.Y }\n",
+		}, "Base S", ": 2, complete;"},
+		"generic instance": {map[string]string{"i/i.go": "package i\n\n" + iface +
+			"type G[T any] struct{}\n\nfunc (G[T]) M() {}\n\ntype (\n\tA  = G[int]\n\tA2 = A\n)\n\ntype S struct{ A2 }\n"}, "G S", ": 2, complete;"},
+		"generic alias": {map[string]string{"i/i.go": "package i\n\n" + iface +
+			"type G[T any] struct{}\n\nfunc (G[T]) M() {}\n\ntype (\n\tA[T any] = G[T]\n\tB[T any] = A[T]\n)\n\ntype S struct{ B[int] }\n"}, "G S", ": 2, complete;"},
+		"interface alias in an interface": {map[string]string{"i/i.go": "package i\n\n" + iface + base +
+			"type J = I\n\ntype K interface{ J }\n\ntype S struct{ K }\n"}, "Base S", ": 2, complete;"},
+		"definition from an alias": {one("type Mid struct{ Base }\n\ntype (\n\tA  = Mid\n\tA2 = A\n)\n\ntype D A2\n\ntype S struct{ D }\n"), "Base D Mid S", ": 4, complete;"},
+		"builds":                   {tags, "Base S", ": 2, complete;"},
+		"error": {map[string]string{"i/i.go": "package i\n\ntype I interface{ Error() string }\n\n" +
+			"type (\n\tE  = error\n\tE2 = E\n)\n\ntype S struct{ E2 }\n"}, "S", ": 1, complete;"},
+		"longer than is followed": {one(chain(20) + "\ntype S struct{ A20 }\n"), "Base", "not all of I is checked"},
+		"outside type": {map[string]string{"i/i.go": "package i\n\nimport \"strings\"\n\ntype I interface{ String() string }\n\n" +
+			"type (\n\tA  = strings.Builder\n\tA2 = A\n)\n\ntype S struct{ A2 }\n"}, "", "i::S (strings.Builder)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.files["go.mod"] = "module ex\n\ngo 1.25\n"
+			wantImplementers(t, indexed(t, tc.files), "i/i.go::I", tc.names, tc.state)
+		})
+	}
+}
+
+// A signature that names a chain too long to follow is not compared.
+func TestImplementersDoubtALongAliasChainInASignature(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("package i\n\ntype I interface{ M(Base) }\n\ntype Base struct{}\n\ntype A1 = Base\n")
+	for k := 2; k <= 20; k++ {
+		fmt.Fprintf(&b, "type A%d = A%d\n", k, k-1)
+	}
+	b.WriteString("\ntype S struct{}\n\nfunc (S) M(A20) {}\n")
+	e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.25\n", "i/i.go": b.String()})
+	wantImplementers(t, e, "i/i.go::I", "S?", ": 1, not verified")
+}
