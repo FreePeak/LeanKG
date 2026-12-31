@@ -21,7 +21,7 @@ func GoUses(src []byte) ([]GoUse, error) {
 	var bare bareImports
 	var err error
 	// The walk of a rejected file's partial tree must not take the server down.
-	if perr := recoverExtract(func() { _, seeds, imports, bare, _, _, err = goDefinitions(src) }); perr != nil {
+	if perr := recoverExtract(func() { _, seeds, imports, bare, _, _, err = goDefinitions(src, nil) }); perr != nil {
 		return nil, perr
 	}
 	if err != nil {

@@ -360,7 +360,7 @@ func (ms goModules) other(imp, from, dir string, known map[string]bool) bool {
 func (ms goModules) owner(dir string) string {
 	owner := ""
 	for _, m := range ms {
-		if !m.replaced && holdsDir(m.dir, dir) && len(m.dir) > len(owner) {
+		if !m.replaced && holdsDir(m.dir, dir) && (owner == "" || holdsDir(owner, m.dir)) {
 			owner = m.dir
 		}
 	}

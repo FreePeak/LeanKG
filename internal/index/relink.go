@@ -25,6 +25,7 @@ func typeKey(dir, name string) string { return "t\t" + dir + "\t" + name } // a 
 func varKey(dir, name string) string  { return "v\t" + dir + "\t" + name } // a package variable's type
 func funcKey(dir, name string) string { return "f\t" + dir + "\t" + name } // result types of a function
 func importKey(base string) string    { return "b\t" + base }              // which directory an import is
+func clauseKey(dir string) string     { return "p\t" + dir }               // the name a package is imported under
 
 // methodKey names the lookup of one method of one type.
 func methodKey(dir, owner, name string) string { return "o\t" + dir + "\t" + owner + "\t" + name }
@@ -147,11 +148,19 @@ func (c changes) touches(used string) bool {
 	return ok && slices.ContainsFunc(c.moves[name], func(m methodMove) bool { return m.relinks(need, capped) })
 }
 
+// clauseLine starts a surface line that names a package clause of the
+// directory; it has too few fields to be read as an element.
+const clauseLine = "package\t"
+
 // add records what may answer differently between the old and new surface and
 // declaration lines of dir.
 func (c changes) add(dir, oldSurface, newSurface, oldDecls, newDecls string) {
 	if (oldSurface == "") != (newSurface == "") && dir != "." {
 		c.keys[importKey(baseOf(dir))] = true
+	}
+	isClause := func(l string) bool { return strings.HasPrefix(l, clauseLine) }
+	if slices.ContainsFunc(slices.Concat(linesOnlyIn(oldSurface, newSurface), linesOnlyIn(newSurface, oldSurface)), isClause) {
+		c.keys[clauseKey(dir)] = true
 	}
 	before, after := parseDeclLines(oldDecls), parseDeclLines(newDecls)
 	shapes := map[string]bool{}          // types whose lookups may all differ

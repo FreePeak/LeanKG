@@ -118,6 +118,20 @@ func TestGoModNestedModuleOwnsItsTree(t *testing.T) {
 	}
 }
 
+// TestGoModNestedModuleInAFolderOfOneLetter: "b" is a longer way than ".", the
+// folder of the root module, though both are one byte.
+func TestGoModNestedModuleInAFolderOfOneLetter(t *testing.T) {
+	st := precisionTree(t, map[string]string{
+		"go.mod":     "module example.com/m\n",
+		"b/go.mod":   "module example.com/beta\n",
+		"b/bb/x.go":  "package bb\n\nfunc F() {}\n",
+		"app/app.go": "package app\n\nimport \"example.com/beta/bb\"\n\nfunc run() {\n\tbb.F()\n}\n",
+	})
+	if _, ok := edgeTo(t, st, "app/app.go::run", "b/bb/x.go::F", "calls"); !ok {
+		t.Fatalf("call of bb.F has no edge to b/bb/x.go::F")
+	}
+}
+
 // TestGoModLocalReplaceMapsModule: a block replace maps example.com/shared to the
 // local directory shared/, and the import links there.
 func TestGoModLocalReplaceMapsModule(t *testing.T) {

@@ -19,7 +19,7 @@ func TestGoDefinitionsReadNewerSyntax(t *testing.T) {
 		"\tmany({}, {}, {}, {}, {}, {}, {}, {}, {},\n\t\t// a comment\n\t\t{}, {}, // another\n\t\t{})\n\tb.Map[int](defaults())\n}\n\n" +
 		"func (b *Box) Map[T any](v Opts) T { var z T; return z }\n\n" +
 		"type Tail struct {\n\tmax int\n}\n"
-	defs, seeds, _, _, _, _, err := goDefinitions([]byte(src))
+	defs, seeds, _, _, _, _, err := goDefinitions([]byte(src), nil)
 	if err != nil {
 		t.Fatalf("goDefinitions: %v", err)
 	}
