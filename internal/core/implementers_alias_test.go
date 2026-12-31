@@ -118,3 +118,10 @@ func TestImplementersTellTheTestPackagesApart(t *testing.T) {
 		})
 	}
 }
+
+// A group may break its lines after a semicolon.
+func TestImplementersReadAGroupBrokenAfterASemicolon(t *testing.T) {
+	e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.25\n", "i/i.go": "package i\n\ntype I interface{ M() }\n\n" +
+		"type Base struct{}\n\nfunc (Base) M() {}\n\ntype (A = Base; B = A;\n\tC = B)\n\ntype S struct{ C }\n"})
+	wantImplementers(t, e, "i/i.go::I", "Base S", ": 2, complete;")
+}

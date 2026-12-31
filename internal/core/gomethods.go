@@ -279,9 +279,9 @@ func (g *goSet) parseSpec(el store.Element) *ast.TypeSpec {
 }
 
 // declOf is the type called name in src, the text of one declaration: alone, or
-// a line of a group.
+// a line of a group, which may open or close the group.
 func declOf(src, name string) *ast.TypeSpec {
-	for _, form := range []string{"package p\n%s", "package p\ntype (\n%s\n)"} {
+	for _, form := range []string{"package p\n%s", "package p\ntype (\n%s\n)", "package p\n%s\n)", "package p\ntype (\n%s"} {
 		f, err := parser.ParseFile(token.NewFileSet(), "", fmt.Sprintf(form, src), parser.SkipObjectResolution)
 		if err == nil {
 			if ts := typeSpecNamed(f, name); ts != nil {
