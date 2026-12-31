@@ -109,8 +109,11 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   method set holds every method, embedded interfaces and struct embedding
   included, with the same parameter and result types; a pointer and a value
   receiver both count. Aliases (through other aliases, up to 16) and
-  definitions from an interface are followed; where builds declare an alias
-  differently, the build of this machine decides which type is embedded.
+  definitions from an interface are followed, as are definitions from a
+  generic instance, the arguments of a generic alias in a signature and the
+  predeclared `error` embedded in an interface; an alias of an unnamed struct
+  is no type and is not listed. Where builds declare an alias differently, the
+  build of this machine decides which type is embedded.
   `any` is said to be implemented by every type. `?name` marks a type the
   index cannot tell (a type parameter, a name it cannot resolve, an embedded
   interface it does not hold), and then the answer is `not verified`, as it is
