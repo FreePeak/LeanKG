@@ -463,8 +463,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // modules of one path, stores linked it to the first one.
 // 43: an exported constant that is an array or a literal is a symbol, and a
 // "var" of a TypeScript or JavaScript block belongs to its function.
+// 45: the target of a go.mod replace is no module boundary; it could take a
+// directory from its module for every file.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "44" + extractorTier
+const extractorVersion = "45" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
