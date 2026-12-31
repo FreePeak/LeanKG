@@ -240,7 +240,7 @@ func TestQueryReadsALeadingRelationWord(t *testing.T) {
 }
 
 // A package not named like its directory is called through a name the import
-// path does not give: the call is listed, never dropped under "complete".
+// path does not give: the package clause gives it, so the call is certain.
 func TestCompactCallersListsCallsOfARenamedPackage(t *testing.T) {
 	dir := writeFiles(t, map[string]string{
 		"go.mod":            "module ex\n",
@@ -251,7 +251,7 @@ func TestCompactCallersListsCallsOfARenamedPackage(t *testing.T) {
 		t.Fatalf("index exit %d: %s", code, stderr)
 	}
 	out := queryOK(t, dir, "Ping", "--action", "callers", "--compress")
-	if !strings.Contains(out, "app/app.go:5 Use possible | func Use() { tools.Ping() }") || strings.Contains(out, "complete") {
+	if !strings.Contains(out, "app/app.go:5 Use calls d1") || !strings.Contains(out, "Ping: 1, complete;") {
 		t.Fatalf("output = %q", out)
 	}
 }
