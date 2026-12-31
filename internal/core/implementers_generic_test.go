@@ -103,3 +103,13 @@ func TestImplementersFollowInterfacesThatEmbedError(t *testing.T) {
 		}, "", "complete;"},
 	})
 }
+
+// An alias of an unnamed struct is no type of its own, and what embeds it or is
+// defined from it still has the methods.
+func TestImplementersDoNotListAnAliasOfAnUnnamedStruct(t *testing.T) {
+	const head = "package i\n\ntype I interface{ M() }\n\ntype Base struct{}\n\nfunc (Base) M() {}\n\n"
+	genericCases(t, map[string]genericCase{
+		"alias": {map[string]string{"i/i.go": head + "type A = struct{ Base }\n\ntype B = A\n\ntype S struct{ B }\n\ntype D A\n\n" +
+			"type T struct{ D }\n\ntype P = (struct{ *Base })\n"}, "Base D S T", ": 4, complete;"},
+	})
+}

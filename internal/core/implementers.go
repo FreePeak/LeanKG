@@ -145,6 +145,13 @@ candidates:
 			row = g.built(p.decls[i])
 		} else {
 			row = g.built(t)
+			// An alias of an unnamed struct is walked, as it is embedded under
+			// its name, and is no type of its own.
+			if ts, ok := g.spec(row); ok && ts.Assign.IsValid() {
+				if _, unnamed := ast.Unparen(ts.Type).(*ast.StructType); unnamed {
+					continue
+				}
+			}
 			ts, ok := g.spec(t)
 			// A type defined as an interface is one, and no implementer.
 			if ok {
