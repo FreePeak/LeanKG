@@ -96,6 +96,39 @@ var boundForms = []string{
 	"ts: class C { m(@(dec()) Error: any) { @@ } } new C().m(Base)",
 	"ts: class C { m(@dec<T>() Error: any) { @@ } } new C().m(Base)",
 	"void [Error] = [Base]; @@",
+	// A later declarator, typed or not.
+	"ts: { const a = 1, { Error }: any = { Error: Base }; @@ }",
+	"ts: { let a = 1, [Error]: any[] = [Base]; @@ }",
+	"ts: { let a = 1, Error: any = Base; @@ }",
+	"ts: { const a = new Map<string, number>(), { Error }: Record<string, any> = { Error: Base }; @@ }",
+	// A target after a line break, a label, a chain in a field.
+	"ts: { let q: any\n[Error] = [Base]; @@ }",
+	"ts: const q = 1 as number\n[Error] = [Base]; @@",
+	"var x\n[Error] = [Base]; @@",
+	"debugger\n[Error] = [Base]; @@",
+	"for (const i of [0]) { if (i) break\n[Error] = [Base]; @@ }",
+	"var is = 1, q = is\nError = Base; @@",
+	"var o = { type: 1 }, q = o.type\nError = Base; @@",
+	"let q = 1; lbl: Error = Base; @@",
+	"{ lbl: Error = Base; @@ }",
+	"{} lbl: Error = Base; @@",
+	"var b = 1; switch (1) { case 0, b: Error = Base; @@ }",
+	"class K { x = Error = Base } new K(); @@",
+	"class K { x = false ? 1 : Error = Base } new K(); @@",
+	// Wrapped targets, for heads, exports.
+	"ts: (<any>Error) = Base; @@",
+	"ts: [<any>Error] = [Base]; @@",
+	"ts: (Error as any)! = Base; @@",
+	"for ((Error) of [Base]) { @@ }",
+	"ts: for (Error! of [Base]) { @@ }",
+	"ts: for ((Error as any) of [Base]) { @@ }",
+	"export default [Error] = [Base]; @@",
+	// A member of a namespace shadows what the module declares under its name.
+	"ts: class Error {} namespace W { export const Error = Base; @@ }",
+	"ts: namespace W { export const Error = Base; @@ } class Error {}",
+	// A value in an object literal is no annotation.
+	"var o = { a: 1, k: Error = Base }; @@",
+	"var o = { a: 1, k: () => [Error] = [Base] }; o.k(); @@",
 	// JSX files.
 	"jsx: function V({ Error }) { @@ return <div title='a'>x</div> } V({ Error: Base })",
 	"jsx: const V = ({ a: Error }) => { @@ return <b>{1}</b> }; V({ a: Base })",
@@ -114,6 +147,16 @@ var usedForms = []string{
 	"const x: [Error] = y",
 	"const x: A | Error = y",
 	"const x: typeof Error = Error",
+	"class C { client: Error = new Error() }",
+	"class C { a: string\n b: { c: Error } = x }",
+	"class C { b: [Error] = x; c?: Error = y }",
+	"class C { a = 1\n Error = 2 }",
+	"o = { a, [Error]: 1 }",
+	"x.default[Error] = 1",
+	"let a: () => [Error] = x",
+	"let a: new () => { e: Error } = x",
+	"let b: number, a: (v: number) => { e: Error } = x",
+	"class Error {}\n namespace Error { export const a = 1 }\n interface Error { a: 1 }",
 	"const x: number | { a: Error } = y",
 	"let a: [x: Error] = y",
 	"function f(b?: { c: Error } = {}) {}",
@@ -154,5 +197,13 @@ func TestHeritageSeesEveryBinding(t *testing.T) {
 		if h, ok := read(form); !ok || h.Rebound["Error"] {
 			t.Errorf("a use is read as a binding: %q", form)
 		}
+	}
+}
+
+// A name may be written with a unicode escape, which is not read: the file is
+// not read as what it is.
+func TestHeritageEscapedNameIsNotRead(t *testing.T) {
+	if _, ok := ReadHeritage("Err\\u006fr = Base", false); ok {
+		t.Error("an escaped name is read")
 	}
 }
