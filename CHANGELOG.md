@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.45.3](https://github.com/FreePeak/LeanKG/compare/v0.45.2...v0.45.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **implementers:** follow generic definitions, error and this build's types ([#686](https://github.com/FreePeak/LeanKG/issues/686)) ([5edcb62](https://github.com/FreePeak/LeanKG/commit/5edcb62a9849379e5f51e61afe44002d00bc2eed))
+
 ## [0.45.2](https://github.com/FreePeak/LeanKG/compare/v0.45.1...v0.45.2) (2026-12-31)
 
 
