@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.45.1](https://github.com/FreePeak/LeanKG/compare/v0.45.0...v0.45.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **implementers:** read a proven arrow return type as no binding ([#677](https://github.com/FreePeak/LeanKG/issues/677)) ([1575893](https://github.com/FreePeak/LeanKG/commit/15758938a373f3b3828a09ae2099f2294a83bdf5))
+* **implementers:** read the names of imports, never guess between two ([#678](https://github.com/FreePeak/LeanKG/issues/678)) ([0796f47](https://github.com/FreePeak/LeanKG/commit/0796f47e94dd844ad1e53e6e2298bda421941def))
+* **index:** keep a module's directories when a go.mod replace points into it ([#679](https://github.com/FreePeak/LeanKG/issues/679)) ([6b9ec98](https://github.com/FreePeak/LeanKG/commit/6b9ec982ae166a5401f44eabd61c7f260a9a0bcf))
+
 ## [0.45.0](https://github.com/FreePeak/LeanKG/compare/v0.44.0...v0.45.0) (2026-12-30)
 
 
