@@ -219,7 +219,7 @@ func (h *Heritage) word(i int, nested bool, around int) {
 		case h.Top[text] != "class":
 			h.Top[h.name(i)] = keyword
 		}
-	case h.is(i+1, "=>"):
+	case h.is(i+1, "=>") && !h.returnType(i, around):
 		h.Rebound[h.name(i)] = true
 	case around >= 0 && h.parameter(i, around):
 		h.Rebound[h.name(i)] = true
@@ -249,6 +249,35 @@ func (h *Heritage) word(i int, nested bool, around int) {
 			h.Renames = append(h.Renames, [2]string{"default", h.name(i + 2)})
 		}
 	}
+}
+
+// returnType reports that the name at i, before "=>", is proven to be the
+// return type of an arrow: "): N", "): A | N", "): x is N". No conditional or
+// case before it at this level may own that ":"; in doubt it is not one.
+func (h *Heritage) returnType(i, around int) bool {
+	k := i - 1
+	if h.is(k, "is") && h.ident(k-1) {
+		k -= 2
+	}
+	for (h.is(k, "|") || h.is(k, "&")) && h.ident(k-1) {
+		k -= 2
+	}
+	if !h.is(k, ":") || !h.is(k-1, ")") {
+		return false
+	}
+	for k--; k > around; k-- {
+		switch {
+		case h.is(k, ")"), h.is(k, "]"), h.is(k, "}"):
+			if k = h.match[k]; k == 0 {
+				return false // no partner, or the first token of the file
+			}
+		case h.is(k, "case"), h.is(k, "?") && !h.is(k+1, ":"), h.is(k, "?.") && h.t[k+1].kind == tNumber:
+			return false
+		case h.is(k, ";"), (h.is(k, "const") || h.is(k, "let") || h.is(k, "var")) && h.ident(k+1):
+			return true // a statement starts here, and no ":" reaches over it
+		}
+	}
+	return true
 }
 
 // parameter reports that the name at i, inside the bracket at around, may be a

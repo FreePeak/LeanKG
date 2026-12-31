@@ -165,3 +165,46 @@ func TestScriptHeirsTypeArgumentIsPossible(t *testing.T) {
 		t.Errorf("R6 has no heir:\n%s", text)
 	}
 }
+
+// A return type before "=>" binds nothing: it makes no base of its file one
+// that may be computed.
+func TestScriptHeirsReturnTypeBindsNothing(t *testing.T) {
+	e := indexed(t, map[string]string{
+		"base.ts": "export class BaseStore { get() { return 1 } }\n",
+		"real.ts": "import { BaseStore } from './base'\nexport const held = [BaseStore]\nexport class RealStore extends BaseStore {}\n",
+		"a.ts":    "export class ParseFault extends Error {}\nexport const mk = (m: string): Error => new Error(m)\n",
+	})
+	text := compactText(t, e, core.QueryRequest{Action: "implementers", Query: "base.ts::BaseStore"})
+	if !strings.Contains(text, "RealStore ") || strings.Contains(text, "a.ts") || strings.Contains(text, "possible") || !strings.Contains(lastLine(text), "complete") {
+		t.Errorf("want RealStore alone, complete:\n%s", text)
+	}
+}
+
+// A name before "=>" that may be a parameter stays one: what extends it may be
+// any class that is held.
+func TestScriptHeirsArrowParameterIsPossible(t *testing.T) {
+	const body = " => { class In extends Held {}; return In }\n"
+	for name, use := range map[string]string{
+		"plain":              "export const f = Held => class extends Held {}\n",
+		"conditional":        "export const f = c ? (1) : Held" + body,
+		"conditional call":   "export const f = c ? g(1) : Held" + body,
+		"nested conditional": "export const f = c ? d ? 1 : (2) : Held" + body,
+		"in an argument":     "g(c ? (1) : Held" + body[:len(body)-1] + ")\n",
+		"in an object":       "export const f = { k: c ? (1) : Held" + body[:len(body)-1] + " }\n",
+		"case":               "switch (c) { case (1): Held" + body[:len(body)-1] + " }\n",
+		"parameter Error": "export const mk = (): Error => new Error()\n" +
+			"export function make(Error: any) { class A extends Error {} return A }\n",
+		"arrow Error": "export const f = Error => class extends Error {}\n",
+		"value alias": "const Kept = Base\nexport class A extends Kept {}\n",
+		"mixin":       "export class A extends mix(Base) {}\n",
+	} {
+		e := indexed(t, map[string]string{
+			"base.ts": "export class Base {}\n",
+			"use.ts":  "import { Base } from './base'\nexport const held = [Base]\n" + use,
+		})
+		text := compactText(t, e, core.QueryRequest{Action: "implementers", Query: "base.ts::Base"})
+		if !strings.Contains(text, "use.ts:") || !strings.Contains(lastLine(text), "possible=") {
+			t.Errorf("%s: want a possible row of use.ts:\n%s", name, text)
+		}
+	}
+}
