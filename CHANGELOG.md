@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.45.2](https://github.com/FreePeak/LeanKG/compare/v0.45.1...v0.45.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **implementers:** follow Go aliases and the selector rule ([#683](https://github.com/FreePeak/LeanKG/issues/683)) ([fe23ab8](https://github.com/FreePeak/LeanKG/commit/fe23ab870361d7e5ace897d148e64ae81eb8661f))
+* **implementers:** see every binding of a name in TypeScript ([#682](https://github.com/FreePeak/LeanKG/issues/682)) ([94a1542](https://github.com/FreePeak/LeanKG/commit/94a15424a6d57479a8afd6bbdc35773c9bbf1d56))
+
 ## [0.45.1](https://github.com/FreePeak/LeanKG/compare/v0.45.0...v0.45.1) (2026-12-31)
 
 
