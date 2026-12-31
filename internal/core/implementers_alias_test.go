@@ -125,3 +125,21 @@ func TestImplementersReadAGroupBrokenAfterASemicolon(t *testing.T) {
 		"type Base struct{}\n\nfunc (Base) M() {}\n\ntype (A = Base; B = A;\n\tC = B)\n\ntype S struct{ C }\n"})
 	wantImplementers(t, e, "i/i.go::I", "Base S", ": 2, complete;")
 }
+
+// The _test package of a directory shares no name with the package or with its
+// in-package tests; it imports them.
+func TestImplementersKeepTheExternalTestPackageToItself(t *testing.T) {
+	const prod = "package i\n\ntype I interface{ M() }\n\ntype Base struct{}\n\nfunc (Base) M() {}\n"
+	const own = "type Base struct{}\n\nfunc (Base) M() {}\n\ntype W struct{ Base }\n\ntype U struct{ W }\n"
+	const exports = "package i\n\ntype Exported = Base\n\ntype W struct{ M int }\n"
+	for name, tc := range map[string]struct{ x, names, state string }{
+		"one name, two types": {"package i_test\n\n" + own, "Base Base U W", ": 4 (3 in tests), complete;"},
+		"dot import":          {"package i_test\n\nimport . \"ex/i\"\n\ntype U struct{ Exported }\n", "Base U", ": 2 (1 in tests), complete;"},
+		"qualified":           {"package i_test\n\nimport \"ex/i\"\n\ntype U struct{ i.Exported }\n", "Base U", ": 2 (1 in tests), complete;"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.25\n", "i/i.go": prod, "i/a_test.go": exports, "i/x_test.go": tc.x})
+			wantImplementers(t, e, "i/i.go::I", tc.names, tc.state)
+		})
+	}
+}

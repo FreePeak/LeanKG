@@ -106,15 +106,32 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 	return g, nil
 }
 
+// unit is the package of file. The test files of a directory are two more
+// packages: the in-package tests, which see the package, and name_test, which
+// only imports it.
 func (g *goSet) unit(file string) string {
 	u := g.programs.Unit(file)
-	if u != file && strings.HasSuffix(file, "_test.go") {
-		return u + testUnit
+	if u == file || !strings.HasSuffix(file, "_test.go") {
+		return u
 	}
-	return u
+	if strings.HasSuffix(g.clauseIn(file), "_test") {
+		return u + externalUnit
+	}
+	return u + testUnit
 }
 
-const testUnit = "#t"
+const testUnit, externalUnit = "#t", "#x"
+
+// imported is the unit of the package in dir that gives name to file: the
+// _test package of dir also sees what the in-package tests export.
+func (g *goSet) imported(file, dir, name string) string {
+	if g.unit(file) == dir+externalUnit {
+		if _, ok := g.lookup(dir, name); !ok {
+			return dir + testUnit
+		}
+	}
+	return dir
+}
 
 // find is every element named name. A failed read is kept in g.err.
 func (g *goSet) find(name string) []store.Element {
@@ -175,21 +192,6 @@ func (g *goSet) lookup(unit, name string) (store.Element, bool) {
 	}
 }
 
-// lookupFrom is lookup for a bare name that file writes. The test files of a
-// directory share a unit and are two packages: its own and name_test.
-func (g *goSet) lookupFrom(file, unit, name string) (store.Element, bool) {
-	base, test := strings.CutSuffix(unit, testUnit)
-	if !test || g.unit(file) != unit {
-		return g.lookup(unit, name)
-	}
-	for _, el := range g.inUnit(name, unit) {
-		if el.ElementType == "type" && g.clauseIn(el.FilePath) == g.clauseIn(file) {
-			return el, true
-		}
-	}
-	return g.lookup(base, name)
-}
-
 // clauseIn is the package clause of file, "" when it cannot be read.
 func (g *goSet) clauseIn(file string) string {
 	name, ok := g.clause[file]
@@ -213,9 +215,8 @@ func (g *goSet) built(el store.Element) store.Element {
 		return el
 	}
 	var all []store.Element
-	unit := g.unit(el.FilePath)
-	for _, c := range g.inUnit(el.Name, unit) {
-		if c.ElementType == el.ElementType && (!strings.HasSuffix(unit, testUnit) || g.clauseIn(c.FilePath) == g.clauseIn(el.FilePath)) &&
+	for _, c := range g.inUnit(el.Name, g.unit(el.FilePath)) {
+		if c.ElementType == el.ElementType &&
 			c.ParentQualified == el.ParentQualified && symbolOf(c.QualifiedName) == symbolOf(el.QualifiedName) {
 			all = append(all, c)
 		}
@@ -477,6 +478,7 @@ func (g *goSet) unitOf(file, name string) string {
 	}
 	g.importsOf(file)
 	for _, dir := range g.dots[file] {
+		dir = g.imported(file, dir, name)
 		if _, ok := g.lookup(dir, name); ok {
 			return dir
 		}
@@ -624,7 +626,7 @@ func (w *typeWriter) write(x ast.Expr) {
 		if pkg != nil {
 			if p, ok := w.g.importPath(w.file, pkg.Name); ok {
 				if dir, ok := w.g.importDir(w.file, p); ok {
-					w.declared(dir, t.Sel.Name)
+					w.declared(w.g.imported(w.file, dir, t.Sel.Name), t.Sel.Name)
 				} else {
 					w.opaque = w.opaque || len(w.g.importDirs(w.file, p)) > 1
 					w.b.WriteString("{" + p + "}." + t.Sel.Name)
@@ -799,7 +801,7 @@ func (g *goSet) exprSet(x ast.Expr, file string, tparams map[string]bool, set *g
 		}
 		if p, certain := g.followPath(file, pkg.Name); p != "" {
 			if dir, in := g.importDir(file, p); in {
-				if el, found := g.lookup(dir, t.Sel.Name); found {
+				if el, found := g.lookup(g.imported(file, dir, t.Sel.Name), t.Sel.Name); found {
 					if !certain {
 						set.open = append(set.open, "which package "+pkg.Name+" is, is not known")
 					}
@@ -961,11 +963,12 @@ func (g *goSet) aliasTarget(x ast.Expr, file string, depth int) string {
 			return ""
 		}
 		name = t.Sel.Name
+		unit = g.imported(file, unit, name)
 		if !certain {
 			g.unread = "an embedded " + name + " could not be resolved"
 		}
 	}
-	el, ok := g.lookupFrom(file, unit, name)
+	el, ok := g.lookup(unit, name)
 	if !ok {
 		return ""
 	}
