@@ -345,9 +345,11 @@ func (p leavingProvider) Probe(context.Context) error {
 // gave up on says in its row what it was doing, on both recall routes.
 func TestCaptureNamesTheStepOfARecallTheClientLeft(t *testing.T) {
 	rec := &captureRecorder{level: telemetry.Metadata}
-	e, mem := newEngine(t)
-	h := Capture(gatedHandler(e, mem, WithHindsightCompat()), rec, telemetry.TransportREST)
 	for _, path := range []string{"/v1/default/banks/hb/memories/recall", "/api/v1/memory/banks/hb/recall"} {
+		// Each on its own memory: the call the first one left may still run, and
+		// until it ends a recall does not ask the provider.
+		e, mem := newEngine(t)
+		h := Capture(gatedHandler(e, mem, WithHindsightCompat()), rec, telemetry.TransportREST)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		mem.SetProvider(leavingProvider{embed.Deterministic(8), cancel}, func(context.Context) (float64, bool) { return 0, true })
