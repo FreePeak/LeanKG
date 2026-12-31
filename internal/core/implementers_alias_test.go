@@ -143,3 +143,12 @@ func TestImplementersKeepTheExternalTestPackageToItself(t *testing.T) {
 		})
 	}
 }
+
+// A type defined from a struct has what the struct embeds and not what it
+// declares.
+func TestImplementersOfADefinitionFromATypeWithItsOwnMethod(t *testing.T) {
+	e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.25\n", "i/i.go": "package i\n\ntype I interface{ M() }\n\n" +
+		"type Base struct{}\n\nfunc (Base) M() {}\n\ntype W struct{ Base }\n\nfunc (W) M() {}\n\n" +
+		"type D W\n\ntype E D\n\ntype S struct{ D }\n"})
+	wantImplementers(t, e, "i/i.go::I", "Base D E S W", ": 5, complete;")
+}

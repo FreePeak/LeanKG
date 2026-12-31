@@ -1152,6 +1152,18 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 			out = append(out, from)
 		}
 	}
+	// A type defined from a struct has what it embeds, whatever it declares.
+	for i := 0; i < len(out); i++ {
+		if out[i].iface {
+			continue
+		}
+		for _, d := range g.definedFrom(out[i].key) {
+			if !seen[d] {
+				seen[d] = true
+				out = append(out, goEmbedder{key: d, in: out[i].in})
+			}
+		}
+	}
 	slices.SortFunc(out, func(a, b goEmbedder) int { return strings.Compare(a.key, b.key) })
 	g.embeddedBy[asked] = out
 	return out
@@ -1403,15 +1415,6 @@ func (g *goSet) holders(key string) map[string]*promoted {
 					have.decls = append(slices.Clip(have.decls), from.decls...)
 				default:
 					have.ambiguous = true
-				}
-			}
-			// What a struct promotes, a type defined from it promotes too.
-			if from.depth > 0 {
-				for _, d := range g.definedFrom(k) {
-					if out[d] == nil {
-						out[d] = &promoted{depth: from.depth, decls: from.decls, iface: from.iface}
-						next = append(next, d)
-					}
 				}
 			}
 		}
