@@ -118,24 +118,24 @@ leankg index --all    # every registered project that has an index
 
 ### Measured against plain search
 
-A/B round 9 (168 runs, commit 5e0b47a2 = v0.45.0, 2026-12-31): an agent with
+A/B round 10 (168 runs, commit 52e57a55 = v0.45.1, 2026-12-31): an agent with
 LeanKG against the same agent with plain `rg`, on two repositories not used
 before. The goal, set beforehand, was -20% tokens on relation questions with no
-loss of correctness, and at most +5% on the others. It was **met**, as in round
-7; round 8 missed it (one answer with a place too many, the other questions
-+20.3%).
+loss of correctness, and at most +5% on the others. It was **met**, the second
+time in a row (round 9: -36.4% and -13.0%).
 
 | Questions | Tokens (95% interval) | Correctness, LeanKG / `rg` |
 | --- | --- | --- |
-| Relations (20) | -36.4% (-46.6 to -23.9) | 0.986 / 0.986 |
-| Other (8) | -13.0% (-27.0 to +4.7) | equal |
-| All | -27.6% (-38.0 to -16.4) | 0.990 / 0.990 |
+| Relations (20) | -30.6% (-40.7 to -19.1) | 1.000 / 0.993 |
+| Other (8) | -28.6% (-63.6 to +9.5) | equal |
+| All | -29.5% (-49.9 to -11.0) | 1.000 / 0.995 |
 
 LeanKG pays off for questions about relations: who calls, what is called, what
 implements, what breaks. To find or explain one function, no reliable saving is
-shown: the interval includes zero, and one of the two repositories cost +6.8%.
+shown: the interval includes zero, one question makes most of the figure (-3.7%
+without it), and the Go repository alone cost +12.2%.
 
-Details: [item 36 of the improvement loop](docs/improvement-loop.md#queue) and
+Details: [item 37 of the improvement loop](docs/improvement-loop.md#queue) and
 the [benchmark rules](benchmark/README.md).
 
 ## The problem
