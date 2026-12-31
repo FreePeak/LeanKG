@@ -36,15 +36,17 @@ type goSet struct {
 	units    map[string]map[string][]store.Element // named, by the unit of the file
 	byTarget map[string]map[string][]goType        // aliasedAs, then by the key each stands for
 	byEmbed  map[string]*embedding                 // by embedded name
-	texts    map[string][]store.Element
-	imports  map[string]map[string]string
-	aliases  map[string]goSig             // "unit name" to what the name stands for
-	sources  map[string][]string          // the Go files of a directory, tests left out
-	clauses  map[string][]string          // the package names of a directory
-	clause   map[string]string            // the package clause of a test file
-	guessed  map[string]map[string]string // imports by the end of their path
-	dots     map[string][]string          // the directories a file dot-imports
-	dirsOf   map[[2]string][]string       // by the directory of a file and what it imports
+	// The types that write a name after a package, by the name.
+	byQualified map[string]*embedding
+	texts       map[string][]store.Element
+	imports     map[string]map[string]string
+	aliases     map[string]goSig             // "unit name" to what the name stands for
+	sources     map[string][]string          // the Go files of a directory, tests left out
+	clauses     map[string][]string          // the package names of a directory
+	clause      map[string]string            // the package clause of a test file
+	guessed     map[string]map[string]string // imports by the end of their path
+	dots        map[string][]string          // the directories a file dot-imports
+	dirsOf      map[[2]string][]string       // by the directory of a file and what it imports
 
 	stored    store.GoUseStore           // nil unless it holds the uses of every Go file
 	aliasedAs map[string][]goType        // alias declarations, by the name they stand for
@@ -88,7 +90,7 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 		return nil, err
 	}
 	g := &goSet{e: e, ctx: ctx, programs: index.ProgramsOf(ctx, e.st), dirOf: dirOf,
-		clause: map[string]string{}, units: map[string]map[string][]store.Element{}, byTarget: map[string]map[string][]goType{}, byEmbed: map[string]*embedding{},
+		clause: map[string]string{}, units: map[string]map[string][]store.Element{}, byTarget: map[string]map[string][]goType{}, byEmbed: map[string]*embedding{}, byQualified: map[string]*embedding{},
 		named: map[string][]store.Element{}, texts: map[string][]store.Element{},
 		imports: map[string]map[string]string{}, aliases: map[string]goSig{},
 		sources: sources, clauses: map[string][]string{}, guessed: map[string]map[string]string{}, dots: map[string][]string{}, dirsOf: map[[2]string][]string{},
@@ -1035,10 +1037,9 @@ type goType struct {
 	spec *ast.TypeSpec
 }
 
-// namedBy is the types whose declaration names the type of key, a "unit name":
-// those of the references the index holds, and those that write its name with a
-// package. The index takes a package to be called as its folder is, so it has no
-// reference where the name differs.
+// namedBy is the types whose declaration names the type of key, a "unit name",
+// read from the references the index holds. The index takes a package to be
+// called as its folder is: qualifiedOf has those it holds no reference of.
 func (g *goSet) namedBy(key string) []goType {
 	if out, ok := g.users[key]; ok || g.err != nil {
 		return out
@@ -1055,13 +1056,6 @@ func (g *goSet) namedBy(key string) []goType {
 			}
 			if from, ok := g.typeByQN(r.Source); ok && g.stands(from) {
 				if ts, ok := g.spec(from); ok {
-					out = append(out, goType{el: from, spec: ts})
-				}
-			}
-		}
-		for _, w := range g.qualifiedUsers(name) {
-			for _, from := range g.typesIn(w.FilePath, w.Name) {
-				if ts, ok := g.spec(from); ok && g.mayBeOfTheProject(ts, from.FilePath, name) {
 					out = append(out, goType{el: from, spec: ts})
 				}
 			}
@@ -1093,33 +1087,73 @@ func (g *goSet) qualifiedUsers(name string) []store.Element {
 	return g.qualified[name]
 }
 
-// mayBeOfTheProject reports that ts, declared in file, names with a package a
-// type called name that may be one of the project: one from outside, which may
-// be called otherwise than its path ends, says nothing about it.
-func (g *goSet) mayBeOfTheProject(ts *ast.TypeSpec, file, name string) bool {
-	may := func(x ast.Expr) bool {
-		sel, ok := bareEmbed(x).(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != name {
-			return false
-		}
-		pkg, ok := sel.X.(*ast.Ident)
-		if !ok {
-			return false
-		}
-		if p, _ := g.followPath(file, pkg.Name); p != "" {
-			return len(g.importDirs(file, p)) > 0
-		}
-		// Listed without a path: a package of the project may have it.
-		_, doubt := g.importsOf(file)[pkg.Name]
-		return doubt
+// qualifiedOf resolves once what the types that write name after a package embed
+// or are defined from.
+func (g *goSet) qualifiedOf(name string) *embedding {
+	if by, ok := g.byQualified[name]; ok {
+		return by
 	}
+	by := &embedding{of: map[string][]goType{}}
+	for _, w := range g.qualifiedUsers(name) {
+		for _, el := range g.typesIn(w.FilePath, w.Name) {
+			ts, ok := g.spec(el)
+			if !ok {
+				continue
+			}
+			added := map[string]bool{}
+			for _, x := range writtenIn(ts) {
+				if !g.mayBeOfTheProject(x, el.FilePath, name) {
+					continue
+				}
+				to := g.target(x, el.FilePath)
+				if to == "" {
+					by.unknown = by.unknown || g.unknownPackage(x, el.FilePath)
+				} else if !added[to] {
+					added[to] = true
+					by.of[to] = append(by.of[to], goType{el: el, spec: ts})
+				}
+			}
+		}
+	}
+	g.byQualified[name] = by
+	return by
+}
+
+// writtenIn is the types that ts embeds, or else the one it is declared as.
+func writtenIn(ts *ast.TypeSpec) []ast.Expr {
 	switch x := ts.Type.(type) {
 	case *ast.StructType:
-		return slices.ContainsFunc(embeddedFields(x), may)
+		return embeddedFields(x)
 	case *ast.InterfaceType:
-		return slices.ContainsFunc(x.Methods.List, func(m *ast.Field) bool { return len(m.Names) == 0 && may(m.Type) })
+		var out []ast.Expr
+		for _, m := range x.Methods.List {
+			if len(m.Names) == 0 {
+				out = append(out, m.Type)
+			}
+		}
+		return out
 	}
-	return may(ts.Type)
+	return []ast.Expr{ts.Type}
+}
+
+// mayBeOfTheProject reports that x, written in file, names with a package a type
+// called name that may be one of the project: one from outside, which may be
+// called otherwise than its path ends, says nothing about it.
+func (g *goSet) mayBeOfTheProject(x ast.Expr, file, name string) bool {
+	sel, ok := bareEmbed(x).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != name {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	if p, _ := g.followPath(file, pkg.Name); p != "" {
+		return len(g.importDirs(file, p)) > 0
+	}
+	// Listed without a path: a package of the project may have it.
+	_, doubt := g.importsOf(file)[pkg.Name]
+	return doubt
 }
 
 // typeByQN is the Go type element called qn.
@@ -1217,10 +1251,9 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 		types = append(types, g.mayEmbedError(names)...)
 	}
 	for _, n := range slices.Sorted(maps.Keys(names)) {
-		by := g.embeddingOf(n)
-		types = append(types, by.of[key]...)
-		if by.unknown {
-			g.unread = "an embedded " + n + " could not be resolved"
+		types = append(types, g.known(g.embeddingOf(n), n, key)...)
+		if iface || !stored {
+			types = append(types, g.known(g.qualifiedOf(n), n, key)...)
 		}
 	}
 	for _, t := range types {
@@ -1242,7 +1275,13 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 				embedded = []ast.Expr{t.spec.Type}
 			}
 		}
-		if !seen[from.key] && slices.ContainsFunc(embedded, func(x ast.Expr) bool { return g.targetAmong(x, t.el.FilePath, names) == key }) {
+		if !seen[from.key] && slices.ContainsFunc(embedded, func(x ast.Expr) bool {
+			to := g.target(x, t.el.FilePath)
+			if n := embeddedName(x); to == "" && names[n] && g.unknownPackage(x, t.el.FilePath) {
+				g.unread = "an embedded " + n + " could not be resolved"
+			}
+			return to == key
+		}) {
 			seen[from.key] = true
 			from.in = t.el.FilePath
 			out = append(out, from)
@@ -1265,14 +1304,13 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 	return out
 }
 
-// targetAmong is target for what may be written as one of names: where its
-// package is not known the answer stays open.
-func (g *goSet) targetAmong(x ast.Expr, file string, names map[string]bool) string {
-	to := g.target(x, file)
-	if n := embeddedName(x); to == "" && names[n] && g.unknownPackage(x, file) {
-		g.unread = "an embedded " + n + " could not be resolved"
+// known is the types that by has for key: where the package of one that writes
+// name is not known, the answer stays open.
+func (g *goSet) known(by *embedding, name, key string) []goType {
+	if by.unknown {
+		g.unread = "an embedded " + name + " could not be resolved"
 	}
-	return to
+	return by.of[key]
 }
 
 // mayEmbedError is the types that are no struct and write one of names, those of
@@ -1368,17 +1406,20 @@ func (g *goSet) aliasesOf(key string) []store.Element {
 // underlying type gives, so what it embeds, and none of its declared methods.
 func (g *goSet) definedFrom(key string) []string {
 	_, name, _ := strings.Cut(key, " ")
-	users, names := g.namedBy(key), map[string]bool{name: true}
+	users, names := slices.Clone(g.namedBy(key)), map[string]bool{name: true}
 	for _, a := range g.aliasesOf(key) {
 		names[a.Name] = true
-		users = append(slices.Clip(users), g.namedBy(g.unit(a.FilePath)+" "+a.Name)...)
+		users = append(users, g.namedBy(g.unit(a.FilePath)+" "+a.Name)...)
+	}
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		users = append(users, g.known(g.qualifiedOf(n), n, key)...)
 	}
 	var out []string
 	for _, t := range users {
 		// A defined pointer type has no method, so the star is not removed.
 		switch ast.Unparen(t.spec.Type).(type) {
 		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr:
-			if !t.spec.Assign.IsValid() && g.targetAmong(t.spec.Type, t.el.FilePath, names) == key {
+			if !t.spec.Assign.IsValid() && g.target(t.spec.Type, t.el.FilePath) == key {
 				out = append(out, g.unit(t.el.FilePath)+" "+t.el.Name)
 			}
 		}
