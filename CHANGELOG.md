@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.45.4](https://github.com/FreePeak/LeanKG/compare/v0.45.3...v0.45.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* **implementers:** follow packages not named like their folder ([#688](https://github.com/FreePeak/LeanKG/issues/688)) ([ed866d1](https://github.com/FreePeak/LeanKG/commit/ed866d1552ac27df590114bb00c64a430df7b655))
+
 ## [0.45.3](https://github.com/FreePeak/LeanKG/compare/v0.45.2...v0.45.3) (2026-12-31)
 
 
