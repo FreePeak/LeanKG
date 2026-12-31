@@ -108,8 +108,10 @@ internal/x/a.go:12,30 Engine.run calls d1 | n, err := m.Put(v)
   of an interface says how many it does not list. A Go type implements when its
   method set holds every method, embedded interfaces and struct embedding
   included, with the same parameter and result types; a pointer and a value
-  receiver both count. Aliases and definitions from an interface are followed,
-  and `any` is said to be implemented by every type. `?name` marks a type the
+  receiver both count. Aliases (through other aliases, up to 16) and
+  definitions from an interface are followed; where builds declare an alias
+  differently, the build of this machine decides which type is embedded.
+  `any` is said to be implemented by every type. `?name` marks a type the
   index cannot tell (a type parameter, a name it cannot resolve, an embedded
   interface it does not hold), and then the answer is `not verified`, as it is
   in any language but Go, TypeScript and JavaScript (below). It is also `not verified` when a type that is not

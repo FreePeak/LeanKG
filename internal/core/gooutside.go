@@ -2,8 +2,6 @@ package core
 
 import (
 	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"regexp"
 	"slices"
@@ -166,17 +164,11 @@ var (
 func (g *goSet) outsideSources(types []store.Element) map[string]*outsideSource {
 	out := map[string]*outsideSource{}
 	for _, el := range types {
-		if isTestdata(el.FilePath) || !qualifiedEmbed.MatchString(el.Content) && !qualifiedName.MatchString(el.Content) {
+		// An alias in a group is not the line qualifiedName reads.
+		if isTestdata(el.FilePath) || !g.isAlias[el.FilePath+" "+el.Name] && !qualifiedEmbed.MatchString(el.Content) && !qualifiedName.MatchString(el.Content) {
 			continue
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), "", "package p\n"+el.Content, parser.SkipObjectResolution)
-		if err != nil {
-			f, err = parser.ParseFile(token.NewFileSet(), "", "package p\ntype (\n"+el.Content+"\n)", parser.SkipObjectResolution)
-		}
-		if err != nil {
-			continue
-		}
-		ts := typeSpecNamed(f, el.Name)
+		ts := declOf(el.Content, el.Name)
 		if ts == nil {
 			continue
 		}

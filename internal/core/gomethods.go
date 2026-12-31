@@ -33,17 +33,22 @@ type goSet struct {
 	programs *index.Programs
 	dirOf    func(imp, from string) []string
 	named    map[string][]store.Element
+	units    map[string]map[string][]store.Element // named, by the unit of the file
+	byTarget map[string]map[string][]goType        // aliasedAs, then by the key each stands for
+	byEmbed  map[string]*embedding                 // by embedded name
 	texts    map[string][]store.Element
 	imports  map[string]map[string]string
 	aliases  map[string]goSig             // "unit name" to what the name stands for
 	sources  map[string][]string          // the Go files of a directory, tests left out
 	clauses  map[string][]string          // the package names of a directory
+	clause   map[string]string            // the package clause of a test file
 	guessed  map[string]map[string]string // imports by the end of their path
 	dots     map[string][]string          // the directories a file dot-imports
 	dirsOf   map[[2]string][]string       // by the directory of a file and what it imports
 
 	stored    store.GoUseStore           // nil unless it holds the uses of every Go file
-	aliasedAs map[string][]store.Element // alias declarations, by the name they stand for
+	aliasedAs map[string][]goType        // alias declarations, by the name they stand for
+	isAlias   map[string]bool            // the alias declarations, by "file name"
 	fields    map[string]map[string]bool // the field names of an embedding struct, by "unit name"
 	reads     qnReads                    // the elements of a file, read once
 	// Read once per query: many types share a name, and each method walks them.
@@ -81,13 +86,14 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 		return nil, err
 	}
 	g := &goSet{e: e, ctx: ctx, programs: index.ProgramsOf(ctx, e.st), dirOf: dirOf,
+		clause: map[string]string{}, units: map[string]map[string][]store.Element{}, byTarget: map[string]map[string][]goType{}, byEmbed: map[string]*embedding{},
 		named: map[string][]store.Element{}, texts: map[string][]store.Element{},
 		imports: map[string]map[string]string{}, aliases: map[string]goSig{},
 		sources: sources, clauses: map[string][]string{}, guessed: map[string]map[string]string{}, dots: map[string][]string{}, dirsOf: map[[2]string][]string{},
 		byQN: map[string]store.Element{}, users: map[string][]goType{},
 		specs: map[string]*ast.TypeSpec{}, embeds: map[string][]goType{}, bareBy: map[string][]string{},
 		embeddedBy: map[goEmbedder][]goEmbedder{}, reads: e.graphReads(), fields: map[string]map[string]bool{},
-		aliasedAs: map[string][]store.Element{}}
+		aliasedAs: map[string][]goType{}, isAlias: map[string]bool{}}
 	if st, ok := e.st.(store.GoUseStore); ok {
 		all, err := e.allRecorded(ctx, st)
 		if err != nil {
@@ -100,15 +106,32 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 	return g, nil
 }
 
+// unit is the package of file. The test files of a directory are two more
+// packages: the in-package tests, which see the package, and name_test, which
+// only imports it.
 func (g *goSet) unit(file string) string {
 	u := g.programs.Unit(file)
-	if u != file && strings.HasSuffix(file, "_test.go") {
-		return u + testUnit
+	if u == file || !strings.HasSuffix(file, "_test.go") {
+		return u
 	}
-	return u
+	if strings.HasSuffix(g.clauseIn(file), "_test") {
+		return u + externalUnit
+	}
+	return u + testUnit
 }
 
-const testUnit = "#t"
+const testUnit, externalUnit = "#t", "#x"
+
+// imported is the unit of the package in dir that gives name to file: the
+// _test package of dir also sees what the in-package tests export.
+func (g *goSet) imported(file, dir, name string) string {
+	if g.unit(file) == dir+externalUnit {
+		if _, ok := g.lookup(dir, name); !ok {
+			return dir + testUnit
+		}
+	}
+	return dir
+}
 
 // find is every element named name. A failed read is kept in g.err.
 func (g *goSet) find(name string) []store.Element {
@@ -118,6 +141,23 @@ func (g *goSet) find(name string) []store.Element {
 		g.named[name] = els
 	}
 	return els
+}
+
+// inUnit is the Go elements called name of unit: many packages share a name, so
+// they are sorted out once.
+func (g *goSet) inUnit(name, unit string) []store.Element {
+	units, ok := g.units[name]
+	if !ok {
+		units = map[string][]store.Element{}
+		for _, el := range g.find(name) {
+			if el.Name == name && el.Language == "go" {
+				u := g.unit(el.FilePath)
+				units[u] = append(units[u], el)
+			}
+		}
+		g.units[name] = units
+	}
+	return units[unit]
 }
 
 // content is the source text the index holds for el.
@@ -139,8 +179,8 @@ func (g *goSet) content(el store.Element) string {
 // its package.
 func (g *goSet) lookup(unit, name string) (store.Element, bool) {
 	for {
-		for _, el := range g.find(name) {
-			if el.Name == name && el.Language == "go" && el.ElementType == "type" && g.unit(el.FilePath) == unit {
+		for _, el := range g.inUnit(name, unit) {
+			if el.ElementType == "type" {
 				return el, true
 			}
 		}
@@ -152,6 +192,22 @@ func (g *goSet) lookup(unit, name string) (store.Element, bool) {
 	}
 }
 
+// clauseIn is the package clause of file, "" when it cannot be read.
+func (g *goSet) clauseIn(file string) string {
+	name, ok := g.clause[file]
+	if !ok {
+		src, err := g.e.readFile(file)
+		g.lost.add(file, err)
+		if err == nil {
+			if f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.PackageClauseOnly); err == nil {
+				name = f.Name.Name
+			}
+		}
+		g.clause[file] = name
+	}
+	return name
+}
+
 // built is the declaration of el, of those one package declares under its name,
 // that the build of this machine reads.
 func (g *goSet) built(el store.Element) store.Element {
@@ -159,8 +215,8 @@ func (g *goSet) built(el store.Element) store.Element {
 		return el
 	}
 	var all []store.Element
-	for _, c := range g.find(el.Name) {
-		if c.Name == el.Name && c.ElementType == el.ElementType && g.unit(c.FilePath) == g.unit(el.FilePath) &&
+	for _, c := range g.inUnit(el.Name, g.unit(el.FilePath)) {
+		if c.ElementType == el.ElementType &&
 			c.ParentQualified == el.ParentQualified && symbolOf(c.QualifiedName) == symbolOf(el.QualifiedName) {
 			all = append(all, c)
 		}
@@ -185,8 +241,8 @@ func symbolOf(qn string) string {
 // declaredIn is the type called name that file declares, or else the package
 // of file does.
 func (g *goSet) declaredIn(file, name string) (store.Element, bool) {
-	for _, el := range g.find(name) {
-		if el.Name == name && el.ElementType == "type" && el.FilePath == file {
+	for _, el := range g.inUnit(name, g.unit(file)) {
+		if el.ElementType == "type" && el.FilePath == file {
 			return el, true
 		}
 	}
@@ -204,14 +260,8 @@ func (g *goSet) spec(el store.Element) (*ast.TypeSpec, bool) {
 }
 
 func (g *goSet) parseSpec(el store.Element) *ast.TypeSpec {
-	src := g.content(el)
-	for _, form := range []string{"package p\n%s", "package p\ntype (\n%s\n)"} {
-		f, err := parser.ParseFile(token.NewFileSet(), "", fmt.Sprintf(form, src), parser.SkipObjectResolution)
-		if err == nil {
-			if ts := typeSpecNamed(f, el.Name); ts != nil {
-				return ts
-			}
-		}
+	if ts := declOf(g.content(el), el.Name); ts != nil {
+		return ts
 	}
 	// Content past the index's size cap is clipped: read the file itself.
 	if g.e.projectDir == "" {
@@ -227,6 +277,20 @@ func (g *goSet) parseSpec(el store.Element) *ast.TypeSpec {
 		return nil
 	}
 	return typeSpecNamed(f, el.Name)
+}
+
+// declOf is the type called name in src, the text of one declaration: alone, or
+// a line of a group, which may open or close the group.
+func declOf(src, name string) *ast.TypeSpec {
+	for _, form := range []string{"package p\n%s", "package p\ntype (\n%s\n)", "package p\n%s\n)", "package p\ntype (\n%s"} {
+		f, err := parser.ParseFile(token.NewFileSet(), "", fmt.Sprintf(form, src), parser.SkipObjectResolution)
+		if err == nil {
+			if ts := typeSpecNamed(f, name); ts != nil {
+				return ts
+			}
+		}
+	}
+	return nil
 }
 
 func typeSpecNamed(f *ast.File, name string) *ast.TypeSpec {
@@ -414,6 +478,7 @@ func (g *goSet) unitOf(file, name string) string {
 	}
 	g.importsOf(file)
 	for _, dir := range g.dots[file] {
+		dir = g.imported(file, dir, name)
 		if _, ok := g.lookup(dir, name); ok {
 			return dir
 		}
@@ -499,6 +564,9 @@ func (w *typeWriter) declared(unit, name string) {
 			inner := &typeWriter{g: w.g, file: el.FilePath, tparams: tparamNames(ts.TypeParams), depth: w.depth + 1}
 			inner.write(ts.Type)
 			sig = goSig{text: inner.b.String(), opaque: inner.opaque, local: inner.local}
+		} else if ok && ts.Assign.IsValid() {
+			// The chain is longer than is followed: what it ends in is not known.
+			sig.opaque, sig.local = true, false
 		}
 		// Which of two declarations a build reads is not known here.
 		if w.g.aliasAmongTwo(el) {
@@ -514,9 +582,8 @@ func (w *typeWriter) declared(unit, name string) {
 // by one build or another, and at least once as an alias.
 func (g *goSet) aliasAmongTwo(el store.Element) bool {
 	declarations, alias := 0, false
-	for _, c := range g.find(el.Name) {
-		if c.Name == el.Name && c.Language == "go" && c.ElementType == "type" &&
-			c.ParentQualified == el.ParentQualified && g.unit(c.FilePath) == g.unit(el.FilePath) {
+	for _, c := range g.inUnit(el.Name, g.unit(el.FilePath)) {
+		if c.ElementType == "type" && c.ParentQualified == el.ParentQualified {
 			declarations++
 			ts, ok := g.spec(c)
 			alias = alias || ok && ts.Assign.IsValid()
@@ -559,7 +626,7 @@ func (w *typeWriter) write(x ast.Expr) {
 		if pkg != nil {
 			if p, ok := w.g.importPath(w.file, pkg.Name); ok {
 				if dir, ok := w.g.importDir(w.file, p); ok {
-					w.declared(dir, t.Sel.Name)
+					w.declared(w.g.imported(w.file, dir, t.Sel.Name), t.Sel.Name)
 				} else {
 					w.opaque = w.opaque || len(w.g.importDirs(w.file, p)) > 1
 					w.b.WriteString("{" + p + "}." + t.Sel.Name)
@@ -734,7 +801,7 @@ func (g *goSet) exprSet(x ast.Expr, file string, tparams map[string]bool, set *g
 		}
 		if p, certain := g.followPath(file, pkg.Name); p != "" {
 			if dir, in := g.importDir(file, p); in {
-				if el, found := g.lookup(dir, t.Sel.Name); found {
+				if el, found := g.lookup(g.imported(file, dir, t.Sel.Name), t.Sel.Name); found {
 					if !certain {
 						set.open = append(set.open, "which package "+pkg.Name+" is, is not known")
 					}
@@ -896,6 +963,7 @@ func (g *goSet) aliasTarget(x ast.Expr, file string, depth int) string {
 			return ""
 		}
 		name = t.Sel.Name
+		unit = g.imported(file, unit, name)
 		if !certain {
 			g.unread = "an embedded " + name + " could not be resolved"
 		}
@@ -904,8 +972,12 @@ func (g *goSet) aliasTarget(x ast.Expr, file string, depth int) string {
 	if !ok {
 		return ""
 	}
-	if ts, ok := g.spec(el); ok && ts.Assign.IsValid() && depth < maxAliases {
-		if t := g.aliasTarget(ts.Type, el.FilePath, depth+1); t != "" {
+	// Two builds may declare the name, one as an alias and one not.
+	el = g.built(el)
+	if ts, ok := g.spec(el); ok && ts.Assign.IsValid() {
+		if depth >= maxAliases {
+			g.unread = "a chain of aliases is too long to follow"
+		} else if t := g.aliasTarget(ts.Type, el.FilePath, depth+1); t != "" {
 			return t
 		}
 	}
@@ -994,8 +1066,8 @@ func (g *goSet) storedEmbeds(name string) ([]goType, []string, bool) {
 	var out []goType
 	var bare []string // those that embed the name without a package
 	for _, f := range found {
-		for _, el := range g.find(f.Struct) {
-			if el.Name != f.Struct || el.ElementType != "type" || el.FilePath != f.File {
+		for _, el := range g.inUnit(f.Struct, g.unit(f.File)) {
+			if el.ElementType != "type" || el.FilePath != f.File {
 				continue
 			}
 			if f.Qualifier == "" {
@@ -1018,31 +1090,37 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 		return out
 	}
 	_, name, _ := strings.Cut(key, " ")
-	structs, bare, stored := g.storedEmbeds(name)
+	_, bare, stored := g.storedEmbeds(name)
+	var types []goType
+	seen := map[string]bool{}
+	var out []goEmbedder
 	// The predeclared error has no element to be referred to.
 	if key == builtinError {
 		if !stored {
 			g.unread = "the structs that embed error are not all known"
 		}
-		var out []goEmbedder
 		for _, k := range slices.Compact(slices.Sorted(slices.Values(bare))) {
+			seen[k] = true
 			out = append(out, goEmbedder{key: k})
 		}
-		return out
+	} else if iface || !stored {
+		types = slices.Clone(g.namedBy(key))
 	}
-	types := slices.Clone(structs)
-	if iface || !stored {
-		types = append(types, g.namedBy(key)...)
-	}
-	// A struct may embed the type under the name of an alias of it.
-	for _, a := range g.aliasedAs[name] {
-		if ts, ok := g.spec(a); ok && g.target(ts.Type, a.FilePath) == key {
-			aliased, _, _ := g.storedEmbeds(a.Name)
-			types = append(types, aliased...)
+	// A type may be embedded under the name of an alias of it.
+	names := map[string]bool{name: true}
+	for _, a := range g.aliasesOf(key) {
+		names[a.Name] = true
+		if iface || !stored {
+			types = append(types, g.namedBy(g.unit(a.FilePath)+" "+a.Name)...)
 		}
 	}
-	seen := map[string]bool{}
-	var out []goEmbedder
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		by := g.embeddingOf(n)
+		types = append(types, by.of[key]...)
+		if by.unknown {
+			g.unread = "an embedded " + n + " could not be resolved"
+		}
+	}
 	for _, t := range types {
 		var embedded []ast.Expr
 		from := goEmbedder{key: g.unit(t.el.FilePath) + " " + t.el.Name}
@@ -1064,8 +1142,8 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 		}
 		if !seen[from.key] && slices.ContainsFunc(embedded, func(x ast.Expr) bool {
 			to := g.target(x, t.el.FilePath)
-			if to == "" && embeddedName(x) == name && g.unknownPackage(x, t.el.FilePath) {
-				g.unread = "an embedded " + name + " could not be resolved"
+			if n := embeddedName(x); to == "" && names[n] && g.unknownPackage(x, t.el.FilePath) {
+				g.unread = "an embedded " + n + " could not be resolved"
 			}
 			return to == key
 		}) {
@@ -1074,16 +1152,98 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 			out = append(out, from)
 		}
 	}
+	// A type defined from a struct has what it embeds, whatever it declares.
+	for i := 0; i < len(out); i++ {
+		if out[i].iface {
+			continue
+		}
+		for _, d := range g.definedFrom(out[i].key) {
+			if !seen[d] {
+				seen[d] = true
+				out = append(out, goEmbedder{key: d, in: out[i].in})
+			}
+		}
+	}
 	slices.SortFunc(out, func(a, b goEmbedder) int { return strings.Compare(a.key, b.key) })
 	g.embeddedBy[asked] = out
+	return out
+}
+
+// embedding is the structs that embed one name, by the key of what they embed.
+type embedding struct {
+	of      map[string][]goType
+	unknown bool // one writes it with a qualifier no import names
+}
+
+// embeddingOf resolves once what the structs that embed name write.
+func (g *goSet) embeddingOf(name string) *embedding {
+	if by, ok := g.byEmbed[name]; ok {
+		return by
+	}
+	by := &embedding{of: map[string][]goType{}}
+	structs, _, _ := g.storedEmbeds(name)
+	for _, t := range structs {
+		st, ok := t.spec.Type.(*ast.StructType)
+		if !ok {
+			continue
+		}
+		g.fields[g.unit(t.el.FilePath)+" "+t.el.Name] = fieldNames(st)
+		added := map[string]bool{}
+		for _, x := range embeddedFields(st) {
+			to := g.target(x, t.el.FilePath)
+			if to == "" {
+				by.unknown = by.unknown || embeddedName(x) == name && g.unknownPackage(x, t.el.FilePath)
+			} else if !added[to] {
+				added[to] = true
+				by.of[to] = append(by.of[to], t)
+			}
+		}
+	}
+	g.byEmbed[name] = by
+	return by
+}
+
+// aliasesFor is the aliases written as name that stand for key.
+func (g *goSet) aliasesFor(name, key string) []goType {
+	by, ok := g.byTarget[name]
+	if !ok {
+		by = map[string][]goType{}
+		for _, a := range g.aliasedAs[name] {
+			to := g.target(a.spec.Type, a.el.FilePath)
+			by[to] = append(by[to], a)
+		}
+		g.byTarget[name] = by
+	}
+	return by[key]
+}
+
+// aliasesOf is the alias declarations that stand for the type of key, a "unit
+// name", directly or through other aliases.
+func (g *goSet) aliasesOf(key string) []store.Element {
+	_, name, _ := strings.Cut(key, " ")
+	names, asked := []string{name}, map[string]bool{name: true}
+	var out []store.Element
+	for i := 0; i < len(names); i++ {
+		for _, a := range g.aliasesFor(names[i], key) {
+			out = append(out, a.el)
+			if !asked[a.el.Name] {
+				asked[a.el.Name] = true
+				names = append(names, a.el.Name)
+			}
+		}
+	}
 	return out
 }
 
 // definedFrom is the types defined from the type of key. They have what its
 // underlying type gives, so what it embeds, and none of its declared methods.
 func (g *goSet) definedFrom(key string) []string {
+	users := g.namedBy(key)
+	for _, a := range g.aliasesOf(key) {
+		users = append(slices.Clip(users), g.namedBy(g.unit(a.FilePath)+" "+a.Name)...)
+	}
 	var out []string
-	for _, t := range g.namedBy(key) {
+	for _, t := range users {
 		switch t.spec.Type.(type) {
 		case *ast.Ident, *ast.SelectorExpr:
 			if !t.spec.Assign.IsValid() && g.target(t.spec.Type, t.el.FilePath) == key {
@@ -1093,10 +1253,6 @@ func (g *goSet) definedFrom(key string) []string {
 	}
 	return out
 }
-
-// aliasDecl is a line that may declare an alias, alone or in a type group, and
-// names what it stands for.
-var aliasDecl = regexp.MustCompile(`(?m)^[ \t]*(?:type[ \t]+)?[\pL_][\pL\pN_]*[ \t]*=[ \t]*\*?(?:[\pL_][\pL\pN_]*\.)?([\pL_][\pL\pN_]*)`)
 
 // readTypes reads every Go type once: an alias is embedded under its own name,
 // and no reference names a struct that embeds a type from outside the index.
@@ -1116,11 +1272,84 @@ func (g *goSet) readTypes() []store.Element {
 		if !strings.Contains(el.Content, "=") {
 			continue
 		}
-		for _, m := range aliasDecl.FindAllStringSubmatch(el.Content, -1) {
-			g.aliasedAs[m[1]] = append(g.aliasedAs[m[1]], el)
+		// These elements have no qualified name, which g.spec caches by.
+		if ts := declOf(el.Content, el.Name); ts != nil && ts.Assign.IsValid() {
+			g.isAlias[el.FilePath+" "+el.Name] = true
+			if name := embeddedName(ts.Type); name != "" {
+				g.aliasedAs[name] = append(g.aliasedAs[name], goType{el: el, spec: ts})
+			}
 		}
 	}
 	return types
+}
+
+// taken reports that the selector of key on the struct of k is not the method
+// found for it: the shallowest depth that has the name holds a field of it, or
+// more than one method.
+func (g *goSet) taken(k, key string, holds map[string]*promoted) bool {
+	name := methodName(key)
+	level, seen := map[string]int{k: 1}, map[string]bool{}
+	for len(level) > 0 && g.err == nil {
+		methods, field := 0, false
+		next := map[string]int{} // how often each type is embedded one deeper
+		for t, n := range level {
+			if seen[t] {
+				continue
+			}
+			seen[t] = true
+			if p := holds[t]; p != nil && (p.depth == 0 || p.iface) {
+				methods += n
+				continue
+			}
+			st, file := g.structOf(t)
+			if st == nil {
+				continue
+			}
+			named := methodKey(g.unit(file), name) == key
+			for _, f := range st.Fields.List {
+				for _, id := range f.Names {
+					field = field || named && id.Name == name
+				}
+				if len(f.Names) == 0 {
+					field = field || named && embeddedName(f.Type) == name
+					if to := g.target(f.Type, file); to != "" {
+						next[to] += n
+					}
+				}
+			}
+		}
+		if field || methods > 0 {
+			return field || methods > 1
+		}
+		level = next
+	}
+	return false
+}
+
+// structOf is the struct the type of key is, or is defined from, and the file
+// that writes it.
+func (g *goSet) structOf(key string) (*ast.StructType, string) {
+	for range maxAliases {
+		unit, name, _ := strings.Cut(key, " ")
+		el, ok := g.lookup(unit, name)
+		if !ok {
+			break
+		}
+		el = g.built(el)
+		ts, ok := g.spec(el)
+		if !ok {
+			break
+		}
+		switch t := ts.Type.(type) {
+		case *ast.StructType:
+			return t, el.FilePath
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr:
+			key = g.target(ts.Type, el.FilePath)
+		default:
+			return nil, ""
+		}
+	}
+	return nil, ""
 }
 
 // promoted is how a type gets a method: declared, or from what it embeds at
@@ -1188,17 +1417,13 @@ func (g *goSet) holders(key string) map[string]*promoted {
 					have.ambiguous = true
 				}
 			}
-			// What a struct promotes, a type defined from it promotes too.
-			if from.depth > 0 {
-				for _, d := range g.definedFrom(k) {
-					if out[d] == nil {
-						out[d] = &promoted{depth: from.depth, decls: from.decls, iface: from.iface}
-						next = append(next, d)
-					}
-				}
-			}
 		}
 		frontier = next
+	}
+	for k, p := range out {
+		if p.depth > 0 && !p.iface && !p.ambiguous && g.taken(k, key, out) {
+			p.ambiguous = true
+		}
 	}
 	delete(out, builtinError)
 	return out
