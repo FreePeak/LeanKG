@@ -35,6 +35,11 @@ type Heritage struct {
 	t     []token
 	match []int
 	heads []bool // tokens that are part of a head's base
+	// classes holds the "{" of each class body seen so far.
+	classes map[int]bool
+	// outer and members are the values declared by the module and by its
+	// namespaces.
+	outer, members map[string]bool
 }
 
 // Import is the module and the exported name behind a local one: "default",
@@ -78,7 +83,7 @@ type Held struct {
 
 // ReadHeritage reads src; ok is false when part of it was not read as what it is.
 func ReadHeritage(src string, jsx bool) (h *Heritage, ok bool) {
-	h = &Heritage{Imports: map[string]Import{}, Top: map[string]string{}, Types: map[string]string{}, Rebound: map[string]bool{}}
+	h = &Heritage{Imports: map[string]Import{}, Top: map[string]string{}, Types: map[string]string{}, Rebound: map[string]bool{}, classes: map[int]bool{}, outer: map[string]bool{}, members: map[string]bool{}}
 	defer func() {
 		if recover() != nil {
 			ok = false
@@ -87,7 +92,8 @@ func ReadHeritage(src string, jsx bool) (h *Heritage, ok bool) {
 	toks, _, _, lost := lex(src, jsx, nil)
 	h.t, h.match, h.heads = toks, make([]int, len(toks)), make([]bool, len(toks))
 	h.read()
-	return h, !lost
+	// A name written with a unicode escape is not read as that name.
+	return h, !lost && !slices.ContainsFunc(toks, func(t token) bool { return t.kind == tPunct && t.text == `\` })
 }
 
 func (h *Heritage) is(i int, text string) bool {
@@ -153,6 +159,11 @@ func (h *Heritage) read() {
 	for i := 0; i < len(h.t); i++ {
 		switch {
 		case h.is(i, "("), h.is(i, "{"), h.is(i, "["):
+			around := -1
+			if len(open) > 0 {
+				around = open[len(open)-1]
+			}
+			h.group(i, around)
 			open = append(open, i)
 			if !h.namespaceBody(i) {
 				inner++
@@ -200,7 +211,13 @@ func (h *Heritage) word(i int, nested bool, around int) {
 		return
 	}
 	// A declaration of this name, or something that may bind it again.
-	switch prev := h.name(i - 1); {
+	prev := h.name(i - 1)
+	// A property of the name of a keyword declares nothing, nor does a variable
+	// of the name of a contextual one that ends its line.
+	if h.is(i-2, ".") || h.is(i-2, "?.") || h.t[i].nl && (prev == "type" || prev == "namespace" || prev == "interface") {
+		prev = ""
+	}
+	switch {
 	case declarators[prev] || h.is(i-1, "*") && h.is(i-2, "function"):
 		keyword := prev
 		if keyword == "" {
@@ -219,9 +236,20 @@ func (h *Heritage) word(i int, nested bool, around int) {
 		case h.Top[text] != "class":
 			h.Top[h.name(i)] = keyword
 		}
+		// A value of a namespace shadows the module's of its name.
+		if !nested && prev != "interface" && prev != "type" && prev != "namespace" {
+			declared := h.outer
+			if around >= 0 {
+				declared = h.members
+			}
+			declared[h.name(i)] = true
+			if h.outer[text] && h.members[text] {
+				h.Rebound[h.name(i)] = true
+			}
+		}
 	case h.is(i+1, "=>") && !h.returnType(i, around):
 		h.Rebound[h.name(i)] = true
-	case around >= 0 && h.parameter(i, around):
+	case h.assignedName(i, around):
 		h.Rebound[h.name(i)] = true
 	}
 	switch text {
@@ -280,24 +308,6 @@ func (h *Heritage) returnType(i, around int) bool {
 	return true
 }
 
-// parameter reports that the name at i, inside the bracket at around, may be a
-// parameter or a name of a pattern.
-func (h *Heritage) parameter(i, around int) bool {
-	if !(h.is(i+1, ":") || h.is(i+1, ",") || h.is(i+1, ")") || h.is(i+1, "=") || h.is(i+1, "?") || h.is(i+1, "}") || h.is(i+1, "]")) {
-		return false
-	}
-	c := h.end(around)
-	if h.is(around, "(") {
-		// A parameter follows the "(", a "," or a modifier: an operand is none.
-		if !(h.is(i-1, "(") || h.is(i-1, ",") || h.is(i-1, "...") || h.is(i-1, "{") || h.is(i-1, "[") || modifiers[h.name(i-1)]) {
-			return false
-		}
-		return h.is(c+1, "=>") || h.is(c+1, "{") || h.is(c+1, ":") || h.is(i+1, ":")
-	}
-	before := h.name(around - 1)
-	return h.is(c+1, "=") && (before == "const" || before == "let" || before == "var")
-}
-
 func (h *Heritage) head(i int, isInterface, nested bool) {
 	out := Head{Line: int(h.t[i].line), Interface: isInterface, Nested: nested}
 	j := i + 1
@@ -318,6 +328,9 @@ func (h *Heritage) head(i int, isInterface, nested bool) {
 				break
 			}
 		}
+	}
+	if !isInterface && h.is(j, "{") {
+		h.classes[j] = true
 	}
 	if len(out.Bases) > 0 {
 		h.Heads = append(h.Heads, out)
