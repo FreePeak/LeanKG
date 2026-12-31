@@ -75,3 +75,31 @@ func TestImplementersApplyGenericAliasesInSignatures(t *testing.T) {
 			"S?", ": 1, not verified"},
 	})
 }
+
+// An interface that embeds the predeclared error, or is defined from it, gives
+// Error to the structs that embed it.
+func TestImplementersFollowInterfacesThatEmbedError(t *testing.T) {
+	one := func(body string) map[string]string {
+		return map[string]string{"i/i.go": "package i\n\ntype I interface{ Error() string }\n\n" + body}
+	}
+	genericCases(t, map[string]genericCase{
+		"embedded":                  {one("type E interface{ error }\n\ntype S struct{ E }\n"), "S", ": 1, complete;"},
+		"with a method, in a group": {one("type (\n\tE interface {\n\t\terror\n\t\tX()\n\t}\n)\n\ntype S struct{ E }\n"), "S", ": 1, complete;"},
+		"two deep":                  {one("type E interface{ error }\n\ntype F interface{ E }\n\ntype S struct{ F }\n\ntype T struct{ *S }\n"), "S T", ": 2, complete;"},
+		"definitions": {one("type E error\n\ntype F (E)\n\ntype G interface{ error }\n\ntype H G\n\ntype S struct{ F }\n\ntype T struct{ H }\n"),
+			"S T", ": 2, complete;"},
+		"under an alias": {one("type E = error\n\ntype F interface{ E }\n\ntype A = F\n\ntype S struct{ A }\n\ntype D E\n\ntype T struct{ D }\n"),
+			"S T", ": 2, complete;"},
+		"over packages": {map[string]string{
+			"p/p.go": "package p\n\ntype A = error\n\ntype E interface{ error }\n",
+			"i/i.go": "package i\n\nimport \"ex/p\"\n\ntype I interface{ Error() string }\n\ntype F interface{ p.A }\n\n" +
+				"type S struct{ F }\n\ntype T struct{ p.E }\n",
+		}, "S T", ": 2, complete;"},
+		"two of them hide each other": {one("type E interface{ error }\n\ntype F interface{ error }\n\ntype S struct {\n\tE\n\tF\n}\n\n" +
+			"type T struct {\n\tE\n\terror\n}\n\ntype U struct {\n\tE\n\tError string\n}\n\ntype V struct{ E }\n"), "V", ": 1, complete;"},
+		"a package's own error": {map[string]string{
+			"p/p.go": "package p\n\ntype error interface{ Other() }\n\ntype E interface{ error }\n\ntype S struct{ E }\n",
+			"i/i.go": "package i\n\ntype I interface{ Error() string }\n",
+		}, "", "complete;"},
+	})
+}

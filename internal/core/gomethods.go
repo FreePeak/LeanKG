@@ -51,6 +51,7 @@ type goSet struct {
 	isAlias   map[string]bool            // the alias declarations, by "file name"
 	fields    map[string]map[string]bool // the field names of an embedding struct, by "unit name"
 	reads     qnReads                    // the elements of a file, read once
+	goTypes   []store.Element            // every Go type, once readTypes has run
 	// Read once per query: many types share a name, and each method walks them.
 	specs      map[string]*ast.TypeSpec
 	embeds     map[string][]goType // by embedded name
@@ -1131,6 +1132,10 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 			types = append(types, g.namedBy(g.unit(a.FilePath)+" "+a.Name)...)
 		}
 	}
+	// Nor has an interface that embeds it a reference to be found by.
+	if key == builtinError {
+		types = append(types, g.mayEmbedError(names)...)
+	}
 	for _, n := range slices.Sorted(maps.Keys(names)) {
 		by := g.embeddingOf(n)
 		types = append(types, by.of[key]...)
@@ -1183,6 +1188,29 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 	}
 	slices.SortFunc(out, func(a, b goEmbedder) int { return strings.Compare(a.key, b.key) })
 	g.embeddedBy[asked] = out
+	return out
+}
+
+// mayEmbedError is the types that are no struct and write one of names, those of
+// the predeclared error: interfaces that may embed it and definitions from it.
+func (g *goSet) mayEmbedError(names map[string]bool) []goType {
+	var out []goType
+	for _, el := range g.goTypes {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(names)), func(n string) bool { return strings.Contains(el.Content, n) }) {
+			continue
+		}
+		ts := declOf(el.Content, el.Name)
+		if ts == nil {
+			continue
+		}
+		// A package may give the name to a type of its own.
+		if _, own := g.lookup(g.unit(el.FilePath), "error"); own {
+			continue
+		}
+		if _, is := ts.Type.(*ast.StructType); !is {
+			out = append(out, goType{el: el, spec: ts})
+		}
+	}
 	return out
 }
 
@@ -1286,6 +1314,7 @@ func (g *goSet) readTypes() []store.Element {
 		g.err = err
 		return nil
 	}
+	g.goTypes = types
 	for _, el := range types {
 		if !strings.Contains(el.Content, "=") {
 			continue
@@ -1410,7 +1439,8 @@ func (g *goSet) holders(key string) map[string]*promoted {
 	}
 	frontier := slices.Sorted(maps.Keys(out))
 	if key == "Error" {
-		out[builtinError] = &promoted{}
+		// Interfaces that embed it, and definitions from it, have the method too.
+		out[builtinError] = &promoted{iface: true}
 		frontier = append(frontier, builtinError)
 	}
 	for depth := 1; len(frontier) > 0 && g.err == nil; depth++ {
