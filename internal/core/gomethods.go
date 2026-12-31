@@ -1135,7 +1135,7 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 					embedded = append(embedded, m.Type)
 				}
 			}
-		case *ast.Ident, *ast.SelectorExpr:
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr, *ast.ParenExpr:
 			if from.iface = true; iface && !t.spec.Assign.IsValid() {
 				embedded = []ast.Expr{t.spec.Type}
 			}
@@ -1244,8 +1244,9 @@ func (g *goSet) definedFrom(key string) []string {
 	}
 	var out []string
 	for _, t := range users {
-		switch t.spec.Type.(type) {
-		case *ast.Ident, *ast.SelectorExpr:
+		// A defined pointer type has no method, so the star is not removed.
+		switch ast.Unparen(t.spec.Type).(type) {
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr:
 			if !t.spec.Assign.IsValid() && g.target(t.spec.Type, t.el.FilePath) == key {
 				out = append(out, g.unit(t.el.FilePath)+" "+t.el.Name)
 			}
@@ -1343,7 +1344,7 @@ func (g *goSet) structOf(key string) (*ast.StructType, string) {
 		switch t := ts.Type.(type) {
 		case *ast.StructType:
 			return t, el.FilePath
-		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr:
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr, *ast.ParenExpr:
 			key = g.target(ts.Type, el.FilePath)
 		default:
 			return nil, ""
