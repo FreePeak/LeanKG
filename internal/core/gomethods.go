@@ -234,6 +234,18 @@ func (g *goSet) built(el store.Element) store.Element {
 	return el
 }
 
+// stands reports that this machine's build reads the declaration el of a type,
+// or that no build declares the type otherwise. The elements of readTypes have no
+// qualified name: the file tells them.
+func (g *goSet) stands(el store.Element) bool {
+	for _, c := range g.inUnit(el.Name, g.unit(el.FilePath)) {
+		if c.ElementType == "type" && c.FilePath == el.FilePath && (el.QualifiedName == "" || c.QualifiedName == el.QualifiedName) {
+			return g.built(c).FilePath == el.FilePath
+		}
+	}
+	return true
+}
+
 func symbolOf(qn string) string {
 	_, sym, _ := strings.Cut(qn, "::")
 	return sym
@@ -1038,7 +1050,7 @@ func (g *goSet) namedBy(key string) []goType {
 			if strings.Contains(symbolOf(r.Source), ".") {
 				continue
 			}
-			if from, ok := g.typeByQN(r.Source); ok {
+			if from, ok := g.typeByQN(r.Source); ok && g.stands(from) {
 				if ts, ok := g.spec(from); ok {
 					out = append(out, goType{el: from, spec: ts})
 				}
@@ -1085,7 +1097,7 @@ func (g *goSet) storedEmbeds(name string) ([]goType, []string, bool) {
 	var bare []string // those that embed the name without a package
 	for _, f := range found {
 		for _, el := range g.inUnit(f.Struct, g.unit(f.File)) {
-			if el.ElementType != "type" || el.FilePath != f.File {
+			if el.ElementType != "type" || el.FilePath != f.File || !g.stands(el) {
 				continue
 			}
 			if f.Qualifier == "" {
@@ -1207,7 +1219,7 @@ func (g *goSet) mayEmbedError(names map[string]bool) []goType {
 		if _, own := g.lookup(g.unit(el.FilePath), "error"); own {
 			continue
 		}
-		if _, is := ts.Type.(*ast.StructType); !is {
+		if _, is := ts.Type.(*ast.StructType); !is && g.stands(el) {
 			out = append(out, goType{el: el, spec: ts})
 		}
 	}

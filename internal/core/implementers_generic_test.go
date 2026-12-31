@@ -113,3 +113,26 @@ func TestImplementersDoNotListAnAliasOfAnUnnamedStruct(t *testing.T) {
 			"type T struct{ D }\n\ntype P = (struct{ *Base })\n"}, "Base D S T", ": 4, complete;"},
 	})
 }
+
+// Of two declarations of a type by build, the one of this build says what the
+// type embeds and is defined from.
+func TestImplementersReadTheDeclarationOfThisBuild(t *testing.T) {
+	const base = "type Base struct{}\n\nfunc (Base) M() {}\n\ntype G[T any] struct{ Base }\n\n"
+	pair := func(iface, rest, on, off string) map[string]string {
+		return map[string]string{
+			"i/i.go":     "package i\n\ntype I " + iface + "\n\n" + rest + "type S struct{ D }\n",
+			"i/a_off.go": "//go:build otherbuild\n\npackage i\n\ntype D " + off + "\n",
+			"i/b_on.go":  "//go:build !otherbuild\n\npackage i\n\ntype D " + on + "\n",
+		}
+	}
+	const m, e = "interface{ M() }", "interface{ Error() string }"
+	genericCases(t, map[string]genericCase{
+		"instance elsewhere":  {pair(m, base, "struct{}", "G[int]"), "Base G", ": 2, complete;"},
+		"embeds elsewhere":    {pair(m, base, "int", "struct{ Base }"), "Base G", ": 2, complete;"},
+		"error elsewhere":     {pair(e, "", "int", "error"), "", "complete;"},
+		"interface elsewhere": {pair(e, "", "interface{ Q() }", "interface{ error }"), "", "complete;"},
+		"struct elsewhere":    {pair(e, "", "int", "struct{ error }"), "", "complete;"},
+		"instance here":       {pair(m, base, "G[int]", "struct{}"), "Base D G S", ": 4, complete;"},
+		"error here":          {pair(e, "", "error", "int"), "S", ": 1, complete;"},
+	})
+}
