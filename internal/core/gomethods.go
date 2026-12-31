@@ -1167,6 +1167,75 @@ func (g *goSet) readTypes() []store.Element {
 	return types
 }
 
+// taken reports that the selector of key on the struct of k is not the method
+// found for it: the shallowest depth that has the name holds a field of it, or
+// more than one method.
+func (g *goSet) taken(k, key string, holds map[string]*promoted) bool {
+	name := methodName(key)
+	level, seen := map[string]int{k: 1}, map[string]bool{}
+	for len(level) > 0 && g.err == nil {
+		methods, field := 0, false
+		next := map[string]int{} // how often each type is embedded one deeper
+		for t, n := range level {
+			if seen[t] {
+				continue
+			}
+			seen[t] = true
+			if p := holds[t]; p != nil && (p.depth == 0 || p.iface) {
+				methods += n
+				continue
+			}
+			st, file := g.structOf(t)
+			if st == nil {
+				continue
+			}
+			named := methodKey(g.unit(file), name) == key
+			for _, f := range st.Fields.List {
+				for _, id := range f.Names {
+					field = field || named && id.Name == name
+				}
+				if len(f.Names) == 0 {
+					field = field || named && embeddedName(f.Type) == name
+					if to := g.target(f.Type, file); to != "" {
+						next[to] += n
+					}
+				}
+			}
+		}
+		if field || methods > 0 {
+			return field || methods > 1
+		}
+		level = next
+	}
+	return false
+}
+
+// structOf is the struct the type of key is, or is defined from, and the file
+// that writes it.
+func (g *goSet) structOf(key string) (*ast.StructType, string) {
+	for range maxAliases {
+		unit, name, _ := strings.Cut(key, " ")
+		el, ok := g.lookup(unit, name)
+		if !ok {
+			break
+		}
+		el = g.built(el)
+		ts, ok := g.spec(el)
+		if !ok {
+			break
+		}
+		switch t := ts.Type.(type) {
+		case *ast.StructType:
+			return t, el.FilePath
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr:
+			key = g.target(ts.Type, el.FilePath)
+		default:
+			return nil, ""
+		}
+	}
+	return nil, ""
+}
+
 // promoted is how a type gets a method: declared, or from what it embeds at
 // depth.
 type promoted struct {
@@ -1243,6 +1312,11 @@ func (g *goSet) holders(key string) map[string]*promoted {
 			}
 		}
 		frontier = next
+	}
+	for k, p := range out {
+		if p.depth > 0 && !p.iface && !p.ambiguous && g.taken(k, key, out) {
+			p.ambiguous = true
+		}
 	}
 	delete(out, builtinError)
 	return out

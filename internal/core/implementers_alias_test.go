@@ -81,3 +81,23 @@ func TestImplementersDoubtALongAliasChainInASignature(t *testing.T) {
 	e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.25\n", "i/i.go": b.String()})
 	wantImplementers(t, e, "i/i.go::I", "S?", ": 1, not verified")
 }
+
+// An embedded field has a name: it hides a method of that name from deeper down,
+// and two of one name at one depth give none.
+func TestImplementersSelectorOfAnEmbeddedField(t *testing.T) {
+	const head = "package i\n\ntype I interface{ M() }\n\ntype Base struct{}\n\nfunc (Base) M() {}\n\ntype A = Base\n\ntype B = A\n\n"
+	for name, tc := range map[string]struct{ body, names, state string }{
+		"alias named like the method": {"type M = A\n\ntype T struct{ M }\n", "Base", ": 1, complete;"},
+		"and its embedder":            {"type M = A\n\ntype W struct{ M }\n\ntype T struct{ W }\n", "Base", ": 1, complete;"},
+		"type named like the method":  {"type M struct{ Base }\n\ntype T struct{ M }\n", "Base M", ": 2, complete;"},
+		"field deeper in":             {"type W struct{ B }\n\ntype X struct{ M int }\n\ntype S struct {\n\tW\n\tX\n}\n", "Base W", ": 2, complete;"},
+		"one method twice":            {"type S struct {\n\tB\n\tBase\n}\n", "Base", ": 1, complete;"},
+		"twice, wrapped":              {"type W struct{ B }\n\ntype X struct{ Base }\n\ntype S struct {\n\tW\n\tX\n}\n", "Base W X", ": 3, complete;"},
+		"shallower wins":              {"type W struct{ B }\n\ntype S struct {\n\tW\n\tBase\n}\n", "Base S W", ": 3, complete;"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.25\n", "i/i.go": head + tc.body})
+			wantImplementers(t, e, "i/i.go::I", tc.names, tc.state)
+		})
+	}
+}
