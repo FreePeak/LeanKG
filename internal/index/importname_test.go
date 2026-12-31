@@ -86,6 +86,14 @@ func TestGoImportNameFollowsPackageClause(t *testing.T) {
 	step("clause changes away", false)
 	putFiles(t, dir, map[string]string{"p/v2/a.go": lib("other")})
 	step("clause changes back", true)
+	putFiles(t, dir, map[string]string{"p/v2/b.go": "//go:build windows\n\npackage win\n"})
+	step("a file with a second name is added", false)
+	if err := os.Remove(filepath.Join(dir, "p/v2/b.go")); err != nil {
+		t.Fatal(err)
+	}
+	step("the file with the second name is deleted", true)
+	putFiles(t, dir, map[string]string{"p/v2/c.go": "package other\n\nfunc More() {}\n"})
+	step("a file is added", true)
 	if err := os.RemoveAll(filepath.Join(dir, "p")); err != nil {
 		t.Fatal(err)
 	}
