@@ -101,3 +101,20 @@ func TestImplementersSelectorOfAnEmbeddedField(t *testing.T) {
 		})
 	}
 }
+
+// The test files of a package and its _test package are two packages.
+func TestImplementersTellTheTestPackagesApart(t *testing.T) {
+	const prod = "package i\n\ntype I interface{ M() }\n\ntype Base struct{}\n\nfunc (Base) M() {}\n\ntype Other struct{}\n"
+	const other = "package i_test\n\ntype Other struct{}\n\ntype A = Other\n\n"
+	for name, tc := range map[string]struct{ in, out, names string }{
+		"direct": {"type A = Base\n", "type U struct{ A }\n", "Base"},
+		"chain":  {"type A = Base\n", "type B = A\n\ntype U struct{ B }\n", "Base"},
+		"own":    {"type A = Other\n\ntype S struct{ A }\n", "type U struct{ A }\n", "Base"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := indexed(t, map[string]string{"go.mod": "module ex\n\ngo 1.25\n", "i/i.go": prod,
+				"i/a_test.go": "package i\n\n" + tc.in, "i/x_test.go": other + tc.out})
+			wantImplementers(t, e, "i/i.go::I", tc.names, ": 1, complete;")
+		})
+	}
+}

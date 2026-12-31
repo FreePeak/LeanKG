@@ -41,6 +41,7 @@ type goSet struct {
 	aliases  map[string]goSig             // "unit name" to what the name stands for
 	sources  map[string][]string          // the Go files of a directory, tests left out
 	clauses  map[string][]string          // the package names of a directory
+	clause   map[string]string            // the package clause of a test file
 	guessed  map[string]map[string]string // imports by the end of their path
 	dots     map[string][]string          // the directories a file dot-imports
 	dirsOf   map[[2]string][]string       // by the directory of a file and what it imports
@@ -85,7 +86,7 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 		return nil, err
 	}
 	g := &goSet{e: e, ctx: ctx, programs: index.ProgramsOf(ctx, e.st), dirOf: dirOf,
-		units: map[string]map[string][]store.Element{}, byTarget: map[string]map[string][]goType{}, byEmbed: map[string]*embedding{},
+		clause: map[string]string{}, units: map[string]map[string][]store.Element{}, byTarget: map[string]map[string][]goType{}, byEmbed: map[string]*embedding{},
 		named: map[string][]store.Element{}, texts: map[string][]store.Element{},
 		imports: map[string]map[string]string{}, aliases: map[string]goSig{},
 		sources: sources, clauses: map[string][]string{}, guessed: map[string]map[string]string{}, dots: map[string][]string{}, dirsOf: map[[2]string][]string{},
@@ -174,6 +175,37 @@ func (g *goSet) lookup(unit, name string) (store.Element, bool) {
 	}
 }
 
+// lookupFrom is lookup for a bare name that file writes. The test files of a
+// directory share a unit and are two packages: its own and name_test.
+func (g *goSet) lookupFrom(file, unit, name string) (store.Element, bool) {
+	base, test := strings.CutSuffix(unit, testUnit)
+	if !test || g.unit(file) != unit {
+		return g.lookup(unit, name)
+	}
+	for _, el := range g.inUnit(name, unit) {
+		if el.ElementType == "type" && g.clauseIn(el.FilePath) == g.clauseIn(file) {
+			return el, true
+		}
+	}
+	return g.lookup(base, name)
+}
+
+// clauseIn is the package clause of file, "" when it cannot be read.
+func (g *goSet) clauseIn(file string) string {
+	name, ok := g.clause[file]
+	if !ok {
+		src, err := g.e.readFile(file)
+		g.lost.add(file, err)
+		if err == nil {
+			if f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.PackageClauseOnly); err == nil {
+				name = f.Name.Name
+			}
+		}
+		g.clause[file] = name
+	}
+	return name
+}
+
 // built is the declaration of el, of those one package declares under its name,
 // that the build of this machine reads.
 func (g *goSet) built(el store.Element) store.Element {
@@ -181,8 +213,9 @@ func (g *goSet) built(el store.Element) store.Element {
 		return el
 	}
 	var all []store.Element
-	for _, c := range g.inUnit(el.Name, g.unit(el.FilePath)) {
-		if c.ElementType == el.ElementType &&
+	unit := g.unit(el.FilePath)
+	for _, c := range g.inUnit(el.Name, unit) {
+		if c.ElementType == el.ElementType && (!strings.HasSuffix(unit, testUnit) || g.clauseIn(c.FilePath) == g.clauseIn(el.FilePath)) &&
 			c.ParentQualified == el.ParentQualified && symbolOf(c.QualifiedName) == symbolOf(el.QualifiedName) {
 			all = append(all, c)
 		}
@@ -932,7 +965,7 @@ func (g *goSet) aliasTarget(x ast.Expr, file string, depth int) string {
 			g.unread = "an embedded " + name + " could not be resolved"
 		}
 	}
-	el, ok := g.lookup(unit, name)
+	el, ok := g.lookupFrom(file, unit, name)
 	if !ok {
 		return ""
 	}
