@@ -33,6 +33,9 @@ type goSet struct {
 	programs *index.Programs
 	dirOf    func(imp, from string) []string
 	named    map[string][]store.Element
+	units    map[string]map[string][]store.Element // named, by the unit of the file
+	byTarget map[string]map[string][]goType        // aliasedAs, then by the key each stands for
+	byEmbed  map[string]*embedding                 // by embedded name
 	texts    map[string][]store.Element
 	imports  map[string]map[string]string
 	aliases  map[string]goSig             // "unit name" to what the name stands for
@@ -82,6 +85,7 @@ func (e *Engine) newGoSet(ctx context.Context) (*goSet, error) {
 		return nil, err
 	}
 	g := &goSet{e: e, ctx: ctx, programs: index.ProgramsOf(ctx, e.st), dirOf: dirOf,
+		units: map[string]map[string][]store.Element{}, byTarget: map[string]map[string][]goType{}, byEmbed: map[string]*embedding{},
 		named: map[string][]store.Element{}, texts: map[string][]store.Element{},
 		imports: map[string]map[string]string{}, aliases: map[string]goSig{},
 		sources: sources, clauses: map[string][]string{}, guessed: map[string]map[string]string{}, dots: map[string][]string{}, dirsOf: map[[2]string][]string{},
@@ -121,6 +125,23 @@ func (g *goSet) find(name string) []store.Element {
 	return els
 }
 
+// inUnit is the Go elements called name of unit: many packages share a name, so
+// they are sorted out once.
+func (g *goSet) inUnit(name, unit string) []store.Element {
+	units, ok := g.units[name]
+	if !ok {
+		units = map[string][]store.Element{}
+		for _, el := range g.find(name) {
+			if el.Name == name && el.Language == "go" {
+				u := g.unit(el.FilePath)
+				units[u] = append(units[u], el)
+			}
+		}
+		g.units[name] = units
+	}
+	return units[unit]
+}
+
 // content is the source text the index holds for el.
 func (g *goSet) content(el store.Element) string {
 	els, ok := g.texts[el.FilePath]
@@ -140,8 +161,8 @@ func (g *goSet) content(el store.Element) string {
 // its package.
 func (g *goSet) lookup(unit, name string) (store.Element, bool) {
 	for {
-		for _, el := range g.find(name) {
-			if el.Name == name && el.Language == "go" && el.ElementType == "type" && g.unit(el.FilePath) == unit {
+		for _, el := range g.inUnit(name, unit) {
+			if el.ElementType == "type" {
 				return el, true
 			}
 		}
@@ -160,8 +181,8 @@ func (g *goSet) built(el store.Element) store.Element {
 		return el
 	}
 	var all []store.Element
-	for _, c := range g.find(el.Name) {
-		if c.Name == el.Name && c.ElementType == el.ElementType && g.unit(c.FilePath) == g.unit(el.FilePath) &&
+	for _, c := range g.inUnit(el.Name, g.unit(el.FilePath)) {
+		if c.ElementType == el.ElementType &&
 			c.ParentQualified == el.ParentQualified && symbolOf(c.QualifiedName) == symbolOf(el.QualifiedName) {
 			all = append(all, c)
 		}
@@ -186,8 +207,8 @@ func symbolOf(qn string) string {
 // declaredIn is the type called name that file declares, or else the package
 // of file does.
 func (g *goSet) declaredIn(file, name string) (store.Element, bool) {
-	for _, el := range g.find(name) {
-		if el.Name == name && el.ElementType == "type" && el.FilePath == file {
+	for _, el := range g.inUnit(name, g.unit(file)) {
+		if el.ElementType == "type" && el.FilePath == file {
 			return el, true
 		}
 	}
@@ -526,9 +547,8 @@ func (w *typeWriter) declared(unit, name string) {
 // by one build or another, and at least once as an alias.
 func (g *goSet) aliasAmongTwo(el store.Element) bool {
 	declarations, alias := 0, false
-	for _, c := range g.find(el.Name) {
-		if c.Name == el.Name && c.Language == "go" && c.ElementType == "type" &&
-			c.ParentQualified == el.ParentQualified && g.unit(c.FilePath) == g.unit(el.FilePath) {
+	for _, c := range g.inUnit(el.Name, g.unit(el.FilePath)) {
+		if c.ElementType == "type" && c.ParentQualified == el.ParentQualified {
 			declarations++
 			ts, ok := g.spec(c)
 			alias = alias || ok && ts.Assign.IsValid()
@@ -1010,8 +1030,8 @@ func (g *goSet) storedEmbeds(name string) ([]goType, []string, bool) {
 	var out []goType
 	var bare []string // those that embed the name without a package
 	for _, f := range found {
-		for _, el := range g.find(f.Struct) {
-			if el.Name != f.Struct || el.ElementType != "type" || el.FilePath != f.File {
+		for _, el := range g.inUnit(f.Struct, g.unit(f.File)) {
+			if el.ElementType != "type" || el.FilePath != f.File {
 				continue
 			}
 			if f.Qualifier == "" {
@@ -1034,7 +1054,7 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 		return out
 	}
 	_, name, _ := strings.Cut(key, " ")
-	structs, bare, stored := g.storedEmbeds(name)
+	_, bare, stored := g.storedEmbeds(name)
 	var types []goType
 	seen := map[string]bool{}
 	var out []goEmbedder
@@ -1047,20 +1067,22 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 			seen[k] = true
 			out = append(out, goEmbedder{key: k})
 		}
-	} else {
-		types = slices.Clone(structs)
-		if iface || !stored {
-			types = append(types, g.namedBy(key)...)
-		}
+	} else if iface || !stored {
+		types = slices.Clone(g.namedBy(key))
 	}
 	// A type may be embedded under the name of an alias of it.
 	names := map[string]bool{name: true}
 	for _, a := range g.aliasesOf(key) {
 		names[a.Name] = true
-		aliased, _, _ := g.storedEmbeds(a.Name)
-		types = append(types, aliased...)
 		if iface || !stored {
 			types = append(types, g.namedBy(g.unit(a.FilePath)+" "+a.Name)...)
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		by := g.embeddingOf(n)
+		types = append(types, by.of[key]...)
+		if by.unknown {
+			g.unread = "an embedded " + n + " could not be resolved"
 		}
 	}
 	for _, t := range types {
@@ -1099,6 +1121,54 @@ func (g *goSet) embedders(key string, iface bool) []goEmbedder {
 	return out
 }
 
+// embedding is the structs that embed one name, by the key of what they embed.
+type embedding struct {
+	of      map[string][]goType
+	unknown bool // one writes it with a qualifier no import names
+}
+
+// embeddingOf resolves once what the structs that embed name write.
+func (g *goSet) embeddingOf(name string) *embedding {
+	if by, ok := g.byEmbed[name]; ok {
+		return by
+	}
+	by := &embedding{of: map[string][]goType{}}
+	structs, _, _ := g.storedEmbeds(name)
+	for _, t := range structs {
+		st, ok := t.spec.Type.(*ast.StructType)
+		if !ok {
+			continue
+		}
+		g.fields[g.unit(t.el.FilePath)+" "+t.el.Name] = fieldNames(st)
+		added := map[string]bool{}
+		for _, x := range embeddedFields(st) {
+			to := g.target(x, t.el.FilePath)
+			if to == "" {
+				by.unknown = by.unknown || embeddedName(x) == name && g.unknownPackage(x, t.el.FilePath)
+			} else if !added[to] {
+				added[to] = true
+				by.of[to] = append(by.of[to], t)
+			}
+		}
+	}
+	g.byEmbed[name] = by
+	return by
+}
+
+// aliasesFor is the aliases written as name that stand for key.
+func (g *goSet) aliasesFor(name, key string) []goType {
+	by, ok := g.byTarget[name]
+	if !ok {
+		by = map[string][]goType{}
+		for _, a := range g.aliasedAs[name] {
+			to := g.target(a.spec.Type, a.el.FilePath)
+			by[to] = append(by[to], a)
+		}
+		g.byTarget[name] = by
+	}
+	return by[key]
+}
+
 // aliasesOf is the alias declarations that stand for the type of key, a "unit
 // name", directly or through other aliases.
 func (g *goSet) aliasesOf(key string) []store.Element {
@@ -1106,13 +1176,11 @@ func (g *goSet) aliasesOf(key string) []store.Element {
 	names, asked := []string{name}, map[string]bool{name: true}
 	var out []store.Element
 	for i := 0; i < len(names); i++ {
-		for _, a := range g.aliasedAs[names[i]] {
-			if g.target(a.spec.Type, a.el.FilePath) == key {
-				out = append(out, a.el)
-				if !asked[a.el.Name] {
-					asked[a.el.Name] = true
-					names = append(names, a.el.Name)
-				}
+		for _, a := range g.aliasesFor(names[i], key) {
+			out = append(out, a.el)
+			if !asked[a.el.Name] {
+				asked[a.el.Name] = true
+				names = append(names, a.el.Name)
 			}
 		}
 	}
