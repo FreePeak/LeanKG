@@ -465,8 +465,10 @@ func checkRoot(ctx context.Context, st store.KV, dir string, hasFiles bool) erro
 // "var" of a TypeScript or JavaScript block belongs to its function.
 // 45: the target of a go.mod replace is no module boundary; it could take a
 // directory from its module for every file.
+// 46: a Go import without a written name is used under the name of the package
+// clause of what it names, not the one guessed from its path.
 // The build's tier is part of the version: the two builds extract differently.
-const extractorVersion = "45" + extractorTier
+const extractorVersion = "46" + extractorTier
 
 const extractorKVKey = "extractor_version"
 
@@ -729,6 +731,8 @@ func indexDir(ctx context.Context, st Store, dir string, owner extOwnerFunc) (re
 	if err != nil {
 		return res, err
 	}
+	// The extractions below learn the names of the imports of the run.
+	ctx = context.WithValue(ctx, importNameKey{}, cx.importNames(dirCands, rd))
 	// After the changed directories, so a run the budget cuts short still gets
 	// through them.
 	for _, d := range slices.Sorted(maps.Keys(cx.relink)) {

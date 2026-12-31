@@ -240,6 +240,8 @@ func newCrossIndex(ctx context.Context, st Store, named goElementsNamer, dirCand
 	for _, d := range dirs {
 		cx.dirSet[d] = true
 	}
+	names := cx.importNames(dirCands, rd)
+	ctx = context.WithValue(ctx, importNameKey{}, names)
 	// The directories to read, and those that are gone: both may answer a
 	// lookup differently than before.
 	read := slices.Sorted(maps.Keys(cx.changed))
@@ -294,6 +296,9 @@ func newCrossIndex(ctx context.Context, st Store, named goElementsNamer, dirCand
 			files = append(files, fileElements{rel: fe.rel, pkg: fe.pkg, build: fe.build, decls: fe.decls, elements: fe.elements})
 		}
 		solo := separatePrograms(files)
+		for _, name := range names.clauses(d) {
+			surface = append(surface, clauseLine+name)
+		}
 		for _, fe := range files {
 			fe.decls.declaredIn(fe.rel, fe.pkg)
 			cx.pkgs[fe.rel] = fe.pkg
@@ -387,6 +392,11 @@ func newCrossIndex(ctx context.Context, st Store, named goElementsNamer, dirCand
 	return cx, nil
 }
 
+// importNames is what tells the extractor the names of the run's packages.
+func (cx *crossIndex) importNames(dirCands map[string][]candidate, rd *gitobj.Reader) *importNames {
+	return &importNames{cx: cx, cands: dirCands, rd: rd, seen: map[string][]string{}}
+}
+
 // prefetch fills cx.all for every qualified and method seed name of els. Only
 // the store is queried, and only when some directory of the run is not
 // re-extracted; a run that re-extracts everything answers from byName alone.
@@ -462,6 +472,7 @@ func (cx *crossIndex) importDirs(imports map[string]string, from string) map[str
 		if d == "" {
 			continue
 		}
+		cx.use(clauseKey(d))
 		if out == nil {
 			out = map[string]string{}
 		}

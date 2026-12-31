@@ -139,7 +139,7 @@ func goNames(ctx context.Context, rel string, src []byte) (fileElements, error) 
 	var fe fileElements
 	whole := true
 	if recoverExtract(func() {
-		defs, _, _, _, decls, pkg, err := goWalk(src, true)
+		defs, _, _, _, decls, pkg, err := goWalk(src, true, importNamer(ctx, rel))
 		if err != nil {
 			return
 		}
@@ -166,7 +166,7 @@ func extractUnguarded(ctx context.Context, rel string, src []byte, lang string) 
 	}
 	var partial *goPartial // what the parser read of a file it rejects
 	if lang == "go" {
-		defs, seeds, imports, bare, decls, pkg, err := goDefinitions(src)
+		defs, seeds, imports, bare, decls, pkg, err := goDefinitions(src, importNamer(ctx, rel))
 		if err == nil {
 			uses := goUses(seeds, imports, bare)
 			fe, err := finishDefinitions(ctx, rel, src, lines, lang, defs, imports, seeds)

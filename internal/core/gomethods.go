@@ -470,14 +470,10 @@ func (g *goSet) clausesOf(dir string) []string {
 	for _, file := range g.sources[dir] {
 		src, err := g.e.readFile(file)
 		g.lost.add(file, err)
-		if err != nil || index.NoBuildTakes(file, src) {
-			continue
-		}
-		f, err := parser.ParseFile(token.NewFileSet(), file, src, parser.PackageClauseOnly)
 		if err != nil {
 			continue
 		}
-		if name := f.Name.Name; name != "main" && name != "documentation" && !slices.Contains(names, name) {
+		if name := index.ImportableClause(file, src); name != "" && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}

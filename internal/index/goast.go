@@ -176,19 +176,19 @@ func (d *goDecls) merge(o goDecls) {
 // each. An interface's declared method specs are method elements owned by it
 // (Spec), and an embedded interface is not an element; struct members are not
 // separate elements.
-func goDefinitions(src []byte) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
-	return goWalk(src, false)
+func goDefinitions(src []byte, named func(string) string) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
+	return goWalk(src, false, named)
 }
 
 // goWalk is goDefinitions; declsOnly keeps no seeds, for a caller that reads
 // the definitions and declarations alone. The walk is the same one, so the
 // inline interfaces it meets reach decls either way.
-func goWalk(src []byte, declsOnly bool) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
+func goWalk(src []byte, declsOnly bool, named func(string) string) (defs []indexDef, seeds [][]goSeed, imports map[string]string, bare bareImports, decls goDecls, pkg string, err error) {
 	fset, f, err := parseGo(src)
 	if f == nil {
 		return nil, nil, nil, bareImports{}, goDecls{}, "", err
 	}
-	imports = importPaths(f)
+	imports = importPaths(f, named)
 	bare = collectBareImports(f)
 	w := &seedWalker{fset: fset, imports: imports, lits: map[string]goIface{}, declsOnly: declsOnly}
 	decls = newGoDecls()
@@ -397,26 +397,37 @@ func (fe *fileElements) addDotNames(paths []string) {
 }
 
 // importPaths maps each import name of a file to its import path: the explicit
-// alias, or else the default package name, which is the last path element (a
-// trailing major-version element "v2" is skipped). Dot and blank imports are not
-// names. The default name is a guess: a package whose name differs from its
-// path element is not recognised, and its selectors become method seeds (a
+// alias; else the package name that named says, which wins over a guess; else
+// the default package name, which is the last path element (a trailing
+// major-version element "v2" is skipped). Dot and blank imports are not names.
+// The default name is a guess: a package outside the run whose name differs from
+// its path element is not recognised, and its selectors become method seeds (a
 // documented ceiling; no type information is read).
-func importPaths(f *ast.File) map[string]string {
-	paths := map[string]string{}
+func importPaths(f *ast.File, named func(string) string) map[string]string {
+	paths, known, written := map[string]string{}, map[string]string{}, map[string]string{}
 	for _, s := range f.Imports {
 		path, err := strconv.Unquote(s.Path.Value)
 		if err != nil {
 			continue
 		}
-		name := DefaultPackageName(path)
 		if s.Name != nil {
-			name = s.Name.Name
+			if name := s.Name.Name; name != "_" && name != "." {
+				written[name] = path
+			}
+			continue
 		}
-		if name != "" && name != "_" && name != "." {
+		if named != nil {
+			if name := named(path); name != "" {
+				known[name] = path
+				continue
+			}
+		}
+		if name := DefaultPackageName(path); name != "" {
 			paths[name] = path
 		}
 	}
+	maps.Copy(paths, known)
+	maps.Copy(paths, written)
 	return paths
 }
 
