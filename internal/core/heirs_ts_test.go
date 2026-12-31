@@ -208,3 +208,30 @@ func TestScriptHeirsArrowParameterIsPossible(t *testing.T) {
 		}
 	}
 }
+
+// A name that is bound again, however the file writes it, may be any class that
+// is held: the class or global of the name is no proof of the base.
+func TestScriptHeirsBoundAgainIsPossible(t *testing.T) {
+	const local = "class Local {}\n"
+	const heir = "return class Heir extends Local {}"
+	for name, use := range map[string]string{
+		"object parameter":  local + "export function g({ Local }: any) { " + heir + " }\n",
+		"array parameter":   local + "export function g([Local]: any) { " + heir + " }\n",
+		"decorated":         local + "export class C { m(@dec() Local: any) { " + heir + " } }\n",
+		"second declarator": local + "export function g() { let a = 1, Local = Base; " + heir + " }\n",
+		"for of":            local + "export function g(all: any) { for (const [Local] of all) " + heir + " }\n",
+		"catch":             local + "export function g() { try {} catch ({ Local }: any) { " + heir + " } }\n",
+		"assignment":        local + "export function g(o: any) { ({ Local } = o); " + heir + " }\n",
+		"logical":           local + "export function g() { (Local as any) ||= Base; " + heir + " }\n",
+		"global":            "export function g() { [Error] = [Base]; return class Heir extends Error {} }\n",
+	} {
+		e := indexed(t, map[string]string{
+			"base.ts": "export class Base {}\n",
+			"use.ts":  "import { Base } from './base'\nexport const held = [Base]\n" + use,
+		})
+		text := compactText(t, e, core.QueryRequest{Action: "implementers", Query: "base.ts::Base"})
+		if !strings.Contains(text, "use.ts:") || !strings.Contains(lastLine(text), "possible=") {
+			t.Errorf("%s: want a possible row of use.ts:\n%s", name, text)
+		}
+	}
+}
